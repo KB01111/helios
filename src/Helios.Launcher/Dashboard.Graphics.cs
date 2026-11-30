@@ -143,6 +143,7 @@ public sealed partial class Dashboard
         {
             bool grid = _theme.Layout == HomeLayout.Grid;
             Motion.Stagger(Realized(Shelf), grid ? new Vector3(0, 26, 0) : new Vector3(40, 0, 0), stepMs: 36, startMs: startMs, fromScale: .94f);
+            Motion.Stagger(Realized(AppsShelf), new Vector3(40, 0, 0), stepMs: 30, startMs: startMs + 80, limit: 10, fromScale: .94f);
             Motion.Stagger(Realized(Favorites), new Vector3(40, 0, 0), stepMs: 36, startMs: startMs + 120, fromScale: .94f);
         }
         else if (screen == Screen.Library)
@@ -293,10 +294,12 @@ public sealed partial class Dashboard
     {
         _launchGeneration++;
         LaunchTitle.Text = game.Title;
+        LaunchVerb.Text = game.IsApp ? "OPENING" : "STARTING";
         var art = Tile.LoadArtwork(game.Artwork, 1040);
+        bool icon = game.Source is GameSource.Windows or GameSource.App;
         LaunchArt.Source = art;
-        LaunchArt.Stretch = game.Source == GameSource.Windows ? Stretch.Uniform : Stretch.UniformToFill;
-        LaunchBackdrop.Source = game.Source == GameSource.Windows ? null : art;
+        LaunchArt.Stretch = icon ? Stretch.Uniform : Stretch.UniformToFill;
+        LaunchBackdrop.Source = icon ? null : art;
         LaunchHint.Text = _controllerInput ? "Press B to return to Helios" : "Press Esc to return to Helios";
         LaunchOverlay.Visibility = Visibility.Visible;
         Motion.Enter(LaunchOverlay, Vector3.Zero, 320);

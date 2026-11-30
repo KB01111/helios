@@ -34,8 +34,9 @@ public sealed class LibraryViewsTests
     [Fact]
     public void Cycle_WrapsInBothDirections()
     {
-        Assert.Equal(LibraryFilter.Favorites, LibraryViews.Cycle(LibraryFilter.All, -1));
-        Assert.Equal(LibraryFilter.All, LibraryViews.Cycle(LibraryFilter.Favorites, 1));
+        Assert.Equal(LibraryFilter.Apps, LibraryViews.Cycle(LibraryFilter.All, -1));
+        Assert.Equal(LibraryFilter.Apps, LibraryViews.Cycle(LibraryFilter.Favorites, 1));
+        Assert.Equal(LibraryFilter.All, LibraryViews.Cycle(LibraryFilter.Apps, 1));
         Assert.Equal(LibraryFilter.Steam, LibraryViews.Cycle(LibraryFilter.All, 1));
     }
 

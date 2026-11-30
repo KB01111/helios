@@ -16,7 +16,7 @@ using WinRT.Interop;
 
 namespace Helios_Launcher;
 
-internal enum OverlayCommand { Resume, Home, Library, QuitGame, Sleep, Restart, ShutDown }
+internal enum OverlayCommand { Resume, Home, Library, SwitchApps, QuitGame, Sleep, Restart, ShutDown }
 
 /// <summary>What the overlay shows about the game in front.</summary>
 internal sealed record OverlayGame(string Title, string Source, string? Artwork, DateTimeOffset? Started, bool CanQuit);
@@ -192,6 +192,7 @@ public sealed partial class OverlayWindow : Window
         {
             new("", "Resume game", Resume, Accent: true, Cue: MenuCue.Back),
             new("", "Helios Home", () => Run(OverlayCommand.Home)),
+            new("", "Switch apps", () => Run(OverlayCommand.SwitchApps)),
             new("", "Library", () => Run(OverlayCommand.Library)),
         };
         if (_game?.CanQuit == true)

@@ -61,6 +61,16 @@ public sealed partial class Dashboard
 
         AddAction("Helios Home", () => Navigate(Screen.Home, MenuCue.Switch));
         AddAction("Library", () => Navigate(Screen.Library, MenuCue.Switch));
+        AddAction("Switch apps", () =>
+        {
+            PlayMenuSound(MenuCue.Open);
+            OpenSwitcher(controller: _controllerInput);
+        });
+        AddAction("Apps", () =>
+        {
+            PlayMenuSound(MenuCue.Switch);
+            ManageAppsClicked(this, new RoutedEventArgs());
+        });
         AddAction("Open Game Bar", () =>
         {
             PlayMenuSound(MenuCue.Confirm);

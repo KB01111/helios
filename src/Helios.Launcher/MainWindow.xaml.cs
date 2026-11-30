@@ -54,6 +54,8 @@ public sealed partial class MainWindow : Window
         AppWindow.MoveAndResize(new RectInt32(area.X + (area.Width - width) / 2, area.Y + (area.Height - height) / 2, width, height));
         // Helios is a console-style home, so it starts full screen. Xbox mode, Game Bar and sign-in launches always do.
         SetFullScreen(desktopFullScreen || launch.FromStartupTask || launch.FromGamingShell || XboxMode.IsActive() == true);
+        if (Inspection.Enabled)
+            AppWindow.MoveAndResize(Inspection.OffScreen(new RectInt32(0, 0, width, height)));
         Power.SetRestartOnCrash(XboxMode.IsManagedHome());
 
         var queue = DispatcherQueue;
@@ -87,7 +89,9 @@ public sealed partial class MainWindow : Window
     /// <summary>Sets the window mode. Xbox mode always wins: the home app never leaves full screen there.</summary>
     internal void SetFullScreen(bool fullScreen)
     {
-        if (XboxMode.IsActive() == true)
+        if (Inspection.Enabled)
+            fullScreen = false; // Headless inspection keeps the window off-screen.
+        else if (XboxMode.IsActive() == true)
             fullScreen = true;
         var kind = fullScreen ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Default;
         if (AppWindow.Presenter.Kind != kind)
@@ -101,6 +105,13 @@ public sealed partial class MainWindow : Window
         {
             XboxMode.RecordObservedHome(DataDirectory);
             Power.SetRestartOnCrash(XboxMode.IsManagedHome());
+        }
+        if (Inspection.Enabled)
+        {
+            // Headless inspection never takes the foreground: route the request without activating the window.
+            (Content as Dashboard)?.ShowRequested(launch);
+            XboxMode.WriteActivation(DataDirectory, launch.Describe() + "+redirect", foreground: false);
+            return;
         }
         if (XboxMode.IsActive() == true || launch.FromGamingShell)
             SetFullScreen(true);

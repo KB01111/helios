@@ -20,9 +20,11 @@ public sealed partial class Dashboard
     private bool _refreshing;
     private bool _closed;
     private bool _picking;
+    private bool _pickingApps;
     private bool _launching;
     private long _lastLaunchAttempt = long.MinValue;
     private string ArtworkDirectory => Path.Combine(_window.DataDirectory, "artwork");
+    private string AppIconDirectory => Path.Combine(_window.DataDirectory, "artwork", "apps");
 
     private async void LoadLibrary(object sender, RoutedEventArgs args)
     {
@@ -38,7 +40,7 @@ public sealed partial class Dashboard
                 Games: store.ReadGames(),
                 Settings: LibraryStore.PeekSettings(Path.Combine(_window.DataDirectory, "library.db"),
                     "fullScreen", ThemeSetting, ControllerSetting, AdaptiveHintsSetting,
-                    GraphicsProfile.SettingKey, OverlayPolicy.SettingKey, UiPreferences.SettingKey)));
+                    GraphicsProfile.SettingKey, OverlayPolicy.SettingKey, SwitcherPolicy.SettingKey, UiPreferences.SettingKey)));
             if (_closed)
                 return;
             _store = store;
@@ -47,6 +49,7 @@ public sealed partial class Dashboard
             LoadGraphicsQuality(saved.Settings);
             LoadPreferences(saved.Settings);
             LoadOverlaySetting(saved.Settings);
+            LoadSwitcherSetting(saved.Settings);
             _games = saved.Games;
             ApplyTheme(ConsoleTheme.FromJson(saved.Settings.GetValueOrDefault(ThemeSetting)) ?? ConsoleTheme.Default, persist: false);
             _ready = true;
@@ -75,13 +78,14 @@ public sealed partial class Dashboard
         if (_store is not { } store || _closed)
             return;
         _refreshPending = true;
-        if (_refreshing || !_windowActive || _suspended)
+        bool active = _windowActive || Inspection.Enabled;
+        if (_refreshing || !active || _suspended)
             return;
         _refreshing = true;
         RefreshButton.IsEnabled = false;
         try
         {
-            while (_refreshPending && _windowActive && !_suspended && !_closed)
+            while (_refreshPending && (_windowActive || Inspection.Enabled) && !_suspended && !_closed)
             {
                 _refreshPending = false;
                 using var cancellation = new CancellationTokenSource();
@@ -122,7 +126,8 @@ public sealed partial class Dashboard
             var steamRoot = user?.GetValue("SteamPath") as string ?? machine?.GetValue("InstallPath") as string;
             var steam = SteamLibrary.Scan(steamRoot, cancellation);
             var windows = await WindowsGameLibrary.ScanAsync(ArtworkDirectory, pins, cancellation: cancellation);
-            return (Steam: steam, Windows: windows, Pins: pins, HasSteam: steamRoot is not null);
+            var apps = await ProductivityLibrary.ScanAsync(AppIconDirectory, cancellation);
+            return (Steam: steam, Windows: windows, Apps: apps, Pins: pins, HasSteam: steamRoot is not null);
         }, cancellation);
 
         bool applied = false;
@@ -132,12 +137,14 @@ public sealed partial class Dashboard
             store.ApplyScan(GameSource.Steam, inventory.Steam.Games, inventory.Steam.Complete);
             cancellation.ThrowIfCancellationRequested();
             applied = store.ApplyWindowsScan(inventory.Windows, inventory.Pins);
+            cancellation.ThrowIfCancellationRequested();
+            store.ApplyScan(GameSource.App, inventory.Apps.Games, inventory.Apps.Complete);
         });
         if (_closed)
             return;
         _refreshPending |= !applied;
-        int available = _games.Count(game => game.IsAvailable);
-        bool complete = applied && (!inventory.HasSteam || inventory.Steam.Complete) && inventory.Windows.Complete;
+        int available = _games.Count(game => game.IsAvailable && !game.IsApp);
+        bool complete = applied && (!inventory.HasSteam || inventory.Steam.Complete) && inventory.Windows.Complete && inventory.Apps.Complete;
         Status.Text = complete ? $"{available} available" : $"{available} available · Some sources could not finish scanning";
     }
 
@@ -215,9 +222,10 @@ public sealed partial class Dashboard
         Status.Text = $"Opening {game.Title}…";
         ShowLaunch(game, source);
         GameLaunchOutcome outcome;
+        bool maximize = game.IsApp && XboxMode.IsActive() == true;
         try
         {
-            outcome = await Task.Run(() => GameLaunch.StartAsync(game));
+            outcome = await Task.Run(() => GameLaunch.StartAsync(game, maximize));
         }
         catch (Exception error) when (IsLocalError(error))
         {
@@ -235,7 +243,10 @@ public sealed partial class Dashboard
         string message = outcome == GameLaunchOutcome.WindowObserved ? $"Window opened for {game.Title}" : $"Launch request accepted for {game.Title}";
         DiagnosticsLog.Append(Path.Combine(_window.DataDirectory, "activation.log"),
             $"{DateTimeOffset.UtcNow:O} launch source={game.Source} result={outcome}");
-        StartSession(game); // The overlay recognizes this game when its window takes the foreground.
+        // The overlay recognizes this game when its window takes the foreground. Apps are not sessions: the Xbox
+        // button over them opens the switcher instead.
+        if (!game.IsApp)
+            StartSession(game);
         try
         {
             if (_store is { } store)
@@ -265,10 +276,22 @@ public sealed partial class Dashboard
             string path = Path.GetFullPath(file.Path);
             if (!GameEntry.IsValidTarget(GameSource.Manual, path))
                 throw new InvalidOperationException("Choose a local executable or Windows shortcut.");
-            string id = $"manual:{path.ToUpperInvariant()}";
-            await UpdateGamesAsync(store, () => store.ApplyScan(GameSource.Manual,
-                [new GameEntry(id, Path.GetFileNameWithoutExtension(path), GameSource.Manual, path)], false));
-            ShowAllGames();
+            string id;
+            bool asApp = _filter == LibraryFilter.Apps;
+            if (asApp)
+            {
+                // In the Apps view, a program or shortcut joins the Apps shelf (T3 Code, an editor, a browser).
+                var app = await ProductivityLibrary.PrepareUserAppAsync(Path.GetFileNameWithoutExtension(path), path, AppIconDirectory);
+                id = app.Id;
+                await UpdateGamesAsync(store, () => store.AddPinnedGame(app));
+            }
+            else
+            {
+                id = $"manual:{path.ToUpperInvariant()}";
+                await UpdateGamesAsync(store, () => store.ApplyScan(GameSource.Manual,
+                    [new GameEntry(id, Path.GetFileNameWithoutExtension(path), GameSource.Manual, path)], false));
+                ShowAllGames();
+            }
             _returnFocusId = id;
             Navigate(Screen.Library);
             Status.Text = $"{Path.GetFileNameWithoutExtension(path)} added";
@@ -288,7 +311,9 @@ public sealed partial class Dashboard
         if (_store is null || _picking)
             return;
         _picking = true;
+        _pickingApps = _filter == LibraryFilter.Apps;
         WindowsPicker.ItemsSource = null;
+        PickerTitle.Text = _pickingApps ? "Add an app" : "Add an installed app";
         Navigate(Screen.Picker);
         Status.Text = "Finding installed Windows apps…";
         try
@@ -296,8 +321,20 @@ public sealed partial class Dashboard
             var scan = await Task.Run(() => WindowsGameLibrary.ScanAsync(ArtworkDirectory, allApps: true));
             if (_screen != Screen.Picker)
                 return;
-            WindowsPicker.ItemsSource = scan.Games.Select(game => new Tile(game, GridTileStyle)).ToArray();
-            Status.Text = scan.Games.Count == 0 ? "No eligible apps found" : "Choose the installed title to add";
+            IEnumerable<GameEntry> choices = scan.Games;
+            if (_pickingApps)
+            {
+                // Apps can be anything in the Start menu (T3 Code, VS Code) as well as Store apps.
+                var shortcuts = await Task.Run(ProductivityLibrary.ListShortcuts);
+                if (_screen != Screen.Picker)
+                    return;
+                choices = shortcuts.Concat(scan.Games.Select(game => game with { Id = ProductivityLibrary.UserId(game.Target), Source = GameSource.App }))
+                    .GroupBy(game => game.Title, StringComparer.CurrentCultureIgnoreCase).Select(group => group.First())
+                    .OrderBy(game => game.Title, StringComparer.CurrentCultureIgnoreCase);
+            }
+            var tiles = choices.Select(game => new Tile(game, GridTileStyle)).ToArray();
+            WindowsPicker.ItemsSource = tiles;
+            Status.Text = tiles.Length == 0 ? "No eligible apps found" : _pickingApps ? "Choose an app to add" : "Choose the installed title to add";
         }
         catch (Exception error) when (IsLocalError(error))
         {
@@ -311,19 +348,23 @@ public sealed partial class Dashboard
 
     private async void WindowsAppClicked(object sender, RoutedEventArgs args)
     {
-        if (_store is not { } store || sender is not Button { Tag: GameEntry game })
+        if (_store is not { } store || sender is not Button { Tag: GameEntry picked })
             return;
         try
         {
+            var game = picked.IsApp ? await ProductivityLibrary.PrepareUserAppAsync(picked.Title, picked.Target, AppIconDirectory) : picked;
             await UpdateGamesAsync(store, () => store.AddPinnedGame(game));
-            ShowAllGames();
+            if (game.IsApp)
+                SetFilter(LibraryFilter.Apps);
+            else
+                ShowAllGames();
             _returnFocusId = game.Id;
             Navigate(Screen.Library);
             Status.Text = $"{game.Title} added";
         }
-        catch (SqliteException error)
+        catch (Exception error) when (IsLocalError(error))
         {
-            Status.Text = $"Could not add {game.Title}. {error.Message}";
+            Status.Text = $"Could not add {picked.Title}. {error.Message}";
         }
     }
 

@@ -84,7 +84,10 @@ public partial class App : Application
         var redirected = Activations.Take();
         var launch = redirected is { HasDestination: true } ? redirected : Launch;
         _window = new MainWindow(launch);
-        _window.Activate();
+        if (Inspection.Enabled)
+            _window.AppWindow.Show(false); // Headless inspection never takes the foreground.
+        else
+            _window.Activate();
         DrainActivations();
     }
 

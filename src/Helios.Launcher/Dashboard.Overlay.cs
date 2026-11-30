@@ -61,12 +61,16 @@ public sealed partial class Dashboard
     /// </summary>
     private void UpdateControllerPolling()
     {
+        // In Xbox mode the Xbox button also opens the app switcher, so it is read in the background even with the
+        // overlay turned off.
+        bool listenInBackground = _overlayEnabled || XboxMode.IsActive() == true;
         var mode = _suspended || !_controllerEnabled ? ControllerMode.Off
-            : _overlay?.IsOpen == true ? ControllerMode.Full
+            : _overlay?.IsOpen == true || _switcher?.IsOpen == true ? ControllerMode.Full
             : _windowActive ? (_homeMenu is null ? ControllerMode.Full : ControllerMode.Off)
-            : _overlayEnabled ? ControllerMode.GuideOnly
+            : listenInBackground ? ControllerMode.GuideOnly
             : ControllerMode.Off;
         _controller.SetMode(mode);
+        UpdateAltTabHook();
         if (!_windowActive && _overlayEnabled && !_suspended)
             _foregroundCheck?.Start();
         else
@@ -82,8 +86,10 @@ public sealed partial class Dashboard
         var window = Helios_Launcher.Windows.Foreground.Read();
         bool helios = window.ProcessId == (uint)Environment.ProcessId;
         bool session = _session is not null && _sessionPid == window.ProcessId && window.ProcessId != 0;
+        // Xbox mode shows apps full screen, so a maximized editor must not pass for a borderless game.
+        bool knownApp = !session && (ProductivityApps.IsKnownProcess(window.ProcessPath) || IsLibraryApp(window.ProcessPath));
         var route = OverlayPolicy.Route(new ForegroundApp(helios, window.ProcessPath, window.CoversMonitor, session,
-            session ? _session!.Game.Source : null));
+            session ? _session!.Game.Source : null, knownApp), XboxMode.IsActive() == true);
         return (window, route);
     }
 
@@ -113,6 +119,10 @@ public sealed partial class Dashboard
         // The hotkey is only taken while a non-Steam game is in front, so desktop apps keep Ctrl+Shift+H.
         _hooks?.SetHotKey(_overlayEnabled && route == OverlayRoute.Game);
     }
+
+    /// <summary>True when a process is one of the apps on the Apps shelf (an executable added by hand, say).</summary>
+    private bool IsLibraryApp(string? processPath) =>
+        processPath is not null && _games.Any(game => game.IsApp && string.Equals(game.Target, processPath, StringComparison.OrdinalIgnoreCase));
 
     private static bool HasExited(Process process)
     {
@@ -154,13 +164,17 @@ public sealed partial class Dashboard
 
     private void OverlayRequested(bool controller)
     {
-        if (!_overlayEnabled || _overlay?.IsOpen == true)
+        if (_overlay?.IsOpen == true || _switcher?.IsOpen == true)
             return;
         var (window, route) = ReadForeground();
         switch (route)
         {
-            case OverlayRoute.Game:
+            case OverlayRoute.Game when _overlayEnabled:
                 OpenOverlay(window, controller);
+                break;
+            case OverlayRoute.App when controller:
+                // A desktop app in Xbox mode: the switcher, which also leads back to Helios.
+                OpenSwitcher(controller: true);
                 break;
             case OverlayRoute.Helios when controller && !_picking:
                 GoHome();
@@ -207,6 +221,9 @@ public sealed partial class Dashboard
         {
             case OverlayCommand.Resume:
                 Helios_Launcher.Windows.Foreground.Give(_overlayTarget);
+                break;
+            case OverlayCommand.SwitchApps:
+                OpenSwitcher(_controllerInput, returnTo: _overlayTarget);
                 break;
             case OverlayCommand.Home:
                 ShowFromOverlay(Screen.Home);

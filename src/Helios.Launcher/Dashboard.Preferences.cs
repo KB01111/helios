@@ -14,7 +14,7 @@ namespace Helios_Launcher;
 /// </summary>
 public sealed partial class Dashboard
 {
-    private enum SettingsPage { XboxMode, Appearance, Motion, Graphics, Sound, Overlay, Input, Display, About }
+    private enum SettingsPage { XboxMode, Apps, Appearance, Motion, Graphics, Sound, Overlay, Input, Display, About }
 
     private UiPreferences _preferences = UiPreferences.Default;
     private readonly List<Action> _preferenceRenderers = [];
@@ -29,6 +29,7 @@ public sealed partial class Dashboard
     private static readonly (SettingsPage Page, string Glyph, string Label)[] SettingsCategories =
     [
         (SettingsPage.XboxMode, "", "Xbox mode"),
+        (SettingsPage.Apps, "", "Apps and switching"),
         (SettingsPage.Appearance, "", "Appearance"),
         (SettingsPage.Motion, "", "Motion"),
         (SettingsPage.Graphics, "", "Graphics"),
@@ -141,6 +142,7 @@ public sealed partial class Dashboard
 
     private Border SettingsCard(SettingsPage page) => page switch
     {
+        SettingsPage.Apps => AppsCard,
         SettingsPage.Appearance => AppearanceCard,
         SettingsPage.Motion => MotionCard,
         SettingsPage.Graphics => GraphicsCard,

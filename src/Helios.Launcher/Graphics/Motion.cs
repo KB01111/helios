@@ -14,7 +14,19 @@ namespace Helios_Launcher.Graphics;
 internal static class Motion
 {
     private static Compositor? _compositor;
-    private static CompositionEasingFunction? _out, _in, _inOut, _expo;
+    private static CompositionEasingFunction? _out, _in, _inOut, _overshoot, _expo;
+
+    // Animations are templates: StartAnimation copies them, so one object per spring shape serves every element.
+    // Tiles retarget springs on every hover and focus change; reusing the templates avoids a pair of composition
+    // objects (and their finalizers) per event.
+    private static readonly Dictionary<(string Target, float Damping, double Period), SpringVector3NaturalMotionAnimation> Springs = [];
+
+    // One-shot delays reuse idle timers instead of creating a WinRT timer per call.
+    private static readonly Stack<DispatcherQueueTimer> IdleTimers = new();
+
+    // Pending timers must stay rooted: nothing else references them, and a collected timer never fires, which would
+    // strand every completion (window hides, list rebuilds) waiting on it.
+    private static readonly HashSet<DispatcherQueueTimer> PendingTimers = [];
 
     /// <summary>False when Windows Animation effects are off. Callers then jump straight to the final state.</summary>
     internal static bool Enabled { get; set; } = true;
@@ -31,6 +43,9 @@ internal static class Motion
     internal static CompositionEasingFunction EaseOut => _out ??= Compositor.CreateCubicBezierEasingFunction(new(.16f, 1f), new(.3f, 1f));
     internal static CompositionEasingFunction EaseIn => _in ??= Compositor.CreateCubicBezierEasingFunction(new(.5f, 0f), new(.75f, 0f));
     internal static CompositionEasingFunction EaseInOut => _inOut ??= Compositor.CreateCubicBezierEasingFunction(new(.65f, 0f), new(.35f, 1f));
+
+    /// <summary>Lands a little past the target and settles back: for things that pop into place.</summary>
+    internal static CompositionEasingFunction Overshoot => _overshoot ??= Compositor.CreateCubicBezierEasingFunction(new(.34f, 1.56f), new(.64f, 1f));
 
     /// <summary>
     /// Brings an element in from an offset (and optionally a scale) while it fades up. The final values are pinned
@@ -131,11 +146,8 @@ internal static class Motion
             element.Scale = target;
             return;
         }
-        var spring = Compositor.CreateSpringVector3Animation();
-        spring.Target = "Scale";
+        var spring = Spring("Scale", damping, periodMs);
         spring.FinalValue = target;
-        spring.DampingRatio = damping;
-        spring.Period = Ms(periodMs);
         element.StartAnimation(spring);
     }
 
@@ -161,12 +173,22 @@ internal static class Motion
             element.Translation = target;
             return;
         }
-        var spring = Compositor.CreateSpringVector3Animation();
-        spring.Target = "Translation";
+        var spring = Spring("Translation", damping, periodMs);
         spring.FinalValue = target;
+        element.StartAnimation(spring);
+    }
+
+    private static SpringVector3NaturalMotionAnimation Spring(string target, float damping, double periodMs)
+    {
+        if (Springs.TryGetValue((target, damping, periodMs), out var spring))
+            return spring;
+        spring = Compositor.CreateSpringVector3Animation();
+        spring.Target = target;
         spring.DampingRatio = damping;
         spring.Period = Ms(periodMs);
-        element.StartAnimation(spring);
+        if (Springs.Count < 32)
+            Springs[(target, damping, periodMs)] = spring;
+        return spring;
     }
 
     /// <summary>Settles an element from a slight zoom to its natural size, leaving its opacity alone.</summary>
@@ -209,14 +231,20 @@ internal static class Motion
 
     internal static void After(double durationMs, Action action)
     {
-        var timer = DispatcherQueue.GetForCurrentThread().CreateTimer();
+        var timer = IdleTimers.Count > 0 ? IdleTimers.Pop() : DispatcherQueue.GetForCurrentThread().CreateTimer();
         timer.Interval = Ms(durationMs);
         timer.IsRepeating = false;
-        timer.Tick += (_, _) =>
+        void Tick(DispatcherQueueTimer sender, object _)
         {
-            timer.Stop();
+            sender.Stop();
+            sender.Tick -= Tick;
+            PendingTimers.Remove(sender);
+            if (IdleTimers.Count < 16)
+                IdleTimers.Push(sender);
             action();
-        };
+        }
+        timer.Tick += Tick;
+        PendingTimers.Add(timer);
         timer.Start();
     }
 

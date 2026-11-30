@@ -161,7 +161,10 @@ public sealed class LibraryStore
         {
             using var reset = connection.CreateCommand();
             reset.Transaction = transaction;
-            reset.CommandText = "UPDATE games SET available = 0 WHERE source = $source";
+            // Apps added by hand are not part of the suggestion scan, so a complete scan must not retire them.
+            reset.CommandText = source == GameSource.App
+                ? "UPDATE games SET available = 0 WHERE source = $source AND id NOT IN (SELECT id FROM preferences WHERE pinned = 1)"
+                : "UPDATE games SET available = 0 WHERE source = $source";
             reset.Parameters.AddWithValue("$source", (int)source);
             reset.ExecuteNonQuery();
         }
@@ -206,11 +209,14 @@ public sealed class LibraryStore
         ON CONFLICT(id) DO UPDATE SET last_launch = excluded.last_launch
         """, id, date.ToUnixTimeMilliseconds());
 
+    /// <summary>Adds a title the player chose by hand (a Store game, or an app) and keeps it across scans.</summary>
     public void AddPinnedGame(GameEntry game)
     {
+        if (game.Source is not (GameSource.Windows or GameSource.App))
+            throw new ArgumentException("Only Store titles and apps can be pinned.", nameof(game));
         using var connection = Open();
         using var transaction = connection.BeginTransaction();
-        ApplyScan(transaction, GameSource.Windows, [game], complete: false);
+        ApplyScan(transaction, game.Source, [game], complete: false);
         using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = """

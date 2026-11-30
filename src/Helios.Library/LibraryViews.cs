@@ -7,6 +7,7 @@ public enum LibraryFilter
     Windows,
     Manual,
     Favorites,
+    Apps,
 }
 
 /// <summary>Pure ordering and filtering rules for the launcher views.</summary>
@@ -20,6 +21,7 @@ public static class LibraryViews
         LibraryFilter.Windows => "Xbox & Store",
         LibraryFilter.Manual => "Manual",
         LibraryFilter.Favorites => "Favorites",
+        LibraryFilter.Apps => "Apps",
         _ => "All games",
     };
 
@@ -29,6 +31,7 @@ public static class LibraryViews
     /// </summary>
     public static IReadOnlyList<GameEntry> HomeShelf(IEnumerable<GameEntry> games, int limit = 24) =>
         games
+            .Where(game => !game.IsApp)
             .OrderBy(game => game.IsAvailable ? 0 : 1)
             .ThenBy(game => game.LastLaunch is null ? 1 : 0)
             .ThenByDescending(game => game.LastLaunch)
@@ -38,8 +41,21 @@ public static class LibraryViews
             .ToList();
 
     public static IReadOnlyList<GameEntry> Favorites(IEnumerable<GameEntry> games) =>
-        games.Where(game => game.IsFavorite)
+        games.Where(game => game.IsFavorite && !game.IsApp)
             .OrderBy(game => game.Title, StringComparer.CurrentCultureIgnoreCase)
+            .ToList();
+
+    /// <summary>
+    /// The Apps shelf: recently opened apps first, then the suggested apps in catalog order (T3 Code leads), then
+    /// apps added by hand by title. Unavailable apps are left out; there is nothing to open.
+    /// </summary>
+    public static IReadOnlyList<GameEntry> Apps(IEnumerable<GameEntry> games) =>
+        games
+            .Where(game => game.IsApp && game.IsAvailable)
+            .OrderBy(game => game.LastLaunch is null ? 1 : 0)
+            .ThenByDescending(game => game.LastLaunch)
+            .ThenBy(game => ProductivityApps.Rank(game.Id))
+            .ThenBy(game => game.Title, StringComparer.CurrentCultureIgnoreCase)
             .ToList();
 
     public static IReadOnlyList<GameEntry> Filter(IEnumerable<GameEntry> games, string? query, LibraryFilter filter)
@@ -53,7 +69,9 @@ public static class LibraryViews
                 LibraryFilter.Windows => game.Source == GameSource.Windows,
                 LibraryFilter.Manual => game.Source == GameSource.Manual,
                 LibraryFilter.Favorites => game.IsFavorite,
-                _ => true,
+                LibraryFilter.Apps => game.IsApp,
+                // "All games" means games: apps live under their own filter and shelf.
+                _ => !game.IsApp,
             })
             .ToList();
     }

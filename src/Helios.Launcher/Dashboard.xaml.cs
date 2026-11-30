@@ -77,6 +77,7 @@ public sealed partial class Dashboard : Page
         };
         InitializeShell();
         InitializeOverlay();
+        InitializeSwitcher();
         UpdateClock();
         _clock.Start();
         UpdateXboxChrome();
@@ -85,6 +86,10 @@ public sealed partial class Dashboard : Page
     private void WindowActivated(object sender, WindowActivatedEventArgs args)
     {
         bool active = args.WindowActivationState != WindowActivationState.Deactivated;
+        bool returning = active && !_windowActive && _deactivatedAt != 0
+            && Environment.TickCount64 - _deactivatedAt > 350 && _overlay?.IsOpen != true;
+        if (!active && _windowActive)
+            _deactivatedAt = Environment.TickCount64;
         _windowActive = active;
         UpdateControllerPolling();
         if (!active)
@@ -100,6 +105,8 @@ public sealed partial class Dashboard : Page
         }
         _backgroundDelay.Stop();
         _graphics.SetSuspended(false);
+        if (returning)
+            AnimateReturn();
         if (ProcessMode.IsBackground)
         {
             ProcessMode.SetBackground(false);
@@ -118,17 +125,20 @@ public sealed partial class Dashboard : Page
     /// <summary>A game (or another app) has the foreground: stop timers, drop cached art and yield CPU and memory.</summary>
     private void EnterBackground()
     {
-        if (_picking || _overlay?.IsOpen == true)
-            return; // A file picker or the overlay owns the foreground; Helios is still in use.
+        if (_picking || _overlay?.IsOpen == true || _switcher?.IsOpen == true)
+            return; // A file picker, the overlay or the switcher owns the foreground; Helios is still in use.
         _clock.Stop();
         _graphics.SetSuspended(true); // Stops ambient drift and frees the backdrop's GPU surfaces.
         Tile.TrimCache();
+        ShellIcons.Trim();
         ProcessMode.SetBackground(true);
     }
 
     private void XboxModeChanged()
     {
         UpdateXboxChrome();
+        UpdateControllerPolling(); // Alt+Tab belongs to the Helios switcher only in Xbox mode.
+        UpdateAppsHint();
         _window.SetFullScreen(XboxMode.IsActive() == true || DesktopFullScreenPreference);
         if (XboxMode.IsActive() != true && PowerMenuOpen)
             ClosePowerMenu(); // "Return to desktop" choices no longer apply.
@@ -185,6 +195,8 @@ public sealed partial class Dashboard : Page
         if (screen != Screen.Library)
             KeyboardPane.Visibility = Visibility.Collapsed;
         ContentScroll.ChangeView(null, 0, null, disableAnimation: true);
+        // Home is a console screen sized to fit; a scrollbar there is noise. Focus and the wheel still scroll it.
+        ContentScroll.VerticalScrollBarVisibility = screen == Screen.Home ? ScrollBarVisibility.Hidden : ScrollBarVisibility.Auto;
         bool homeTab = screen == Screen.Home || (screen == Screen.Details && _returnScreen == Screen.Home);
         SetTab(HomeTab, homeTab);
         SetTab(LibraryTab, !homeTab && screen is Screen.Library or Screen.Picker or Screen.Details);
@@ -229,7 +241,7 @@ public sealed partial class Dashboard : Page
             UpdateLayout();
             bool focused = _screen == Screen.Library
                 ? FocusTile(GameGrid, _returnFocusId)
-                : FocusTile(Shelf, _returnFocusId) || FocusTile(Favorites, _returnFocusId);
+                : FocusTile(Shelf, _returnFocusId) || FocusTile(AppsShelf, _returnFocusId) || FocusTile(Favorites, _returnFocusId);
             _returnFocusId = null;
             if (focused)
                 return;
@@ -237,7 +249,8 @@ public sealed partial class Dashboard : Page
 
         Control control = _screen switch
         {
-            Screen.Home => _games.Count > 0 && TileButton(Shelf.TryGetElement(0)) is { } first ? first : HeroAction,
+            Screen.Home => _games.Count > 0 && TileButton(Shelf.TryGetElement(0)) is { } first ? first
+                : TileButton(AppsShelf.TryGetElement(0)) is { } app ? app : HeroAction,
             Screen.Library => _games.Count == 0 ? AddButton : TileButton(GameGrid.TryGetElement(0)) ?? _chips[_filter],
             Screen.Settings => _settingsButtons[_settingsPage],
             Screen.Details => PlayButton.IsEnabled ? PlayButton : BackButton,
@@ -287,6 +300,7 @@ public sealed partial class Dashboard : Page
             _featured = _games.First(game => game.Id == _featured.Id);
         ShelfTitle.Text = grid ? "All games" : anyRecent ? "Jump back in" : "Your games";
         Shelf.ItemsSource = shelf.Select(game => new Tile(game, style)).ToArray();
+        ShowApps();
         Favorites.ItemsSource = favorites.Select(game => new Tile(game, style)).ToArray();
         ShelfRow.Visibility = Visible(shelf.Count > 0);
         FavoritesRow.Visibility = Visible(favorites.Count > 0);
@@ -300,9 +314,9 @@ public sealed partial class Dashboard : Page
         HeroDescription.Text = game is null
             ? "Import your installed games or add your own."
             : !game.IsAvailable ? "Unavailable. Refresh the library or reinstall it."
-            : game.IsFavorite ? $"{Tile.LastPlayed(game.LastLaunch)} · Favorite" : Tile.LastPlayed(game.LastLaunch);
-        HeroActionText.Text = game is null ? "Browse library" : "Play";
-        HeroActionGlyph.Glyph = game is null ? "\uE8F1" : "\uE768";
+            : game.IsFavorite ? $"{Tile.LastPlayed(game.LastLaunch, game.IsApp)} · Favorite" : Tile.LastPlayed(game.LastLaunch, game.IsApp);
+        HeroActionText.Text = game is null ? "Browse library" : game.IsApp ? "Open" : "Play";
+        HeroActionGlyph.Glyph = game is null ? "\uE8F1" : game.IsApp ? "\uE8A7" : "\uE768";
         HeroAction.IsEnabled = game is null || game.IsAvailable;
         HeroDetails.Visibility = Visible(game is not null);
         AnimateHero(game);
@@ -325,7 +339,7 @@ public sealed partial class Dashboard : Page
         {
             BackdropStyle.Picture => _theme.Picture,
             BackdropStyle.Solid => null,
-            _ => game is { Source: not GameSource.Windows } ? game.Artwork : null,
+            _ => game is { Source: not (GameSource.Windows or GameSource.App) } ? game.Artwork : null,
         };
         UpdateAmbient(game);
         if (path == _backdropPath)
@@ -343,13 +357,23 @@ public sealed partial class Dashboard : Page
             && shown.Zip(tiles).All(pair => pair.First.Game == pair.Second.Game && pair.First.Style == pair.Second.Style))
         {
             // Same tiles (a refresh found nothing new): keep the realized tiles, their focus and their effects.
-            LibraryCount.Text = tiles.Length == _games.Count ? $"{_games.Count} games" : $"{tiles.Length} of {_games.Count}";
+            LibraryCount.Text = CountLabel(tiles.Length);
             return;
         }
         GameGrid.ItemsSource = tiles;
-        LibraryCount.Text = tiles.Length == _games.Count ? $"{_games.Count} games" : $"{tiles.Length} of {_games.Count}";
+        LibraryCount.Text = CountLabel(tiles.Length);
         EmptyLibrary.Visibility = Visible(tiles.Length == 0);
-        EmptyLibrary.Text = _games.Count == 0 ? "No games yet. Add a game or refresh the library." : "No games match this view.";
+        EmptyLibrary.Text = _filter == LibraryFilter.Apps
+            ? "No apps yet. Refresh the library, or add one with Add file or Installed app."
+            : _games.Count == 0 ? "No games yet. Add a game or refresh the library." : "No games match this view.";
+    }
+
+    /// <summary>"12 games" or "3 of 12": game views count games, the Apps view counts apps.</summary>
+    private string CountLabel(int shown)
+    {
+        bool apps = _filter == LibraryFilter.Apps;
+        int total = _filter == LibraryFilter.Favorites ? _games.Count : _games.Count(game => game.IsApp == apps);
+        return shown == total ? $"{total} {(apps ? "apps" : "games")}" : $"{shown} of {total}";
     }
 
     private void BuildFilterChips()
@@ -397,10 +421,12 @@ public sealed partial class Dashboard : Page
             return;
         DetailsSource.Text = Tile.SourceLabel(game.Source).ToUpperInvariant();
         DetailsTitle.Text = game.Title;
-        DetailsMeta.Text = game.IsAvailable ? Tile.LastPlayed(game.LastLaunch) : "Unavailable. Refresh the library or add it again.";
+        DetailsMeta.Text = game.IsAvailable ? Tile.LastPlayed(game.LastLaunch, game.IsApp) : "Unavailable. Refresh the library or add it again.";
+        PlayText.Text = game.IsApp ? "Open" : "Play";
+        PlayGlyph.Glyph = game.IsApp ? "\uE8A7" : "\uE768";
         DetailsTarget.Text = game.Source == GameSource.Steam ? $"Steam app {game.Target}" : game.Target;
         DetailsImage.Source = Tile.LoadArtwork(game.Artwork, 1040);
-        DetailsImage.Stretch = game.Source == GameSource.Windows ? Stretch.Uniform : Stretch.UniformToFill;
+        DetailsImage.Stretch = game.Source is GameSource.Windows or GameSource.App ? Stretch.Uniform : Stretch.UniformToFill;
         DetailsArtFrame.Visibility = Visible(!_compact && DetailsImage.Source is not null);
         PlayButton.IsEnabled = game.IsAvailable;
         FavoriteGlyph.Glyph = game.IsFavorite ? "\uE735" : "\uE734";
@@ -453,6 +479,9 @@ public sealed partial class Dashboard : Page
             effects.SetFocus(true);
         else
             tile.BorderThickness = new Thickness(3);
+        // Shelves have no scrollbar: the focused tile glides to the middle of its row instead.
+        if (_screen == Screen.Home)
+            tile.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = AnimationsEnabled, HorizontalAlignmentRatio = .5 });
         if (_screen == Screen.Home)
         {
             _featured = game;

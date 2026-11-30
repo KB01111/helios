@@ -71,7 +71,7 @@ public sealed partial class Dashboard
         var grid = GridTileStyle;
         bool wrap = _theme.Layout == HomeLayout.Grid;
         ShelfScroll.HorizontalScrollMode = wrap ? ScrollMode.Disabled : ScrollMode.Enabled;
-        ShelfScroll.HorizontalScrollBarVisibility = wrap ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto;
+        ShelfScroll.HorizontalScrollBarVisibility = wrap ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Hidden;
         Shelf.Layout = wrap
             ? new UniformGridLayout { MinItemWidth = home.Width, MinItemHeight = home.Height, MinColumnSpacing = 20, MinRowSpacing = 24 }
             : new StackLayout { Orientation = Orientation.Horizontal, Spacing = _theme.Layout == HomeLayout.Shelves ? 20 : 16 };
@@ -98,8 +98,8 @@ public sealed partial class Dashboard
         Hints.Visibility = Visible(_theme.ShowHints && width >= 760);
         Clock.Visibility = Visible(_theme.ShowClock && width >= 700);
 
-        // Header, footer, shelf label and padding take about 221 px plus the focused tile.
-        double room = height - 221 - HomeTileStyle.Height * 1.06;
+        // Header, footer, shelf label and padding take about 221 px plus the focused tile, and the Apps row its own.
+        double room = height - 221 - HomeTileStyle.Height * 1.06 - (AppsRow.Visibility == Visibility.Visible ? AppsRowHeight : 0);
         HeroArea.Height = _theme.Layout == HomeLayout.Shelves ? Math.Clamp(room, 180, 460) : Math.Max(180, room);
         double title = _theme.Layout switch
         {
