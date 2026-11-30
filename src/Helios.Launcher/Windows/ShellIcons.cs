@@ -65,10 +65,10 @@ internal static class ShellIcons
         var icon = await GetAsync(source, size).WaitAsync(cancellation);
         if (icon is null)
             return null;
-        Directory.CreateDirectory(directory);
-        string temporary = path + ".tmp";
+        string temporary = $"{path}.{Guid.NewGuid():N}.tmp"; // Concurrent requests for one icon never share a file.
         try
         {
+            Directory.CreateDirectory(directory);
             await using (var file = File.Create(temporary))
             {
                 var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, file.AsRandomAccessStream());
@@ -84,7 +84,14 @@ internal static class ShellIcons
         }
         finally
         {
-            File.Delete(temporary);
+            try
+            {
+                File.Delete(temporary);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                // A leftover temporary file is harmless.
+            }
         }
     }
 

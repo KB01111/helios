@@ -323,7 +323,11 @@ public sealed partial class SwitcherWindow : Window
         if (activate is { } target)
         {
             if (motion)
-                Motion.After(cancelled ? 40 : 90, () => ActivateTarget(target));
+                Motion.After(cancelled ? 40 : 90, () =>
+                {
+                    if (generation == _generation)
+                        ActivateTarget(target);
+                });
             else
                 ActivateTarget(target);
         }
@@ -383,6 +387,8 @@ public sealed partial class SwitcherWindow : Window
         bool helios = selected.Handle == _heliosWindow;
         WindowTitle.Text = helios ? "Helios Home" : selected.Title;
         AppName.Text = (helios ? "HELIOS" : DescribeApp(selected)).ToUpperInvariant();
+        Microsoft.UI.Xaml.Automation.Peers.FrameworkElementAutomationPeer.FromElement(WindowTitle)
+            ?.RaiseAutomationEvent(Microsoft.UI.Xaml.Automation.Peers.AutomationEvents.LiveRegionChanged);
         PreviewHint.Text = selected.Minimized ? "Minimized" : string.Empty;
         if (Motion.Enabled)
             Motion.Enter(Caption, new Vector3(direction * 18, direction == 0 ? 10 : 0, 0), 280, fromOpacity: .15f);

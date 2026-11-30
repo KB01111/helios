@@ -39,7 +39,7 @@
                     IsHitTestVisible="False">
             <TextBlock x:Name="AppName" FontSize="13" FontWeight="SemiBold" CharacterSpacing="160" HorizontalAlignment="Center"
                        Foreground="{ThemeResource HeliosAccent}" />
-            <TextBlock x:Name="WindowTitle" FontSize="26" FontWeight="Bold" HorizontalAlignment="Center" TextAlignment="Center"
+            <TextBlock x:Name="WindowTitle" AutomationProperties.LiveSetting="Polite" FontSize="26" FontWeight="Bold" HorizontalAlignment="Center" TextAlignment="Center"
                        TextTrimming="CharacterEllipsis" MaxLines="1" MaxWidth="900" />
             <StackPanel x:Name="Hints" Orientation="Horizontal" Spacing="18" HorizontalAlignment="Center" Margin="0,10,0,0" />
         </StackPanel>

@@ -106,6 +106,13 @@ public sealed partial class MainWindow : Window
             XboxMode.RecordObservedHome(DataDirectory);
             Power.SetRestartOnCrash(XboxMode.IsManagedHome());
         }
+        if (Inspection.Enabled)
+        {
+            // Headless inspection never takes the foreground: route the request without activating the window.
+            (Content as Dashboard)?.ShowRequested(launch);
+            XboxMode.WriteActivation(DataDirectory, launch.Describe() + "+redirect", foreground: false);
+            return;
+        }
         if (XboxMode.IsActive() == true || launch.FromGamingShell)
             SetFullScreen(true);
         Activate();

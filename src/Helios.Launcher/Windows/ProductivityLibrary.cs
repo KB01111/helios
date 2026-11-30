@@ -20,9 +20,9 @@ internal static class ProductivityLibrary
     internal static async Task<GameScan> ScanAsync(string iconDirectory, CancellationToken cancellation)
     {
         var found = new Dictionary<string, (string Name, string Target)>(StringComparer.Ordinal);
-        bool complete = true;
+        var (shortcuts, complete) = StartMenuShortcuts();
 
-        foreach (string shortcut in StartMenuShortcuts())
+        foreach (string shortcut in shortcuts)
         {
             cancellation.ThrowIfCancellationRequested();
             string name = Path.GetFileNameWithoutExtension(shortcut);
@@ -80,7 +80,7 @@ internal static class ProductivityLibrary
     {
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var apps = new List<GameEntry>();
-        foreach (string shortcut in StartMenuShortcuts())
+        foreach (string shortcut in StartMenuShortcuts().Files)
         {
             string name = Path.GetFileNameWithoutExtension(shortcut);
             if (name.Contains("uninstall", StringComparison.OrdinalIgnoreCase) || !seen.Add(name)
@@ -108,8 +108,11 @@ internal static class ProductivityLibrary
     private static Task<string?> IconAsync(string target, string directory, CancellationToken cancellation) =>
         ShellIcons.CachePngAsync(IconSource(target), directory, IconSize, cancellation);
 
-    private static IEnumerable<string> StartMenuShortcuts()
+    /// <summary>Start menu shortcuts. Complete is false when a folder could not be listed, so saved apps stay available.</summary>
+    private static (List<string> Files, bool Complete) StartMenuShortcuts()
     {
+        var shortcuts = new List<string>();
+        bool complete = true;
         // The player's own Start menu first: per-user installs (T3 Code, VS Code, Cursor) live there.
         foreach (var folder in new[] { Environment.SpecialFolder.StartMenu, Environment.SpecialFolder.CommonStartMenu })
         {
@@ -129,10 +132,11 @@ internal static class ProductivityLibrary
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
+                complete = false;
                 continue;
             }
-            foreach (string file in files)
-                yield return file;
+            shortcuts.AddRange(files);
         }
+        return (shortcuts, complete);
     }
 }

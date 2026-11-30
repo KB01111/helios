@@ -102,7 +102,11 @@ internal sealed class Controller
                 return;
             }
             if (guide != 0 && (_previous & GuideBit) == 0)
+            {
                 EmitGuide(now);
+                if (_mode != ControllerMode.GuideOnly)
+                    return; // SetMode reset the edge state for the new mode; keep it.
+            }
             _previous = guide;
             return;
         }
