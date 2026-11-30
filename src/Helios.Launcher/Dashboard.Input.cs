@@ -222,8 +222,8 @@ public sealed partial class Dashboard
             ControllerAction.Confirm => ConfirmFocused,
             ControllerAction.Up => () => MoveFocus(FocusNavigationDirection.Up),
             ControllerAction.Down => () => MoveFocus(FocusNavigationDirection.Down),
-            ControllerAction.Left => () => MoveFocus(FocusNavigationDirection.Left),
-            _ => () => MoveFocus(FocusNavigationDirection.Right),
+            ControllerAction.Left => () => MoveOrAdjust(FocusNavigationDirection.Left),
+            _ => () => MoveOrAdjust(FocusNavigationDirection.Right),
         };
         handler();
     }
@@ -232,6 +232,7 @@ public sealed partial class Dashboard
     {
         Screen[] tabs = [Screen.Home, Screen.Library, Screen.Settings];
         int current = _screen switch { Screen.Home => 0, Screen.Settings => 2, _ => 1 };
+        PlaySound(step < 0 ? ElementSoundKind.MovePrevious : ElementSoundKind.MoveNext);
         Navigate(tabs[(current + step + tabs.Length) % tabs.Length]);
     }
 
@@ -263,6 +264,8 @@ public sealed partial class Dashboard
             case Button { IsEnabled: true } button:
                 Invoke(button);
                 break;
+            case Slider:
+                break; // Left and right adjust it; A has nothing to confirm.
             default:
                 RestoreFocus();
                 break;
@@ -276,6 +279,18 @@ public sealed partial class Dashboard
             invoker.Invoke();
     }
 
+    /// <summary>Left and right change a focused slider's value, as they would with the keyboard; otherwise they move focus.</summary>
+    private void MoveOrAdjust(FocusNavigationDirection direction)
+    {
+        if (!PowerMenuOpen && FocusManager.GetFocusedElement(XamlRoot) is Slider { IsEnabled: true } slider)
+        {
+            double step = slider.SmallChange > 0 ? slider.SmallChange : 1;
+            slider.Value = Math.Clamp(slider.Value + (direction == FocusNavigationDirection.Left ? -step : step), slider.Minimum, slider.Maximum);
+            return;
+        }
+        MoveFocus(direction);
+    }
+
     private void MoveFocus(FocusNavigationDirection direction)
     {
         var root = PowerMenuOpen ? (DependencyObject)PowerOverlay : Root;
@@ -285,7 +300,8 @@ public sealed partial class Dashboard
                 RestoreFocus();
             return;
         }
-        if (FocusManager.GetFocusedElement(XamlRoot) is FrameworkElement focused)
+        // Anchored Home shelves scroll themselves when a tile takes focus (AnchorShelf).
+        if (FocusManager.GetFocusedElement(XamlRoot) is FrameworkElement focused && !ShelfIsAnchored(focused))
             focused.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = AnimationsEnabled });
     }
 

@@ -11,6 +11,8 @@ namespace Helios_Launcher.Graphics;
 /// The ambient game-art background: two composition layers that crossfade, each a GPU effect chain
 /// (Gaussian blur into a saturation color matrix) over a decoded image surface, finished with a radial vignette.
 /// Blur strength is an animatable effect property, so changing screens eases the focus instead of popping.
+/// With a living background, the whole picture also breathes: a very slow zoom whose anchor wanders across the
+/// frame, so the art pans gently like a console's dynamic theme. It stops whenever a game has the foreground.
 /// </summary>
 internal sealed class CinematicBackdrop
 {
@@ -25,6 +27,7 @@ internal sealed class CinematicBackdrop
     private float _opacity = .55f;
     private float _blur;
     private Vector2 _size;
+    private bool _living;
 
     internal CinematicBackdrop(UIElement host, GraphicsEngine graphics)
     {
@@ -58,6 +61,36 @@ internal sealed class CinematicBackdrop
         graphics.ProfileChanged += Rebuild;
         graphics.SuspendedChanged += SuspendChanged;
         Rebuild();
+    }
+
+    private void UpdateLiving(bool restart = false)
+    {
+        bool living = _graphics.Profile.LivingBackground && !_graphics.Suspended && _size.X > 0;
+        if (living == _living && !restart)
+            return;
+        _living = living;
+        _root.StopAnimation("Scale");
+        _root.StopAnimation("CenterPoint");
+        _root.Scale = Vector3.One;
+        _root.CenterPoint = new Vector3(_size / 2, 0);
+        if (!living)
+            return;
+        var compositor = _graphics.Compositor;
+        var zoom = compositor.CreateVector3KeyFrameAnimation();
+        zoom.InsertKeyFrame(0, Vector3.One);
+        zoom.InsertKeyFrame(1, new Vector3(1.075f, 1.075f, 1), Motion.EaseInOut);
+        zoom.Duration = TimeSpan.FromSeconds(26);
+        zoom.IterationBehavior = AnimationIterationBehavior.Forever;
+        zoom.Direction = AnimationDirection.Alternate;
+        _root.StartAnimation("Scale", zoom);
+        // A different period for the anchor keeps the motion from ever looking like a loop.
+        var pan = compositor.CreateVector3KeyFrameAnimation();
+        pan.InsertKeyFrame(0, new Vector3(_size.X * .3f, _size.Y * .42f, 0));
+        pan.InsertKeyFrame(.5f, new Vector3(_size.X * .7f, _size.Y * .55f, 0), Motion.EaseInOut);
+        pan.InsertKeyFrame(1, new Vector3(_size.X * .3f, _size.Y * .42f, 0), Motion.EaseInOut);
+        pan.Duration = TimeSpan.FromSeconds(41);
+        pan.IterationBehavior = AnimationIterationBehavior.Forever;
+        _root.StartAnimation("CenterPoint", pan);
     }
 
     /// <summary>How strongly the art shows through, from the Home layout.</summary>
@@ -136,6 +169,7 @@ internal sealed class CinematicBackdrop
         _root.Size = _size;
         foreach (var layer in new[] { _a, _b })
             layer.Visual.CenterPoint = new Vector3(_size / 2, 0);
+        UpdateLiving(restart: true);
     }
 
     /// <summary>Quality changed: rebuild the effect chain and reload the current art into it.</summary>
@@ -147,6 +181,7 @@ internal sealed class CinematicBackdrop
         _blurFactory = null;
         foreach (var layer in new[] { _a, _b })
             layer.Rewire(this);
+        UpdateLiving();
     }
 
     private void SuspendChanged()
@@ -159,6 +194,7 @@ internal sealed class CinematicBackdrop
             else if (layer == _front)
                 layer.Load(_path, this, reveal: false);
         }
+        UpdateLiving();
     }
 
     /// <summary>The brush for a picture at the current quality: blur and grade, grade only, or the plain picture.</summary>

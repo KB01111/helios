@@ -61,6 +61,7 @@ public sealed partial class Dashboard : Page
         _backgroundDelay.Tick += (_, _) => EnterBackground();
         BuildFilterChips();
         BuildAppearance();
+        InitializePreferences();
         ApplyTheme(savedTheme ?? ConsoleTheme.Default, persist: false);
         Loaded += LoadLibrary;
         _window.Activated += WindowActivated;
@@ -146,7 +147,7 @@ public sealed partial class Dashboard : Page
         AboutExitButton.Content = XboxMode.IsManagedHome() ? "Close Helios" : "Exit Helios";
     }
 
-    private void UpdateClock() => Clock.Text = DateTime.Now.ToString("t");
+    private void UpdateClock() => Clock.Text = DateTime.Now.ToString(_preferences.Clock24Hour ? "HH:mm" : "t");
 
     private void RootResized(object sender, SizeChangedEventArgs args)
     {
@@ -156,7 +157,9 @@ public sealed partial class Dashboard : Page
         Body.Padding = new Thickness(gutter, 8, gutter, 24);
         Footer.Padding = new Thickness(gutter, 8, gutter, narrow ? 10 : 16);
         Brand.Visibility = Visible(!narrow);
+        LayoutSettings(narrow);
         PowerCard.Width = Math.Min(420, Math.Max(280, args.NewSize.Width - 32));
+        BackdropHost.CenterPoint = new Vector3((float)args.NewSize.Width / 2, (float)args.NewSize.Height / 2, 0);
         PowerCard.MaxHeight = Math.Max(160, args.NewSize.Height - 32);
         // Keep the hero and the first shelf on screen together, from handhelds (800p) to TVs.
         _size = args.NewSize;
@@ -234,12 +237,26 @@ public sealed partial class Dashboard : Page
         {
             Screen.Home => _games.Count > 0 && TileButton(Shelf.TryGetElement(0)) is { } first ? first : HeroAction,
             Screen.Library => _games.Count == 0 ? AddButton : TileButton(GameGrid.TryGetElement(0)) ?? _chips[_filter],
-            Screen.Settings => ChooseHomeButton,
+            Screen.Settings => _settingsButtons[_settingsPage],
             Screen.Details => PlayButton.IsEnabled ? PlayButton : BackButton,
             Screen.Picker => WindowsPicker,
             _ => HomeTab,
         };
         control.Focus(FocusState.Programmatic);
+    }
+
+    /// <summary>The on-screen Home tile for a game, if one is realized.</summary>
+    private Button? RealizedTile(string id)
+    {
+        foreach (var repeater in new[] { Shelf, Favorites })
+        {
+            if (repeater.ItemsSource is not Tile[] tiles)
+                continue;
+            int index = Array.FindIndex(tiles, tile => tile.Game.Id == id);
+            if (index >= 0 && TileButton(repeater.TryGetElement(index)) is Button button)
+                return button;
+        }
+        return null;
     }
 
     private static bool FocusTile(ItemsRepeater repeater, string id)
@@ -400,7 +417,7 @@ public sealed partial class Dashboard : Page
             return;
         var menu = new MenuFlyout();
         var play = new MenuFlyoutItem { Text = "Play", IsEnabled = game.IsAvailable };
-        play.Click += async (_, _) => await LaunchAsync(game);
+        play.Click += async (_, _) => await LaunchAsync(game, tile);
         menu.Items.Add(play);
         var favorite = new MenuFlyoutItem { Text = game.IsFavorite ? "Remove from favorites" : "Add to favorites" };
         favorite.Click += async (_, _) => await ToggleFavoriteAsync(game);
@@ -427,12 +444,15 @@ public sealed partial class Dashboard : Page
     {
         if (sender is not Button { Tag: GameEntry game } tile)
             return;
-        TileEffects.For(tile)?.SetFocus(true);
-        tile.BorderThickness = new Thickness(3);
+        if (TileEffects.For(tile) is { } effects)
+            effects.SetFocus(true);
+        else
+            tile.BorderThickness = new Thickness(3);
         if (_screen == Screen.Home)
         {
             _featured = game;
             UpdateHero(game);
+            AnchorShelf(tile);
         }
         else if (_screen == Screen.Library)
         {
@@ -444,8 +464,10 @@ public sealed partial class Dashboard : Page
     {
         if (sender is not Button tile)
             return;
-        TileEffects.For(tile)?.SetFocus(false);
-        tile.BorderThickness = new Thickness(0);
+        if (TileEffects.For(tile) is { } effects)
+            effects.SetFocus(false);
+        else
+            tile.BorderThickness = new Thickness(0);
     }
 
     private void Back()
@@ -466,14 +488,17 @@ public sealed partial class Dashboard : Page
         else if (_screen == Screen.Details)
         {
             _returnFocusId = _selected?.Id;
+            PlaySound(ElementSoundKind.GoBack);
             Navigate(_returnScreen);
         }
         else if (_screen is Screen.Library or Screen.Settings)
         {
+            PlaySound(ElementSoundKind.GoBack);
             Navigate(Screen.Home);
         }
         else if (_screen == Screen.Picker)
         {
+            PlaySound(ElementSoundKind.GoBack);
             Navigate(Screen.Library);
         }
     }

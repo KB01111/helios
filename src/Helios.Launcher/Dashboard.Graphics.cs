@@ -9,14 +9,15 @@ using Microsoft.UI.Xaml.Media;
 namespace Helios_Launcher;
 
 /// <summary>
-/// The dashboard's graphics: the cinematic backdrop, ambient light, tile effects, the tab pill, screen transitions,
-/// the launch splash and the Graphics quality setting. The effects themselves live in the Graphics folder.
+/// The dashboard's graphics: the cinematic backdrop, ambient light, the particle field, tile effects, the tab pill,
+/// screen transitions, the launch splash and the Graphics quality setting. The effects live in the Graphics folder.
 /// </summary>
 public sealed partial class Dashboard
 {
     private GraphicsEngine _graphics = null!;
     private CinematicBackdrop _backdrop = null!;
     private AmbientLight _ambient = null!;
+    private ParticleField _particles = null!;
     private TabIndicator _tabIndicator = null!;
     private readonly Dictionary<GraphicsQuality, Button> _qualityButtons = [];
     private string? _heroGameId;
@@ -35,6 +36,9 @@ public sealed partial class Dashboard
     {
         _backdrop = new CinematicBackdrop(BackdropHost, _graphics);
         _ambient = new AmbientLight(AmbientHost, _graphics);
+        _particles = new ParticleField(ParticleHost, _graphics);
+        // Focused tiles stop breathing while a game has the foreground, and resume when Helios returns.
+        _graphics.SuspendedChanged += TileEffects.ApplyAll;
         _tabIndicator = new TabIndicator(TabIndicatorHost);
         TabsPanel.SizeChanged += (_, _) => MoveTabIndicator();
         _graphics.ProfileChanged += GraphicsProfileChanged;
@@ -55,6 +59,7 @@ public sealed partial class Dashboard
         ApplyGlass();
         UpdateBlur();
         RenderQuality();
+        RenderPreferences();
     }
 
     // ---- Tiles ----
@@ -95,20 +100,36 @@ public sealed partial class Dashboard
         _ => 3,
     };
 
-    /// <summary>Direction-aware entrance: tabs slide the way you moved, details rise and zoom in, Back returns left.</summary>
-    private void AnimateIn(UIElement pane, Screen from, Screen to)
+    /// <summary>
+    /// The screen entrance, per Settings > Motion > Screen transitions. Zoom (the default) lets screens rise out of the
+    /// background with a little depth, the way a console home does; opening a game pushes in, going back pulls out.
+    /// Slide moves the way you navigated, and Fade is a plain crossfade.
+    /// </summary>
+    private void AnimateIn(FrameworkElement pane, Screen from, Screen to)
     {
         if (!AnimationsEnabled)
             return;
-        if (to == Screen.Details)
+        bool forward = TabOrder(to) >= TabOrder(from);
+        switch (_preferences.Transition)
         {
-            Motion.Enter(pane, new Vector3(0, 30, 0), 520, fromScale: .985f);
-        }
-        else
-        {
-            var offset = from == Screen.Details ? new Vector3(-36, 0, 0)
-                : TabOrder(to) >= TabOrder(from) ? new Vector3(52, 0, 0) : new Vector3(-52, 0, 0);
-            Motion.Enter(pane, offset, 480);
+            case TransitionStyle.Fade:
+                Motion.Enter(pane, Vector3.Zero, 360);
+                break;
+            case TransitionStyle.Slide:
+                if (to == Screen.Details)
+                    Motion.Enter(pane, new Vector3(0, 30, 0), 520, fromScale: .985f);
+                else
+                    Motion.Enter(pane, from == Screen.Details ? new Vector3(-36, 0, 0) : new Vector3(forward ? 52 : -52, 0, 0), 480);
+                break;
+            default:
+                // Scale around the top of the visible area so the content near the eye moves least.
+                pane.CenterPoint = new Vector3((float)Math.Max(Body.ActualWidth, 1) / 2 - 40, (float)Math.Min(_size.Height * .3, 320), 0);
+                float depth = to == Screen.Details ? .94f : from == Screen.Details ? 1.04f : forward ? .965f : 1.03f;
+                Motion.Enter(pane, new Vector3(0, to == Screen.Details ? 18 : 0, 0), 560, fromScale: depth);
+                // The backdrop answers with a small push of its own.
+                if (to == Screen.Details || from == Screen.Details)
+                    Motion.Settle(BackdropHost, to == Screen.Details ? 1.035f : .985f, 900);
+                break;
         }
         StaggerTiles(to, 70);
     }
@@ -157,16 +178,61 @@ public sealed partial class Dashboard
     {
         if (ThemeBrush("HeliosChip") is SolidColorBrush chip && ThemeBrush("HeliosAccent") is SolidColorBrush accent)
             _tabIndicator.SetColors(chip.Color, accent.Color);
+        UpdateSettingsColors();
     }
 
-    /// <summary>The hero text glides in whenever a different game is featured.</summary>
+    /// <summary>
+    /// The hero text glides in line by line whenever a different game is featured: the source label leads, the title
+    /// follows, then the details and buttons, like a console's game card.
+    /// </summary>
     private void AnimateHero(GameEntry? game)
     {
         if (game?.Id == _heroGameId)
             return;
         _heroGameId = game?.Id;
-        if (_screen == Screen.Home && !IntroShowing)
-            Motion.Enter(HeroText, new Vector3(22, 0, 0), 460, fromOpacity: .3f);
+        if (_screen != Screen.Home || IntroShowing || !AnimationsEnabled)
+            return;
+        HeroText.Opacity = 1;
+        Motion.Stagger(HeroText.Children, new Vector3(28, 0, 0), stepMs: 38, durationMs: 520, fromOpacity: .1f);
+    }
+
+    /// <summary>
+    /// Console-style shelves: the selected tile stays at the start of the row and the shelf slides beneath it,
+    /// instead of the selection wandering across the screen. Settings > Motion turns this off.
+    /// </summary>
+    private bool ShelfIsAnchored(FrameworkElement element) =>
+        _screen == Screen.Home && _preferences.AnchoredShelves && _theme.Layout != HomeLayout.Grid && element is Button { Tag: GameEntry };
+
+    private void AnchorShelf(Button tile)
+    {
+        // Only keyboard and controller focus: a click should not slide the shelf out from under the pointer.
+        if (!ShelfIsAnchored(tile) || tile.FocusState == FocusState.Pointer)
+            return;
+        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        {
+            if (tile.XamlRoot is null || !tile.IsLoaded)
+                return;
+            double width = tile.ActualWidth, height = tile.ActualHeight;
+            // Leave room on the left for the focus ring and the lift.
+            tile.StartBringIntoView(new BringIntoViewOptions
+            {
+                AnimationDesired = AnimationsEnabled,
+                HorizontalAlignmentRatio = 0,
+                TargetRect = new global::Windows.Foundation.Rect(-20, 0, width + 20, height),
+            });
+        });
+    }
+
+    private void UpdateRingColor()
+    {
+        // The ring is light, warmed by the accent, so it reads on any art.
+        var accent = AccentColor();
+        static byte Mix(byte value) => (byte)(255 - (255 - value) * .3);
+        var color = global::Windows.UI.Color.FromArgb(255, Mix(accent.R), Mix(accent.G), Mix(accent.B));
+        if (color == TileEffects.RingColor)
+            return;
+        TileEffects.RingColor = color;
+        TileEffects.ApplyAll();
     }
 
     // ---- Backdrop and ambient light ----
@@ -183,10 +249,13 @@ public sealed partial class Dashboard
             color = await ArtworkColors.DominantAsync(artwork);
         if (request != _ambientRequest)
             return; // Focus moved on while the art was sampled.
-        if (color is { } found)
-            _ambient.SetColor(ArtworkPalette.Glow(found));
-        else if (ConsoleTheme.TryParseColor(_theme.Accent, out var accent))
-            _ambient.SetColor(accent);
+        (byte R, byte G, byte B)? tint = color is { } found ? ArtworkPalette.Glow(found)
+            : ConsoleTheme.TryParseColor(_theme.Accent, out var accent) ? accent : null;
+        if (tint is { } light)
+        {
+            _ambient.SetColor(light);
+            _particles.SetColor(light);
+        }
     }
 
     private global::Windows.UI.Color AccentColor() =>
@@ -220,7 +289,7 @@ public sealed partial class Dashboard
 
     // ---- Launch splash ----
 
-    private void ShowLaunch(GameEntry game)
+    private void ShowLaunch(GameEntry game, FrameworkElement? source = null)
     {
         _launchGeneration++;
         LaunchTitle.Text = game.Title;
@@ -231,7 +300,8 @@ public sealed partial class Dashboard
         LaunchHint.Text = _controllerInput ? "Press B to return to Helios" : "Press Esc to return to Helios";
         LaunchOverlay.Visibility = Visibility.Visible;
         Motion.Enter(LaunchOverlay, Vector3.Zero, 320);
-        Motion.Enter(LaunchCard, new Vector3(0, 36, 0), 760, delayMs: 40, fromScale: .84f);
+        if (!FlyCardFrom(source))
+            Motion.Enter(LaunchCard, new Vector3(0, 36, 0), 760, delayMs: 40, fromScale: .84f);
         Motion.Settle(LaunchBackdrop, 1.18f, 2600);
         Motion.Stagger(LaunchContent.Children.Skip(1), new Vector3(0, 14, 0), stepMs: 50, durationMs: 460, startMs: 160);
         if (_launchTimeout is null)
@@ -243,6 +313,44 @@ public sealed partial class Dashboard
         }
         _launchTimeout.Stop();
         _launchTimeout.Start();
+    }
+
+    /// <summary>
+    /// The launch card grows out of the tile (or art) that was played, so the game visibly opens from where it was:
+    /// the card starts at the source's exact position and size and glides to the center.
+    /// </summary>
+    private bool FlyCardFrom(FrameworkElement? source)
+    {
+        if (!AnimationsEnabled || source is null || source.XamlRoot is null || source.ActualWidth <= 0 || !source.IsLoaded)
+            return false;
+        LaunchOverlay.UpdateLayout();
+        if (LaunchCard.ActualWidth <= 0)
+            return false;
+        var from = source.TransformToVisual(Root).TransformBounds(new global::Windows.Foundation.Rect(0, 0, source.ActualWidth, source.ActualHeight));
+        var to = LaunchCard.TransformToVisual(Root).TransformBounds(new global::Windows.Foundation.Rect(0, 0, LaunchCard.ActualWidth, LaunchCard.ActualHeight));
+        if (from.Width <= 0 || to.Width <= 0)
+            return false;
+        // CenterPoint is the card's center, so translate center to center and scale each axis to the source.
+        var offset = new Vector3((float)(from.X + from.Width / 2 - (to.X + to.Width / 2)), (float)(from.Y + from.Height / 2 - (to.Y + to.Height / 2)), 0);
+        var scale = new Vector3((float)(from.Width / to.Width), (float)(from.Height / to.Height), 1);
+        LaunchCard.CenterPoint = new Vector3((float)LaunchCard.ActualWidth / 2, (float)LaunchCard.ActualHeight / 2, 0);
+        LaunchCard.Opacity = 1;
+        LaunchCard.Translation = Vector3.Zero;
+        LaunchCard.Scale = Vector3.One;
+        var compositor = Motion.Compositor;
+        var move = compositor.CreateVector3KeyFrameAnimation();
+        move.Target = "Translation";
+        move.InsertKeyFrame(0, offset);
+        move.InsertKeyFrame(1, Vector3.Zero, Motion.EaseOutExpo);
+        move.Duration = Motion.Ms(720);
+        LaunchCard.StartAnimation(move);
+        var grow = compositor.CreateVector3KeyFrameAnimation();
+        grow.Target = "Scale";
+        grow.InsertKeyFrame(0, scale);
+        grow.InsertKeyFrame(1, Vector3.One, Motion.EaseOutExpo);
+        grow.Duration = Motion.Ms(720);
+        LaunchCard.StartAnimation(grow);
+        return true;
     }
 
     private void HideLaunch(bool animate)
