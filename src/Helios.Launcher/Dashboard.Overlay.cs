@@ -51,6 +51,8 @@ public sealed partial class Dashboard
             _hooks?.Dispose();
             _overlay?.Shutdown();
             _sessionProcess?.Dispose();
+            if (_hdrForGame)
+                HdrDisplay.Set(false); // Leave the desktop as it was.
         };
         RenderOverlaySetting();
     }
@@ -97,6 +99,7 @@ public sealed partial class Dashboard
     {
         if (_session is not null && _sessionProcess is { } process && HasExited(process))
             EndSession();
+        CheckGameHdr();
 
         var (window, route) = ReadForeground();
         if (_session is { } current && _sessionPid is null && window.ProcessId != 0)
@@ -205,6 +208,7 @@ public sealed partial class Dashboard
     private OverlayWindow CreateOverlay()
     {
         var overlay = new OverlayWindow(_menuSounds);
+        overlay.BlackLevel.Enabled = _preferences.HdrBlackLevel;
         overlay.Command += OverlayCommandInvoked;
         overlay.Hidden += () =>
         {

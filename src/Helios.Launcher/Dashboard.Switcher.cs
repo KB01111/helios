@@ -111,6 +111,7 @@ public sealed partial class Dashboard
     private SwitcherWindow CreateSwitcher()
     {
         var switcher = new SwitcherWindow(_graphics) { ActivateWindow = ActivateFromSwitcher };
+        switcher.BlackLevel.Enabled = _preferences.HdrBlackLevel;
         switcher.SelectionChanged += () =>
         {
             if (_controllerInput)

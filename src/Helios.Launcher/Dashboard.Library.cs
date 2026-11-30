@@ -223,6 +223,8 @@ public sealed partial class Dashboard
         ShowLaunch(game, source);
         GameLaunchOutcome outcome;
         bool maximize = game.IsApp && XboxMode.IsActive() == true;
+        if (!game.IsApp)
+            await EnterGameHdrAsync();
         try
         {
             outcome = await Task.Run(() => GameLaunch.StartAsync(game, maximize));
@@ -234,6 +236,7 @@ public sealed partial class Dashboard
                 $"{DateTimeOffset.UtcNow:O} launch source={game.Source} result=Failed hresult=0x{error.HResult:X8}");
             _lastLaunchAttempt = long.MinValue;
             HideLaunch(animate: true);
+            await LeaveGameHdrAsync();
             return;
         }
         finally

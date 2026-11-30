@@ -12,10 +12,18 @@ public static class ArtworkPalette
     /// The most prominent vivid color, or null when the art is essentially gray, black or white. Pixels are weighted by
     /// saturation, so a small bright logo does not win over a large colored scene, and dark letterboxing never counts.
     /// </summary>
-    public static (byte R, byte G, byte B)? Dominant(ReadOnlySpan<byte> bgra, int width, int height)
+    public static (byte R, byte G, byte B)? Dominant(ReadOnlySpan<byte> bgra, int width, int height) =>
+        Palette(bgra, width, height, 1) is [var first, ..] ? first : null;
+
+    /// <summary>
+    /// Up to <paramref name="count"/> distinct vivid colors, most prominent first: the dominant hue, then the strongest
+    /// hues at least 45 degrees away from every color already picked. A hue needs a fair share of the art (an eighth of
+    /// the dominant one) to count, so a few stray pixels never color the light. Empty for neutral art.
+    /// </summary>
+    public static IReadOnlyList<(byte R, byte G, byte B)> Palette(ReadOnlySpan<byte> bgra, int width, int height, int count = 3)
     {
-        if (width <= 0 || height <= 0 || bgra.Length < width * height * 4)
-            return null;
+        if (width <= 0 || height <= 0 || count <= 0 || bgra.Length < width * height * 4)
+            return [];
 
         Span<double> weight = stackalloc double[HueBuckets];
         Span<double> red = stackalloc double[HueBuckets];
@@ -47,22 +55,93 @@ public static class ArtworkPalette
 
         // Fewer than about 3% vivid pixels: treat the art as neutral and let the theme accent light the screen.
         if (counted == 0 || total < counted * .03)
-            return null;
+            return [];
 
-        int best = 0;
-        double bestWeight = 0;
+        // Neighboring buckets count a little, so a hue split across a bucket edge is not penalized.
+        Span<double> score = stackalloc double[HueBuckets];
         for (int bucket = 0; bucket < HueBuckets; bucket++)
+            score[bucket] = weight[bucket] + .5 * (weight[(bucket + 1) % HueBuckets] + weight[(bucket + HueBuckets - 1) % HueBuckets]);
+
+        var picked = new List<int>(count);
+        double first = 0;
+        while (picked.Count < count)
         {
-            // Neighboring buckets count a little, so a hue split across a bucket edge is not penalized.
-            double score = weight[bucket] + .5 * (weight[(bucket + 1) % HueBuckets] + weight[(bucket + HueBuckets - 1) % HueBuckets]);
-            if (score > bestWeight)
+            int best = -1;
+            double bestScore = 0;
+            for (int bucket = 0; bucket < HueBuckets; bucket++)
             {
-                bestWeight = score;
+                if (weight[bucket] <= 0 || score[bucket] <= bestScore || picked.Exists(chosen => HueDistance(chosen, bucket) < MinSeparation))
+                    continue;
+                bestScore = score[bucket];
                 best = bucket;
             }
+            if (best < 0 || (picked.Count > 0 && bestScore < first * .125))
+                break;
+            if (picked.Count == 0)
+                first = bestScore;
+            picked.Add(best);
         }
-        double sum = weight[best];
-        return ((byte)Math.Round(red[best] / sum), (byte)Math.Round(green[best] / sum), (byte)Math.Round(blue[best] / sum));
+
+        var colors = new List<(byte R, byte G, byte B)>(picked.Count);
+        foreach (int bucket in picked)
+        {
+            double sum = weight[bucket];
+            colors.Add(((byte)Math.Round(red[bucket] / sum), (byte)Math.Round(green[bucket] / sum), (byte)Math.Round(blue[bucket] / sum)));
+        }
+        return colors;
+    }
+
+    /// <summary>Picked hues stay at least three buckets (45 degrees) apart.</summary>
+    private const int MinSeparation = 3;
+
+    private static int HueDistance(int a, int b)
+    {
+        int distance = Math.Abs(a - b);
+        return Math.Min(distance, HueBuckets - distance);
+    }
+
+    /// <summary>
+    /// The colors for <paramref name="count"/> pools of aurora light: the art's own hues as glows, then neighbors of the
+    /// dominant hue on both sides when the art has fewer hues than that, so even single-color art lights the screen with
+    /// a gentle gradient of related colors instead of one flat wash.
+    /// </summary>
+    public static IReadOnlyList<(byte R, byte G, byte B)> Aurora(IReadOnlyList<(byte R, byte G, byte B)> colors, int count)
+    {
+        if (colors.Count == 0 || count <= 0)
+            return [];
+        // A gray accent (Slate) stays gray: toning would push its meaningless hue to full color.
+        var glows = colors.Select(color => ToHsl(color.R, color.G, color.B).Saturation < .12 ? color : AuroraTone(color)).ToList();
+        var root = glows[0];
+        if (glows.Count < 2)
+            glows.Add(Shift(root, 32));
+        if (glows.Count < 3)
+            glows.Add(Shift(root, -38));
+        var result = new List<(byte R, byte G, byte B)>(count);
+        for (int index = 0; index < count; index++)
+        {
+            var color = glows[index % glows.Count];
+            // Second time round the list, drift the hue a little so repeated pools are related but not identical.
+            int round = index / glows.Count;
+            result.Add(round == 0 ? color : Shift(color, round % 2 == 1 ? 14 : -14));
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// A deep, saturated version of a color for the aurora. Layered light in lighter tones turns into a milky haze that
+    /// washes the art out; jewel tones glow in the dark areas and keep the blacks deep.
+    /// </summary>
+    public static (byte R, byte G, byte B) AuroraTone((byte R, byte G, byte B) color)
+    {
+        var (hue, saturation, lightness) = ToHsl(color.R, color.G, color.B);
+        return FromHsl(hue, Math.Clamp(saturation, .62, .95), Math.Clamp(lightness, .3, .46));
+    }
+
+    /// <summary>Rotates a color's hue, keeping its saturation and lightness.</summary>
+    public static (byte R, byte G, byte B) Shift((byte R, byte G, byte B) color, double degrees)
+    {
+        var (hue, saturation, lightness) = ToHsl(color.R, color.G, color.B);
+        return FromHsl(((hue + degrees) % 360 + 360) % 360, saturation, lightness);
     }
 
     /// <summary>

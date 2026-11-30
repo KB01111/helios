@@ -68,13 +68,14 @@ Five presets are built in: Ember, Tide, Marquee, Arcade and Slate. **Export them
 
 ## Graphics
 
-Helios draws its effects on the Windows compositor, with Win2D for the blur, the color grade, the focus glow and the particles, so animations run off the UI thread and stay smooth while the library loads. **Settings → Graphics** works like a game's quality setting:
+Helios draws its effects on the Windows compositor, with Win2D for the blur, the color grade, the focus glow, the light shapes and the particles, so animations run off the UI thread and stay smooth while the library loads. **Settings → Graphics** works like a game's quality setting:
 
 | Effect | Performance | Balanced | Ultra |
 | --- | --- | --- | --- |
 | Spring motion, screen transitions, staggered shelves | Yes | Yes | Yes |
 | Glow ring and light sweep on the selected tile | Ring only | Yes | Yes |
-| Ambient light tinted by the focused game's art | Yes | Yes | Yes, slowly drifting |
+| Aurora: pools of light in the focused game's colors | 3, still | 4, drifting | 6, drifting |
+| Light rays falling from the top right | Off | 3 | 5 |
 | Floating light particles, tinted like the ambient light | Off | Yes | Denser |
 | Living background: a slow zoom and pan of the art | Off | Yes | Yes |
 | Background blur and color grade | Off | Yes | Stronger |
@@ -87,9 +88,23 @@ Helios draws its effects on the Windows compositor, with Win2D for the blur, the
 
 The app switcher is driven by one animated angle on the compositor. Every icon's position, size and brightness is an expression of that angle, so turning the ring takes no per-frame UI-thread work. The live preview is a DWM thumbnail drawn straight from the app's own surface. Icons come from the Windows shell on a dedicated thread and are cached briefly. Helios drops them, with its artwork cache, whenever a game has the foreground. Shelves have no scrollbars. The focused tile glides to the middle of its row, and the mouse wheel scrolls a row sideways.
 
-The particle and living-background switches under the quality buttons turn those effects off at any level. They never turn on an effect that the quality level excludes.
+The aurora takes up to three colors from the focused game's art and fills in related hues when the art has fewer, so a red game washes the screen in reds, oranges and magentas rather than one flat tint. Each pool drifts on its own slow path while it turns, breathes and shimmers, and the rays sway and flicker like light through haze. All of it is driven by one clock on the compositor, so it costs the UI thread nothing.
+
+The particle and living-background switches under the quality buttons turn those effects off at any level. Living background covers the zoom and pan of the art, the drifting aurora and the light rays; with it off, the aurora still colors the screen but stands still. The switches never turn on an effect that the quality level excludes.
 
 Pointing at a tile lifts it, and resting on it for a moment features it in the hero, like keyboard focus does. Clicking springs the tile down. Playing a game grows its launch card out of the tile or art you chose. Cinema keeps the art sharp at every level. Helios stops every continuous effect, including the particles, the living background and the breathing focus ring, and frees the backdrop's GPU memory whenever a game has the foreground. With **Animation effects** off in Windows, Helios does not animate. With **Transparency effects** off, it skips blur and glass.
+
+### High refresh rates
+
+Every continuous effect is a compositor animation, so it runs at the display's own refresh rate: 60, 120, 240 Hz or more, with no frame cap in Helios. The background blur and color grade are baked once per picture into a small texture, instead of being recomputed across the whole screen every frame, which keeps the GPU cost per frame low enough for 240 Hz on integrated graphics. Press **Ctrl+Shift+F** to show the frame rate, the longest recent frame and the display's refresh rate. While the counter shows, the UI thread renders every frame so it can measure them, so turn it off again when you're done.
+
+Helios does not use Direct3D 12. Its effects are drawn by the Windows compositor and Win2D, which use Direct3D 11. Direct3D 12 helps engines that submit thousands of draw calls a frame. A dashboard draws a few dozen textured layers, so it would add a second device and its own presentation path without making motion smoother or input faster.
+
+### HDR and Auto HDR
+
+**Settings → Display → HDR** shows whether the display supports HDR, whether it is on, and whether Windows **Auto HDR** is on. Auto HDR gives DirectX 11 and 12 games without HDR of their own an HDR picture, but only while the display is in HDR. **Use HDR** switches HDR on every HDR-capable display, the same switch as Windows Settings. **Switch to HDR while a game runs** turns HDR on just before Helios starts a game and back off when the game has ended, so the desktop stays in SDR and games still get HDR and Auto HDR. Helios only turns off HDR that it turned on itself, and apps never switch the mode. Auto HDR itself stays a Windows setting: **Windows HDR and Auto HDR settings** opens it. In HDR, Windows shows Helios's own interface at the SDR content brightness.
+
+Windows shows SDR apps in HDR through the piecewise sRGB curve, which lifts dark tones compared with the gamma 2.2 of an SDR display, so a dark interface looks gray and washed out. **Keep dark tones deep in HDR**, on by default, remaps the dashboard, the in-game overlay and the app switcher while their display is in HDR, so their shadows match an SDR display again to within a fraction of a level. The see-through overlay and switcher keep their transparency exactly as drawn, so the dim over a game stays the same strength. It turns itself on and off as HDR changes. It costs one extra full-screen pass per frame, about a tenth of an integrated GPU at 1600p and 240 Hz, and nothing in SDR. Games are not affected.
 
 ## Motion and sound
 

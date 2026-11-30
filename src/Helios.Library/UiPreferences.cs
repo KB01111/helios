@@ -56,7 +56,9 @@ public sealed record UiPreferences(
     int SoundVolume = 60,
     int BackgroundBrightness = 100,
     bool ShowBattery = true,
-    bool Clock24Hour = false)
+    bool Clock24Hour = false,
+    bool HdrForGames = false,
+    bool HdrBlackLevel = true)
 {
     public const string SettingKey = "preferences";
     public const int MinBrightness = 40;
