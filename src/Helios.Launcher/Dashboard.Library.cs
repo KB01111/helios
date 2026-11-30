@@ -37,12 +37,15 @@ public sealed partial class Dashboard
             var saved = await Task.Run(() => (
                 Games: store.ReadGames(),
                 Settings: LibraryStore.PeekSettings(Path.Combine(_window.DataDirectory, "library.db"),
-                    "fullScreen", ThemeSetting, ControllerSetting, AdaptiveHintsSetting)));
+                    "fullScreen", ThemeSetting, ControllerSetting, AdaptiveHintsSetting,
+                    GraphicsProfile.SettingKey, OverlayPolicy.SettingKey)));
             if (_closed)
                 return;
             _store = store;
             LoadFullScreenPreference(store, saved.Settings.GetValueOrDefault("fullScreen"));
             LoadInputSettings(saved.Settings);
+            LoadGraphicsQuality(saved.Settings);
+            LoadOverlaySetting(saved.Settings);
             _games = saved.Games;
             ApplyTheme(ConsoleTheme.FromJson(saved.Settings.GetValueOrDefault(ThemeSetting)) ?? ConsoleTheme.Default, persist: false);
             _ready = true;
@@ -205,6 +208,7 @@ public sealed partial class Dashboard
         _lastLaunchAttempt = now;
         _launching = true;
         Status.Text = $"Opening {game.Title}…";
+        ShowLaunch(game);
         GameLaunchOutcome outcome;
         try
         {
@@ -216,6 +220,7 @@ public sealed partial class Dashboard
             DiagnosticsLog.Append(Path.Combine(_window.DataDirectory, "activation.log"),
                 $"{DateTimeOffset.UtcNow:O} launch source={game.Source} result=Failed hresult=0x{error.HResult:X8}");
             _lastLaunchAttempt = long.MinValue;
+            HideLaunch(animate: true);
             return;
         }
         finally
@@ -225,6 +230,7 @@ public sealed partial class Dashboard
         string message = outcome == GameLaunchOutcome.WindowObserved ? $"Window opened for {game.Title}" : $"Launch request accepted for {game.Title}";
         DiagnosticsLog.Append(Path.Combine(_window.DataDirectory, "activation.log"),
             $"{DateTimeOffset.UtcNow:O} launch source={game.Source} result={outcome}");
+        StartSession(game); // The overlay recognizes this game when its window takes the foreground.
         try
         {
             if (_store is { } store)
@@ -335,6 +341,8 @@ public sealed partial class Dashboard
         try
         {
             await UpdateGamesAsync(store, () => store.SetFavorite(game.Id, !game.IsFavorite));
+            if (_screen == Screen.Details)
+                Helios_Launcher.Graphics.Motion.Pop(FavoriteGlyph);
             Status.Text = game.IsFavorite ? $"{game.Title} removed from favorites" : $"{game.Title} added to favorites";
         }
         catch (SqliteException error)

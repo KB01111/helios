@@ -3,16 +3,19 @@
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
       xmlns:local="using:Helios_Launcher">
     <Page.Resources>
+        <!-- A tile is a shadow layer plus the button. Springs, pointer light, parallax and the shadow attach in TileLoaded. -->
         <DataTemplate x:Key="GameTile" x:DataType="local:Tile">
+            <Grid Width="{x:Bind TileWidth}" Height="{x:Bind TileHeight}" CenterPoint="{x:Bind Center}" Loaded="TileLoaded">
+            <Border IsHitTestVisible="False" />
             <Button Width="{x:Bind TileWidth}" Height="{x:Bind TileHeight}" CornerRadius="{x:Bind Corner}" Style="{StaticResource HeliosTile}"
-                    Tag="{x:Bind Game}" Click="TileClicked" ContextRequested="TileContextRequested" GotFocus="TileFocused" LostFocus="TileUnfocused" CenterPoint="{x:Bind Center}"
+                    Tag="{x:Bind Game}" Click="TileClicked" ContextRequested="TileContextRequested" GotFocus="TileFocused" LostFocus="TileUnfocused"
                     AutomationProperties.Name="{x:Bind AccessibleName}">
-                <Button.ScaleTransition><Vector3Transition Duration="0:0:0.12" /></Button.ScaleTransition>
                 <Grid>
                     <TextBlock Text="{x:Bind Initials}" Visibility="{x:Bind InitialsVisibility}" FontSize="40" FontWeight="Bold" Foreground="{ThemeResource HeliosAccent}"
                                HorizontalAlignment="Center" VerticalAlignment="Center" Opacity=".8" />
                     <Image Source="{x:Bind Image}" Stretch="{x:Bind ArtStretch}" Margin="{x:Bind ArtMargin}"
                            Opacity="{x:Bind ArtOpacity}" />
+                    <Border x:Name="SheenHost" IsHitTestVisible="False" />
                     <Rectangle VerticalAlignment="Bottom" Height="78">
                         <Rectangle.Fill>
                             <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
@@ -31,6 +34,7 @@
                     </Border>
                 </Grid>
             </Button>
+            </Grid>
         </DataTemplate>
 
         <!-- Startup: the sun mark blooms, two light rings ripple out and the wordmark rises. About 1.4 s. -->
@@ -115,13 +119,8 @@
             <KeyboardAccelerator Key="K" Modifiers="Control" Invoked="SearchShortcutInvoked" />
             <KeyboardAccelerator Key="H" Modifiers="Control,Shift" Invoked="HomeMenuShortcutInvoked" />
         </Grid.KeyboardAccelerators>
-        <!-- Ambient backdrop: two layers crossfade so focus changes never flash. -->
-        <Image x:Name="BackdropA" Stretch="UniformToFill" Opacity="0" IsHitTestVisible="False">
-            <Image.OpacityTransition><ScalarTransition Duration="0:0:0.22" /></Image.OpacityTransition>
-        </Image>
-        <Image x:Name="BackdropB" Stretch="UniformToFill" Opacity="0" IsHitTestVisible="False">
-            <Image.OpacityTransition><ScalarTransition Duration="0:0:0.22" /></Image.OpacityTransition>
-        </Image>
+        <!-- Cinematic backdrop: blurred, color-graded game art on the compositor (Graphics/CinematicBackdrop). -->
+        <Grid x:Name="BackdropHost" IsHitTestVisible="False" />
         <Rectangle x:Name="ScrimSide" IsHitTestVisible="False">
             <Rectangle.OpacityTransition><ScalarTransition Duration="0:0:0.22" /></Rectangle.OpacityTransition>
             <Rectangle.Fill>
@@ -142,6 +141,8 @@
                 </LinearGradientBrush>
             </Rectangle.Fill>
         </Rectangle>
+        <!-- Ambient light tinted by the focused game's art (Graphics/AmbientLight). -->
+        <Grid x:Name="AmbientHost" IsHitTestVisible="False" />
 
         <Grid x:Name="ShellContent" RenderTransformOrigin=".5,.5">
             <Grid.RenderTransform><ScaleTransform x:Name="ShellZoom" /></Grid.RenderTransform>
@@ -159,11 +160,15 @@
                     </Border>
                     <TextBlock x:Name="Brand" Text="HELIOS" FontSize="17" FontWeight="Bold" CharacterSpacing="220" VerticalAlignment="Center" />
                 </StackPanel>
-                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" Margin="12,0,0,0">
-                    <Button x:Name="HomeTab" Content="Home" Style="{StaticResource HeliosTab}" Click="HomeClicked" />
-                    <Button x:Name="LibraryTab" Content="Library" Style="{StaticResource HeliosTab}" Click="LibraryClicked" />
-                    <Button x:Name="SettingsTab" Content="Settings" Style="{StaticResource HeliosTab}" Click="SettingsClicked" />
-                </StackPanel>
+                <Grid Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Left" Margin="12,0,0,0">
+                    <!-- The selected-tab pill springs between tabs (Graphics/TabIndicator). -->
+                    <Border x:Name="TabIndicatorHost" IsHitTestVisible="False" />
+                    <StackPanel x:Name="TabsPanel" Orientation="Horizontal" Spacing="4">
+                        <Button x:Name="HomeTab" Content="Home" Style="{StaticResource HeliosTab}" Click="HomeClicked" />
+                        <Button x:Name="LibraryTab" Content="Library" Style="{StaticResource HeliosTab}" Click="LibraryClicked" />
+                        <Button x:Name="SettingsTab" Content="Settings" Style="{StaticResource HeliosTab}" Click="SettingsClicked" />
+                    </StackPanel>
+                </Grid>
                 <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="14" VerticalAlignment="Center">
                     <Border x:Name="XboxBadge" Visibility="Collapsed" Padding="10,4" CornerRadius="12"
                             BorderThickness="1" BorderBrush="{ThemeResource HeliosAccent}">
@@ -197,8 +202,6 @@
                 <Grid x:Name="Body" Padding="40,8,40,24">
                     <!-- Home -->
                     <StackPanel x:Name="HomePane" Spacing="10">
-                        <StackPanel.OpacityTransition><ScalarTransition Duration="0:0:0.16" /></StackPanel.OpacityTransition>
-                        <StackPanel.TranslationTransition><Vector3Transition Duration="0:0:0.2" /></StackPanel.TranslationTransition>
                         <Grid x:Name="HeroArea" Height="360">
                             <StackPanel x:Name="HeroText" VerticalAlignment="Bottom" Spacing="8" MaxWidth="760" HorizontalAlignment="Left" Margin="0,0,0,14">
                                 <TextBlock x:Name="HeroSource" Text="HELIOS" FontSize="13" FontWeight="SemiBold" CharacterSpacing="160"
@@ -241,8 +244,6 @@
 
                     <!-- Library -->
                     <StackPanel x:Name="LibraryPane" Spacing="16" Visibility="Collapsed">
-                        <StackPanel.OpacityTransition><ScalarTransition Duration="0:0:0.16" /></StackPanel.OpacityTransition>
-                        <StackPanel.TranslationTransition><Vector3Transition Duration="0:0:0.2" /></StackPanel.TranslationTransition>
                         <StackPanel Orientation="Horizontal" Spacing="14">
                             <TextBlock Text="Library" FontSize="40" FontWeight="Bold" />
                             <TextBlock x:Name="LibraryCount" FontSize="17" VerticalAlignment="Bottom" Margin="0,0,0,8"
@@ -297,8 +298,6 @@
 
                     <!-- Details -->
                     <StackPanel x:Name="DetailsPane" Spacing="14" Visibility="Collapsed" MaxWidth="900" HorizontalAlignment="Left">
-                        <StackPanel.OpacityTransition><ScalarTransition Duration="0:0:0.16" /></StackPanel.OpacityTransition>
-                        <StackPanel.TranslationTransition><Vector3Transition Duration="0:0:0.2" /></StackPanel.TranslationTransition>
                         <Button x:Name="BackButton" Style="{StaticResource HeliosPill}" Click="BackClicked" AutomationProperties.Name="Back">
                             <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE72B;" FontSize="14" /><TextBlock Text="Back" /></StackPanel>
                         </Button>
@@ -330,8 +329,6 @@
 
                     <!-- Settings -->
                     <StackPanel x:Name="SettingsPane" Spacing="16" Visibility="Collapsed" HorizontalAlignment="Left" MaxWidth="760">
-                        <StackPanel.OpacityTransition><ScalarTransition Duration="0:0:0.16" /></StackPanel.OpacityTransition>
-                        <StackPanel.TranslationTransition><Vector3Transition Duration="0:0:0.2" /></StackPanel.TranslationTransition>
                         <TextBlock Text="Settings" FontSize="40" FontWeight="Bold" />
 
                         <Border Style="{StaticResource HeliosCardStyle}">
@@ -373,6 +370,25 @@
                         </Border>
 
                         <Border Style="{StaticResource HeliosCardStyle}">
+                            <StackPanel Spacing="12">
+                                <TextBlock Text="Graphics" FontSize="22" FontWeight="SemiBold" />
+                                <TextBlock Text="Works like a game's quality setting. Helios stops its effects and frees their GPU memory whenever a game has the foreground."
+                                           TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
+                                <StackPanel x:Name="QualityRow" Orientation="Horizontal" Spacing="8" />
+                                <TextBlock x:Name="QualityMessage" TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource HeliosCardStyle}">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="In-game overlay" FontSize="22" FontWeight="SemiBold" />
+                                <ToggleSwitch x:Name="OverlayToggle" Header="Open Helios over games" Toggled="OverlayChanged" />
+                                <TextBlock x:Name="OverlayMessage" TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
+                                <Button Content="Game Bar settings" Style="{StaticResource HeliosPill}" Click="OpenGameBarClicked" />
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource HeliosCardStyle}">
                             <StackPanel Spacing="10">
                                 <TextBlock Text="Input" FontSize="22" FontWeight="SemiBold" />
                                 <ToggleSwitch x:Name="ControllerToggle" Header="Enable controller navigation" Toggled="InputSettingsChanged" IsEnabled="False" />
@@ -407,8 +423,6 @@
 
                     <!-- Installed app picker -->
                     <StackPanel x:Name="PickerPane" Spacing="12" Visibility="Collapsed" MaxWidth="900" HorizontalAlignment="Left">
-                        <StackPanel.OpacityTransition><ScalarTransition Duration="0:0:0.16" /></StackPanel.OpacityTransition>
-                        <StackPanel.TranslationTransition><Vector3Transition Duration="0:0:0.2" /></StackPanel.TranslationTransition>
                         <Button Style="{StaticResource HeliosPill}" Click="BackClicked" AutomationProperties.Name="Back">
                             <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE72B;" FontSize="14" /><TextBlock Text="Back" /></StackPanel>
                         </Button>
@@ -432,6 +446,33 @@
                            AutomationProperties.LiveSetting="Polite" Foreground="{ThemeResource HeliosMuted}" />
                 <StackPanel x:Name="Hints" Grid.Column="1" Orientation="Horizontal" Spacing="18" VerticalAlignment="Center" />
             </Grid>
+        </Grid>
+
+        <!-- Launch splash: the game's art settles in while Windows starts it. Hidden as soon as the game takes the foreground. -->
+        <Grid x:Name="LaunchOverlay" Visibility="Collapsed" Background="{ThemeResource HeliosBase}" Tapped="LaunchOverlayTapped"
+              AutomationProperties.Name="Starting game">
+            <Image x:Name="LaunchBackdrop" Stretch="UniformToFill" Opacity=".28" />
+            <Rectangle>
+                <Rectangle.Fill>
+                    <RadialGradientBrush>
+                        <GradientStop Color="#400D0F15" Offset="0" />
+                        <GradientStop Color="#F20D0F15" Offset="1" />
+                    </RadialGradientBrush>
+                </Rectangle.Fill>
+            </Rectangle>
+            <StackPanel x:Name="LaunchContent" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10" Margin="16">
+                <Border x:Name="LaunchCard" Width="520" Height="292" CornerRadius="20" Background="{ThemeResource HeliosArtwork}"
+                        HorizontalAlignment="Center" BorderThickness="2" BorderBrush="{ThemeResource HeliosAccent}">
+                    <Image x:Name="LaunchArt" Stretch="UniformToFill" />
+                </Border>
+                <TextBlock Text="STARTING" FontSize="13" FontWeight="SemiBold" CharacterSpacing="300" HorizontalAlignment="Center"
+                           Foreground="{ThemeResource HeliosAccent}" Margin="0,18,0,0" />
+                <TextBlock x:Name="LaunchTitle" FontSize="38" FontWeight="Bold" HorizontalAlignment="Center" TextAlignment="Center"
+                           TextWrapping="WrapWholeWords" MaxWidth="760" MaxLines="2" TextTrimming="CharacterEllipsis" />
+                <ProgressBar IsIndeterminate="True" Width="220" Margin="0,8,0,0" Foreground="{ThemeResource HeliosAccent}" />
+                <TextBlock x:Name="LaunchHint" Text="Press Esc to return to Helios" FontSize="13" HorizontalAlignment="Center"
+                           Foreground="{ThemeResource HeliosMuted}" Margin="0,6,0,0" />
+            </StackPanel>
         </Grid>
 
         <!-- Power and exit menu. Modal: controller focus stays inside while it is open. -->

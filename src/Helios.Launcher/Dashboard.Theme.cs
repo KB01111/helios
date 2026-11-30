@@ -28,6 +28,7 @@ public sealed partial class Dashboard
     {
         _theme = theme;
         ApplyAccent(theme.Accent);
+        UpdateTabColors();
         ApplyLayout();
         ApplyLayoutMetrics();
         _backdropPath = "\0"; // Force the backdrop to re-evaluate for the new mode.
@@ -82,6 +83,8 @@ public sealed partial class Dashboard
             HomeLayout.Grid => .35,
             _ => .55,
         };
+        _backdrop.SetOpacity((float)_backdropOpacity);
+        UpdateBlur();
     }
 
     /// <summary>Size- and theme-dependent metrics, re-run on every resize.</summary>

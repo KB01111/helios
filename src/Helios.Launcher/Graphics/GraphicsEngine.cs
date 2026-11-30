@@ -1,0 +1,100 @@
+using Helios.Library;
+using Microsoft.UI.Composition;
+using Microsoft.UI.Dispatching;
+using Windows.UI.ViewManagement;
+
+namespace Helios_Launcher.Graphics;
+
+/// <summary>
+/// Owns the graphics quality level, folds in the Windows accessibility settings, shares composition resources
+/// between effects, and suspends every continuous effect while a game has the foreground.
+/// </summary>
+internal sealed class GraphicsEngine
+{
+    private readonly UISettings _settings = new();
+    private readonly DispatcherQueue _queue;
+    private CompositionRadialGradientBrush? _sheen;
+
+    internal GraphicsEngine(DispatcherQueue queue)
+    {
+        _queue = queue;
+        Profile = Build();
+        Motion.Enabled = Profile.Motion;
+        try
+        {
+            // Both settings can change while Helios runs; the events arrive on a background thread.
+            _settings.AnimationsEnabledChanged += (_, _) => _queue.TryEnqueue(Refresh);
+            _settings.AdvancedEffectsEnabledChanged += (_, _) => _queue.TryEnqueue(Refresh);
+        }
+        catch (Exception error) when (error is System.Runtime.InteropServices.COMException or InvalidCastException)
+        {
+            // Older builds without these events keep the values read at startup.
+        }
+    }
+
+    internal GraphicsQuality Quality { get; private set; } = GraphicsQuality.Balanced;
+    internal GraphicsProfile Profile { get; private set; }
+    internal Compositor Compositor => Motion.Compositor;
+
+    /// <summary>True while a game (or any other app) has the foreground and Helios renders nothing continuous.</summary>
+    internal bool Suspended { get; private set; }
+
+    internal event Action? ProfileChanged;
+    internal event Action? SuspendedChanged;
+
+    internal void SetQuality(GraphicsQuality quality)
+    {
+        if (quality == Quality)
+            return;
+        Quality = quality;
+        Refresh();
+    }
+
+    internal void SetSuspended(bool suspended)
+    {
+        if (suspended == Suspended)
+            return;
+        Suspended = suspended;
+        SuspendedChanged?.Invoke();
+    }
+
+    private void Refresh()
+    {
+        var next = Build();
+        if (next == Profile)
+            return;
+        Profile = next;
+        Motion.Enabled = next.Motion;
+        ProfileChanged?.Invoke();
+    }
+
+    private GraphicsProfile Build()
+    {
+        bool animations = true, transparency = true;
+        try
+        {
+            animations = _settings.AnimationsEnabled;
+            transparency = _settings.AdvancedEffectsEnabled;
+        }
+        catch (System.Runtime.InteropServices.COMException)
+        {
+        }
+        return GraphicsProfile.For(Quality, animations, transparency);
+    }
+
+    /// <summary>The soft specular highlight that follows the mouse across tiles. One brush serves every tile.</summary>
+    internal CompositionRadialGradientBrush SheenBrush
+    {
+        get
+        {
+            if (_sheen is not null)
+                return _sheen;
+            var compositor = Compositor;
+            _sheen = compositor.CreateRadialGradientBrush();
+            _sheen.ColorStops.Add(compositor.CreateColorGradientStop(0, global::Windows.UI.Color.FromArgb(0x46, 255, 255, 255)));
+            _sheen.ColorStops.Add(compositor.CreateColorGradientStop(.45f, global::Windows.UI.Color.FromArgb(0x14, 255, 255, 255)));
+            _sheen.ColorStops.Add(compositor.CreateColorGradientStop(1, global::Windows.UI.Color.FromArgb(0, 255, 255, 255)));
+            return _sheen;
+        }
+    }
+}
