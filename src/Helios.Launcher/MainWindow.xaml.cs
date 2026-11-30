@@ -112,6 +112,15 @@ public sealed partial class MainWindow : Window
 
     internal long StartupElapsedMilliseconds => (long)(DateTime.Now - _processStarted).TotalMilliseconds;
 
+    /// <summary>Brings Helios forward from its own in-game overlay, which already holds the foreground.</summary>
+    internal void BringForward()
+    {
+        if (XboxMode.IsActive() == true)
+            SetFullScreen(true);
+        Activate();
+        NativeWindow.RequestForeground(_handle);
+    }
+
     internal static string GetDataDirectory()
     {
         try

@@ -48,6 +48,30 @@ Press `Win+G`, or the controller’s Xbox button when it opens Game Bar, and cho
 
 Five presets are built in: Ember, Tide, Marquee, Arcade and Slate. **Export theme** saves the current theme as a `.helios-theme.json` file, and **Import theme** loads one.
 
+## Graphics
+
+Helios draws its effects on the Windows compositor, with Win2D for the blur and color grade, so animations run off the UI thread and stay smooth while the library loads. **Settings → Graphics** works like a game's quality setting:
+
+| Effect | Performance | Balanced | Ultra |
+| --- | --- | --- | --- |
+| Spring motion, screen transitions, staggered shelves | Yes | Yes | Yes |
+| Ambient light tinted by the focused game's art | Yes | Yes | Yes, slowly drifting |
+| Background blur and color grade | Off | Yes | Stronger |
+| Pointer highlight on tiles | Off | Yes | Yes |
+| Tile shadows | Off | Hovered or focused tile | Every tile |
+| Art parallax under the pointer | Off | Off | Yes |
+| Frosted glass on the power menu | Off | Yes | Yes |
+
+Pointing at a tile lifts it, and resting on it for a moment features it in the hero, like keyboard focus does. Clicking springs the tile down. Cinema keeps the art sharp at every level. Helios stops every continuous effect and frees the backdrop's GPU memory whenever a game has the foreground. With **Animation effects** off in Windows, Helios does not animate. With **Transparency effects** off, it skips blur and glass.
+
+## In-game overlay
+
+While a game is in front, press the **Xbox button** on the controller or **Ctrl+Shift+H** to open Helios over it. A frosted panel slides in from the left with the game's art, your play time, the clock and battery, and these choices: **Resume game**, **Helios Home**, **Library**, **Quit game** and **Power** (Sleep, Restart, Shut down). Use the mouse, the arrow keys and Enter, or the D-pad and A. Escape, B or the Xbox button again returns to the game, and clicking the game closes the panel.
+
+Steam games keep the Steam overlay. Helios recognizes anything Steam installed, and the Steam client, and leaves the Xbox button and Shift+Tab to Steam. Helios counts a window as a game when you launched it from Helios or when it fills the whole monitor. It takes Ctrl+Shift+H only while such a window is in front, so desktop apps keep the shortcut; inside Helios, Ctrl+Shift+H opens the Home menu instead. Over Helios itself, the Xbox button returns to Home.
+
+**Quit game** asks the game to close, as its own close button would, so games that prompt to save still can. If Game Bar opens as well when you press the Xbox button, turn off **Open Game Bar using this button on a controller** in **Settings → In-game overlay → Game Bar settings**, or turn the Helios overlay off there. Games running in exclusive full screen can draw over any overlay; borderless or windowed full screen works best.
+
 ## Controls
 
 | Controller | Keyboard | Action |
@@ -56,16 +80,19 @@ Five presets are built in: Ember, Tide, Marquee, Arcade and Slate. **Export them
 | A | Enter or Space | Select |
 | B | Escape | Back |
 | X | Ctrl+K | Search the library. X opens the on-screen keyboard. |
-| Y | | Favorite the focused game |
-| LB / RB | | Switch tabs |
+| Y | Ctrl+D | Favorite the focused game |
+| LB / RB | Ctrl+Tab / Ctrl+Shift+Tab | Switch tabs |
 | LT / RT | | Change the library filter |
 | Menu | | Settings |
 | View | | Power menu: Sleep, Restart, Shut down, Sign out, and Return to desktop in Xbox mode |
+| Xbox button | | Home in Helios. Over a game, the Helios overlay, or the Steam overlay for Steam games. |
+| | Ctrl+Shift+H | Inside Helios, the Home menu. Over a non-Steam game, the Helios overlay. |
 | | F11 | Full screen on the desktop |
-| | Ctrl+Shift+H | Open the Helios Home menu |
 | | Shift+F10 or right-click | Play, favorite or view details for a game tile |
 
 **Settings → Input** lets you disable controller navigation or keep keyboard and mouse hints when using a controller.
+
+The mouse works everywhere: point at a tile to preview it, click to open its details.
 
 **Library → Add file** adds a game executable or shortcut. **Installed app** adds a registered Windows title. Turn on **Settings → Start Helios at Windows sign-in** to open Helios after a regular desktop sign-in. The package also registers `helios-launcher://home` and `helios-launcher://library` to start Helios or bring it to the front on that page.
 

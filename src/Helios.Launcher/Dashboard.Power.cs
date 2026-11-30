@@ -20,7 +20,7 @@ public sealed partial class Dashboard
     private bool _windowActive;
     private bool _suspended;
 
-    private bool PowerMenuOpen => PowerOverlay.Visibility == Visibility.Visible;
+    private bool PowerMenuOpen => PowerOverlay.Visibility == Visibility.Visible && !_powerClosing;
 
     private void InitializeShell()
     {
@@ -152,6 +152,9 @@ public sealed partial class Dashboard
 
     private void ShowPowerCard(string title, string? message, IReadOnlyList<PowerChoice> choices)
     {
+        bool opening = !PowerMenuOpen;
+        _powerClosing = false;
+        PowerOverlay.IsHitTestVisible = true;
         PowerTitle.Text = title;
         PowerMessage.Text = message ?? string.Empty;
         PowerMessage.Visibility = Visible(message is not null);
@@ -177,6 +180,7 @@ public sealed partial class Dashboard
             PowerChoices.Children.Add(button);
         }
         PowerOverlay.Visibility = Visibility.Visible;
+        AnimatePowerCard(opening);
         UpdateHints();
         DispatcherQueue.TryEnqueue(FocusPowerMenu);
     }
@@ -191,8 +195,19 @@ public sealed partial class Dashboard
     {
         if (!PowerMenuOpen)
             return;
-        PowerOverlay.Visibility = Visibility.Collapsed;
-        PowerChoices.Children.Clear();
+        // Fade out; input already treats the menu as closed.
+        _powerClosing = true;
+        PowerOverlay.IsHitTestVisible = false;
+        Helios_Launcher.Graphics.Motion.Exit(PowerCard, new System.Numerics.Vector3(0, 14, 0), 150, () => { });
+        Helios_Launcher.Graphics.Motion.Exit(PowerOverlay, System.Numerics.Vector3.Zero, 170, () =>
+        {
+            if (!_powerClosing)
+                return; // Reopened while fading.
+            _powerClosing = false;
+            PowerOverlay.Visibility = Visibility.Collapsed;
+            PowerOverlay.IsHitTestVisible = true;
+            PowerChoices.Children.Clear();
+        });
         UpdateHints();
         var target = _powerReturnFocus;
         _powerReturnFocus = null;

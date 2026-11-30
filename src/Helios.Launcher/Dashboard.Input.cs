@@ -1,5 +1,7 @@
 using Helios.Library;
+using Helios_Launcher.Graphics;
 using Helios_Launcher.Windows;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
@@ -46,7 +48,7 @@ public sealed partial class Dashboard
         await SaveSettingAsync(store, key, enabled ? "true" : "false", "input preference");
     }
 
-    private void UpdateControllerPolling() => _controller.SetActive(_controllerEnabled && _windowActive && !_suspended && _homeMenu is null);
+    // UpdateControllerPolling lives in Dashboard.Overlay.cs: it also keeps the Xbox button alive while a game is in front.
 
     private void SetInputSource(bool controller)
     {
@@ -54,6 +56,8 @@ public sealed partial class Dashboard
             return;
         _controllerInput = controller;
         UpdateHints();
+        if (LaunchShowing)
+            LaunchHint.Text = controller ? "Press B to return to Helios" : "Press Esc to return to Helios";
     }
 
     private void RootPointerPressed(object sender, PointerRoutedEventArgs args) => SetInputSource(false);
@@ -102,6 +106,19 @@ public sealed partial class Dashboard
             if (args.Handled)
                 return;
         }
+        if (LaunchShowing)
+        {
+            if (args.Key == VirtualKey.Escape)
+                HideLaunch(animate: true);
+            args.Handled = args.Key is not VirtualKey.F11;
+            if (args.Handled)
+                return;
+        }
+        if (!PowerMenuOpen && _homeMenu is null && Shortcut(args.Key))
+        {
+            args.Handled = true;
+            return;
+        }
         if (PowerMenuOpen && args.Key is VirtualKey.Up or VirtualKey.Down or VirtualKey.Left or VirtualKey.Right)
         {
             // Keep arrow keys inside the modal power menu.
@@ -135,14 +152,50 @@ public sealed partial class Dashboard
     private static bool IsKeyDown(VirtualKey key) =>
         (Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(key) & global::Windows.UI.Core.CoreVirtualKeyStates.Down) != 0;
 
+    /// <summary>Keyboard shortcuts for what the controller's Y button and bumpers do. Ctrl+K (search) is an accelerator.</summary>
+    private bool Shortcut(VirtualKey key)
+    {
+        if (!IsKeyDown(VirtualKey.Control))
+            return false;
+        switch (key)
+        {
+            case VirtualKey.D:
+                ToggleFavoriteFromFocus();
+                return true;
+            case VirtualKey.Tab:
+                CycleTab(IsKeyDown(VirtualKey.Shift) ? -1 : 1);
+                return true;
+            default:
+                return false;
+        }
+    }
+
     // One small handler per controller action keeps each path flat and easy to test by hand.
     private void HandleController(ControllerAction action)
     {
         SetInputSource(true);
+        if (_overlay?.IsOpen == true)
+        {
+            _overlay.HandleController(action);
+            return;
+        }
+        if (action == ControllerAction.Guide)
+        {
+            GuidePressed();
+            return;
+        }
+        if (!_windowActive)
+            return; // Background mode only listens for the Xbox button.
         if (IntroShowing)
         {
             if (action is ControllerAction.Confirm or ControllerAction.Back or ControllerAction.Menu)
                 FinishIntro();
+            return;
+        }
+        if (LaunchShowing)
+        {
+            if (action == ControllerAction.Back)
+                HideLaunch(animate: true);
             return;
         }
         // The power menu is modal: only movement, select and back reach it.
@@ -233,7 +286,7 @@ public sealed partial class Dashboard
             return;
         }
         if (FocusManager.GetFocusedElement(XamlRoot) is FrameworkElement focused)
-            focused.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+            focused.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = AnimationsEnabled });
     }
 
     private void ShowKeyboard()
@@ -267,7 +320,10 @@ public sealed partial class Dashboard
                 return button;
             }).ToArray();
         }
+        bool wasHidden = KeyboardPane.Visibility != Visibility.Visible;
         KeyboardPane.Visibility = Visibility.Visible;
+        if (wasHidden)
+            Motion.Enter(KeyboardPane, new System.Numerics.Vector3(0, -14, 0), 380);
         DispatcherQueue.TryEnqueue(() =>
         {
             UpdateLayout();

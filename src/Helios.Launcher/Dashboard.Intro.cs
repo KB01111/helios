@@ -103,6 +103,8 @@ public sealed partial class Dashboard
         var outro = (Storyboard)Resources["IntroOut"];
         outro.Completed += (_, _) => CompleteIntro(outro);
         outro.Begin();
+        // The shelf settles in tile by tile as the dashboard arrives.
+        StaggerTiles(_screen, 140);
     }
 
     private void CompleteIntro(Storyboard? outro)

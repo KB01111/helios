@@ -1,0 +1,211 @@
+using System.Numerics;
+using Microsoft.UI.Composition;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Media;
+
+namespace Helios_Launcher.Graphics;
+
+/// <summary>
+/// Helios's animation vocabulary. Everything runs on the compositor, off the UI thread, and every animation is
+/// interruptible: starting a new one on the same property retargets from wherever the element is right now, so
+/// fast keyboard, mouse or controller input never queues transitions up.
+/// </summary>
+internal static class Motion
+{
+    private static Compositor? _compositor;
+    private static CompositionEasingFunction? _out, _in, _inOut;
+
+    /// <summary>False when Windows Animation effects are off. Callers then jump straight to the final state.</summary>
+    internal static bool Enabled { get; set; } = true;
+
+    internal static Compositor Compositor => _compositor ??= CompositionTarget.GetCompositorForCurrentThread();
+
+    /// <summary>Fast start, long soft landing: the default for anything arriving on screen.</summary>
+    internal static CompositionEasingFunction EaseOut => _out ??= Compositor.CreateCubicBezierEasingFunction(new(.16f, 1f), new(.3f, 1f));
+    internal static CompositionEasingFunction EaseIn => _in ??= Compositor.CreateCubicBezierEasingFunction(new(.5f, 0f), new(.75f, 0f));
+    internal static CompositionEasingFunction EaseInOut => _inOut ??= Compositor.CreateCubicBezierEasingFunction(new(.65f, 0f), new(.35f, 1f));
+
+    /// <summary>
+    /// Brings an element in from an offset (and optionally a scale) while it fades up. The final values are pinned
+    /// first, so a skipped or interrupted animation always lands in the right place.
+    /// </summary>
+    internal static void Enter(UIElement element, Vector3 offset, double durationMs = 420, double delayMs = 0,
+        float fromOpacity = 0, float fromScale = 1)
+    {
+        element.Opacity = 1;
+        element.Translation = Vector3.Zero;
+        if (fromScale != 1)
+            element.Scale = Vector3.One;
+        if (!Enabled)
+            return;
+
+        var compositor = Compositor;
+        var opacity = compositor.CreateScalarKeyFrameAnimation();
+        opacity.Target = "Opacity";
+        opacity.InsertKeyFrame(0, fromOpacity);
+        opacity.InsertKeyFrame(1, 1, EaseOut);
+        opacity.Duration = Ms(durationMs * .75);
+        Delay(opacity, delayMs);
+        element.StartAnimation(opacity);
+
+        if (offset != Vector3.Zero)
+        {
+            var move = compositor.CreateVector3KeyFrameAnimation();
+            move.Target = "Translation";
+            move.InsertKeyFrame(0, offset);
+            move.InsertKeyFrame(1, Vector3.Zero, EaseOut);
+            move.Duration = Ms(durationMs);
+            Delay(move, delayMs);
+            element.StartAnimation(move);
+        }
+
+        if (fromScale != 1)
+        {
+            var scale = compositor.CreateVector3KeyFrameAnimation();
+            scale.Target = "Scale";
+            scale.InsertKeyFrame(0, new Vector3(fromScale, fromScale, 1));
+            scale.InsertKeyFrame(1, Vector3.One, EaseOut);
+            scale.Duration = Ms(durationMs);
+            Delay(scale, delayMs);
+            element.StartAnimation(scale);
+        }
+    }
+
+    /// <summary>Fades an element out toward an offset, then runs <paramref name="completed"/> on the UI thread.</summary>
+    internal static void Exit(UIElement element, Vector3 offset, double durationMs, Action completed)
+    {
+        if (!Enabled)
+        {
+            completed();
+            return;
+        }
+        var compositor = Compositor;
+        var opacity = compositor.CreateScalarKeyFrameAnimation();
+        opacity.Target = "Opacity";
+        opacity.InsertKeyFrame(1, 0, EaseIn);
+        opacity.Duration = Ms(durationMs);
+        element.StartAnimation(opacity);
+        if (offset != Vector3.Zero)
+        {
+            var move = compositor.CreateVector3KeyFrameAnimation();
+            move.Target = "Translation";
+            move.InsertKeyFrame(1, offset, EaseIn);
+            move.Duration = Ms(durationMs);
+            element.StartAnimation(move);
+        }
+        After(durationMs, completed);
+    }
+
+    /// <summary>Staggers a set of elements in, a few dozen milliseconds apart, like a console shelf settling.</summary>
+    internal static void Stagger(IEnumerable<UIElement> elements, Vector3 offset, double stepMs = 34, double durationMs = 460,
+        double startMs = 0, int limit = 14, float fromScale = 1)
+    {
+        int index = 0;
+        foreach (var element in elements)
+        {
+            if (index >= limit)
+            {
+                // Off-screen or late items just appear; animating dozens of them would only cost GPU time.
+                element.Opacity = 1;
+                element.Translation = Vector3.Zero;
+                continue;
+            }
+            Enter(element, offset, durationMs, startMs + index * stepMs, fromScale: fromScale);
+            index++;
+        }
+    }
+
+    /// <summary>Springs Scale toward a value. Springs carry their velocity, so retargeting mid-flight feels physical.</summary>
+    internal static void SpringScale(UIElement element, float scale, float damping = .62f, double periodMs = 42)
+    {
+        var target = new Vector3(scale, scale, 1);
+        if (!Enabled)
+        {
+            element.Scale = target;
+            return;
+        }
+        var spring = Compositor.CreateSpringVector3Animation();
+        spring.Target = "Scale";
+        spring.FinalValue = target;
+        spring.DampingRatio = damping;
+        spring.Period = Ms(periodMs);
+        element.StartAnimation(spring);
+    }
+
+    internal static void SpringTranslation(UIElement element, Vector3 target, float damping = .7f, double periodMs = 45)
+    {
+        if (!Enabled)
+        {
+            element.Translation = target;
+            return;
+        }
+        var spring = Compositor.CreateSpringVector3Animation();
+        spring.Target = "Translation";
+        spring.FinalValue = target;
+        spring.DampingRatio = damping;
+        spring.Period = Ms(periodMs);
+        element.StartAnimation(spring);
+    }
+
+    /// <summary>Settles an element from a slight zoom to its natural size, leaving its opacity alone.</summary>
+    internal static void Settle(UIElement element, float fromScale, double durationMs)
+    {
+        element.Scale = Vector3.One;
+        if (!Enabled)
+            return;
+        var scale = Compositor.CreateVector3KeyFrameAnimation();
+        scale.Target = "Scale";
+        scale.InsertKeyFrame(0, new Vector3(fromScale, fromScale, 1));
+        scale.InsertKeyFrame(1, Vector3.One, EaseOut);
+        scale.Duration = Ms(durationMs);
+        element.StartAnimation(scale);
+    }
+
+    /// <summary>A quick celebratory bump, for favorites and confirmations. The element's CenterPoint must be set.</summary>
+    internal static void Pop(UIElement element, float peak = 1.32f)
+    {
+        if (!Enabled)
+            return;
+        var pop = Compositor.CreateVector3KeyFrameAnimation();
+        pop.Target = "Scale";
+        pop.InsertKeyFrame(0, Vector3.One);
+        pop.InsertKeyFrame(.35f, new Vector3(peak, peak, 1), EaseOut);
+        pop.InsertKeyFrame(1, Vector3.One, EaseInOut);
+        pop.Duration = Ms(420);
+        element.StartAnimation(pop);
+    }
+
+    /// <summary>Animates a composition object's property, for visuals and brushes that are not XAML elements.</summary>
+    internal static void Scalar(CompositionObject target, string property, float to, double durationMs, CompositionEasingFunction? easing = null, double delayMs = 0)
+    {
+        var animation = Compositor.CreateScalarKeyFrameAnimation();
+        animation.InsertKeyFrame(1, to, easing ?? EaseOut);
+        animation.Duration = Ms(durationMs);
+        Delay(animation, delayMs);
+        target.StartAnimation(property, animation);
+    }
+
+    internal static void After(double durationMs, Action action)
+    {
+        var timer = DispatcherQueue.GetForCurrentThread().CreateTimer();
+        timer.Interval = Ms(durationMs);
+        timer.IsRepeating = false;
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            action();
+        };
+        timer.Start();
+    }
+
+    internal static TimeSpan Ms(double milliseconds) => TimeSpan.FromMilliseconds(Math.Max(1, milliseconds));
+
+    private static void Delay(KeyFrameAnimation animation, double delayMs)
+    {
+        if (delayMs <= 0)
+            return;
+        animation.DelayTime = Ms(delayMs);
+        animation.DelayBehavior = AnimationDelayBehavior.SetInitialValueBeforeDelay;
+    }
+}
