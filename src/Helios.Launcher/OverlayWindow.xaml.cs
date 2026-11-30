@@ -28,18 +28,30 @@ internal sealed record OverlayGame(string Title, string Source, string? Artwork,
 /// </summary>
 public sealed partial class OverlayWindow : Window
 {
-    private sealed record Choice(string Glyph, string Label, Action Run, bool Accent = false);
+    private sealed record Choice(string Glyph, string Label, Action Run, bool Accent = false, MenuCue Cue = MenuCue.Confirm);
 
     private const double PanelWidth = 440;
     private readonly nint _handle;
     private readonly DispatcherQueueTimer _tick;
+    private readonly MenuSoundPlayer _menuSounds;
     private OverlayGame? _game;
     private Action _back;
     private bool _open, _closing, _activated, _allowClose, _controller, _onMain;
 
-    internal OverlayWindow()
+    internal OverlayWindow(MenuSoundPlayer menuSounds)
     {
         InitializeComponent();
+        _menuSounds = menuSounds;
+        Root.GettingFocus += (_, args) =>
+        {
+            if (IsOpen && !_controller && MenuSoundPlayer.IsKeyboardMove(args))
+                _menuSounds.Play(MenuCue.Move);
+        };
+        MenuSoundPlayer.TrackScroll(ChoiceScroll, () =>
+        {
+            if (IsOpen)
+                _menuSounds.Play(MenuCue.Scroll);
+        });
         _handle = WindowNative.GetWindowHandle(this);
         _back = Resume;
         var presenter = OverlappedPresenter.Create();
@@ -57,7 +69,7 @@ public sealed partial class OverlayWindow : Window
             if (_allowClose)
                 return;
             args.Cancel = true; // Alt+F4 on the panel resumes the game instead of closing anything.
-            Resume();
+            ResumeWithSound();
         };
         Activated += (_, args) =>
         {
@@ -108,6 +120,7 @@ public sealed partial class OverlayWindow : Window
         Foreground.Take(_handle);
         _tick.Start();
         AnimateIn();
+        _menuSounds.Play(MenuCue.Open);
     }
 
     /// <summary>Hides the panel. The caller decides where the foreground goes next.</summary>
@@ -161,9 +174,12 @@ public sealed partial class OverlayWindow : Window
                 else
                     FocusFirst();
                 break;
-            case ControllerAction.Back: _back(); break;
-            case ControllerAction.Guide: Resume(); break;
-            case ControllerAction.View: ShowPower(); break;
+            case ControllerAction.Back: Back(); break;
+            case ControllerAction.Guide: ResumeWithSound(); break;
+            case ControllerAction.View:
+                _menuSounds.Play(MenuCue.Open);
+                ShowPower();
+                break;
         }
     }
 
@@ -174,14 +190,14 @@ public sealed partial class OverlayWindow : Window
         _onMain = true;
         var choices = new List<Choice>
         {
-            new("", "Resume game", Resume, Accent: true),
+            new("", "Resume game", Resume, Accent: true, Cue: MenuCue.Back),
             new("", "Helios Home", () => Run(OverlayCommand.Home)),
             new("", "Switch apps", () => Run(OverlayCommand.SwitchApps)),
             new("", "Library", () => Run(OverlayCommand.Library)),
         };
         if (_game?.CanQuit == true)
             choices.Add(new("", "Quit game", ConfirmQuit));
-        choices.Add(new("", "Power", ShowPower));
+        choices.Add(new("", "Power", ShowPower, Cue: MenuCue.Open));
         ShowCard(null, null, choices, Resume);
     }
 
@@ -193,20 +209,20 @@ public sealed partial class OverlayWindow : Window
             new("", "Sleep", () => Run(OverlayCommand.Sleep)),
             new("", "Restart", () => Confirm("Restart now?", "Restart", OverlayCommand.Restart)),
             new("", "Shut down", () => Confirm("Shut down now?", "Shut down", OverlayCommand.ShutDown)),
-            new("", "Back", ShowMain),
+            new("", "Back", ShowMain, Cue: MenuCue.Back),
         ], ShowMain);
     }
 
     private void Confirm(string title, string label, OverlayCommand command) =>
         ShowCard(title, "Save your game first. Unsaved progress may be lost.",
-            [new("", label, () => Run(command), Accent: true), new("", "Back", ShowPower)], ShowPower);
+            [new("", label, () => Run(command), Accent: true), new("", "Back", ShowPower, Cue: MenuCue.Back)], ShowPower);
 
     private void ConfirmQuit()
     {
         _onMain = false;
         ShowCard($"Quit {_game?.Title}?",
             "Helios asks the game to close, as its own close button would. Some games ask you to confirm. Unsaved progress may be lost.",
-            [new("", "Quit game", () => Run(OverlayCommand.QuitGame), Accent: true), new("", "Back", ShowMain)], ShowMain);
+            [new("", "Quit game", () => Run(OverlayCommand.QuitGame), Accent: true), new("", "Back", ShowMain, Cue: MenuCue.Back)], ShowMain);
     }
 
     private void ShowCard(string? title, string? message, IReadOnlyList<Choice> choices, Action back)
@@ -236,7 +252,11 @@ public sealed partial class OverlayWindow : Window
                 FontSize = 16,
             };
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, choice.Label);
-            button.Click += (_, _) => choice.Run();
+            button.Click += (_, _) =>
+            {
+                _menuSounds.Play(choice.Cue);
+                choice.Run();
+            };
             Choices.Children.Add(button);
         }
         RenderHints();
@@ -246,6 +266,20 @@ public sealed partial class OverlayWindow : Window
     }
 
     private void Resume() => Run(OverlayCommand.Resume);
+
+    private void ResumeWithSound()
+    {
+        if (IsOpen)
+            _menuSounds.Play(MenuCue.Back);
+        Resume();
+    }
+
+    private void Back()
+    {
+        if (IsOpen)
+            _menuSounds.Play(MenuCue.Back);
+        _back();
+    }
 
     private void Run(OverlayCommand command)
     {
@@ -274,9 +308,9 @@ public sealed partial class OverlayWindow : Window
         if (args.Key == VirtualKey.Escape || (ctrl && shift && args.Key == VirtualKey.H))
         {
             if (args.Key == VirtualKey.H)
-                Resume();
+                ResumeWithSound();
             else
-                _back();
+                Back();
             args.Handled = true;
         }
     }
@@ -291,9 +325,10 @@ public sealed partial class OverlayWindow : Window
 
     private void Move(FocusNavigationDirection direction)
     {
-        if (!FocusManager.TryMoveFocus(direction, new FindNextElementOptions { SearchRoot = Root }))
-            if (FocusManager.GetFocusedElement(Root.XamlRoot) is null)
-                FocusFirst();
+        if (FocusManager.TryMoveFocus(direction, new FindNextElementOptions { SearchRoot = Root }))
+            _menuSounds.Play(MenuCue.Move);
+        else if (FocusManager.GetFocusedElement(Root.XamlRoot) is null)
+            FocusFirst();
     }
 
     private void FocusFirst()

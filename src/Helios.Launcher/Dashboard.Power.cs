@@ -14,7 +14,7 @@ namespace Helios_Launcher;
 /// </summary>
 public sealed partial class Dashboard
 {
-    private sealed record PowerChoice(string Glyph, string Label, Action Run, bool Accent = false);
+    private sealed record PowerChoice(string Glyph, string Label, Action Run, bool Accent = false, MenuCue Cue = MenuCue.Confirm);
 
     private Control? _powerReturnFocus;
     private bool _windowActive;
@@ -113,7 +113,10 @@ public sealed partial class Dashboard
     private void OpenPowerMenu(bool fromClose)
     {
         if (!PowerMenuOpen)
+        {
             _powerReturnFocus = FocusManager.GetFocusedElement(XamlRoot) as Control;
+            PlayMenuSound(MenuCue.Open);
+        }
         bool xbox = XboxMode.IsActive() == true;
         var choices = new List<PowerChoice>();
         if (xbox)
@@ -127,7 +130,7 @@ public sealed partial class Dashboard
         choices.Add(XboxMode.IsManagedHome()
             ? new("", "Close Helios", ConfirmClose)
             : new("", "Exit Helios", ExitFromPowerMenu));
-        choices.Add(new("", "Cancel", ClosePowerMenu));
+        choices.Add(new("", "Cancel", () => ClosePowerMenu(), Cue: MenuCue.Back));
         ShowPowerCard(fromClose && xbox ? "Leave Helios?" : "Power",
             fromClose && xbox ? "Helios is your Xbox mode home. Return to the desktop to keep it ready for Game Bar Home." : null,
             choices);
@@ -135,12 +138,12 @@ public sealed partial class Dashboard
 
     private void Confirm(string title, PowerAction action, string label, string progress) =>
         ShowPowerCard(title, "Save your progress in any open game first. Unsaved work in other apps may be lost.",
-            [new("", label, () => RunPower(action, progress), Accent: true), new("", "Back", () => OpenPowerMenu(false))]);
+            [new("", label, () => RunPower(action, progress), Accent: true), new("", "Back", () => OpenPowerMenu(false), Cue: MenuCue.Back)]);
 
     private void ConfirmClose() =>
         ShowPowerCard("Close Helios?",
             "Closing Helios can leave Xbox mode without a home screen. Use Win+F11 to return to the Windows desktop.",
-            [new("", "Close Helios", () => _window.CloseForReal(), Accent: true), new("", "Back", () => OpenPowerMenu(false))]);
+            [new("", "Close Helios", () => _window.CloseForReal(), Accent: true), new("", "Back", () => OpenPowerMenu(false), Cue: MenuCue.Back)]);
 
     private void ExitFromPowerMenu()
     {
@@ -176,7 +179,11 @@ public sealed partial class Dashboard
                 CornerRadius = new CornerRadius(14),
             };
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, choice.Label);
-            button.Click += (_, _) => choice.Run();
+            button.Click += (_, _) =>
+            {
+                PlayMenuSound(choice.Cue);
+                choice.Run();
+            };
             PowerChoices.Children.Add(button);
         }
         PowerOverlay.Visibility = Visibility.Visible;
@@ -191,10 +198,12 @@ public sealed partial class Dashboard
         (PowerChoices.Children.FirstOrDefault() as Control)?.Focus(FocusState.Programmatic);
     }
 
-    private void ClosePowerMenu()
+    private void ClosePowerMenu(bool playSound = false)
     {
         if (!PowerMenuOpen)
             return;
+        if (playSound)
+            PlayMenuSound(MenuCue.Back);
         // Fade out; input already treats the menu as closed.
         _powerClosing = true;
         PowerOverlay.IsHitTestVisible = false;
@@ -233,6 +242,6 @@ public sealed partial class Dashboard
         await ChangeXboxModeAsync(enter: false);
     }
 
-    private void PowerOverlayTapped(object sender, TappedRoutedEventArgs args) => ClosePowerMenu();
+    private void PowerOverlayTapped(object sender, TappedRoutedEventArgs args) => ClosePowerMenu(playSound: true);
     private void PowerCardTapped(object sender, TappedRoutedEventArgs args) => args.Handled = true;
 }

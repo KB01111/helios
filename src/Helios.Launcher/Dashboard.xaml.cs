@@ -180,9 +180,11 @@ public sealed partial class Dashboard : Page
         DetailsArtFrame.Visibility = Visible(!_compact && DetailsImage.Source is not null);
     }
 
-    private void Navigate(Screen screen)
+    private void Navigate(Screen screen, MenuCue? cue = null)
     {
         bool changed = _screen != screen;
+        if (changed && cue is { } sound)
+            PlayMenuSound(sound);
         var previous = _screen;
         _screen = screen;
         HomePane.Visibility = Visible(screen == Screen.Home);
@@ -384,16 +386,18 @@ public sealed partial class Dashboard : Page
                 Style = (Style)Application.Current.Resources["HeliosPill"],
                 Tag = filter,
             };
-            chip.Click += (_, _) => SetFilter(filter);
+            chip.Click += (_, _) => SetFilter(filter, fromInput: true);
             _chips[filter] = chip;
             FilterChips.Children.Add(chip);
         }
         RenderChips();
     }
 
-    private void SetFilter(LibraryFilter filter)
+    private void SetFilter(LibraryFilter filter, bool fromInput = false)
     {
         bool changed = _filter != filter;
+        if (changed && fromInput)
+            PlayMenuSound(MenuCue.Switch);
         _filter = filter;
         RenderChips();
         ShowLibrary();
@@ -455,6 +459,7 @@ public sealed partial class Dashboard : Page
             menu.ShowAt(tile, position);
         else
             menu.ShowAt(tile);
+        PlayMenuSound(MenuCue.Open);
         args.Handled = true;
     }
 
@@ -463,7 +468,7 @@ public sealed partial class Dashboard : Page
         _selected = game;
         _returnScreen = _screen is Screen.Home or Screen.Library ? _screen : Screen.Home;
         UpdateDetails();
-        Navigate(Screen.Details);
+        Navigate(Screen.Details, MenuCue.Confirm);
     }
 
     private void TileFocused(object sender, RoutedEventArgs args)
@@ -503,32 +508,30 @@ public sealed partial class Dashboard : Page
     {
         if (PowerMenuOpen)
         {
-            ClosePowerMenu();
+            ClosePowerMenu(playSound: true);
         }
         else if (LaunchShowing)
         {
-            HideLaunch(animate: true);
+            HideLaunch(animate: true, playSound: true);
         }
         else if (KeyboardPane.Visibility == Visibility.Visible)
         {
+            PlayMenuSound(MenuCue.Back);
             KeyboardPane.Visibility = Visibility.Collapsed;
             SearchKeys.Focus(FocusState.Programmatic);
         }
         else if (_screen == Screen.Details)
         {
             _returnFocusId = _selected?.Id;
-            PlaySound(ElementSoundKind.GoBack);
-            Navigate(_returnScreen);
+            Navigate(_returnScreen, MenuCue.Back);
         }
         else if (_screen is Screen.Library or Screen.Settings)
         {
-            PlaySound(ElementSoundKind.GoBack);
-            Navigate(Screen.Home);
+            Navigate(Screen.Home, MenuCue.Back);
         }
         else if (_screen == Screen.Picker)
         {
-            PlaySound(ElementSoundKind.GoBack);
-            Navigate(Screen.Library);
+            Navigate(Screen.Library, MenuCue.Back);
         }
     }
 
@@ -557,9 +560,9 @@ public sealed partial class Dashboard : Page
 
     private static Visibility Visible(bool show) => show ? Visibility.Visible : Visibility.Collapsed;
 
-    private void HomeClicked(object sender, RoutedEventArgs args) => Navigate(Screen.Home);
-    private void LibraryClicked(object sender, RoutedEventArgs args) => Navigate(Screen.Library);
-    private void SettingsClicked(object sender, RoutedEventArgs args) => Navigate(Screen.Settings);
+    private void HomeClicked(object sender, RoutedEventArgs args) => Navigate(Screen.Home, MenuCue.Switch);
+    private void LibraryClicked(object sender, RoutedEventArgs args) => Navigate(Screen.Library, MenuCue.Switch);
+    private void SettingsClicked(object sender, RoutedEventArgs args) => Navigate(Screen.Settings, MenuCue.Switch);
     private void BackClicked(object sender, RoutedEventArgs args) => Back();
     private void SearchChanged(object sender, TextChangedEventArgs args) => ShowLibrary();
     private void HeroDetailsClicked(object sender, RoutedEventArgs args)

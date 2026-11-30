@@ -38,6 +38,7 @@ public sealed partial class Dashboard
     {
         if (_renderingInput || _store is not { } store)
             return;
+        PlayMenuSound(MenuCue.Confirm);
         _controllerEnabled = ControllerToggle.IsOn;
         _adaptiveHints = AdaptiveHintsToggle.IsOn;
         AdaptiveHintsToggle.IsEnabled = _controllerEnabled;
@@ -82,7 +83,7 @@ public sealed partial class Dashboard
     private void FocusSearchBox()
     {
         if (_screen != Screen.Library)
-            Navigate(Screen.Library);
+            Navigate(Screen.Library, MenuCue.Switch);
         KeyboardPane.Visibility = Visibility.Collapsed;
         DispatcherQueue.TryEnqueue(() => Search.Focus(FocusState.Keyboard));
     }
@@ -109,7 +110,7 @@ public sealed partial class Dashboard
         if (LaunchShowing)
         {
             if (args.Key == VirtualKey.Escape)
-                HideLaunch(animate: true);
+                HideLaunch(animate: true, playSound: true);
             args.Handled = args.Key is not VirtualKey.F11;
             if (args.Handled)
                 return;
@@ -205,7 +206,7 @@ public sealed partial class Dashboard
         if (LaunchShowing)
         {
             if (action == ControllerAction.Back)
-                HideLaunch(animate: true);
+                HideLaunch(animate: true, playSound: true);
             return;
         }
         // The power menu is modal: only movement, select and back reach it.
@@ -217,11 +218,11 @@ public sealed partial class Dashboard
             ControllerAction.Back => Back,
             ControllerAction.PreviousTab => () => CycleTab(-1),
             ControllerAction.NextTab => () => CycleTab(1),
-            ControllerAction.Menu => () => Navigate(Screen.Settings),
+            ControllerAction.Menu => () => Navigate(Screen.Settings, MenuCue.Switch),
             ControllerAction.View => () =>
             {
                 if (PowerMenuOpen)
-                    ClosePowerMenu();
+                    ClosePowerMenu(playSound: true);
                 else
                     OpenPowerMenu(fromClose: false);
             },
@@ -242,8 +243,7 @@ public sealed partial class Dashboard
     {
         Screen[] tabs = [Screen.Home, Screen.Library, Screen.Settings];
         int current = _screen switch { Screen.Home => 0, Screen.Settings => 2, _ => 1 };
-        PlaySound(step < 0 ? ElementSoundKind.MovePrevious : ElementSoundKind.MoveNext);
-        Navigate(tabs[(current + step + tabs.Length) % tabs.Length]);
+        Navigate(tabs[(current + step + tabs.Length) % tabs.Length], MenuCue.Switch);
     }
 
     private void OpenSearch()
@@ -257,7 +257,7 @@ public sealed partial class Dashboard
     {
         if (_screen != Screen.Library)
             return;
-        SetFilter(LibraryViews.Cycle(_filter, step));
+        SetFilter(LibraryViews.Cycle(_filter, step), fromInput: true);
         DispatcherQueue.TryEnqueue(RestoreFocus);
     }
 
@@ -310,6 +310,7 @@ public sealed partial class Dashboard
                 RestoreFocus();
             return;
         }
+        PlayMenuSound(MenuCue.Move);
         // Anchored Home shelves scroll themselves when a tile takes focus (AnchorShelf).
         if (FocusManager.GetFocusedElement(XamlRoot) is FrameworkElement focused && !ShelfIsAnchored(focused))
             focused.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = AnimationsEnabled });
@@ -335,6 +336,7 @@ public sealed partial class Dashboard
                     Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, "Clear search");
                 button.Click += (_, _) =>
                 {
+                    PlayMenuSound(MenuCue.Confirm);
                     Search.Text = key switch
                     {
                         "⌫" => Search.Text.Length != 0 ? Search.Text[..^1] : string.Empty,
@@ -349,7 +351,10 @@ public sealed partial class Dashboard
         bool wasHidden = KeyboardPane.Visibility != Visibility.Visible;
         KeyboardPane.Visibility = Visibility.Visible;
         if (wasHidden)
+        {
+            PlayMenuSound(MenuCue.Open);
             Motion.Enter(KeyboardPane, new System.Numerics.Vector3(0, -14, 0), 380);
+        }
         DispatcherQueue.TryEnqueue(() =>
         {
             UpdateLayout();

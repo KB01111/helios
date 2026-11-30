@@ -204,7 +204,7 @@ public sealed partial class Dashboard
 
     private OverlayWindow CreateOverlay()
     {
-        var overlay = new OverlayWindow();
+        var overlay = new OverlayWindow(_menuSounds);
         overlay.Command += OverlayCommandInvoked;
         overlay.Hidden += () =>
         {
@@ -306,6 +306,7 @@ public sealed partial class Dashboard
     {
         if (_updatingOverlaySetting)
             return;
+        PlayMenuSound(MenuCue.Confirm);
         _overlayEnabled = OverlayToggle.IsOn;
         if (!_overlayEnabled)
             _hooks?.SetHotKey(false);

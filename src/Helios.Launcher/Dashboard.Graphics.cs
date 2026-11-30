@@ -356,10 +356,12 @@ public sealed partial class Dashboard
         return true;
     }
 
-    private void HideLaunch(bool animate)
+    private void HideLaunch(bool animate, bool playSound = false)
     {
         if (!LaunchShowing)
             return;
+        if (playSound)
+            PlayMenuSound(MenuCue.Back);
         _launchTimeout?.Stop();
         int generation = _launchGeneration;
         void Done()
@@ -378,7 +380,8 @@ public sealed partial class Dashboard
             DispatcherQueue.TryEnqueue(RestoreFocus);
     }
 
-    private void LaunchOverlayTapped(object sender, Microsoft.UI.Xaml.Input.TappedRoutedEventArgs args) => HideLaunch(animate: true);
+    private void LaunchOverlayTapped(object sender, Microsoft.UI.Xaml.Input.TappedRoutedEventArgs args) =>
+        HideLaunch(animate: true, playSound: true);
 
     // ---- Settings: Graphics quality ----
 
@@ -388,7 +391,11 @@ public sealed partial class Dashboard
         foreach (var quality in GraphicsProfile.Levels)
         {
             var button = new Button { Content = GraphicsProfile.Label(quality), Style = style };
-            button.Click += (_, _) => SetGraphicsQuality(quality, persist: true);
+            button.Click += (_, _) =>
+            {
+                PlayMenuSound(MenuCue.Confirm);
+                SetGraphicsQuality(quality, persist: true);
+            };
             _qualityButtons[quality] = button;
             QualityRow.Children.Add(button);
         }
