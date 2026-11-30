@@ -5,7 +5,7 @@
     <Page.Resources>
         <DataTemplate x:Key="GameTile" x:DataType="local:Tile">
             <Button Width="{x:Bind TileWidth}" Height="{x:Bind TileHeight}" CornerRadius="{x:Bind Corner}" Style="{StaticResource HeliosTile}"
-                    Tag="{x:Bind Game}" Click="TileClicked" GotFocus="TileFocused" LostFocus="TileUnfocused" CenterPoint="{x:Bind Center}"
+                    Tag="{x:Bind Game}" Click="TileClicked" ContextRequested="TileContextRequested" GotFocus="TileFocused" LostFocus="TileUnfocused" CenterPoint="{x:Bind Center}"
                     AutomationProperties.Name="{x:Bind AccessibleName}">
                 <Button.ScaleTransition><Vector3Transition Duration="0:0:0.12" /></Button.ScaleTransition>
                 <Grid>
@@ -34,7 +34,7 @@
         </DataTemplate>
 
         <!-- Startup: the sun mark blooms, two light rings ripple out and the wordmark rises. About 1.4 s. -->
-        <Storyboard x:Key="IntroIn">
+        <Storyboard x:Key="IntroIn" SpeedRatio="3">
             <DoubleAnimation Storyboard.TargetName="IntroGlow" Storyboard.TargetProperty="Opacity" From="0" To=".95" Duration="0:0:0.8">
                 <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut" /></DoubleAnimation.EasingFunction>
             </DoubleAnimation>
@@ -89,7 +89,7 @@
         </Storyboard>
 
         <!-- Hand-off: the intro lifts away while the dashboard settles into place. -->
-        <Storyboard x:Key="IntroOut">
+        <Storyboard x:Key="IntroOut" SpeedRatio="3">
             <DoubleAnimation Storyboard.TargetName="IntroOverlay" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.45">
                 <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseIn" /></DoubleAnimation.EasingFunction>
             </DoubleAnimation>
@@ -111,6 +111,10 @@
 
     <Grid x:Name="Root" Background="{ThemeResource HeliosBase}" PreviewKeyDown="RootKeyDown" SizeChanged="RootResized"
           XYFocusKeyboardNavigation="Enabled">
+        <Grid.KeyboardAccelerators>
+            <KeyboardAccelerator Key="K" Modifiers="Control" Invoked="SearchShortcutInvoked" />
+            <KeyboardAccelerator Key="H" Modifiers="Control,Shift" Invoked="HomeMenuShortcutInvoked" />
+        </Grid.KeyboardAccelerators>
         <!-- Ambient backdrop: two layers crossfade so focus changes never flash. -->
         <Image x:Name="BackdropA" Stretch="UniformToFill" Opacity="0" IsHitTestVisible="False">
             <Image.OpacityTransition><ScalarTransition Duration="0:0:0.22" /></Image.OpacityTransition>
@@ -171,6 +175,10 @@
                         <TextBlock x:Name="BatteryText" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" />
                     </StackPanel>
                     <TextBlock x:Name="Clock" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center" />
+                    <Button x:Name="HomeMenuButton" Style="{StaticResource HeliosPill}" Padding="12,8" MinHeight="40" CornerRadius="20"
+                            Click="HomeMenuClicked" AutomationProperties.Name="Home menu" ToolTipService.ToolTip="Home menu (Ctrl+Shift+H)">
+                        <FontIcon Glyph="&#xE80F;" FontSize="14" />
+                    </Button>
                     <Button x:Name="PowerButton" Style="{StaticResource HeliosPill}" Padding="12,8" MinHeight="40" CornerRadius="20"
                             Click="PowerClicked" AutomationProperties.Name="Power options">
                         <FontIcon Glyph="&#xE7E8;" FontSize="14" />
@@ -185,7 +193,7 @@
                 </StackPanel>
             </Grid>
 
-            <ScrollViewer x:Name="ContentScroll" Grid.Row="1" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Hidden">
+            <ScrollViewer x:Name="ContentScroll" Grid.Row="1" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
                 <Grid x:Name="Body" Padding="40,8,40,24">
                     <!-- Home -->
                     <StackPanel x:Name="HomePane" Spacing="10">
@@ -213,7 +221,7 @@
                         </Grid>
                         <StackPanel x:Name="ShelfRow" Spacing="6" Visibility="Collapsed">
                             <TextBlock x:Name="ShelfTitle" Text="Jump back in" FontSize="20" FontWeight="SemiBold" />
-                            <ScrollViewer x:Name="ShelfScroll" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Hidden"
+                            <ScrollViewer x:Name="ShelfScroll" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto"
                                           VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled" Margin="-12,0">
                                 <ItemsRepeater x:Name="Shelf" ItemTemplate="{StaticResource GameTile}" Margin="12,10">
                                     <ItemsRepeater.Layout><StackLayout Orientation="Horizontal" Spacing="20" /></ItemsRepeater.Layout>
@@ -222,7 +230,7 @@
                         </StackPanel>
                         <StackPanel x:Name="FavoritesRow" Spacing="6" Visibility="Collapsed">
                             <TextBlock Text="Favorites" FontSize="20" FontWeight="SemiBold" />
-                            <ScrollViewer HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Hidden"
+                            <ScrollViewer HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto"
                                           VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled" Margin="-12,0">
                                 <ItemsRepeater x:Name="Favorites" ItemTemplate="{StaticResource GameTile}" Margin="12,10">
                                     <ItemsRepeater.Layout><StackLayout Orientation="Horizontal" Spacing="20" /></ItemsRepeater.Layout>
@@ -331,17 +339,19 @@
                                 <TextBlock Text="Xbox mode" FontSize="22" FontWeight="SemiBold" />
                                 <Grid ColumnSpacing="24" RowSpacing="8">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                    <Grid.RowDefinitions><RowDefinition /><RowDefinition /><RowDefinition /></Grid.RowDefinitions>
+                                    <Grid.RowDefinitions><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /></Grid.RowDefinitions>
                                     <TextBlock Text="Status" Foreground="{ThemeResource HeliosMuted}" />
                                     <TextBlock x:Name="ModeState" Grid.Column="1" FontWeight="SemiBold" />
-                                    <TextBlock Grid.Row="1" Text="Home app" Foreground="{ThemeResource HeliosMuted}" />
-                                    <TextBlock x:Name="HomeState" Grid.Row="1" Grid.Column="1" FontWeight="SemiBold" />
-                                    <TextBlock Grid.Row="2" Text="At sign-in" Foreground="{ThemeResource HeliosMuted}" />
-                                    <TextBlock x:Name="SignInState" Grid.Row="2" Grid.Column="1" FontWeight="SemiBold" />
+                                    <TextBlock Grid.Row="1" Text="Helios registration" Foreground="{ThemeResource HeliosMuted}" />
+                                    <TextBlock x:Name="RegistrationState" Grid.Row="1" Grid.Column="1" FontWeight="SemiBold" Text="Checking…" />
+                                    <TextBlock Grid.Row="2" Text="Selected home app" Foreground="{ThemeResource HeliosMuted}" />
+                                    <TextBlock x:Name="HomeState" Grid.Row="2" Grid.Column="1" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                    <TextBlock Grid.Row="3" Text="At sign-in" Foreground="{ThemeResource HeliosMuted}" />
+                                    <TextBlock x:Name="SignInState" Grid.Row="3" Grid.Column="1" FontWeight="SemiBold" />
                                 </Grid>
                                 <TextBlock x:Name="ModeMessage" TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
                                 <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <Button x:Name="ChooseHomeButton" Content="Choose home app" Style="{StaticResource HeliosPill}" Click="OpenModeClicked" />
+                                    <Button x:Name="ChooseHomeButton" Content="Windows Xbox mode settings" Style="{StaticResource HeliosPill}" Click="OpenModeClicked" />
                                     <Button x:Name="ModeSwitchButton" Content="Enter Xbox mode" Style="{StaticResource HeliosPill}" Click="ModeSwitchClicked" />
                                 </StackPanel>
                             </StackPanel>
@@ -353,12 +363,20 @@
                                 <TextBlock Text="Changes apply right away. Themes are saved on this PC and can be shared as files."
                                            TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
                                 <StackPanel x:Name="AppearanceRows" Spacing="14" />
-                                <ToggleSwitch x:Name="HintsToggle" Header="Show controller hints" Toggled="HintsChanged" />
+                                <ToggleSwitch x:Name="HintsToggle" Header="Show navigation hints" Toggled="HintsChanged" />
                                 <ToggleSwitch x:Name="ClockToggle" Header="Show the clock" Toggled="ClockChanged" />
                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                     <Button Content="Export theme" Style="{StaticResource HeliosPill}" Click="ExportThemeClicked" />
                                     <Button Content="Import theme" Style="{StaticResource HeliosPill}" Click="ImportThemeClicked" />
                                 </StackPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource HeliosCardStyle}">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="Input" FontSize="22" FontWeight="SemiBold" />
+                                <ToggleSwitch x:Name="ControllerToggle" Header="Enable controller navigation" Toggled="InputSettingsChanged" IsEnabled="False" />
+                                <ToggleSwitch x:Name="AdaptiveHintsToggle" Header="Show controller hints after controller input" Toggled="InputSettingsChanged" IsEnabled="False" />
                             </StackPanel>
                         </Border>
 
@@ -422,11 +440,13 @@
             <Border x:Name="PowerCard" Style="{StaticResource HeliosCardStyle}" Background="{ThemeResource HeliosPanel}"
                     HorizontalAlignment="Center" VerticalAlignment="Center" Width="420" Margin="16" Padding="28,24"
                     Tapped="PowerCardTapped">
-                <StackPanel Spacing="10">
-                    <TextBlock x:Name="PowerTitle" Text="Power" FontSize="28" FontWeight="Bold" TextWrapping="Wrap" />
-                    <TextBlock x:Name="PowerMessage" TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" Visibility="Collapsed" />
-                    <StackPanel x:Name="PowerChoices" Spacing="8" Margin="0,6,0,0" />
-                </StackPanel>
+                <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                    <StackPanel Spacing="10">
+                        <TextBlock x:Name="PowerTitle" Text="Power" FontSize="28" FontWeight="Bold" TextWrapping="Wrap" />
+                        <TextBlock x:Name="PowerMessage" TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" Visibility="Collapsed" />
+                        <StackPanel x:Name="PowerChoices" Spacing="8" Margin="0,6,0,0" />
+                    </StackPanel>
+                </ScrollViewer>
             </Border>
         </Grid>
 

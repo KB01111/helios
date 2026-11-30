@@ -5,8 +5,9 @@ namespace Helios.Library;
 
 public static partial class SteamLibrary
 {
-    public static GameScan Scan(string? root)
+    public static GameScan Scan(string? root, CancellationToken cancellation = default)
     {
+        cancellation.ThrowIfCancellationRequested();
         if (string.IsNullOrWhiteSpace(root))
             return new GameScan([], false);
 
@@ -43,10 +44,12 @@ public static partial class SteamLibrary
 
         foreach (string library in libraries)
         {
+            cancellation.ThrowIfCancellationRequested();
             try
             {
                 foreach (string file in Directory.EnumerateFiles(Path.Combine(library, "steamapps"), "appmanifest_*.acf"))
                 {
+                    cancellation.ThrowIfCancellationRequested();
                     try
                     {
                         if (ReadGame(file, root) is { } game)

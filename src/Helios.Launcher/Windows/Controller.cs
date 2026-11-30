@@ -9,6 +9,8 @@ internal sealed class Controller
 {
     private const uint LeftTriggerBit = 0x10000;
     private const uint RightTriggerBit = 0x20000;
+    private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(16);
+    private static readonly TimeSpan DiscoveryInterval = TimeSpan.FromMilliseconds(650);
     private readonly DispatcherQueueTimer _timer;
     private uint? _connected;
     private ulong _nextDiscovery;
@@ -22,12 +24,14 @@ internal sealed class Controller
     internal Controller(DispatcherQueue queue)
     {
         _timer = queue.CreateTimer();
-        _timer.Interval = TimeSpan.FromMilliseconds(16);
+        _timer.Interval = PollInterval;
         _timer.Tick += (_, _) => Poll();
     }
 
     internal void SetActive(bool active)
     {
+        if (active == _timer.IsRunning)
+            return;
         if (!active)
         {
             _timer.Stop();
@@ -36,6 +40,7 @@ internal sealed class Controller
         _needsNeutral = true;
         _previous = _direction = 0;
         _nextDiscovery = 0;
+        _timer.Interval = PollInterval;
         _timer.Start();
     }
 
@@ -43,7 +48,13 @@ internal sealed class Controller
     {
         ulong now = (ulong)Environment.TickCount64;
         if (!ReadState(now, out var input))
+        {
+            if (_timer.Interval != DiscoveryInterval)
+                _timer.Interval = DiscoveryInterval;
             return;
+        }
+        if (_timer.Interval != PollInterval)
+            _timer.Interval = PollInterval;
 
         // D-pad, Menu, View, A, B, X, Y, LB, RB. Triggers are folded in as virtual bits above the XInput range.
         uint buttons = (uint)(input.Gamepad.Buttons & 0xF33F);

@@ -4,6 +4,7 @@ using Helios_Launcher.Windows;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 
@@ -46,6 +47,7 @@ public sealed partial class Dashboard : Page
         _launch = launch;
         DesktopFullScreenPreference = desktopFullScreen;
         InitializeComponent();
+        Root.AddHandler(PointerPressedEvent, new PointerEventHandler(RootPointerPressed), handledEventsToo: true);
         PrepareIntro();
         _controller = new Controller(DispatcherQueue);
         _controller.ActionReceived += HandleController;
@@ -74,8 +76,12 @@ public sealed partial class Dashboard : Page
         _window.XboxModeChanged += XboxModeChanged;
         _window.Closed += (_, _) =>
         {
+            _closed = true;
+            _scanCancellation?.Cancel();
             _controller.SetActive(false);
             _clock.Stop();
+            _backgroundDelay.Stop();
+            _backdropDelay.Stop();
         };
         InitializeShell();
         UpdateClock();
@@ -87,9 +93,11 @@ public sealed partial class Dashboard : Page
     {
         bool active = args.WindowActivationState != WindowActivationState.Deactivated;
         _windowActive = active;
-        _controller.SetActive(active);
+        UpdateControllerPolling();
         if (!active)
         {
+            _scanCancellation?.Cancel();
+            _backdropDelay.Stop();
             _backgroundDelay.Start();
             return;
         }
@@ -102,6 +110,9 @@ public sealed partial class Dashboard : Page
         UpdateClock();
         UpdateBattery();
         UpdateXboxChrome();
+        ApplyBackdrop(_pendingBackdrop);
+        if (_refreshPending)
+            _ = RefreshLibraryAsync();
         if (_screen == Screen.Settings)
             _ = RefreshStartupAsync();
     }
@@ -134,7 +145,7 @@ public sealed partial class Dashboard : Page
         ExitGlyph.Glyph = active ? "\uE7F4" : "\uE8BB";
         ExitLabel.Visibility = Visible(active);
         AutomationPropertiesHelper.SetName(ExitButton, active ? "Return to the Windows desktop" : "Exit Helios");
-        AboutExitButton.Content = active ? "Close Helios" : "Exit Helios";
+        AboutExitButton.Content = XboxMode.IsManagedHome() ? "Close Helios" : "Exit Helios";
     }
 
     private void UpdateClock() => Clock.Text = DateTime.Now.ToString("t");
@@ -148,6 +159,7 @@ public sealed partial class Dashboard : Page
         Footer.Padding = new Thickness(gutter, 8, gutter, narrow ? 10 : 16);
         Brand.Visibility = Visible(!narrow);
         PowerCard.Width = Math.Min(420, Math.Max(280, args.NewSize.Width - 32));
+        PowerCard.MaxHeight = Math.Max(160, args.NewSize.Height - 32);
         // Keep the hero and the first shelf on screen together, from handhelds (800p) to TVs.
         _size = args.NewSize;
         ApplyLayoutMetrics();
@@ -297,7 +309,8 @@ public sealed partial class Dashboard : Page
     {
         _pendingBackdrop = game;
         _backdropDelay.Stop();
-        _backdropDelay.Start();
+        if (_windowActive && !_suspended)
+            _backdropDelay.Start();
     }
 
     // Store logos are icons, not scenery, so only real artwork becomes the ambient backdrop.
@@ -390,6 +403,27 @@ public sealed partial class Dashboard : Page
         OpenDetails(game);
     }
 
+    private void TileContextRequested(UIElement sender, ContextRequestedEventArgs args)
+    {
+        if (sender is not Button { Tag: GameEntry game } tile || PowerMenuOpen || IntroShowing)
+            return;
+        var menu = new MenuFlyout();
+        var play = new MenuFlyoutItem { Text = "Play", IsEnabled = game.IsAvailable };
+        play.Click += async (_, _) => await LaunchAsync(game);
+        menu.Items.Add(play);
+        var favorite = new MenuFlyoutItem { Text = game.IsFavorite ? "Remove from favorites" : "Add to favorites" };
+        favorite.Click += async (_, _) => await ToggleFavoriteAsync(game);
+        menu.Items.Add(favorite);
+        var details = new MenuFlyoutItem { Text = "Details" };
+        details.Click += (_, _) => OpenDetails(game);
+        menu.Items.Add(details);
+        if (args.TryGetPosition(tile, out var position))
+            menu.ShowAt(tile, position);
+        else
+            menu.ShowAt(tile);
+        args.Handled = true;
+    }
+
     private void OpenDetails(GameEntry game)
     {
         _selected = game;
@@ -453,13 +487,21 @@ public sealed partial class Dashboard : Page
 
     private void UpdateHints()
     {
-        (string Button, string Label)[] hints = PowerMenuOpen ? [("A", "Select"), ("B", "Close")] : _screen switch
-        {
-            Screen.Home => [("A", "Select"), ("X", "Search"), ("Y", "Favorite"), ("LB RB", "Tabs"), ("View", "Power")],
-            Screen.Library => [("A", "Select"), ("B", "Back"), ("X", "Search"), ("Y", "Favorite"), ("LT RT", "Filter")],
-            Screen.Details => [("A", "Select"), ("B", "Back"), ("Y", "Favorite")],
-            _ => [("A", "Select"), ("B", "Back"), ("LB RB", "Tabs")],
-        };
+        bool controllerHints = _controllerInput && _controllerEnabled && _adaptiveHints;
+        (string Button, string Label)[] hints = PowerMenuOpen
+            ? controllerHints ? [("A", "Select"), ("B", "Close")] : [("Enter", "Select"), ("Esc", "Close")]
+            : controllerHints ? _screen switch
+            {
+                Screen.Home => [("A", "Select"), ("X", "Search"), ("Y", "Favorite"), ("LB RB", "Tabs"), ("View", "Power")],
+                Screen.Library => [("A", "Select"), ("B", "Back"), ("X", "Search"), ("Y", "Favorite"), ("LT RT", "Filter")],
+                Screen.Details => [("A", "Select"), ("B", "Back"), ("Y", "Favorite")],
+                _ => [("A", "Select"), ("B", "Back"), ("LB RB", "Tabs")],
+            } : _screen switch
+            {
+                Screen.Home => [("Ctrl+K", "Search"), ("Ctrl+Shift+H", "Home menu")],
+                Screen.Library => [("Ctrl+K", "Search"), ("Esc", "Back"), ("Right-click", "Actions")],
+                _ => [("Tab", "Move"), ("Enter", "Select"), ("Esc", "Back")],
+            };
         Hints.Children.Clear();
         foreach (var (button, label) in hints)
             Hints.Children.Add(Hint(button, label));
@@ -528,7 +570,7 @@ public sealed partial class Dashboard : Page
     /// <summary>Settings > About: in Xbox mode, closing Helios needs confirmation.</summary>
     private void AboutExitClicked(object sender, RoutedEventArgs args)
     {
-        if (XboxMode.IsActive() != true)
+        if (!XboxMode.IsManagedHome())
             _window.CloseForReal();
         else
             OpenPowerMenu(fromClose: true);

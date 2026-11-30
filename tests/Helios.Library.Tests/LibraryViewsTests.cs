@@ -43,7 +43,7 @@ public sealed class LibraryViewsTests
     [InlineData("KB01111.HeliosLauncher_5kwfp535vx8rc!App", true, "Helios")]
     [InlineData("kb01111.helioslauncher_5kwfp535vx8rc!app", true, "Helios")]
     [InlineData(GamingHomeState.XboxAppId, false, "Xbox app")]
-    [InlineData(null, false, "Xbox app")]
+    [InlineData(null, false, "Unknown")]
     [InlineData("ArtemShpynov.AnyFSE_by4wjhxmygwr8!App", false, "ArtemShpynov.AnyFSE")]
     public void GamingHome_RecognizesHelios(string? configured, bool isHelios, string name)
     {

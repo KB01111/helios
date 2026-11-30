@@ -13,6 +13,8 @@ public sealed class XboxIntegrationTests : IDisposable
     [InlineData("Protocol", "helios-launcher://library", LaunchTarget.Library, false)]
     [InlineData("Protocol", "helios-launcher://home", LaunchTarget.Home, false)]
     [InlineData("Protocol", "https://example.com/library", LaunchTarget.Home, false)]
+    [InlineData("Protocol", "windows.gaming:///unknown", LaunchTarget.Home, false)]
+    [InlineData("Protocol", "windows.gaming://lib/rary", LaunchTarget.Home, false)]
     [InlineData("Launch", null, LaunchTarget.Home, false)]
     [InlineData("Protocol", "not a uri", LaunchTarget.Home, false)]
     public void LaunchRequest_MapsGameBarButtons(string kind, string? uri, LaunchTarget target, bool gaming)
@@ -31,12 +33,30 @@ public sealed class XboxIntegrationTests : IDisposable
     }
 
     [Fact]
-    public void HomeState_ObservedActivationCountsOnlyWhenRegistryIsSilent()
+    public void HomeState_ObservedActivationDoesNotBecomeCurrentSelection()
     {
         const string helios = "KB01111.HeliosLauncher_abc!App";
-        Assert.True(GamingHomeState.From(null, null, helios, observedAsHome: true).IsHelios);
+        var unknown = GamingHomeState.From(null, null, helios, observedAsHome: true);
+        Assert.False(unknown.IsHelios);
+        Assert.True(unknown.ObservedAsHome);
+        Assert.Equal("Unknown", unknown.HomeDisplayName);
         Assert.False(GamingHomeState.From(GamingHomeState.XboxAppId, null, helios, observedAsHome: true).IsHelios);
-        Assert.False(GamingHomeState.From(null, null, helios).IsHelios);
+        Assert.True(GamingHomeState.From(helios, null, helios).IsHelios);
+    }
+
+    [Fact]
+    public void PendingLaunch_KeepsLatestDestinationBeforeWindowIsReady()
+    {
+        var pending = new PendingLaunch();
+        pending.Offer(LaunchRequest.Parse("Protocol", "windows.gaming:///home"));
+        var library = LaunchRequest.Parse("Protocol", "windows.gaming:///library");
+        pending.Offer(library);
+        pending.Offer(LaunchRequest.Default);
+
+        Assert.Equal(library, pending.Take());
+        Assert.Null(pending.Take());
+        pending.Offer(LaunchRequest.Default);
+        Assert.Equal(LaunchRequest.Default, pending.Take());
     }
 
     [Fact]

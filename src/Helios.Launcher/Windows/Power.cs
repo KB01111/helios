@@ -2,7 +2,7 @@ using System.Runtime.InteropServices;
 
 namespace Helios_Launcher.Windows;
 
-internal enum PowerAction { Sleep, Restart, ShutDown, SignOut }
+internal enum PowerAction { Sleep, TurnOffDisplay, Restart, ShutDown, SignOut }
 
 /// <summary>
 /// Console-style power controls for the Xbox mode home, plus Windows Error Reporting restart registration so a
@@ -23,25 +23,17 @@ internal static class Power
     /// <summary>Runs a power action. Returns false when Windows refused it.</summary>
     internal static bool Run(PowerAction action) => action switch
     {
-        PowerAction.Sleep => Sleep(),
+        PowerAction.Sleep => EnableShutdownPrivilege() && SetSuspendState(false, false, false),
+        PowerAction.TurnOffDisplay => PostMessage(Broadcast, WmSysCommand, ScMonitorPower, 2),
         PowerAction.Restart => Exit(EwxReboot),
         // Hybrid shutdown matches Start > Shut down when Fast Startup is on; fall back to a full shutdown.
         PowerAction.ShutDown => Exit(EwxPowerOff | EwxHybridShutdown) || Exit(EwxPowerOff),
         _ => ExitWindowsEx(EwxLogoff, ShutdownReasonPlanned),
     };
 
-    private static bool Sleep()
-    {
-        // Handhelds use Modern Standby (S0 low power idle), where SetSuspendState does nothing. Turning the
-        // display off is how Windows enters standby there, the same as pressing the power button.
-        if (!IsModernStandby())
-            return EnableShutdownPrivilege() && SetSuspendState(false, false, false);
-        return PostMessage(Broadcast, WmSysCommand, ScMonitorPower, 2);
-    }
-
     private static bool Exit(uint flags) => EnableShutdownPrivilege() && ExitWindowsEx(flags, ShutdownReasonPlanned);
 
-    private static bool IsModernStandby()
+    internal static bool IsModernStandby()
     {
         // SYSTEM_POWER_CAPABILITIES: AoAc (always on, always connected) is the BOOLEAN at offset 20.
         var capabilities = new byte[128];

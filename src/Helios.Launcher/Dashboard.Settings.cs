@@ -1,6 +1,5 @@
 using Helios.Library;
 using Helios_Launcher.Windows;
-using Microsoft.Data.Sqlite;
 using Microsoft.UI.Xaml;
 using Windows.ApplicationModel;
 
@@ -11,10 +10,14 @@ public sealed partial class Dashboard
     private bool _updatingSettings;
     private bool _fullScreenPreferencePending;
     private bool _gamingShellActivatedWhileLoading;
+    private bool _checkingRegistration;
+    private bool _switchingXboxMode;
     private const string StartupId = "HeliosSignIn";
 
     private async Task RefreshStartupAsync()
     {
+        RenderXboxMode();
+        _ = RefreshXboxRegistrationAsync();
         if (_updatingSettings)
             return;
         _updatingSettings = true;
@@ -34,7 +37,28 @@ public sealed partial class Dashboard
         {
             _updatingSettings = false;
         }
-        RenderXboxMode();
+    }
+
+    private async Task RefreshXboxRegistrationAsync()
+    {
+        if (_checkingRegistration)
+            return;
+        _checkingRegistration = true;
+        try
+        {
+            bool? registered = await XboxMode.IsRegisteredAsync();
+            if (!_closed)
+                RegistrationState.Text = registered switch
+                {
+                    true => "Registered",
+                    false => "Missing",
+                    null => "Unknown",
+                };
+        }
+        finally
+        {
+            _checkingRegistration = false;
+        }
     }
 
     private void RenderXboxMode()
@@ -51,25 +75,20 @@ public sealed partial class Dashboard
             false => "Off",
             null => "Not reported by this Windows build",
         };
-        HomeState.Text = home.IsHelios ? "Helios ✓" : home.HomeDisplayName;
+        HomeState.Text = home.HomeDisplayName;
         SignInState.Text = home.StartupToHome switch
         {
             true => "Starts in Xbox mode",
             false => "Starts on the desktop",
             null => "Not configured",
         };
-        // Wording follows Microsoft's Xbox mode guide: handhelds pick a home app; other PCs turn on Enable Xbox mode.
-        ModeMessage.Text = !home.IsHelios
-            ? "On a gaming handheld, choose Helios under Choose home app, then turn on Enter Xbox mode on startup. "
-              + "On other PCs, turn on Enable Xbox mode, and Show Xbox mode in Task View if you want it there. "
-              + "If Helios is missing from Choose home app, reinstall it with scripts/Install-Helios.ps1, which adds the gaming home capability."
-            : home.StartupToHome != true
-                ? "Helios is the Xbox mode home: Home in Game Bar returns here and Library opens your games. "
-                  + "Turn on Enter Xbox mode on startup to boot straight into Helios."
-                : "Helios opens when Windows starts in Xbox mode. Home in Game Bar returns here, Library opens your games, "
-                  + "and Win+F11 switches between Xbox mode and the desktop.";
+        ModeMessage.Text = home.IsHelios
+            ? "Use Home or Library in Game Bar to return to Helios. Win+F11 switches between Xbox mode and the desktop."
+            : home.HomeApp is null && home.ObservedAsHome
+                ? "Windows has opened Helios as home before. Open Windows Settings to check the current selection."
+                : "Open Windows Settings and choose Helios if the home app picker is available on this PC.";
         ModeSwitchButton.Content = active == true ? "Return to desktop" : "Enter Xbox mode";
-        ModeSwitchButton.IsEnabled = active == true || canSet;
+        ModeSwitchButton.IsEnabled = !_switchingXboxMode && (active == true || canSet);
         AboutText.Text = $"Helios Launcher {AppVersion()} · {XboxMode.AppUserModelId ?? "running without package identity"}";
     }
 
@@ -86,20 +105,38 @@ public sealed partial class Dashboard
         }
     }
 
-    private void ModeSwitchClicked(object sender, RoutedEventArgs args)
+    private async void ModeSwitchClicked(object sender, RoutedEventArgs args) =>
+        await ChangeXboxModeAsync(XboxMode.IsActive() != true);
+
+    private async Task ChangeXboxModeAsync(bool enter)
     {
-        bool enter = XboxMode.IsActive() != true;
-        Status.Text = XboxMode.Set(enter) switch
+        if (_switchingXboxMode)
+            return;
+        _switchingXboxMode = true;
+        ModeSwitchButton.IsEnabled = false;
+        Status.Text = enter ? "Requesting Xbox mode…" : "Requesting the Windows desktop…";
+        try
         {
-            XboxMode.SetResult.AppliesAfterRestart => enter
-                ? "Windows will start Xbox mode after a restart, with background apps limited for gaming."
-                : "Windows will return to the desktop after a restart.",
-            XboxMode.SetResult.Declined => enter
-                ? "Windows did not enter Xbox mode. Check Settings > Gaming > Xbox mode, or press Win+F11."
-                : "Windows did not leave Xbox mode. Use Game Bar, Task View or Win+F11.",
-            _ => Status.Text,
-        };
-        RenderXboxMode();
+            var change = Task.Run(() => XboxMode.Set(enter));
+            if (await Task.WhenAny(change, Task.Delay(TimeSpan.FromSeconds(5))) != change && !_closed)
+                Status.Text = "Windows is still responding. You can also switch modes with Win+F11 or Game Bar.";
+            var result = await change;
+            if (!_closed)
+                Status.Text = result switch
+                {
+                    XboxMode.SetResult.AppliesAfterRestart => enter
+                        ? "Windows will start Xbox mode after a restart."
+                        : "Windows will return to the desktop after a restart.",
+                    XboxMode.SetResult.Declined => "Windows did not switch modes. Use Game Bar, Task View or Win+F11.",
+                    _ => enter ? "Xbox mode requested." : "Windows desktop requested.",
+                };
+        }
+        finally
+        {
+            _switchingXboxMode = false;
+            if (!_closed)
+                RenderXboxMode();
+        }
     }
 
     private void RenderStartup(StartupTask task)
@@ -120,11 +157,13 @@ public sealed partial class Dashboard
         if (_updatingSettings)
             return;
         _updatingSettings = true;
+        bool requested = StartupToggle.IsOn;
+        StartupTask? task = null;
         StartupToggle.IsEnabled = false;
         try
         {
-            var task = await StartupTask.GetAsync(StartupId);
-            if (StartupToggle.IsOn)
+            task = await StartupTask.GetAsync(StartupId);
+            if (requested)
                 await task.RequestEnableAsync();
             else
                 task.Disable();
@@ -132,6 +171,13 @@ public sealed partial class Dashboard
         }
         catch (Exception error) when (IsLocalError(error))
         {
+            if (task is not null)
+                RenderStartup(task);
+            else
+            {
+                StartupToggle.IsOn = !requested;
+                StartupToggle.IsEnabled = true;
+            }
             StartupMessage.Text = $"Could not change startup. {error.Message}";
         }
         finally
@@ -143,7 +189,7 @@ public sealed partial class Dashboard
     /// <summary>Full screen on the desktop, as saved. Loaded once with the library so input never waits on SQLite.</summary>
     private bool DesktopFullScreenPreference { get; set; }
 
-    private void LoadFullScreenPreference(LibraryStore store)
+    private void LoadFullScreenPreference(LibraryStore store, string? savedPreference)
     {
         if (_fullScreenPreferencePending)
         {
@@ -152,7 +198,7 @@ public sealed partial class Dashboard
             return;
         }
 
-        DesktopFullScreenPreference = store.GetSetting("fullScreen") != "false";
+        DesktopFullScreenPreference = savedPreference != "false";
         _window.SetFullScreen(DesktopFullScreenPreference || _launch.FromStartupTask
             || _launch.FromGamingShell || _gamingShellActivatedWhileLoading);
 
@@ -172,17 +218,8 @@ public sealed partial class Dashboard
             _fullScreenPreferencePending = true;
     }
 
-    private void SaveFullScreenPreference(LibraryStore store)
-    {
-        try
-        {
-            store.SetSetting("fullScreen", DesktopFullScreenPreference ? "true" : "false");
-        }
-        catch (SqliteException error)
-        {
-            Status.Text = $"The display setting could not be saved. {error.Message}";
-        }
-    }
+    private void SaveFullScreenPreference(LibraryStore store) =>
+        _ = SaveSettingAsync(store, "fullScreen", DesktopFullScreenPreference ? "true" : "false", "display setting");
 
     private void FullScreenChanged(object sender, RoutedEventArgs args)
     {
@@ -190,10 +227,10 @@ public sealed partial class Dashboard
             ApplyFullScreen(FullScreenToggle.IsOn);
     }
 
-    private void OpenModeClicked(object sender, RoutedEventArgs args) => OpenSettings("ms-settings:gaming-fullscreen");
-    private void OpenStartupClicked(object sender, RoutedEventArgs args) => OpenSettings("ms-settings:startupapps");
+    private void OpenModeClicked(object sender, RoutedEventArgs args) => OpenSystemSurface("ms-settings:gaming-fullscreen", "Windows settings");
+    private void OpenStartupClicked(object sender, RoutedEventArgs args) => OpenSystemSurface("ms-settings:startupapps", "Windows settings");
 
-    private void OpenSettings(string uri)
+    private void OpenSystemSurface(string uri, string name)
     {
         try
         {
@@ -201,7 +238,7 @@ public sealed partial class Dashboard
         }
         catch (Exception error) when (IsLocalError(error))
         {
-            Status.Text = $"Could not open Windows settings. {error.Message}";
+            Status.Text = $"Could not open {name}. {error.Message}";
         }
     }
 }

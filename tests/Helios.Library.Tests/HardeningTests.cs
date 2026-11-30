@@ -35,6 +35,26 @@ public sealed class HardeningTests : IDisposable
     }
 
     [Fact]
+    public void WindowsScan_DiscardsBothCompleteAndPartialResultsWhenPinIntentChanges()
+    {
+        var store = new LibraryStore(Path.Combine(_root, "library.db"));
+        var first = new GameEntry("windows:first", "First", GameSource.Windows, "First_abcd!App");
+        var second = new GameEntry("windows:second", "Second", GameSource.Windows, "Second_abcd!App");
+        store.AddPinnedGame(first);
+        var oldPins = store.ReadPinnedWindowsTargets();
+
+        store.AddPinnedGame(second);
+        Assert.False(store.ApplyWindowsScan(new GameScan([first], true), oldPins));
+        Assert.All(store.ReadGames(), item => Assert.True(item.IsAvailable));
+
+        var newPins = store.ReadPinnedWindowsTargets();
+        store.RemoveGame(first.Id);
+        Assert.False(store.ApplyWindowsScan(new GameScan([first], false), newPins));
+        Assert.Equal(second.Id, Assert.Single(store.ReadGames()).Id);
+        Assert.True(store.ApplyWindowsScan(new GameScan([second], true), store.ReadPinnedWindowsTargets()));
+    }
+
+    [Fact]
     public void DiagnosticsLog_AppendsAndStartsOverAtTheLimit()
     {
         string path = Path.Combine(_root, "crash.log");

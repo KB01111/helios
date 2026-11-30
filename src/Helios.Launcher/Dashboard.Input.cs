@@ -11,22 +11,96 @@ namespace Helios_Launcher;
 
 public sealed partial class Dashboard
 {
+    private const string ControllerSetting = "controllerEnabled";
+    private const string AdaptiveHintsSetting = "adaptiveHints";
+    private bool _controllerEnabled = true;
+    private bool _adaptiveHints = true;
+    private bool _controllerInput;
+    private bool _renderingInput;
+
+    private void LoadInputSettings(IReadOnlyDictionary<string, string> settings)
+    {
+        _controllerEnabled = settings.GetValueOrDefault(ControllerSetting) != "false";
+        _adaptiveHints = settings.GetValueOrDefault(AdaptiveHintsSetting) != "false";
+        _renderingInput = true;
+        ControllerToggle.IsOn = _controllerEnabled;
+        ControllerToggle.IsEnabled = true;
+        AdaptiveHintsToggle.IsOn = _adaptiveHints;
+        AdaptiveHintsToggle.IsEnabled = _controllerEnabled;
+        _renderingInput = false;
+        UpdateControllerPolling();
+        UpdateHints();
+    }
+
+    private async void InputSettingsChanged(object sender, RoutedEventArgs args)
+    {
+        if (_renderingInput || _store is not { } store)
+            return;
+        _controllerEnabled = ControllerToggle.IsOn;
+        _adaptiveHints = AdaptiveHintsToggle.IsOn;
+        AdaptiveHintsToggle.IsEnabled = _controllerEnabled;
+        UpdateControllerPolling();
+        UpdateHints();
+        var (key, enabled) = ReferenceEquals(sender, ControllerToggle)
+            ? (ControllerSetting, _controllerEnabled) : (AdaptiveHintsSetting, _adaptiveHints);
+        await SaveSettingAsync(store, key, enabled ? "true" : "false", "input preference");
+    }
+
+    private void UpdateControllerPolling() => _controller.SetActive(_controllerEnabled && _windowActive && !_suspended && _homeMenu is null);
+
+    private void SetInputSource(bool controller)
+    {
+        if (_controllerInput == controller)
+            return;
+        _controllerInput = controller;
+        UpdateHints();
+    }
+
+    private void RootPointerPressed(object sender, PointerRoutedEventArgs args) => SetInputSource(false);
+
+    private void SearchShortcutInvoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        if (PowerMenuOpen || _homeMenu is not null)
+            return;
+        args.Handled = true;
+        SetInputSource(false);
+        if (IntroShowing)
+        {
+            _focusSearchAfterIntro = true;
+            FinishIntro();
+            return;
+        }
+        FocusSearchBox();
+    }
+
+    private bool _focusSearchAfterIntro;
+
+    private void FocusSearchBox()
+    {
+        if (_screen != Screen.Library)
+            Navigate(Screen.Library);
+        KeyboardPane.Visibility = Visibility.Collapsed;
+        DispatcherQueue.TryEnqueue(() => Search.Focus(FocusState.Keyboard));
+    }
+
     private void RootKeyDown(object sender, KeyRoutedEventArgs args)
     {
+        if (args.Key is >= VirtualKey.GamepadA and <= VirtualKey.GamepadRightThumbstickLeft)
+        {
+            // These inputs are handled by XInput while the dashboard owns focus.
+            args.Handled = true;
+            return;
+        }
+        SetInputSource(false);
         if (IntroShowing)
         {
             // Nothing behind the intro should move; Enter, Space or Escape skips straight to the dashboard.
             if (args.Key is VirtualKey.Enter or VirtualKey.Space or VirtualKey.Escape)
                 FinishIntro();
-            args.Handled = args.Key is not VirtualKey.F11;
+            args.Handled = args.Key is not (VirtualKey.F11 or VirtualKey.Control or VirtualKey.LeftControl or VirtualKey.RightControl)
+                && !(args.Key == VirtualKey.K && IsKeyDown(VirtualKey.Control));
             if (args.Handled)
                 return;
-        }
-        if (args.Key is >= VirtualKey.GamepadA and <= VirtualKey.GamepadRightThumbstickLeft)
-        {
-            // XInput handles this controller event to avoid double activation through XAML.
-            args.Handled = true;
-            return;
         }
         if (PowerMenuOpen && args.Key is VirtualKey.Up or VirtualKey.Down or VirtualKey.Left or VirtualKey.Right)
         {
@@ -43,23 +117,28 @@ public sealed partial class Dashboard
         }
         if (args.Key == VirtualKey.Escape)
         {
-            // In Xbox mode Helios stays full screen; Escape only navigates back.
-            if (!PowerMenuOpen && _screen == Screen.Home && _window.IsFullScreen && XboxMode.IsActive() != true)
-                ApplyFullScreen(false);
-            else
+            if (PowerMenuOpen || _screen != Screen.Home)
+            {
                 Back();
-            args.Handled = true;
+                args.Handled = true;
+            }
         }
-        else if (args.Key == VirtualKey.F11 && XboxMode.IsActive() != true)
+        else if (args.Key == VirtualKey.F11 && XboxMode.IsActive() != true && !PowerMenuOpen && !WindowsKeyDown())
         {
             ApplyFullScreen(!_window.IsFullScreen);
             args.Handled = true;
         }
     }
 
+    private static bool WindowsKeyDown() => IsKeyDown(VirtualKey.LeftWindows) || IsKeyDown(VirtualKey.RightWindows);
+
+    private static bool IsKeyDown(VirtualKey key) =>
+        (Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(key) & global::Windows.UI.Core.CoreVirtualKeyStates.Down) != 0;
+
     // One small handler per controller action keeps each path flat and easy to test by hand.
     private void HandleController(ControllerAction action)
     {
+        SetInputSource(true);
         if (IntroShowing)
         {
             if (action is ControllerAction.Confirm or ControllerAction.Back or ControllerAction.Menu)
@@ -196,12 +275,12 @@ public sealed partial class Dashboard
         });
     }
 
-    private void ToggleFavoriteFromFocus()
+    private async void ToggleFavoriteFromFocus()
     {
         GameEntry? game = FocusManager.GetFocusedElement(XamlRoot) is Button { Tag: GameEntry focused } ? focused
             : _screen == Screen.Details ? _selected : null;
         if (game is not null)
-            ToggleFavorite(game);
+            await ToggleFavoriteAsync(game);
     }
 
     private void SearchKeysClicked(object sender, RoutedEventArgs args) => ShowKeyboard();

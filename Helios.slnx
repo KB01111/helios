@@ -1,4 +1,7 @@
 <Solution>
+  <Configurations>
+    <Platform Name="x64" />
+  </Configurations>
   <Folder Name="/src/">
     <Project Path="src/Helios.Launcher/Helios.Launcher.csproj" />
     <Project Path="src/Helios.Library/Helios.Library.csproj" />

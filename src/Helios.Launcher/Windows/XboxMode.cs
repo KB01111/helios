@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Helios.Library;
 using Microsoft.Win32;
+using Windows.ApplicationModel.AppExtensions;
 
 namespace Helios_Launcher.Windows;
 
@@ -78,6 +79,7 @@ internal sealed class XboxMode : IDisposable
     }
 
     private const string ObservedHomeFile = "gaming-home.seen";
+    private static bool _activatedAsHomeThisSession;
 
     /// <summary>True once Windows has activated Helios through Game Bar Home or Library (windows.gaming:///...).</summary>
     internal static bool ObservedAsHome { get; private set; }
@@ -87,10 +89,35 @@ internal sealed class XboxMode : IDisposable
 
     internal static void RecordObservedHome(string dataDirectory)
     {
+        _activatedAsHomeThisSession = true;
         if (ObservedAsHome)
             return;
         ObservedAsHome = true;
         DiagnosticsLog.Append(Path.Combine(dataDirectory, ObservedHomeFile), DateTimeOffset.UtcNow.ToString("O"));
+    }
+
+    internal static bool IsManagedHome()
+    {
+        if (IsActive() != true)
+            return false;
+        var home = ReadHome();
+        return home.IsHelios || (home.HomeApp is null && _activatedAsHomeThisSession);
+    }
+
+    internal static async Task<bool?> IsRegisteredAsync()
+    {
+        if (AppUserModelId is not { } appId)
+            return null;
+        try
+        {
+            var catalog = AppExtensionCatalog.Open("windows.gamingApp");
+            var apps = await catalog.FindAllAsync();
+            return apps.Any(app => string.Equals(app.AppInfo.AppUserModelId, appId, StringComparison.OrdinalIgnoreCase));
+        }
+        catch (Exception error) when (error is COMException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            return null;
+        }
     }
 
     internal static GamingHomeState ReadHome()
@@ -110,13 +137,17 @@ internal sealed class XboxMode : IDisposable
         }
     }
 
-    internal static void WriteActivation(string dataDirectory, string activation, long elapsedMilliseconds)
+    internal static void WriteActivation(string dataDirectory, string activation, long? elapsedMilliseconds = null, bool? foreground = null)
     {
         string state = IsActive() is { } active ? (active ? "active" : "inactive") : "unknown";
         var home = ReadHome();
         string entry = $"{DateTimeOffset.UtcNow:O} activation={activation} xboxMode={state} "
             + $"home={(home.IsHelios ? "helios" : home.HomeApp ?? "unset")} startupToHome={home.StartupToHome?.ToString() ?? "unset"} "
-            + $"windowMs={elapsedMilliseconds}";
+            + $"lastObservedHome={home.ObservedAsHome}";
+        if (elapsedMilliseconds is { } milliseconds)
+            entry += $" windowMs={milliseconds}";
+        if (foreground is { } focused)
+            entry += $" foreground={focused}";
         if (!DiagnosticsLog.Append(Path.Combine(dataDirectory, "activation.log"), entry))
             Debug.WriteLine("activation.log could not be written");
     }

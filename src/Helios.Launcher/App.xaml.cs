@@ -9,16 +9,15 @@ namespace Helios_Launcher;
 public partial class App : Application
 {
     private MainWindow? _window;
+    private PendingLaunch Activations { get; init; } = new();
 
     public App()
     {
         InitializeComponent();
-        // As the Xbox mode home, a crash leaves an empty session, so log and keep running whenever the UI thread allows.
         UnhandledException += (_, args) =>
         {
             LogCrash("ui", args.Exception);
-            args.Handled = true;
-            _window?.ReportError(args.Exception);
+            // Recoverable operation failures are handled at their call sites. Let Windows recover a broken shell.
         };
         TaskScheduler.UnobservedTaskException += (_, args) =>
         {
@@ -55,16 +54,21 @@ public partial class App : Application
             return;
         }
 
+        var activations = new PendingLaunch();
+        DispatcherQueue? dispatcher = null;
+        App? app = null;
+        primary.Activated += (_, args) =>
+        {
+            activations.Offer(ReadLaunch(args));
+            Volatile.Read(ref dispatcher)?.TryEnqueue(() => app?.DrainActivations());
+        };
+
         Start(_ =>
         {
             var queue = DispatcherQueue.GetForCurrentThread();
             SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(queue));
-            var app = new App { Launch = ReadLaunch(activation) };
-            primary.Activated += (_, args) =>
-            {
-                var launch = ReadLaunch(args);
-                queue.TryEnqueue(() => app._window?.BringToFront(launch));
-            };
+            app = new App { Launch = ReadLaunch(activation), Activations = activations };
+            Volatile.Write(ref dispatcher, queue);
         });
     }
 
@@ -77,7 +81,16 @@ public partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
-        _window = new MainWindow(Launch);
+        var redirected = Activations.Take();
+        var launch = redirected is { HasDestination: true } ? redirected : Launch;
+        _window = new MainWindow(launch);
         _window.Activate();
+        DrainActivations();
+    }
+
+    private void DrainActivations()
+    {
+        if (_window is { } window && Activations.Take() is { } launch)
+            window.BringToFront(launch);
     }
 }

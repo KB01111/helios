@@ -13,6 +13,7 @@ public sealed partial class MainWindow : Window
 {
     private readonly nint _handle;
     private readonly XboxMode _xboxMode = new();
+    private readonly DateTime _processStarted;
     internal string DataDirectory { get; }
     internal bool IsFullScreen => AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen;
 
@@ -30,6 +31,8 @@ public sealed partial class MainWindow : Window
     internal MainWindow(LaunchRequest launch)
     {
         InitializeComponent();
+        using var process = Process.GetCurrentProcess();
+        _processStarted = process.StartTime;
         _handle = WindowNative.GetWindowHandle(this);
         AppWindow.SetIcon("Assets/AppIcon.ico");
         AppWindow.TitleBar.PreferredTheme = TitleBarTheme.Dark;
@@ -51,17 +54,17 @@ public sealed partial class MainWindow : Window
         AppWindow.MoveAndResize(new RectInt32(area.X + (area.Width - width) / 2, area.Y + (area.Height - height) / 2, width, height));
         // Helios is a console-style home, so it starts full screen. Xbox mode, Game Bar and sign-in launches always do.
         SetFullScreen(desktopFullScreen || launch.FromStartupTask || launch.FromGamingShell || XboxMode.IsActive() == true);
-        Power.SetRestartOnCrash(XboxMode.IsActive() == true);
+        Power.SetRestartOnCrash(XboxMode.IsManagedHome());
 
         var queue = DispatcherQueue;
         _xboxMode.Changed += () => queue.TryEnqueue(() =>
         {
-            Power.SetRestartOnCrash(XboxMode.IsActive() == true);
+            Power.SetRestartOnCrash(XboxMode.IsManagedHome());
             XboxModeChanged?.Invoke();
         });
         AppWindow.Closing += (_, args) =>
         {
-            if (_closeAllowed || XboxMode.IsActive() != true)
+            if (_closeAllowed || !XboxMode.IsManagedHome())
                 return;
             args.Cancel = true;
             CloseBlocked?.Invoke();
@@ -71,11 +74,7 @@ public sealed partial class MainWindow : Window
             Power.SetRestartOnCrash(false); // A deliberate exit must not bring Helios back.
             _xboxMode.Dispose();
         };
-        dashboard.Loaded += (_, _) =>
-        {
-            using var process = Process.GetCurrentProcess();
-            XboxMode.WriteActivation(DataDirectory, launch.Describe(), (long)(DateTime.Now - process.StartTime).TotalMilliseconds);
-        };
+        dashboard.Loaded += (_, _) => XboxMode.WriteActivation(DataDirectory, launch.Describe(), StartupElapsedMilliseconds);
     }
 
     /// <summary>Closes Helios even in Xbox mode. Only call after the player confirmed it.</summary>
@@ -99,17 +98,19 @@ public sealed partial class MainWindow : Window
     internal void BringToFront(LaunchRequest launch)
     {
         if (launch.FromGamingShell)
+        {
             XboxMode.RecordObservedHome(DataDirectory);
+            Power.SetRestartOnCrash(XboxMode.IsManagedHome());
+        }
         if (XboxMode.IsActive() == true || launch.FromGamingShell)
             SetFullScreen(true);
         Activate();
-        NativeWindow.RequestForeground(_handle);
+        bool foreground = NativeWindow.RequestForeground(_handle);
         (Content as Dashboard)?.ShowRequested(launch);
-        XboxMode.WriteActivation(DataDirectory, launch.Describe() + "+redirect", 0);
+        XboxMode.WriteActivation(DataDirectory, launch.Describe() + "+redirect", foreground: foreground);
     }
 
-    /// <summary>Shows an unexpected error in the status bar instead of closing the Xbox mode home.</summary>
-    internal void ReportError(Exception error) => (Content as Dashboard)?.ShowError(error);
+    internal long StartupElapsedMilliseconds => (long)(DateTime.Now - _processStarted).TotalMilliseconds;
 
     internal static string GetDataDirectory()
     {
