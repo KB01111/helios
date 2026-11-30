@@ -24,6 +24,7 @@ public sealed partial class Dashboard
     private bool _renderingPreferences;
     private bool _settingsNarrow;
     private bool _preferencesPending;
+    private DispatcherQueueTimer? _volumeSample;
 
     private static readonly (SettingsPage Page, string Glyph, string Label)[] SettingsCategories =
     [
@@ -82,15 +83,9 @@ public sealed partial class Dashboard
 
     private void ApplySound()
     {
-        ElementSoundPlayer.State = _preferences.Sounds ? ElementSoundPlayerState.On : ElementSoundPlayerState.Off;
-        ElementSoundPlayer.Volume = _preferences.SoundVolume / 100.0;
-    }
-
-    /// <summary>For moves XAML does not voice itself: Back, tab cycling and the like.</summary>
-    private void PlaySound(ElementSoundKind kind)
-    {
-        if (_preferences.Sounds && _windowActive)
-            ElementSoundPlayer.Play(kind);
+        ElementSoundPlayer.State = ElementSoundPlayerState.Off;
+        // Silent until the library has opened, so a saved "sounds off" is honored before the first cue.
+        _menuSounds.SetVolume(_ready && _preferences.Sounds ? _preferences.SoundVolume : 0);
     }
 
     private void ApplyBackdropBrightness() =>
@@ -248,7 +243,14 @@ public sealed partial class Dashboard
         foreach (var (value, text) in options)
         {
             var button = new Button { Content = text, Style = (Style)Application.Current.Resources["HeliosPill"] };
-            button.Click += (_, _) => ApplyPreferences(write(_preferences, value), persist: true);
+            button.Click += (_, _) =>
+            {
+                var next = write(_preferences, value);
+                if (next == _preferences)
+                    return;
+                ApplyPreferences(next, persist: true);
+                PlayMenuSound(MenuCue.Confirm);
+            };
             buttons.Add((value, button));
             row.Children.Add(button);
         }
@@ -305,7 +307,10 @@ public sealed partial class Dashboard
             _ => p,
         };
         if (next != p)
+        {
             ApplyPreferences(next, persist: true);
+            PlayMenuSound(MenuCue.Confirm);
+        }
     }
 
     private void BrightnessChanged(object sender, RangeBaseValueChangedEventArgs args)
@@ -327,8 +332,20 @@ public sealed partial class Dashboard
         if (value != _preferences.SoundVolume)
         {
             ApplyPreferences(_preferences with { SoundVolume = value }, persist: true);
-            PlaySound(ElementSoundKind.Focus); // A sample at the new volume.
+            // One sample at the settled volume once the slider stops moving.
+            _volumeSample ??= CreateVolumeSampleTimer();
+            _volumeSample.Stop();
+            _volumeSample.Start();
         }
+    }
+
+    private DispatcherQueueTimer CreateVolumeSampleTimer()
+    {
+        var timer = DispatcherQueue.CreateTimer();
+        timer.Interval = TimeSpan.FromMilliseconds(180);
+        timer.IsRepeating = false;
+        timer.Tick += (_, _) => PlayMenuSound(MenuCue.Move);
+        return timer;
     }
 
     private void ResetPreferencesClicked(object sender, RoutedEventArgs args)

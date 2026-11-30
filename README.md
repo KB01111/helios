@@ -85,7 +85,7 @@ Pointing at a tile lifts it, and resting on it for a moment features it in the h
 | Anchored shelves | The selected game stays at the start of the row and the shelf slides beneath it |
 | Feature the game under the pointer | Resting the pointer on a tile features it in the hero |
 
-**Reset motion, sound and display options** restores the defaults. **Settings → Sound** turns on the Windows navigation sounds for moving, selecting and going back, with a volume slider. These preferences are saved on this PC and are not part of exported themes.
+**Reset motion, sound and display options** restores the defaults. **Settings → Sound** controls the volume of the original Helios menu sounds for navigation, scrolling and actions in the launcher and overlay. Turn off **Menu sounds** to mute them. These preferences are saved on this PC and are not part of exported themes.
 
 Settings opens on a sidebar of categories. Moving through it with the arrow keys or the D-pad previews each page, and Right moves into the page. On narrow screens the categories become a row above the page.
 

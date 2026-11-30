@@ -210,6 +210,8 @@ public sealed partial class Dashboard
 
     private void ApplyFullScreen(bool enabled)
     {
+        if (enabled != DesktopFullScreenPreference)
+            PlayMenuSound(MenuCue.Confirm);
         DesktopFullScreenPreference = enabled;
         _window.SetFullScreen(enabled); // Ignored in Xbox mode, which stays full screen.
         if (_store is { } store)

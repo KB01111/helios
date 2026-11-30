@@ -26,6 +26,8 @@ public sealed partial class Dashboard
 
     private void ApplyTheme(ConsoleTheme theme, bool persist)
     {
+        if (persist && theme != _theme)
+            PlayMenuSound(MenuCue.Confirm);
         _theme = theme;
         ApplyAccent(theme.Accent);
         UpdateTabColors();
@@ -140,7 +142,14 @@ public sealed partial class Dashboard
         foreach (var (value, text) in options)
         {
             var button = new Button { Content = text, Style = (Style)Application.Current.Resources["HeliosPill"] };
-            button.Click += (_, _) => ApplyTheme(write(_theme, value), persist: true);
+            button.Click += (_, _) =>
+            {
+                var next = write(_theme, value);
+                if (next == _theme)
+                    return;
+                ApplyTheme(next, persist: true);
+                PlayMenuSound(MenuCue.Confirm);
+            };
             buttons.Add((value, button));
             row.Children.Add(button);
         }
@@ -222,7 +231,7 @@ public sealed partial class Dashboard
         AppearanceRows.Children.Add(OptionGroup("Background", row));
     }
 
-    private static StackPanel OptionGroup(string label, UIElement row)
+    private StackPanel OptionGroup(string label, UIElement row)
     {
         var group = new StackPanel { Spacing = 8 };
         group.Children.Add(new TextBlock
@@ -232,7 +241,7 @@ public sealed partial class Dashboard
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             Foreground = ThemeBrush("HeliosMuted"),
         });
-        group.Children.Add(new ScrollViewer
+        var scroll = new ScrollViewer
         {
             Content = row,
             HorizontalScrollMode = ScrollMode.Enabled,
@@ -241,7 +250,9 @@ public sealed partial class Dashboard
             VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
             Padding = new Thickness(4, 4, 4, 4),
             Margin = new Thickness(-4, 0, -4, 0),
-        });
+        };
+        scroll.Loaded += MenuScrollLoaded;
+        group.Children.Add(scroll);
         return group;
     }
 

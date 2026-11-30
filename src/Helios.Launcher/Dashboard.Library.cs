@@ -50,6 +50,7 @@ public sealed partial class Dashboard
             _games = saved.Games;
             ApplyTheme(ConsoleTheme.FromJson(saved.Settings.GetValueOrDefault(ThemeSetting)) ?? ConsoleTheme.Default, persist: false);
             _ready = true;
+            ApplySound();
             UpdateLibraryViews();
             XboxMode.WriteActivation(_window.DataDirectory, "LibraryReady", _window.StartupElapsedMilliseconds);
             IntroLibraryReady();
@@ -64,6 +65,7 @@ public sealed partial class Dashboard
         {
             Status.Text = $"Could not open the game library. {error.Message}";
             _ready = true; // Show the dashboard (Settings and power still work) instead of holding on the intro.
+            ApplySound();
             IntroLibraryReady();
         }
     }
@@ -209,6 +211,7 @@ public sealed partial class Dashboard
             return;
         _lastLaunchAttempt = now;
         _launching = true;
+        PlayMenuSound(MenuCue.Confirm);
         Status.Text = $"Opening {game.Title}…";
         ShowLaunch(game, source);
         GameLaunchOutcome outcome;
@@ -340,6 +343,7 @@ public sealed partial class Dashboard
     {
         if (_store is not { } store)
             return;
+        PlayMenuSound(MenuCue.Confirm);
         try
         {
             await UpdateGamesAsync(store, () => store.SetFavorite(game.Id, !game.IsFavorite));
@@ -382,6 +386,6 @@ public sealed partial class Dashboard
         if (_featured is { } game)
             await LaunchAsync(game, RealizedTile(game.Id));
         else
-            Navigate(Screen.Library);
+            Navigate(Screen.Library, MenuCue.Switch);
     }
 }
