@@ -116,7 +116,7 @@
         </Storyboard>
     </Page.Resources>
 
-    <Grid x:Name="Root" Background="{ThemeResource HeliosBase}" PreviewKeyDown="RootKeyDown" SizeChanged="RootResized"
+    <Grid x:Name="Root" Background="{ThemeResource HeliosBase}" PreviewKeyDown="RootKeyDown" SizeChanged="RootResized" GettingFocus="MenuGettingFocus"
           XYFocusKeyboardNavigation="Enabled">
         <Grid.KeyboardAccelerators>
             <KeyboardAccelerator Key="K" Modifiers="Control" Invoked="SearchShortcutInvoked" />
@@ -203,7 +203,7 @@
                 </StackPanel>
             </Grid>
 
-            <ScrollViewer x:Name="ContentScroll" Grid.Row="1" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+            <ScrollViewer x:Name="ContentScroll" Grid.Row="1" Loaded="MenuScrollLoaded" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
                 <Grid x:Name="Body" Padding="40,8,40,24">
                     <!-- Home -->
                     <StackPanel x:Name="HomePane" Spacing="10">
@@ -230,7 +230,7 @@
                         <StackPanel x:Name="ShelfRow" Spacing="6" Visibility="Collapsed">
                             <TextBlock x:Name="ShelfTitle" Text="Jump back in" FontSize="20" FontWeight="SemiBold" />
                             <!-- Negative margins give the focus glow room without moving the shelf. -->
-                            <ScrollViewer x:Name="ShelfScroll" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto"
+                            <ScrollViewer x:Name="ShelfScroll" Loaded="MenuScrollLoaded" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto"
                                           VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled" Margin="-20,-12,-20,-12">
                                 <ItemsRepeater x:Name="Shelf" ItemTemplate="{StaticResource GameTile}" Margin="20,22">
                                     <ItemsRepeater.Layout><StackLayout Orientation="Horizontal" Spacing="20" /></ItemsRepeater.Layout>
@@ -239,7 +239,7 @@
                         </StackPanel>
                         <StackPanel x:Name="FavoritesRow" Spacing="6" Visibility="Collapsed">
                             <TextBlock Text="Favorites" FontSize="20" FontWeight="SemiBold" />
-                            <ScrollViewer x:Name="FavoritesScroll" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto"
+                            <ScrollViewer x:Name="FavoritesScroll" Loaded="MenuScrollLoaded" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto"
                                           VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled" Margin="-20,-12,-20,-12">
                                 <ItemsRepeater x:Name="Favorites" ItemTemplate="{StaticResource GameTile}" Margin="20,22">
                                     <ItemsRepeater.Layout><StackLayout Orientation="Horizontal" Spacing="20" /></ItemsRepeater.Layout>
@@ -277,7 +277,7 @@
                             </ItemsRepeater>
                             <Button Content="Done" Style="{StaticResource HeliosAccentPill}" Click="DoneTyping" />
                         </StackPanel>
-                        <ScrollViewer HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Hidden"
+                        <ScrollViewer Loaded="MenuScrollLoaded" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Hidden"
                                       VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled" Margin="-4,0">
                         <StackPanel x:Name="ChipRow" Orientation="Horizontal" Spacing="8" Margin="4,3">
                             <StackPanel x:Name="FilterChips" Orientation="Horizontal" Spacing="8" />
@@ -343,7 +343,7 @@
                         <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
                         <TextBlock Text="Settings" FontSize="40" FontWeight="Bold" Grid.ColumnSpan="2" />
 
-                        <ScrollViewer x:Name="SettingsNavScroll" Grid.Row="1" VerticalAlignment="Top"
+                        <ScrollViewer x:Name="SettingsNavScroll" Loaded="MenuScrollLoaded" Grid.Row="1" VerticalAlignment="Top"
                                       HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
                                       VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
                             <Grid>
@@ -434,7 +434,7 @@
                             <Border x:Name="SoundCard" Style="{StaticResource HeliosCardStyle}" Visibility="Collapsed">
                                 <StackPanel Spacing="12">
                                     <TextBlock Text="Sound" FontSize="22" FontWeight="SemiBold" />
-                                    <ToggleSwitch x:Name="SoundsToggle" Header="Navigation sounds" Toggled="PreferenceToggled" />
+                                    <ToggleSwitch x:Name="SoundsToggle" Header="Menu sounds" Toggled="PreferenceToggled" />
                                     <StackPanel Spacing="4">
                                         <TextBlock Text="Volume" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource HeliosMuted}" />
                                         <Grid ColumnSpacing="14" MaxWidth="460" HorizontalAlignment="Left">
@@ -444,7 +444,7 @@
                                             <TextBlock x:Name="VolumeText" Grid.Column="1" VerticalAlignment="Center" FontWeight="SemiBold" />
                                         </Grid>
                                     </StackPanel>
-                                    <TextBlock Text="Plays the Windows interface sounds as you move, select and go back."
+                                    <TextBlock Text="Play sounds when navigating the launcher and its in-game overlay."
                                                TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
                                 </StackPanel>
                             </Border>
@@ -552,7 +552,7 @@
             <Border x:Name="PowerCard" Style="{StaticResource HeliosCardStyle}" Background="{ThemeResource HeliosPanel}"
                     HorizontalAlignment="Center" VerticalAlignment="Center" Width="420" Margin="16" Padding="28,24"
                     Tapped="PowerCardTapped">
-                <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                <ScrollViewer Loaded="MenuScrollLoaded" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
                     <StackPanel Spacing="10">
                         <TextBlock x:Name="PowerTitle" Text="Power" FontSize="28" FontWeight="Bold" TextWrapping="Wrap" />
                         <TextBlock x:Name="PowerMessage" TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" Visibility="Collapsed" />

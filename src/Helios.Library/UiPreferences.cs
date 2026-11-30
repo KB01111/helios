@@ -52,7 +52,7 @@ public sealed record UiPreferences(
     bool LightSweep = true,
     bool AnchoredShelves = true,
     bool HoverFeature = true,
-    bool Sounds = false,
+    bool Sounds = true,
     int SoundVolume = 60,
     int BackgroundBrightness = 100,
     bool ShowBattery = true,

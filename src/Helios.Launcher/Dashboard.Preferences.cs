@@ -82,15 +82,8 @@ public sealed partial class Dashboard
 
     private void ApplySound()
     {
-        ElementSoundPlayer.State = _preferences.Sounds ? ElementSoundPlayerState.On : ElementSoundPlayerState.Off;
-        ElementSoundPlayer.Volume = _preferences.SoundVolume / 100.0;
-    }
-
-    /// <summary>For moves XAML does not voice itself: Back, tab cycling and the like.</summary>
-    private void PlaySound(ElementSoundKind kind)
-    {
-        if (_preferences.Sounds && _windowActive)
-            ElementSoundPlayer.Play(kind);
+        ElementSoundPlayer.State = ElementSoundPlayerState.Off;
+        _menuSounds.SetVolume(_preferences.Sounds ? _preferences.SoundVolume : 0);
     }
 
     private void ApplyBackdropBrightness() =>
@@ -305,7 +298,10 @@ public sealed partial class Dashboard
             _ => p,
         };
         if (next != p)
+        {
             ApplyPreferences(next, persist: true);
+            PlayMenuSound(MenuCue.Confirm);
+        }
     }
 
     private void BrightnessChanged(object sender, RangeBaseValueChangedEventArgs args)
@@ -327,7 +323,7 @@ public sealed partial class Dashboard
         if (value != _preferences.SoundVolume)
         {
             ApplyPreferences(_preferences with { SoundVolume = value }, persist: true);
-            PlaySound(ElementSoundKind.Focus); // A sample at the new volume.
+            PlayMenuSound(MenuCue.Move); // A sample at the new volume.
         }
     }
 

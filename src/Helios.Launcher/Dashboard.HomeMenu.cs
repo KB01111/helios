@@ -34,8 +34,14 @@ public sealed partial class Dashboard
             Content = items,
             CloseButtonText = "Close",
         };
-
         Action? destination = null;
+        dialog.GettingFocus += MenuGettingFocus;
+        dialog.Closing += (_, _) =>
+        {
+            if (destination is null)
+                PlayMenuSound(MenuCue.Back);
+        };
+
         void AddAction(string label, Action action)
         {
             var button = new Button
@@ -53,15 +59,20 @@ public sealed partial class Dashboard
             items.Children.Add(button);
         }
 
-        AddAction("Helios Home", () => Navigate(Screen.Home));
-        AddAction("Library", () => Navigate(Screen.Library));
-        AddAction("Open Game Bar", () => OpenSystemSurface("ms-gamebar:", "Game Bar"));
+        AddAction("Helios Home", () => Navigate(Screen.Home, MenuCue.Switch));
+        AddAction("Library", () => Navigate(Screen.Library, MenuCue.Switch));
+        AddAction("Open Game Bar", () =>
+        {
+            PlayMenuSound(MenuCue.Confirm);
+            OpenSystemSurface("ms-gamebar:", "Game Bar");
+        });
         AddAction("Power options", () => OpenPowerMenu(fromClose: false));
 
         _homeMenu = dialog;
         UpdateControllerPolling();
         try
         {
+            PlayMenuSound(MenuCue.Open);
             await dialog.ShowAsync();
         }
         catch (Exception error) when (IsLocalError(error))

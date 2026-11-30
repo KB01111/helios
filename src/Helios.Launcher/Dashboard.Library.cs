@@ -209,6 +209,7 @@ public sealed partial class Dashboard
             return;
         _lastLaunchAttempt = now;
         _launching = true;
+        PlayMenuSound(MenuCue.Confirm);
         Status.Text = $"Opening {game.Title}…";
         ShowLaunch(game, source);
         GameLaunchOutcome outcome;
@@ -340,6 +341,7 @@ public sealed partial class Dashboard
     {
         if (_store is not { } store)
             return;
+        PlayMenuSound(MenuCue.Confirm);
         try
         {
             await UpdateGamesAsync(store, () => store.SetFavorite(game.Id, !game.IsFavorite));
@@ -382,6 +384,6 @@ public sealed partial class Dashboard
         if (_featured is { } game)
             await LaunchAsync(game, RealizedTile(game.Id));
         else
-            Navigate(Screen.Library);
+            Navigate(Screen.Library, MenuCue.Switch);
     }
 }
