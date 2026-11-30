@@ -1,9 +1,11 @@
 using System.Numerics;
 using Helios.Library;
+using Helios_Launcher.Graphics;
 using Helios_Launcher.Windows;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 
@@ -12,12 +14,6 @@ namespace Helios_Launcher;
 public sealed partial class Dashboard : Page
 {
     private enum Screen { Home, Library, Settings, Details, Picker }
-
-    private static readonly Vector3 FocusScale = new(1.06f, 1.06f, 1);
-    private const int BackdropDecodeWidth = 1600;
-
-    // Honors Settings > Accessibility > Visual effects > Animation effects.
-    private static readonly bool AnimationsEnabled = new global::Windows.UI.ViewManagement.UISettings().AnimationsEnabled;
 
     private readonly MainWindow _window;
     private readonly Controller _controller;
@@ -30,7 +26,6 @@ public sealed partial class Dashboard : Page
     private GameEntry? _featured;
     private GameEntry? _pendingBackdrop;
     private string? _backdropPath;
-    private bool _backdropOnA;
     private IReadOnlyList<GameEntry> _games = [];
     private string? _returnFocusId;
     private bool _ready;
@@ -45,7 +40,10 @@ public sealed partial class Dashboard : Page
         _window = window;
         _launch = launch;
         DesktopFullScreenPreference = desktopFullScreen;
+        CreateGraphics();
         InitializeComponent();
+        Root.AddHandler(PointerPressedEvent, new PointerEventHandler(RootPointerPressed), handledEventsToo: true);
+        InitializeGraphics();
         PrepareIntro();
         _controller = new Controller(DispatcherQueue);
         _controller.ActionReceived += HandleController;
@@ -61,11 +59,6 @@ public sealed partial class Dashboard : Page
         _backgroundDelay.Interval = TimeSpan.FromSeconds(3);
         _backgroundDelay.IsRepeating = false;
         _backgroundDelay.Tick += (_, _) => EnterBackground();
-        if (!AnimationsEnabled)
-        {
-            BackdropA.OpacityTransition = null;
-            BackdropB.OpacityTransition = null;
-        }
         BuildFilterChips();
         BuildAppearance();
         ApplyTheme(savedTheme ?? ConsoleTheme.Default, persist: false);
@@ -74,10 +67,15 @@ public sealed partial class Dashboard : Page
         _window.XboxModeChanged += XboxModeChanged;
         _window.Closed += (_, _) =>
         {
+            _closed = true;
+            _scanCancellation?.Cancel();
             _controller.SetActive(false);
             _clock.Stop();
+            _backgroundDelay.Stop();
+            _backdropDelay.Stop();
         };
         InitializeShell();
+        InitializeOverlay();
         UpdateClock();
         _clock.Start();
         UpdateXboxChrome();
@@ -87,13 +85,20 @@ public sealed partial class Dashboard : Page
     {
         bool active = args.WindowActivationState != WindowActivationState.Deactivated;
         _windowActive = active;
-        _controller.SetActive(active);
+        UpdateControllerPolling();
         if (!active)
         {
-            _backgroundDelay.Start();
+            _scanCancellation?.Cancel();
+            _backdropDelay.Stop();
+            // The game took over: the splash has done its job.
+            HideLaunch(animate: false);
+            if (_overlay?.IsOpen != true)
+                _backgroundDelay.Start();
+            ForegroundChanged();
             return;
         }
         _backgroundDelay.Stop();
+        _graphics.SetSuspended(false);
         if (ProcessMode.IsBackground)
         {
             ProcessMode.SetBackground(false);
@@ -102,6 +107,9 @@ public sealed partial class Dashboard : Page
         UpdateClock();
         UpdateBattery();
         UpdateXboxChrome();
+        ApplyBackdrop(_pendingBackdrop);
+        if (_refreshPending)
+            _ = RefreshLibraryAsync();
         if (_screen == Screen.Settings)
             _ = RefreshStartupAsync();
     }
@@ -109,9 +117,10 @@ public sealed partial class Dashboard : Page
     /// <summary>A game (or another app) has the foreground: stop timers, drop cached art and yield CPU and memory.</summary>
     private void EnterBackground()
     {
-        if (_picking)
-            return; // A file picker owns the foreground; Helios is still in use.
+        if (_picking || _overlay?.IsOpen == true)
+            return; // A file picker or the overlay owns the foreground; Helios is still in use.
         _clock.Stop();
+        _graphics.SetSuspended(true); // Stops ambient drift and frees the backdrop's GPU surfaces.
         Tile.TrimCache();
         ProcessMode.SetBackground(true);
     }
@@ -134,7 +143,7 @@ public sealed partial class Dashboard : Page
         ExitGlyph.Glyph = active ? "\uE7F4" : "\uE8BB";
         ExitLabel.Visibility = Visible(active);
         AutomationPropertiesHelper.SetName(ExitButton, active ? "Return to the Windows desktop" : "Exit Helios");
-        AboutExitButton.Content = active ? "Close Helios" : "Exit Helios";
+        AboutExitButton.Content = XboxMode.IsManagedHome() ? "Close Helios" : "Exit Helios";
     }
 
     private void UpdateClock() => Clock.Text = DateTime.Now.ToString("t");
@@ -148,6 +157,7 @@ public sealed partial class Dashboard : Page
         Footer.Padding = new Thickness(gutter, 8, gutter, narrow ? 10 : 16);
         Brand.Visibility = Visible(!narrow);
         PowerCard.Width = Math.Min(420, Math.Max(280, args.NewSize.Width - 32));
+        PowerCard.MaxHeight = Math.Max(160, args.NewSize.Height - 32);
         // Keep the hero and the first shelf on screen together, from handhelds (800p) to TVs.
         _size = args.NewSize;
         ApplyLayoutMetrics();
@@ -160,6 +170,7 @@ public sealed partial class Dashboard : Page
     private void Navigate(Screen screen)
     {
         bool changed = _screen != screen;
+        var previous = _screen;
         _screen = screen;
         HomePane.Visibility = Visible(screen == Screen.Home);
         LibraryPane.Visibility = Visible(screen == Screen.Library);
@@ -169,9 +180,12 @@ public sealed partial class Dashboard : Page
         if (screen != Screen.Library)
             KeyboardPane.Visibility = Visibility.Collapsed;
         ContentScroll.ChangeView(null, 0, null, disableAnimation: true);
-        SetTab(HomeTab, screen == Screen.Home);
-        SetTab(LibraryTab, screen is Screen.Library or Screen.Picker);
+        bool homeTab = screen == Screen.Home || (screen == Screen.Details && _returnScreen == Screen.Home);
+        SetTab(HomeTab, homeTab);
+        SetTab(LibraryTab, !homeTab && screen is Screen.Library or Screen.Picker or Screen.Details);
         SetTab(SettingsTab, screen == Screen.Settings);
+        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, MoveTabIndicator);
+        UpdateBlur();
         if (changed)
             AnimateIn(screen switch
             {
@@ -180,7 +194,7 @@ public sealed partial class Dashboard : Page
                 Screen.Settings => SettingsPane,
                 Screen.Details => DetailsPane,
                 _ => PickerPane,
-            });
+            }, previous, screen);
         if (screen == Screen.Settings)
             _ = RefreshStartupAsync();
         if (screen == Screen.Home)
@@ -191,26 +205,9 @@ public sealed partial class Dashboard : Page
         DispatcherQueue.TryEnqueue(RestoreFocus);
     }
 
-    private void AnimateIn(UIElement pane)
-    {
-        if (!AnimationsEnabled)
-            return;
-        pane.Opacity = 0;
-        pane.Translation = new Vector3(0, 16, 0);
-        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
-        {
-            pane.Opacity = 1;
-            pane.Translation = Vector3.Zero;
-        });
-    }
-
-    private static void SetTab(Button tab, bool selected)
-    {
-        tab.Foreground = selected
-            ? ThemeBrush("TextFillColorPrimaryBrush")
-            : ThemeBrush("HeliosMuted");
-        tab.Background = selected ? ThemeBrush("HeliosChip") : new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-    }
+    // The selected tab's pill is drawn by the TabIndicator, which springs between tabs.
+    private static void SetTab(Button tab, bool selected) =>
+        tab.Foreground = selected ? ThemeBrush("TextFillColorPrimaryBrush") : ThemeBrush("HeliosMuted");
 
     // The app is pinned to the dark theme (App.xaml), so app-level lookups return the active theme brush.
     private static Brush ThemeBrush(string key) => (Brush)Application.Current.Resources[key];
@@ -235,8 +232,8 @@ public sealed partial class Dashboard : Page
 
         Control control = _screen switch
         {
-            Screen.Home => _games.Count > 0 && Shelf.TryGetElement(0) is Control first ? first : HeroAction,
-            Screen.Library => _games.Count == 0 ? AddButton : GameGrid.TryGetElement(0) as Control ?? _chips[_filter],
+            Screen.Home => _games.Count > 0 && TileButton(Shelf.TryGetElement(0)) is { } first ? first : HeroAction,
+            Screen.Library => _games.Count == 0 ? AddButton : TileButton(GameGrid.TryGetElement(0)) ?? _chips[_filter],
             Screen.Settings => ChooseHomeButton,
             Screen.Details => PlayButton.IsEnabled ? PlayButton : BackButton,
             Screen.Picker => WindowsPicker,
@@ -252,7 +249,7 @@ public sealed partial class Dashboard : Page
         int index = Array.FindIndex(tiles, tile => tile.Game.Id == id);
         if (index < 0)
             return false;
-        if (repeater.GetOrCreateElement(index) is not Control control)
+        if (TileButton(repeater.GetOrCreateElement(index)) is not { } control)
             return false;
         control.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
         return control.Focus(FocusState.Programmatic);
@@ -289,6 +286,7 @@ public sealed partial class Dashboard : Page
         HeroActionGlyph.Glyph = game is null ? "\uE8F1" : "\uE768";
         HeroAction.IsEnabled = game is null || game.IsAvailable;
         HeroDetails.Visibility = Visible(game is not null);
+        AnimateHero(game);
         if (_screen == Screen.Home)
             QueueBackdrop(game);
     }
@@ -297,7 +295,8 @@ public sealed partial class Dashboard : Page
     {
         _pendingBackdrop = game;
         _backdropDelay.Stop();
-        _backdropDelay.Start();
+        if (_windowActive && !_suspended)
+            _backdropDelay.Start();
     }
 
     // Store logos are icons, not scenery, so only real artwork becomes the ambient backdrop.
@@ -309,16 +308,11 @@ public sealed partial class Dashboard : Page
             BackdropStyle.Solid => null,
             _ => game is { Source: not GameSource.Windows } ? game.Artwork : null,
         };
+        UpdateAmbient(game);
         if (path == _backdropPath)
             return;
         _backdropPath = path;
-        BitmapImage? image = Tile.LoadArtwork(path, BackdropDecodeWidth);
-        var incoming = _backdropOnA ? BackdropB : BackdropA;
-        var outgoing = _backdropOnA ? BackdropA : BackdropB;
-        _backdropOnA = !_backdropOnA;
-        incoming.Source = image;
-        incoming.Opacity = image is null ? 0 : _backdropOpacity;
-        outgoing.Opacity = 0;
+        _backdrop.Show(path);
     }
 
     private void ShowLibrary()
@@ -326,6 +320,13 @@ public sealed partial class Dashboard : Page
         if (!_ready)
             return;
         var tiles = LibraryViews.Filter(_games, Search.Text, _filter).Select(game => new Tile(game, GridTileStyle)).ToArray();
+        if (GameGrid.ItemsSource is Tile[] shown && shown.Length == tiles.Length
+            && shown.Zip(tiles).All(pair => pair.First.Game == pair.Second.Game && pair.First.Style == pair.Second.Style))
+        {
+            // Same tiles (a refresh found nothing new): keep the realized tiles, their focus and their effects.
+            LibraryCount.Text = tiles.Length == _games.Count ? $"{_games.Count} games" : $"{tiles.Length} of {_games.Count}";
+            return;
+        }
         GameGrid.ItemsSource = tiles;
         LibraryCount.Text = tiles.Length == _games.Count ? $"{_games.Count} games" : $"{tiles.Length} of {_games.Count}";
         EmptyLibrary.Visibility = Visible(tiles.Length == 0);
@@ -351,9 +352,12 @@ public sealed partial class Dashboard : Page
 
     private void SetFilter(LibraryFilter filter)
     {
+        bool changed = _filter != filter;
         _filter = filter;
         RenderChips();
         ShowLibrary();
+        if (changed && _screen == Screen.Library)
+            DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => StaggerTiles(Screen.Library, 0));
     }
 
     private void RenderChips()
@@ -390,6 +394,27 @@ public sealed partial class Dashboard : Page
         OpenDetails(game);
     }
 
+    private void TileContextRequested(UIElement sender, ContextRequestedEventArgs args)
+    {
+        if (sender is not Button { Tag: GameEntry game } tile || PowerMenuOpen || IntroShowing)
+            return;
+        var menu = new MenuFlyout();
+        var play = new MenuFlyoutItem { Text = "Play", IsEnabled = game.IsAvailable };
+        play.Click += async (_, _) => await LaunchAsync(game);
+        menu.Items.Add(play);
+        var favorite = new MenuFlyoutItem { Text = game.IsFavorite ? "Remove from favorites" : "Add to favorites" };
+        favorite.Click += async (_, _) => await ToggleFavoriteAsync(game);
+        menu.Items.Add(favorite);
+        var details = new MenuFlyoutItem { Text = "Details" };
+        details.Click += (_, _) => OpenDetails(game);
+        menu.Items.Add(details);
+        if (args.TryGetPosition(tile, out var position))
+            menu.ShowAt(tile, position);
+        else
+            menu.ShowAt(tile);
+        args.Handled = true;
+    }
+
     private void OpenDetails(GameEntry game)
     {
         _selected = game;
@@ -402,9 +427,7 @@ public sealed partial class Dashboard : Page
     {
         if (sender is not Button { Tag: GameEntry game } tile)
             return;
-        if (!AnimationsEnabled)
-            tile.ScaleTransition = null;
-        tile.Scale = FocusScale;
+        TileEffects.For(tile)?.SetFocus(true);
         tile.BorderThickness = new Thickness(3);
         if (_screen == Screen.Home)
         {
@@ -421,7 +444,7 @@ public sealed partial class Dashboard : Page
     {
         if (sender is not Button tile)
             return;
-        tile.Scale = Vector3.One;
+        TileEffects.For(tile)?.SetFocus(false);
         tile.BorderThickness = new Thickness(0);
     }
 
@@ -430,6 +453,10 @@ public sealed partial class Dashboard : Page
         if (PowerMenuOpen)
         {
             ClosePowerMenu();
+        }
+        else if (LaunchShowing)
+        {
+            HideLaunch(animate: true);
         }
         else if (KeyboardPane.Visibility == Visibility.Visible)
         {
@@ -453,54 +480,25 @@ public sealed partial class Dashboard : Page
 
     private void UpdateHints()
     {
-        (string Button, string Label)[] hints = PowerMenuOpen ? [("A", "Select"), ("B", "Close")] : _screen switch
+        // Keyboard and mouse first: keys are shown until a controller is used (when adaptive hints are on).
+        bool controllerHints = _controllerInput && _controllerEnabled && _adaptiveHints;
+        var select = InputHints.Of("Select", "Enter", "A");
+        var back = InputHints.Of("Back", "Esc", "B");
+        var search = InputHints.Of("Search", "Ctrl+K", "X");
+        var favorite = InputHints.Of("Favorite", "Ctrl+D", "Y");
+        var tabs = InputHints.Of("Tabs", "Ctrl+Tab", "LB RB");
+        InputHints.Hint[] hints = PowerMenuOpen ? [select, InputHints.Of("Close", "Esc", "B")] : _screen switch
         {
-            Screen.Home => [("A", "Select"), ("X", "Search"), ("Y", "Favorite"), ("LB RB", "Tabs"), ("View", "Power")],
-            Screen.Library => [("A", "Select"), ("B", "Back"), ("X", "Search"), ("Y", "Favorite"), ("LT RT", "Filter")],
-            Screen.Details => [("A", "Select"), ("B", "Back"), ("Y", "Favorite")],
-            _ => [("A", "Select"), ("B", "Back"), ("LB RB", "Tabs")],
+            Screen.Home => [InputHints.Of("Select", string.Empty, "A"), search, InputHints.Of("Favorite", string.Empty, "Y"), tabs,
+                InputHints.Of("Home menu", "Ctrl+Shift+H", string.Empty), InputHints.Of("Power", string.Empty, "View")],
+            Screen.Library => [InputHints.Of("Select", string.Empty, "A"), search, back, favorite,
+                InputHints.Of("Actions", "Right-click", string.Empty), InputHints.Of("Filter", string.Empty, "LT RT")],
+            Screen.Details => [select, back, favorite],
+            _ => [InputHints.Of("Move", "Tab", string.Empty), select, back, InputHints.Of("Tabs", string.Empty, "LB RB")],
         };
-        Hints.Children.Clear();
-        foreach (var (button, label) in hints)
-            Hints.Children.Add(Hint(button, label));
-    }
-
-    private static StackPanel Hint(string button, string label)
-    {
-        var panel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 7 };
-        foreach (string name in button.Split(' '))
-        {
-            var color = name switch
-            {
-                "A" => Microsoft.UI.ColorHelper.FromArgb(255, 108, 196, 74),
-                "B" => Microsoft.UI.ColorHelper.FromArgb(255, 232, 82, 82),
-                "X" => Microsoft.UI.ColorHelper.FromArgb(255, 76, 146, 235),
-                "Y" => Microsoft.UI.ColorHelper.FromArgb(255, 240, 192, 48),
-                _ => Microsoft.UI.ColorHelper.FromArgb(255, 150, 156, 170),
-            };
-            bool face = name.Length == 1;
-            panel.Children.Add(new Border
-            {
-                MinWidth = face ? 24 : 30,
-                Height = 24,
-                Padding = new Thickness(face ? 0 : 6, 0, face ? 0 : 6, 0),
-                CornerRadius = new CornerRadius(12),
-                BorderThickness = new Thickness(1.5),
-                BorderBrush = new SolidColorBrush(color),
-                Child = new TextBlock
-                {
-                    Text = name,
-                    FontSize = face ? 12 : 10,
-                    FontWeight = Microsoft.UI.Text.FontWeights.Bold,
-                    Foreground = new SolidColorBrush(color),
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    VerticalAlignment = VerticalAlignment.Center,
-                },
-            });
-        }
-        panel.Children.Add(new TextBlock { Text = label, FontSize = 13, VerticalAlignment = VerticalAlignment.Center });
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAccessibilityView(panel, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
-        return panel;
+        InputHints.Render(Hints, hints, controllerHints);
+        if (AnimationsEnabled)
+            Motion.Enter(Hints, new Vector3(0, 4, 0), 260, fromOpacity: .4f);
     }
 
     private static Visibility Visible(bool show) => show ? Visibility.Visible : Visibility.Collapsed;
@@ -528,7 +526,7 @@ public sealed partial class Dashboard : Page
     /// <summary>Settings > About: in Xbox mode, closing Helios needs confirmation.</summary>
     private void AboutExitClicked(object sender, RoutedEventArgs args)
     {
-        if (XboxMode.IsActive() != true)
+        if (!XboxMode.IsManagedHome())
             _window.CloseForReal();
         else
             OpenPowerMenu(fromClose: true);

@@ -19,21 +19,22 @@ internal sealed record TileStyle(double Width, double Height, double Corner, Til
 internal sealed class Tile(GameEntry game, TileStyle style)
 {
     public GameEntry Game { get; } = game;
+    internal TileStyle Style { get; } = style;
     public string Title => Game.Title;
     public string Subtitle => Game.IsAvailable ? SourceLabel(Game.Source) : $"{SourceLabel(Game.Source)} · Unavailable";
     public string AccessibleName => Game.IsFavorite ? $"{Title}, favorite, {Subtitle}" : $"{Title}, {Subtitle}";
     public string Initials => string.Concat(Title.Split(' ', StringSplitOptions.RemoveEmptyEntries).Take(2).Select(part => part[0])).ToUpperInvariant();
 
-    public double TileWidth => style.Width;
-    public double TileHeight => style.Height;
-    public CornerRadius Corner => new(style.Corner);
-    public Vector3 Center => new((float)style.Width / 2, (float)style.Height / 2, 0);
-    public double TitleSize => style.Width < 200 ? 14 : 16;
+    public double TileWidth => Style.Width;
+    public double TileHeight => Style.Height;
+    public CornerRadius Corner => new(Style.Corner);
+    public Vector3 Center => new((float)Style.Width / 2, (float)Style.Height / 2, 0);
+    public double TitleSize => Style.Width < 200 ? 14 : 16;
 
     // Portrait themes use Steam's 600x900 cover when the client cached one.
     public ImageSource? Image => LoadArtwork(
-        style.Shape == TileShape.Portrait && Game.Source == GameSource.Steam ? CoverFor(Game) ?? Game.Artwork : Game.Artwork,
-        (int)Math.Ceiling(style.Width * 1.1));
+        Style.Shape == TileShape.Portrait && Game.Source == GameSource.Steam ? CoverFor(Game) ?? Game.Artwork : Game.Artwork,
+        (int)Math.Ceiling(Style.Width * 1.1));
 
     // Store logos are square, transparent icons: show them whole above the title instead of cropping them.
     public Stretch ArtStretch => Game.Source == GameSource.Windows ? Stretch.Uniform : Stretch.UniformToFill;
@@ -44,10 +45,10 @@ internal sealed class Tile(GameEntry game, TileStyle style)
         {
             if (Game.Source != GameSource.Windows)
                 return new Thickness(0);
-            double box = Math.Min(style.Width * 0.45, style.Height * 0.5);
-            double side = (style.Width - box) / 2;
-            double top = Math.Max(8, (style.Height - 44 - box) / 2);
-            return new Thickness(side, top, side, Math.Max(0, style.Height - top - box));
+            double box = Math.Min(Style.Width * 0.45, Style.Height * 0.5);
+            double side = (Style.Width - box) / 2;
+            double top = Math.Max(8, (Style.Height - 44 - box) / 2);
+            return new Thickness(side, top, side, Math.Max(0, Style.Height - top - box));
         }
     }
 

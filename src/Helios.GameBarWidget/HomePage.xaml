@@ -1,0 +1,12 @@
+<Page x:Class="Helios.GameBarWidget.HomePage" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+        <StackPanel Padding="12" Spacing="8" XYFocusKeyboardNavigation="Enabled">
+            <Button Content="Back to game" HorizontalAlignment="Stretch" MinHeight="40" Click="BackClicked"
+                    ToolTipService.ToolTip="Close Helios Home. Press Win+G if Game Bar stays open." />
+            <Button x:Name="HomeButton" Content="Helios Home" HorizontalAlignment="Stretch" MinHeight="40" Click="HomeClicked" />
+            <Button x:Name="LibraryButton" Content="Library" HorizontalAlignment="Stretch" MinHeight="40" Click="LibraryClicked" />
+            <TextBlock x:Name="Status" Visibility="Collapsed" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+        </StackPanel>
+    </ScrollViewer>
+</Page>

@@ -1,4 +1,5 @@
 using Helios.Library;
+using Helios_Launcher.Windows;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media.Animation;
@@ -12,7 +13,7 @@ namespace Helios_Launcher;
 /// </summary>
 public sealed partial class Dashboard
 {
-    private static readonly TimeSpan IntroTimeout = TimeSpan.FromSeconds(4.5);
+    private static readonly TimeSpan IntroTimeout = TimeSpan.FromMilliseconds(850);
 
     private DispatcherQueueTimer? _introTimeout;
     private Storyboard? _introIn;
@@ -102,6 +103,8 @@ public sealed partial class Dashboard
         var outro = (Storyboard)Resources["IntroOut"];
         outro.Completed += (_, _) => CompleteIntro(outro);
         outro.Begin();
+        // The shelf settles in tile by tile as the dashboard arrives.
+        StaggerTiles(_screen, 140);
     }
 
     private void CompleteIntro(Storyboard? outro)
@@ -113,6 +116,7 @@ public sealed partial class Dashboard
         outro?.Stop();
         _introIn?.Stop();
         _introWait?.Stop();
+        XboxMode.WriteActivation(_window.DataDirectory, "DashboardInteractive", _window.StartupElapsedMilliseconds);
         if (_pendingTarget is { } target)
         {
             _pendingTarget = null;
@@ -122,6 +126,11 @@ public sealed partial class Dashboard
         {
             RestoreFocus();
         }
+        if (_focusSearchAfterIntro)
+        {
+            _focusSearchAfterIntro = false;
+            FocusSearchBox();
+        }
     }
 
     /// <summary>Game Bar Home/Library or helios-launcher:// asked for a page while Helios was already running.</summary>
@@ -129,7 +138,7 @@ public sealed partial class Dashboard
     {
         if (launch.FromGamingShell && _store is null)
             _gamingShellActivatedWhileLoading = true;
-        if (!launch.FromGamingShell && launch.Kind != "Protocol")
+        if (!launch.HasDestination)
             return; // A Start menu or taskbar launch just brings Helios forward where the player left it.
         if (IntroShowing)
             _pendingTarget = launch.Target;
@@ -139,6 +148,7 @@ public sealed partial class Dashboard
 
     private void ShowTarget(LaunchTarget target)
     {
+        _homeMenu?.Hide();
         ClosePowerMenu();
         KeyboardPane.Visibility = Visibility.Collapsed;
         Navigate(target == LaunchTarget.Library ? Screen.Library : Screen.Home);

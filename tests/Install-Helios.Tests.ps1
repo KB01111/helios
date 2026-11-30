@@ -1,0 +1,31 @@
+$ErrorActionPreference = 'Stop'
+$installer = Join-Path $PSScriptRoot '../scripts/Install-Helios.ps1'
+$writes = [System.Collections.Generic.List[object]]::new()
+
+function Get-AppxPackage { @{ PackageFamilyName = 'TestHelios_sample' } }
+function Test-Path { $true }
+function Set-ItemProperty($Path, $Name, $Value, $Type) {
+    $writes.Add(@{ Path = $Path; Name = $Name; Value = $Value })
+}
+
+& $installer -HomeOnly
+if ($writes.Count -ne 1 -or $writes[0].Value -ne 'TestHelios_sample!App') {
+    throw '-HomeOnly should select Helios without touching startup.'
+}
+
+$writes.Clear()
+& $installer -HomeOnly -StartInXboxMode
+if ($writes.Count -ne 2 -or $writes[1].Name -ne 'StartupToGamingHome' -or $writes[1].Value -ne 1) {
+    throw '-StartInXboxMode should enable Xbox-mode startup only when requested.'
+}
+
+$writes.Clear()
+try {
+    & $installer -Package 'unused.msix' -StartInXboxMode
+    throw 'Install accepted a startup flag without a home change.'
+} catch {
+    if ($_.Exception.Message -notlike '*requires -SetAsXboxHome*') { throw }
+}
+if ($writes.Count -ne 0) { throw 'Invalid usage changed Windows settings.' }
+
+Write-Output 'Installer argument checks passed.'

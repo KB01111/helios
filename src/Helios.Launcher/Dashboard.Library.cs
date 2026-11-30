@@ -14,7 +14,11 @@ namespace Helios_Launcher;
 public sealed partial class Dashboard
 {
     private LibraryStore? _store;
+    private readonly SemaphoreSlim _libraryWrites = new(1);
+    private CancellationTokenSource? _scanCancellation;
+    private bool _refreshPending;
     private bool _refreshing;
+    private bool _closed;
     private bool _picking;
     private bool _launching;
     private long _lastLaunchAttempt = long.MinValue;
@@ -28,12 +32,25 @@ public sealed partial class Dashboard
         try
         {
             var (store, quarantined) = await Task.Run(() => LibraryStore.OpenOrRecover(Path.Combine(_window.DataDirectory, "library.db")));
+            if (_closed)
+                return;
+            var saved = await Task.Run(() => (
+                Games: store.ReadGames(),
+                Settings: LibraryStore.PeekSettings(Path.Combine(_window.DataDirectory, "library.db"),
+                    "fullScreen", ThemeSetting, ControllerSetting, AdaptiveHintsSetting,
+                    GraphicsProfile.SettingKey, OverlayPolicy.SettingKey)));
+            if (_closed)
+                return;
             _store = store;
-            LoadFullScreenPreference(store);
-            _games = await Task.Run(store.ReadGames);
+            LoadFullScreenPreference(store, saved.Settings.GetValueOrDefault("fullScreen"));
+            LoadInputSettings(saved.Settings);
+            LoadGraphicsQuality(saved.Settings);
+            LoadOverlaySetting(saved.Settings);
+            _games = saved.Games;
+            ApplyTheme(ConsoleTheme.FromJson(saved.Settings.GetValueOrDefault(ThemeSetting)) ?? ConsoleTheme.Default, persist: false);
             _ready = true;
-            LoadTheme();
             UpdateLibraryViews();
+            XboxMode.WriteActivation(_window.DataDirectory, "LibraryReady", _window.StartupElapsedMilliseconds);
             IntroLibraryReady();
             if (quarantined is not null)
             {
@@ -52,29 +69,33 @@ public sealed partial class Dashboard
 
     private async Task RefreshLibraryAsync()
     {
-        if (_store is not { } store || _refreshing)
+        if (_store is not { } store || _closed)
+            return;
+        _refreshPending = true;
+        if (_refreshing || !_windowActive || _suspended)
             return;
         _refreshing = true;
         RefreshButton.IsEnabled = false;
-        Status.Text = "Scanning installed games…";
         try
         {
-            var pinned = _games.Where(game => game.IsPinned).Select(game => game.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var result = await Task.Run(async () =>
+            while (_refreshPending && _windowActive && !_suspended && !_closed)
             {
-                using var user = Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam");
-                using var machine = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\WOW6432Node\Valve\Steam");
-                var steamRoot = user?.GetValue("SteamPath") as string ?? machine?.GetValue("InstallPath") as string;
-                var steam = SteamLibrary.Scan(steamRoot);
-                var windows = await WindowsGameLibrary.ScanAsync(ArtworkDirectory, pinned);
-                store.ApplyScan(GameSource.Steam, steam.Games, steam.Complete);
-                store.ApplyScan(GameSource.Windows, windows.Games, windows.Complete);
-                return (Games: store.ReadGames(), Complete: (steamRoot is null || steam.Complete) && windows.Complete);
-            });
-            _games = result.Games;
-            UpdateLibraryViews();
-            int available = _games.Count(game => game.IsAvailable);
-            Status.Text = result.Complete ? $"{available} available" : $"{available} available · Some sources could not finish scanning";
+                _refreshPending = false;
+                using var cancellation = new CancellationTokenSource();
+                _scanCancellation = cancellation;
+                try
+                {
+                    await ScanLibraryAsync(store, cancellation.Token);
+                }
+                catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+                {
+                    _refreshPending = true;
+                }
+                finally
+                {
+                    _scanCancellation = null;
+                }
+            }
         }
         catch (Exception error) when (IsLocalError(error))
         {
@@ -87,12 +108,76 @@ public sealed partial class Dashboard
         }
     }
 
-    private void ReloadGames()
+    private async Task ScanLibraryAsync(LibraryStore store, CancellationToken cancellation)
     {
-        if (_store is null)
+        Status.Text = "Scanning installed games…";
+        var inventory = await Task.Run(async () =>
+        {
+            var pins = store.ReadPinnedWindowsTargets();
+            using var user = Registry.CurrentUser.OpenSubKey(@"Software\Valve\Steam");
+            using var machine = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\WOW6432Node\Valve\Steam");
+            var steamRoot = user?.GetValue("SteamPath") as string ?? machine?.GetValue("InstallPath") as string;
+            var steam = SteamLibrary.Scan(steamRoot, cancellation);
+            var windows = await WindowsGameLibrary.ScanAsync(ArtworkDirectory, pins, cancellation: cancellation);
+            return (Steam: steam, Windows: windows, Pins: pins, HasSteam: steamRoot is not null);
+        }, cancellation);
+
+        bool applied = false;
+        await UpdateGamesAsync(store, () =>
+        {
+            cancellation.ThrowIfCancellationRequested();
+            store.ApplyScan(GameSource.Steam, inventory.Steam.Games, inventory.Steam.Complete);
+            cancellation.ThrowIfCancellationRequested();
+            applied = store.ApplyWindowsScan(inventory.Windows, inventory.Pins);
+        });
+        if (_closed)
             return;
-        _games = _store.ReadGames();
-        UpdateLibraryViews();
+        _refreshPending |= !applied;
+        int available = _games.Count(game => game.IsAvailable);
+        bool complete = applied && (!inventory.HasSteam || inventory.Steam.Complete) && inventory.Windows.Complete;
+        Status.Text = complete ? $"{available} available" : $"{available} available · Some sources could not finish scanning";
+    }
+
+    private async Task UpdateGamesAsync(LibraryStore store, Action write)
+    {
+        await _libraryWrites.WaitAsync();
+        try
+        {
+            if (_closed)
+                return;
+            var games = await Task.Run(() =>
+            {
+                write();
+                return store.ReadGames();
+            });
+            if (!_closed)
+            {
+                _games = games;
+                UpdateLibraryViews();
+            }
+        }
+        finally
+        {
+            _libraryWrites.Release();
+        }
+    }
+
+    private async Task SaveSettingAsync(LibraryStore store, string key, string value, string name)
+    {
+        await _libraryWrites.WaitAsync();
+        try
+        {
+            await Task.Run(() => store.SetSetting(key, value));
+        }
+        catch (SqliteException error)
+        {
+            if (!_closed)
+                Status.Text = $"The {name} could not be saved. {error.Message}";
+        }
+        finally
+        {
+            _libraryWrites.Release();
+        }
     }
 
     private void UpdateLibraryViews()
@@ -123,35 +208,44 @@ public sealed partial class Dashboard
         _lastLaunchAttempt = now;
         _launching = true;
         Status.Text = $"Opening {game.Title}…";
+        ShowLaunch(game);
+        GameLaunchOutcome outcome;
         try
         {
-            await Task.Run(() => GameLaunch.StartAsync(game));
+            outcome = await Task.Run(() => GameLaunch.StartAsync(game));
         }
         catch (Exception error) when (IsLocalError(error))
         {
             Status.Text = $"Could not start {game.Title}. {error.Message}";
+            DiagnosticsLog.Append(Path.Combine(_window.DataDirectory, "activation.log"),
+                $"{DateTimeOffset.UtcNow:O} launch source={game.Source} result=Failed hresult=0x{error.HResult:X8}");
             _lastLaunchAttempt = long.MinValue;
+            HideLaunch(animate: true);
             return;
         }
         finally
         {
             _launching = false;
         }
+        string message = outcome == GameLaunchOutcome.WindowObserved ? $"Window opened for {game.Title}" : $"Launch request accepted for {game.Title}";
+        DiagnosticsLog.Append(Path.Combine(_window.DataDirectory, "activation.log"),
+            $"{DateTimeOffset.UtcNow:O} launch source={game.Source} result={outcome}");
+        StartSession(game); // The overlay recognizes this game when its window takes the foreground.
         try
         {
-            _store?.RecordLaunch(game.Id, DateTimeOffset.UtcNow);
-            ReloadGames();
-            Status.Text = $"Launch requested for {game.Title}";
+            if (_store is { } store)
+                await UpdateGamesAsync(store, () => store.RecordLaunch(game.Id, DateTimeOffset.UtcNow));
+            Status.Text = message;
         }
         catch (SqliteException)
         {
-            Status.Text = $"Launch requested for {game.Title}. Recent history could not be saved.";
+            Status.Text = $"{message}. Recent history could not be saved.";
         }
     }
 
     private async void AddFileClicked(object sender, RoutedEventArgs args)
     {
-        if (_store is null || _picking)
+        if (_store is not { } store || _picking)
             return;
         _picking = true;
         try
@@ -167,8 +261,8 @@ public sealed partial class Dashboard
             if (!GameEntry.IsValidTarget(GameSource.Manual, path))
                 throw new InvalidOperationException("Choose a local executable or Windows shortcut.");
             string id = $"manual:{path.ToUpperInvariant()}";
-            _store.ApplyScan(GameSource.Manual, [new GameEntry(id, Path.GetFileNameWithoutExtension(path), GameSource.Manual, path)], false);
-            ReloadGames();
+            await UpdateGamesAsync(store, () => store.ApplyScan(GameSource.Manual,
+                [new GameEntry(id, Path.GetFileNameWithoutExtension(path), GameSource.Manual, path)], false));
             ShowAllGames();
             _returnFocusId = id;
             Navigate(Screen.Library);
@@ -210,15 +304,13 @@ public sealed partial class Dashboard
         }
     }
 
-    private void WindowsAppClicked(object sender, RoutedEventArgs args)
+    private async void WindowsAppClicked(object sender, RoutedEventArgs args)
     {
-        if (_store is null || sender is not Button { Tag: GameEntry game })
+        if (_store is not { } store || sender is not Button { Tag: GameEntry game })
             return;
         try
         {
-            _store.ApplyScan(GameSource.Windows, [game], false);
-            _store.SetPinned(game.Id, true);
-            ReloadGames();
+            await UpdateGamesAsync(store, () => store.AddPinnedGame(game));
             ShowAllGames();
             _returnFocusId = game.Id;
             Navigate(Screen.Library);
@@ -236,20 +328,21 @@ public sealed partial class Dashboard
         SetFilter(LibraryFilter.All);
     }
 
-    private void FavoriteClicked(object sender, RoutedEventArgs args)
+    private async void FavoriteClicked(object sender, RoutedEventArgs args)
     {
         if (_selected is { } game)
-            ToggleFavorite(game);
+            await ToggleFavoriteAsync(game);
     }
 
-    private void ToggleFavorite(GameEntry game)
+    private async Task ToggleFavoriteAsync(GameEntry game)
     {
-        if (_store is null)
+        if (_store is not { } store)
             return;
         try
         {
-            _store.SetFavorite(game.Id, !game.IsFavorite);
-            ReloadGames();
+            await UpdateGamesAsync(store, () => store.SetFavorite(game.Id, !game.IsFavorite));
+            if (_screen == Screen.Details)
+                Helios_Launcher.Graphics.Motion.Pop(FavoriteGlyph);
             Status.Text = game.IsFavorite ? $"{game.Title} removed from favorites" : $"{game.Title} added to favorites";
         }
         catch (SqliteException error)
@@ -258,16 +351,14 @@ public sealed partial class Dashboard
         }
     }
 
-    private void RemoveClicked(object sender, RoutedEventArgs args)
+    private async void RemoveClicked(object sender, RoutedEventArgs args)
     {
-        if (_selected is not { } game || _store is null || (!game.IsPinned && game.Source != GameSource.Manual))
+        if (_selected is not { } game || _store is not { } store || (!game.IsPinned && game.Source != GameSource.Manual))
             return;
         try
         {
-            _store.SetPinned(game.Id, false);
-            _store.RemoveGame(game.Id);
+            await UpdateGamesAsync(store, () => store.RemoveGame(game.Id));
             _selected = null;
-            ReloadGames();
             Navigate(_returnScreen);
             Status.Text = $"{game.Title} removed from the library";
         }

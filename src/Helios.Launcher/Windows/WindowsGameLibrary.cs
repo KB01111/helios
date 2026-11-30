@@ -11,8 +11,10 @@ namespace Helios_Launcher.Windows;
 
 internal static class WindowsGameLibrary
 {
-    internal static async Task<GameScan> ScanAsync(string artworkDirectory, IReadOnlySet<string>? pinned = null, bool allApps = false)
+    internal static async Task<GameScan> ScanAsync(string artworkDirectory, IReadOnlySet<string>? pinned = null,
+        bool allApps = false, CancellationToken cancellation = default)
     {
+        cancellation.ThrowIfCancellationRequested();
         var titles = new Dictionary<string, GameEntry>(StringComparer.OrdinalIgnoreCase);
         bool complete = true;
         var manager = new PackageManager();
@@ -23,6 +25,7 @@ internal static class WindowsGameLibrary
         {
             foreach (Package package in manager.FindPackagesForUser(string.Empty))
             {
+                cancellation.ThrowIfCancellationRequested();
                 try
                 {
                     if (package.IsFramework || package.IsResourcePackage || package.IsBundle
@@ -33,13 +36,14 @@ internal static class WindowsGameLibrary
                     if (!allApps && !isGame && (pinned is null || !pinned.Any(id => id.StartsWith(family, StringComparison.OrdinalIgnoreCase))))
                         continue;
 
-                    foreach (AppListEntry entry in await package.GetAppListEntriesAsync())
+                    foreach (AppListEntry entry in await package.GetAppListEntriesAsync().AsTask(cancellation))
                     {
+                        cancellation.ThrowIfCancellationRequested();
                         if (!GameEntry.IsValidTarget(GameSource.Windows, entry.AppUserModelId)
                             || (!allApps && !isGame && pinned?.Contains(entry.AppUserModelId) != true))
                             continue;
 
-                        string? art = allApps ? null : await CacheArtworkAsync(artworkDirectory, package, entry);
+                        string? art = allApps ? null : await CacheArtworkAsync(artworkDirectory, package, entry, cancellation);
                         string name = entry.DisplayInfo.DisplayName;
                         if (!string.IsNullOrWhiteSpace(name))
                             titles.TryAdd(entry.AppUserModelId, new GameEntry(
@@ -67,7 +71,7 @@ internal static class WindowsGameLibrary
             || File.Exists(Path.Combine(path, "Content", "MicrosoftGame.config"));
     }
 
-    private static async Task<string?> CacheArtworkAsync(string directory, Package package, AppListEntry entry)
+    private static async Task<string?> CacheArtworkAsync(string directory, Package package, AppListEntry entry, CancellationToken cancellation)
     {
         string stamp = $"{package.Id.FullName}:{entry.AppUserModelId}";
         string name = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(stamp))) + ".png";
@@ -77,14 +81,14 @@ internal static class WindowsGameLibrary
 
         try
         {
-            using var source = await entry.DisplayInfo.GetLogo(new Size(512, 512)).OpenReadAsync();
+            using var source = await entry.DisplayInfo.GetLogo(new Size(512, 512)).OpenReadAsync().AsTask(cancellation);
             if (source.Size == 0 || source.Size > 8 * 1024 * 1024)
                 return null;
             string temporary = path + ".tmp";
             try
             {
                 await using (var output = File.Create(temporary))
-                    await source.AsStreamForRead().CopyToAsync(output);
+                    await source.AsStreamForRead().CopyToAsync(output, cancellation);
                 File.Move(temporary, path, overwrite: true);
                 return path;
             }

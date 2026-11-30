@@ -4,9 +4,11 @@ using Windows.Management.Deployment;
 
 namespace Helios_Launcher.Windows;
 
+internal enum GameLaunchOutcome { HandoffAccepted, WindowObserved }
+
 internal static class GameLaunch
 {
-    internal static async Task StartAsync(GameEntry game)
+    internal static async Task<GameLaunchOutcome> StartAsync(GameEntry game)
     {
         if (!game.IsAvailable || !GameEntry.IsValidTarget(game.Source, game.Target))
             throw new InvalidOperationException("This game is unavailable. Refresh the library or add it again.");
@@ -22,17 +24,50 @@ internal static class GameLaunch
             case GameSource.Manual:
                 if (!File.Exists(game.Target))
                     throw new FileNotFoundException("The game moved or its drive is disconnected. Add it again from its new location.");
-                Open(game.Target, Path.GetDirectoryName(game.Target));
+                using (var process = Start(game.Target, Path.GetDirectoryName(game.Target)))
+                {
+                    if (process is not null && string.Equals(Path.GetExtension(game.Target), ".exe", StringComparison.OrdinalIgnoreCase)
+                        && await ObserveWindowAsync(process))
+                        return GameLaunchOutcome.WindowObserved;
+                }
                 break;
         }
+        return GameLaunchOutcome.HandoffAccepted;
     }
 
     internal static void Open(string target, string? workingDirectory = null)
     {
+        using var process = Start(target, workingDirectory);
+    }
+
+    private static Process? Start(string target, string? workingDirectory)
+    {
         var start = new ProcessStartInfo(target) { UseShellExecute = true };
         if (workingDirectory is not null)
             start.WorkingDirectory = workingDirectory;
-        using var process = Process.Start(start);
+        return Process.Start(start);
+    }
+
+    private static async Task<bool> ObserveWindowAsync(Process process)
+    {
+        try
+        {
+            for (int attempt = 0; attempt < 4; attempt++)
+            {
+                process.Refresh();
+                if (process.HasExited)
+                    return false;
+                if (process.MainWindowHandle != 0)
+                    return true;
+                if (attempt < 3)
+                    await Task.Delay(150);
+            }
+        }
+        catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            // Shell execution succeeded. Window observation is best-effort.
+        }
+        return false;
     }
 
     private static async Task ActivateAppAsync(string appId)

@@ -6,12 +6,15 @@ internal static class NativeWindow
 {
     internal static void AllowForeground(uint processId) => AllowSetForegroundWindow(processId);
 
-    internal static void RequestForeground(nint window)
+    internal static bool RequestForeground(nint window)
     {
         if (IsIconic(window))
             ShowWindow(window, 9); // SW_RESTORE
-        SetForegroundWindow(window);
+        return SetForegroundWindow(window) || GetForegroundWindow() == window;
     }
+
+    [DllImport("user32.dll")]
+    private static extern nint GetForegroundWindow();
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

@@ -2,25 +2,36 @@
 
 # Helios Launcher
 
-Helios is a controller-first launcher for Windows 11. It brings installed Steam and Xbox or Microsoft Store games, local executables, and shortcuts into one full-screen library. Favorites and recent launches stay on your PC.
+Helios is a keyboard-and-mouse-first gaming launcher for Windows 11, with optional controller navigation. It brings installed Steam and Xbox or Microsoft Store games, local executables, and shortcuts into one full-screen library. Favorites and recent launches stay on your PC.
 
 ## Install the Windows preview
 
-Download the x64 MSIX and its public preview certificate from [GitHub Releases](https://github.com/KB01111/helios-xbox/releases). Helios needs Windows 11 24H2 or later. Install it from an elevated PowerShell prompt, signed in as the person who will play:
+Helios needs Windows 11 24H2 or later. Use the x64 package and public preview certificate from the same build. The [v0.1.0 download](https://github.com/KB01111/helios-xbox/releases/tag/v0.1.0) predates Xbox-mode home registration and the widget. Build the current preview using the commands below. Install it from an elevated PowerShell prompt while signed in as the person who will play.
 
 ~~~powershell
-.\scripts\Install-Helios.ps1 -Package .\Helios-Launcher-0.2.0-x64.msix -Certificate .\Helios-Preview.cer -SetAsXboxHome -StartInXboxMode
+.\scripts\Install-Helios.ps1 -Package .\artifacts\Helios-Launcher-0.3.0-x64.msix -Certificate .\artifacts\Helios-Preview.cer
 ~~~
 
-The script trusts the preview certificate and installs the package. Helios declares the Xbox mode gaming home capability, which Windows accepts only while Developer Mode is on. The script turns Developer Mode on for the install and then restores your previous setting. `-SetAsXboxHome` makes Helios the Xbox mode home, and `-StartInXboxMode` starts Windows in Xbox mode at sign-in. Leave both out to install Helios as a regular app.
+The script trusts the supplied preview certificate and temporarily enables Developer Mode if the gaming-home capability needs it for installation. Windows Settings is the main setup path. For preview automation, `-SetAsXboxHome` selects Helios and adding `-StartInXboxMode` also enables Xbox-mode startup. For an existing install, `-HomeOnly` selects Helios and preserves the current startup setting unless `-StartInXboxMode` is supplied.
 
 ## Use Helios as the Xbox mode home
 
-After installation, Helios appears in **Settings → Gaming → Xbox mode → Choose home app** on gaming handhelds. With Helios selected and **Enter Xbox mode on startup** turned on, a restart signs in straight into Helios instead of the Xbox app. In Game Bar, **Home** returns to Helios and **Library** opens the Helios library. Win+F11 switches between Xbox mode and the desktop. In Xbox mode, Helios stays full screen, and the top-right button returns to the Windows desktop instead of closing Helios. The power button next to it, or View on the controller, opens Sleep, Restart, Shut down and Sign out. On handhelds, the header shows the battery level. **Settings → Xbox mode** in Helios shows the current home app and startup state.
+Open **Settings → Gaming → Xbox mode → Choose home app** and select **Helios Launcher** on builds with a home picker. **Enter Xbox mode on startup** is optional. The built-in Game Bar **Home** and **Library** commands target the selected home on supported builds. `Win+F11` switches between Xbox mode and the desktop. Helios shows its registration, selected home, mode and startup state under **Settings → Xbox mode**. Its **Desktop** button is available while Xbox mode is active. The power menu exposes Sleep or Turn off display according to the PC's sleep model, plus restart, shut down and sign out.
 
 To go back to the Xbox app, run `.\scripts\Install-Helios.ps1 -RestoreXboxApp` or choose Xbox in Windows Settings. Helios stays installed. See the [compatibility notes](docs/xbox-mode-compatibility.md) for details and rollback.
 
 Helios starts full screen with a short startup animation, which also serves as the loading screen. Press A, B, Enter or Escape to skip it. With **Settings → Accessibility → Visual effects → Animation effects** off, it shows a still title card instead. On the desktop, F11 or **Settings → Full screen on the desktop** switches to a window, and Helios remembers your choice.
+
+## Open the Helios Home overlay
+
+Install the optional **Helios Home for Game Bar** x64 MSIX after installing the launcher. If Windows reports missing framework dependencies, install the x64 dependencies included with the widget build or pass them to `Add-AppxPackage -DependencyPath`.
+
+~~~powershell
+$dependencies = (Get-ChildItem .\artifacts\WidgetDependencies\x64\*.appx).FullName
+Add-AppxPackage -Path .\artifacts\Helios-Home-0.3.0-x64.msix -DependencyPath $dependencies
+~~~
+
+Press `Win+G`, or the controller’s Xbox button when it opens Game Bar, and choose **Helios Home** in the widget menu. Favorite it for quick access. **Helios Home** and **Library** open the matching launcher page. **Back to game** closes the widget. Use `Win+G` again if Game Bar remains open. Inside the launcher, the **Home menu** button or `Ctrl+Shift+H` opens a quick menu for Home, Library, Game Bar and power options. Overlay availability depends on Game Bar and the game’s display mode. [Game Bar fullscreen limits](https://learn.microsoft.com/en-us/xbox/game-bar/known-issues)
 
 ## Console themes
 
@@ -33,24 +44,55 @@ Helios starts full screen with a short startup animation, which also serves as t
 | Corners | Sharp, Soft, Round |
 | Accent | Eight colors. Button text switches between dark and light to stay readable. |
 | Background | Art from the focused game, a solid color, or your own picture (Helios keeps a private copy) |
-| Extras | Controller hints and the clock can be turned on or off |
+| Extras | Navigation hints and the clock can be turned on or off |
 
 Five presets are built in: Ember, Tide, Marquee, Arcade and Slate. **Export theme** saves the current theme as a `.helios-theme.json` file, and **Import theme** loads one.
+
+## Graphics
+
+Helios draws its effects on the Windows compositor, with Win2D for the blur and color grade, so animations run off the UI thread and stay smooth while the library loads. **Settings → Graphics** works like a game's quality setting:
+
+| Effect | Performance | Balanced | Ultra |
+| --- | --- | --- | --- |
+| Spring motion, screen transitions, staggered shelves | Yes | Yes | Yes |
+| Ambient light tinted by the focused game's art | Yes | Yes | Yes, slowly drifting |
+| Background blur and color grade | Off | Yes | Stronger |
+| Pointer highlight on tiles | Off | Yes | Yes |
+| Tile shadows | Off | Hovered or focused tile | Every tile |
+| Art parallax under the pointer | Off | Off | Yes |
+| Frosted glass on the power menu | Off | Yes | Yes |
+
+Pointing at a tile lifts it, and resting on it for a moment features it in the hero, like keyboard focus does. Clicking springs the tile down. Cinema keeps the art sharp at every level. Helios stops every continuous effect and frees the backdrop's GPU memory whenever a game has the foreground. With **Animation effects** off in Windows, Helios does not animate. With **Transparency effects** off, it skips blur and glass.
+
+## In-game overlay
+
+While a game is in front, press the **Xbox button** on the controller or **Ctrl+Shift+H** to open Helios over it. A frosted panel slides in from the left with the game's art, your play time, the clock and battery, and these choices: **Resume game**, **Helios Home**, **Library**, **Quit game** and **Power** (Sleep, Restart, Shut down). Use the mouse, the arrow keys and Enter, or the D-pad and A. Escape, B or the Xbox button again returns to the game, and clicking the game closes the panel.
+
+Steam games keep the Steam overlay. Helios recognizes anything Steam installed, and the Steam client, and leaves the Xbox button and Shift+Tab to Steam. Helios counts a window as a game when you launched it from Helios or when it fills the whole monitor. It takes Ctrl+Shift+H only while such a window is in front, so desktop apps keep the shortcut; inside Helios, Ctrl+Shift+H opens the Home menu instead. Over Helios itself, the Xbox button returns to Home.
+
+**Quit game** asks the game to close, as its own close button would, so games that prompt to save still can. If Game Bar opens as well when you press the Xbox button, turn off **Open Game Bar using this button on a controller** in **Settings → In-game overlay → Game Bar settings**, or turn the Helios overlay off there. Games running in exclusive full screen can draw over any overlay; borderless or windowed full screen works best.
 
 ## Controls
 
 | Controller | Keyboard | Action |
 | --- | --- | --- |
-| D-pad or left stick | Arrow keys | Move |
+| D-pad or left stick | Tab, Shift+Tab, arrow keys | Move |
 | A | Enter or Space | Select |
 | B | Escape | Back |
-| X | | Search the library with the on-screen keyboard |
-| Y | | Favorite the focused game |
-| LB / RB | | Switch tabs |
+| X | Ctrl+K | Search the library. X opens the on-screen keyboard. |
+| Y | Ctrl+D | Favorite the focused game |
+| LB / RB | Ctrl+Tab / Ctrl+Shift+Tab | Switch tabs |
 | LT / RT | | Change the library filter |
 | Menu | | Settings |
 | View | | Power menu: Sleep, Restart, Shut down, Sign out, and Return to desktop in Xbox mode |
+| Xbox button | | Home in Helios. Over a game, the Helios overlay, or the Steam overlay for Steam games. |
+| | Ctrl+Shift+H | Inside Helios, the Home menu. Over a non-Steam game, the Helios overlay. |
 | | F11 | Full screen on the desktop |
+| | Shift+F10 or right-click | Play, favorite or view details for a game tile |
+
+**Settings → Input** lets you disable controller navigation or keep keyboard and mouse hints when using a controller.
+
+The mouse works everywhere: point at a tile to preview it, click to open its details.
 
 **Library → Add file** adds a game executable or shortcut. **Installed app** adds a registered Windows title. Turn on **Settings → Start Helios at Windows sign-in** to open Helios after a regular desktop sign-in. The package also registers `helios-launcher://home` and `helios-launcher://library` to start Helios or bring it to the front on that page.
 
@@ -59,17 +101,30 @@ Five presets are built in: Ember, Tide, Marquee, Arcade and Slate. **Export them
 Use the .NET 10 SDK and Windows 11 x64. The project restores the Windows App SDK and build tools from NuGet.
 
 ~~~powershell
-dotnet build src/Helios.Launcher/Helios.Launcher.csproj -c Release -p:Platform=x64
+dotnet build Helios.slnx -c Release -p:Platform=x64
 dotnet test tests/Helios.Library.Tests/Helios.Library.Tests.csproj -c Release -p:Platform=x64
+powershell -NoProfile -File tests/Install-Helios.Tests.ps1
 dotnet run --project src/Helios.Launcher/Helios.Launcher.csproj -c Debug -p:Platform=x64 -p:SelfContained=true
 ~~~
 
-The run command registers a development package. That registration includes the gaming home capability, so Developer Mode must be on. To make an installer with Microsoft's Windows App Development CLI, run the following commands from the repository root.
+The run command registers an unpacked development package and requires Developer Mode. To build a self-contained x64 launcher package and sign it with a development certificate, run the following commands from the repository root.
 
 ~~~powershell
 New-Item -ItemType Directory -Force artifacts | Out-Null
 winapp cert generate --manifest src/Helios.Launcher/Package.appxmanifest --output artifacts/Helios-Preview.pfx --export-cer --if-exists Skip
-winapp package src/Helios.Launcher/Helios.Launcher.csproj -c Release --arch x64 --self-contained -p SelfContained=true --cert artifacts/Helios-Preview.pfx --output artifacts/Helios-Launcher-0.2.0-x64.msix
+dotnet build src/Helios.Launcher/Helios.Launcher.csproj -c Release -p:Platform=x64 -p:SelfContained=true -p:WindowsAppSDKSelfContained=true -p:GenerateAppxPackageOnBuild=true -p:AppxBundle=Never -p:UapAppxPackageBuildMode=SideloadOnly -p:AppxSymbolPackageEnabled=false
+Copy-Item src/Helios.Launcher/AppPackages/Helios.Launcher_0.3.0.0_x64_Test/Helios.Launcher_0.3.0.0_x64.msix artifacts/Helios-Launcher-0.3.0-x64.msix
+winapp sign artifacts/Helios-Launcher-0.3.0-x64.msix artifacts/Helios-Preview.pfx
+~~~
+
+The optional widget uses Visual Studio MSBuild with UWP tools and the Windows SDK 10.0.26100.0. Run from a Visual Studio Developer PowerShell.
+
+~~~powershell
+msbuild src/Helios.GameBarWidget/Helios.GameBarWidget.csproj /restore /m /p:Configuration=Release /p:Platform=x64 /p:GenerateAppxPackageOnBuild=true /p:UapAppxPackageBuildMode=SideloadOnly
+Copy-Item src/Helios.GameBarWidget/AppPackages/Helios.GameBarWidget_0.3.0.0_x64_Test/Helios.GameBarWidget_0.3.0.0_x64.msix artifacts/Helios-Home-0.3.0-x64.msix
+winapp sign artifacts/Helios-Home-0.3.0-x64.msix artifacts/Helios-Preview.pfx
+New-Item -ItemType Directory -Force artifacts/WidgetDependencies/x64 | Out-Null
+Copy-Item src/Helios.GameBarWidget/AppPackages/Helios.GameBarWidget_0.3.0.0_x64_Test/Dependencies/x64/*.appx artifacts/WidgetDependencies/x64
 ~~~
 
 Keep the PFX locally. Distribute the MSIX and, for private preview builds, its public CER.

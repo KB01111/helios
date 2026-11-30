@@ -30,11 +30,6 @@ internal static class ProcessMode
         };
         SetProcessInformation(process, ProcessPowerThrottling, ref state, (uint)Marshal.SizeOf<PowerThrottlingState>());
         SetPriorityClass(process, background ? BelowNormalPriorityClass : NormalPriorityClass);
-        if (!background)
-            return;
-        GC.Collect(2, GCCollectionMode.Optimized, blocking: false, compacting: true);
-        // Hand idle pages back to the game; Windows faults them back in when Helios returns to the front.
-        SetProcessWorkingSetSize(process, -1, -1);
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -56,7 +51,4 @@ internal static class ProcessMode
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetPriorityClass(nint process, uint priorityClass);
 
-    [DllImport("kernel32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool SetProcessWorkingSetSize(nint process, nint minimum, nint maximum);
 }

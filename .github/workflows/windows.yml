@@ -20,3 +20,12 @@ jobs:
           dotnet-version: 10.0.x
       - run: dotnet build src/Helios.Launcher/Helios.Launcher.csproj -c Release -p:Platform=x64
       - run: dotnet test tests/Helios.Library.Tests/Helios.Library.Tests.csproj -c Release -p:Platform=x64
+      - run: powershell -NoProfile -File tests/Install-Helios.Tests.ps1
+      - name: Build Game Bar widget package
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $msbuild = & $vswhere -latest -find 'MSBuild\Current\Bin\MSBuild.exe' | Select-Object -First 1
+          if (-not $msbuild) { throw 'Visual Studio MSBuild is required for the UWP widget.' }
+          & $msbuild src/Helios.GameBarWidget/Helios.GameBarWidget.csproj /restore /m /p:Configuration=Release /p:Platform=x64 /p:GenerateAppxPackageOnBuild=true /p:UapAppxPackageBuildMode=SideloadOnly
+          exit $LASTEXITCODE

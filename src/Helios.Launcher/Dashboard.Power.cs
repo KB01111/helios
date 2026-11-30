@@ -18,8 +18,9 @@ public sealed partial class Dashboard
 
     private Control? _powerReturnFocus;
     private bool _windowActive;
+    private bool _suspended;
 
-    private bool PowerMenuOpen => PowerOverlay.Visibility == Visibility.Visible;
+    private bool PowerMenuOpen => PowerOverlay.Visibility == Visibility.Visible && !_powerClosing;
 
     private void InitializeShell()
     {
@@ -84,28 +85,26 @@ public sealed partial class Dashboard
             if (status == SystemSuspendStatus.Entering)
             {
                 // Forget held buttons: the press that put the PC to sleep must not act on wake.
-                _controller.SetActive(false);
+                _suspended = true;
+                UpdateControllerPolling();
+                _scanCancellation?.Cancel();
+                _backdropDelay.Stop();
                 return;
             }
             if (status is not (SystemSuspendStatus.AutoResume or SystemSuspendStatus.ManualResume))
                 return;
+            _suspended = false;
             UpdateClock();
             UpdateBattery();
             UpdateXboxChrome();
             // Displays can change while asleep (dock, TV); Xbox mode must come back full screen.
             _window.SetFullScreen(_window.IsFullScreen);
-            if (_windowActive)
-                _controller.SetActive(true);
+            UpdateControllerPolling();
             // Drives and installs may have changed while the PC slept.
             if (status == SystemSuspendStatus.ManualResume)
                 _ = RefreshLibraryAsync();
         });
     }
-
-    // ---- Errors ----
-
-    internal void ShowError(Exception error) =>
-        Status.Text = $"Something went wrong, but Helios kept running. {error.Message}";
 
     // ---- Power menu ----
 
@@ -119,11 +118,13 @@ public sealed partial class Dashboard
         var choices = new List<PowerChoice>();
         if (xbox)
             choices.Add(new("", "Return to desktop", ReturnToDesktop, Accent: fromClose));
-        choices.Add(new("", "Sleep", () => RunPower(PowerAction.Sleep, "Going to sleep…")));
+        choices.Add(Power.IsModernStandby()
+            ? new("", "Turn off display", () => RunPower(PowerAction.TurnOffDisplay, "Requesting display off…"))
+            : new("", "Sleep", () => RunPower(PowerAction.Sleep, "Requesting sleep…")));
         choices.Add(new("", "Restart", () => Confirm("Restart now?", PowerAction.Restart, "Restart", "Restarting…")));
         choices.Add(new("", "Shut down", () => Confirm("Shut down now?", PowerAction.ShutDown, "Shut down", "Shutting down…")));
         choices.Add(new("", "Sign out", () => Confirm("Sign out now?", PowerAction.SignOut, "Sign out", "Signing out…")));
-        choices.Add(xbox
+        choices.Add(XboxMode.IsManagedHome()
             ? new("", "Close Helios", ConfirmClose)
             : new("", "Exit Helios", ExitFromPowerMenu));
         choices.Add(new("", "Cancel", ClosePowerMenu));
@@ -138,12 +139,12 @@ public sealed partial class Dashboard
 
     private void ConfirmClose() =>
         ShowPowerCard("Close Helios?",
-            "Xbox mode will have no home screen until you press Home in Game Bar, which starts Helios again.",
+            "Closing Helios can leave Xbox mode without a home screen. Use Win+F11 to return to the Windows desktop.",
             [new("", "Close Helios", () => _window.CloseForReal(), Accent: true), new("", "Back", () => OpenPowerMenu(false))]);
 
     private void ExitFromPowerMenu()
     {
-        if (XboxMode.IsActive() == true)
+        if (XboxMode.IsManagedHome())
             ConfirmClose();
         else
             _window.CloseForReal();
@@ -151,6 +152,9 @@ public sealed partial class Dashboard
 
     private void ShowPowerCard(string title, string? message, IReadOnlyList<PowerChoice> choices)
     {
+        bool opening = !PowerMenuOpen;
+        _powerClosing = false;
+        PowerOverlay.IsHitTestVisible = true;
         PowerTitle.Text = title;
         PowerMessage.Text = message ?? string.Empty;
         PowerMessage.Visibility = Visible(message is not null);
@@ -176,6 +180,7 @@ public sealed partial class Dashboard
             PowerChoices.Children.Add(button);
         }
         PowerOverlay.Visibility = Visibility.Visible;
+        AnimatePowerCard(opening);
         UpdateHints();
         DispatcherQueue.TryEnqueue(FocusPowerMenu);
     }
@@ -190,8 +195,19 @@ public sealed partial class Dashboard
     {
         if (!PowerMenuOpen)
             return;
-        PowerOverlay.Visibility = Visibility.Collapsed;
-        PowerChoices.Children.Clear();
+        // Fade out; input already treats the menu as closed.
+        _powerClosing = true;
+        PowerOverlay.IsHitTestVisible = false;
+        Helios_Launcher.Graphics.Motion.Exit(PowerCard, new System.Numerics.Vector3(0, 14, 0), 150, () => { });
+        Helios_Launcher.Graphics.Motion.Exit(PowerOverlay, System.Numerics.Vector3.Zero, 170, () =>
+        {
+            if (!_powerClosing)
+                return; // Reopened while fading.
+            _powerClosing = false;
+            PowerOverlay.Visibility = Visibility.Collapsed;
+            PowerOverlay.IsHitTestVisible = true;
+            PowerChoices.Children.Clear();
+        });
         UpdateHints();
         var target = _powerReturnFocus;
         _powerReturnFocus = null;
@@ -199,23 +215,22 @@ public sealed partial class Dashboard
             RestoreFocus();
     }
 
-    private void RunPower(PowerAction action, string progress)
+    private async void RunPower(PowerAction action, string progress)
     {
         ClosePowerMenu();
         Status.Text = progress;
-        if (!Power.Run(action))
+        if (!await Task.Run(() => Power.Run(action)))
             Status.Text = "Windows did not allow that power action. Try it from Game Bar or the Start menu.";
+        else if (action == PowerAction.TurnOffDisplay)
+            Status.Text = "Display-off request sent to Windows.";
+        else if (action == PowerAction.Sleep)
+            Status.Text = "Sleep request accepted by Windows.";
     }
 
-    private void ReturnToDesktop()
+    private async void ReturnToDesktop()
     {
         ClosePowerMenu();
-        Status.Text = XboxMode.Set(false) switch
-        {
-            XboxMode.SetResult.Declined => "Windows did not leave Xbox mode. Use Game Bar, Task View or Win+F11 to reach the desktop.",
-            XboxMode.SetResult.AppliesAfterRestart => "Windows will return to the desktop after a restart.",
-            _ => Status.Text,
-        };
+        await ChangeXboxModeAsync(enter: false);
     }
 
     private void PowerOverlayTapped(object sender, TappedRoutedEventArgs args) => ClosePowerMenu();

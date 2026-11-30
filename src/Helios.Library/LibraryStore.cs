@@ -116,6 +116,47 @@ public sealed class LibraryStore
     {
         using var connection = Open();
         using var transaction = connection.BeginTransaction();
+        ApplyScan(transaction, source, games, complete);
+        transaction.Commit();
+    }
+
+    public IReadOnlySet<string> ReadPinnedWindowsTargets()
+    {
+        using var connection = Open();
+        return ReadPinnedWindowsTargets(connection, null);
+    }
+
+    private static HashSet<string> ReadPinnedWindowsTargets(SqliteConnection connection, SqliteTransaction? transaction)
+    {
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            SELECT g.target FROM games g JOIN preferences p ON g.id = p.id
+            WHERE g.source = $source AND p.pinned = 1
+            """;
+        command.Parameters.AddWithValue("$source", (int)GameSource.Windows);
+        using var reader = command.ExecuteReader();
+        var targets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        while (reader.Read())
+            targets.Add(reader.GetString(0));
+        return targets;
+    }
+
+    public bool ApplyWindowsScan(GameScan scan, IReadOnlySet<string> expectedPins)
+    {
+        using var connection = Open();
+        using var transaction = connection.BeginTransaction();
+        if (!ReadPinnedWindowsTargets(connection, transaction).SetEquals(expectedPins))
+            return false;
+
+        ApplyScan(transaction, GameSource.Windows, scan.Games, scan.Complete);
+        transaction.Commit();
+        return true;
+    }
+
+    private static void ApplyScan(SqliteTransaction transaction, GameSource source, IEnumerable<GameEntry> games, bool complete)
+    {
+        var connection = transaction.Connection!;
         if (complete)
         {
             using var reset = connection.CreateCommand();
@@ -153,7 +194,6 @@ public sealed class LibraryStore
             upsert.ExecuteNonQuery();
         }
 
-        transaction.Commit();
     }
 
     public void SetFavorite(string id, bool favorite) => Execute("""
@@ -166,12 +206,36 @@ public sealed class LibraryStore
         ON CONFLICT(id) DO UPDATE SET last_launch = excluded.last_launch
         """, id, date.ToUnixTimeMilliseconds());
 
-    public void SetPinned(string id, bool pinned) => Execute("""
-        INSERT INTO preferences (id, pinned) VALUES ($key, $value)
-        ON CONFLICT(id) DO UPDATE SET pinned = excluded.pinned
-        """, id, pinned);
+    public void AddPinnedGame(GameEntry game)
+    {
+        using var connection = Open();
+        using var transaction = connection.BeginTransaction();
+        ApplyScan(transaction, GameSource.Windows, [game], complete: false);
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            INSERT INTO preferences (id, pinned) VALUES ($id, 1)
+            ON CONFLICT(id) DO UPDATE SET pinned = 1
+            """;
+        command.Parameters.AddWithValue("$id", game.Id);
+        command.ExecuteNonQuery();
+        transaction.Commit();
+    }
 
-    public void RemoveGame(string id) => Execute("DELETE FROM games WHERE id = $key", id);
+    public void RemoveGame(string id)
+    {
+        using var connection = Open();
+        using var transaction = connection.BeginTransaction();
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            UPDATE preferences SET pinned = 0 WHERE id = $key;
+            DELETE FROM games WHERE id = $key;
+            """;
+        command.Parameters.AddWithValue("$key", id);
+        command.ExecuteNonQuery();
+        transaction.Commit();
+    }
 
     public string? GetSetting(string key)
     {

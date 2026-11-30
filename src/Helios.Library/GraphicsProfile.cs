@@ -1,0 +1,83 @@
+namespace Helios.Library;
+
+/// <summary>The graphics quality presets in Settings. Like a game's quality setting, higher presets cost more GPU time.</summary>
+public enum GraphicsQuality
+{
+    Performance,
+    Balanced,
+    Ultra,
+}
+
+public enum ShadowMode
+{
+    /// <summary>No tile shadows.</summary>
+    Off,
+    /// <summary>Only the hovered or focused tile casts a shadow.</summary>
+    Selective,
+    /// <summary>Every tile rests on a soft shadow that deepens on hover and focus.</summary>
+    Full,
+}
+
+/// <summary>
+/// The effects Helios renders at one quality level, after the Windows accessibility settings are applied.
+/// Turning off Animation effects removes all motion, and turning off Transparency effects removes blur and glass.
+/// Nothing here renders continuously while a game has the foreground.
+/// </summary>
+public sealed record GraphicsProfile(
+    GraphicsQuality Quality,
+    bool Motion,
+    bool Blur,
+    float BlurAmount,
+    float Saturation,
+    bool Vignette,
+    bool PointerLight,
+    bool Parallax,
+    ShadowMode Shadows,
+    bool AmbientMotion,
+    bool Glass)
+{
+    public const string SettingKey = "graphics";
+
+    public static IReadOnlyList<GraphicsQuality> Levels { get; } = [GraphicsQuality.Performance, GraphicsQuality.Balanced, GraphicsQuality.Ultra];
+
+    public static GraphicsProfile For(GraphicsQuality quality, bool animationsEnabled, bool transparencyEnabled) => quality switch
+    {
+        GraphicsQuality.Performance => new(quality, animationsEnabled, Blur: false, BlurAmount: 0, Saturation: 1, Vignette: false,
+            PointerLight: false, Parallax: false, ShadowMode.Off, AmbientMotion: false, Glass: false),
+        GraphicsQuality.Ultra => new(quality, animationsEnabled, Blur: transparencyEnabled, BlurAmount: 26, Saturation: 1.22f, Vignette: true,
+            PointerLight: animationsEnabled, Parallax: animationsEnabled, ShadowMode.Full, AmbientMotion: animationsEnabled, Glass: transparencyEnabled),
+        _ => new(GraphicsQuality.Balanced, animationsEnabled, Blur: transparencyEnabled, BlurAmount: 16, Saturation: 1.1f, Vignette: true,
+            PointerLight: animationsEnabled, Parallax: false, ShadowMode.Selective, AmbientMotion: false, Glass: transparencyEnabled),
+    };
+
+    /// <summary>Balanced unless the saved value names another level. Unknown values from newer versions fall back too.</summary>
+    public static GraphicsQuality Parse(string? value) =>
+        Enum.TryParse(value, ignoreCase: true, out GraphicsQuality quality) && Enum.IsDefined(quality) ? quality : GraphicsQuality.Balanced;
+
+    public static string Label(GraphicsQuality quality) => quality switch
+    {
+        GraphicsQuality.Performance => "Performance",
+        GraphicsQuality.Ultra => "Ultra",
+        _ => "Balanced",
+    };
+
+    public static string Describe(GraphicsQuality quality) => quality switch
+    {
+        GraphicsQuality.Performance => "Smooth motion and ambient color, without blur, shadows or pointer lighting. Best for handhelds on battery.",
+        GraphicsQuality.Ultra => "Strong blur and color grading, shadows on every tile, pointer lighting, parallax and a slowly drifting ambient glow.",
+        _ => "Blurred, color-graded backgrounds, pointer lighting, and shadows on the tile you point at or select.",
+    };
+
+    /// <summary>
+    /// How much of the profile's blur a screen gets. Cinema shows the art at full strength, and grids of text need
+    /// the calmest background.
+    /// </summary>
+    public float BlurFor(HomeLayout layout, bool details) =>
+        !Blur ? 0 : details ? BlurAmount * .35f : layout switch
+        {
+            HomeLayout.Cinema => 0,
+            HomeLayout.Spotlight => BlurAmount * .5f,
+            HomeLayout.Grid => BlurAmount * 1.3f,
+            _ => BlurAmount,
+        };
+}

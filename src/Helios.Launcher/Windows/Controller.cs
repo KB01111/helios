@@ -3,13 +3,27 @@ using Microsoft.UI.Dispatching;
 
 namespace Helios_Launcher.Windows;
 
-internal enum ControllerAction { Up, Down, Left, Right, Confirm, Back, PreviousTab, NextTab, Search, Favorite, Menu, PreviousFilter, NextFilter, View }
+internal enum ControllerAction { Up, Down, Left, Right, Confirm, Back, PreviousTab, NextTab, Search, Favorite, Menu, PreviousFilter, NextFilter, View, Guide }
+
+/// <summary>How much of the controller Helios listens to.</summary>
+internal enum ControllerMode
+{
+    /// <summary>Nothing is polled.</summary>
+    Off,
+    /// <summary>Helios is in the background: only the Xbox button is read, at a low rate, to open the overlay.</summary>
+    GuideOnly,
+    /// <summary>Helios (or its overlay) is in front: every button navigates.</summary>
+    Full,
+}
 
 internal sealed class Controller
 {
     private const uint LeftTriggerBit = 0x10000;
     private const uint RightTriggerBit = 0x20000;
+    private const uint GuideBit = 0x0400;
     private readonly DispatcherQueueTimer _timer;
+    private ControllerMode _mode;
+    private static bool _guideUnavailable;
     private uint? _connected;
     private ulong _nextDiscovery;
     private uint _previous;
@@ -22,20 +36,35 @@ internal sealed class Controller
     internal Controller(DispatcherQueue queue)
     {
         _timer = queue.CreateTimer();
-        _timer.Interval = TimeSpan.FromMilliseconds(16);
+        _timer.Interval = PollInterval;
         _timer.Tick += (_, _) => Poll();
     }
 
-    internal void SetActive(bool active)
+    // In the background a game owns the controller; a slower poll is plenty for one button and costs nothing.
+    private TimeSpan PollInterval => TimeSpan.FromMilliseconds(_mode == ControllerMode.GuideOnly ? 50 : 16);
+
+    // With no controller connected, only look for one occasionally.
+    private TimeSpan DiscoveryInterval => TimeSpan.FromMilliseconds(_mode == ControllerMode.GuideOnly ? 2000 : 650);
+
+    internal ControllerMode Mode => _mode;
+
+    internal void SetActive(bool active) => SetMode(active ? ControllerMode.Full : ControllerMode.Off);
+
+    internal void SetMode(ControllerMode mode)
     {
-        if (!active)
+        if (mode == _mode)
+            return;
+        _mode = mode;
+        if (mode == ControllerMode.Off || (mode == ControllerMode.GuideOnly && _guideUnavailable))
         {
             _timer.Stop();
             return;
         }
+        // A button held through the switch (the Xbox button that opened the overlay) must be released first.
         _needsNeutral = true;
         _previous = _direction = 0;
         _nextDiscovery = 0;
+        _timer.Interval = PollInterval;
         _timer.Start();
     }
 
@@ -43,10 +72,35 @@ internal sealed class Controller
     {
         ulong now = (ulong)Environment.TickCount64;
         if (!ReadState(now, out var input))
+        {
+            if (_timer.Interval != DiscoveryInterval)
+                _timer.Interval = DiscoveryInterval;
             return;
+        }
+        if (_timer.Interval != PollInterval)
+            _timer.Interval = PollInterval;
 
-        // D-pad, Menu, View, A, B, X, Y, LB, RB. Triggers are folded in as virtual bits above the XInput range.
-        uint buttons = (uint)(input.Gamepad.Buttons & 0xF33F);
+        if (_mode == ControllerMode.GuideOnly)
+        {
+            if (_guideUnavailable)
+            {
+                _timer.Stop();
+                return;
+            }
+            uint guide = input.Gamepad.Buttons & GuideBit;
+            if (_needsNeutral)
+            {
+                _needsNeutral = guide != 0;
+                return;
+            }
+            if (guide != 0 && (_previous & GuideBit) == 0)
+                Emit(ControllerAction.Guide);
+            _previous = guide;
+            return;
+        }
+
+        // D-pad, Menu, View, Guide, A, B, X, Y, LB, RB. Triggers are folded in as virtual bits above the XInput range.
+        uint buttons = (uint)(input.Gamepad.Buttons & 0xF73F);
         const byte triggerThreshold = 140;
         if (input.Gamepad.LeftTrigger >= triggerThreshold) buttons |= LeftTriggerBit;
         if (input.Gamepad.RightTrigger >= triggerThreshold) buttons |= RightTriggerBit;
@@ -77,7 +131,8 @@ internal sealed class Controller
             else if ((direction & 4) != 0) Emit(ControllerAction.Left);
             else if ((direction & 8) != 0) Emit(ControllerAction.Right);
         }
-        if ((pressed & 0x1000) != 0) Emit(ControllerAction.Confirm);
+        if ((pressed & GuideBit) != 0) Emit(ControllerAction.Guide);
+        else if ((pressed & 0x1000) != 0) Emit(ControllerAction.Confirm);
         else if ((pressed & 0x2000) != 0) Emit(ControllerAction.Back);
         else if ((pressed & 0x0100) != 0) Emit(ControllerAction.PreviousTab);
         else if ((pressed & 0x0200) != 0) Emit(ControllerAction.NextTab);
@@ -94,7 +149,7 @@ internal sealed class Controller
         state = default;
         if (_connected is { } port)
         {
-            if (XInputGetState(port, out state) == 0)
+            if (GetState(port, out state) == 0)
                 return true;
             _connected = null;
             _needsNeutral = true;
@@ -103,10 +158,11 @@ internal sealed class Controller
         if (now < _nextDiscovery)
             return false;
 
-        _nextDiscovery = now + 650;
+        // Probing empty slots is the expensive part of XInput, so the background mode probes rarely.
+        _nextDiscovery = now + (_mode == ControllerMode.Full ? 650UL : 2000UL);
         for (uint slot = 0; slot < 4; slot++)
         {
-            if (XInputGetState(slot, out state) != 0)
+            if (GetState(slot, out state) != 0)
                 continue;
             _connected = slot;
             return true;
@@ -121,6 +177,7 @@ internal sealed class Controller
     {
         public uint Packet;
         public XInputGamepad Gamepad;
+        public uint Reserved; // XInputGetStateEx may write a trailing padding field.
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -131,6 +188,30 @@ internal sealed class Controller
         public short ThumbX, ThumbY, RightThumbX, RightThumbY;
     }
 
+    /// <summary>
+    /// XInputGetStateEx (ordinal 100) also reports the Xbox button, which the documented XInputGetState hides.
+    /// Windows has shipped it in xinput1_4.dll since Windows 8; if it is ever missing, Helios falls back and the
+    /// Xbox button simply does nothing.
+    /// </summary>
+    private static uint GetState(uint slot, out XInputState state)
+    {
+        if (!_guideUnavailable)
+        {
+            try
+            {
+                return XInputGetStateEx(slot, out state);
+            }
+            catch (EntryPointNotFoundException)
+            {
+                _guideUnavailable = true;
+            }
+        }
+        return XInputGetState(slot, out state);
+    }
+
     [DllImport("xinput1_4.dll")]
     private static extern uint XInputGetState(uint slot, out XInputState state);
+
+    [DllImport("xinput1_4.dll", EntryPoint = "#100")]
+    private static extern uint XInputGetStateEx(uint slot, out XInputState state);
 }

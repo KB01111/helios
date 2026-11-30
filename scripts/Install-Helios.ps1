@@ -10,7 +10,10 @@ Developer Mode on for the install if needed and restores the previous setting af
 elevated PowerShell prompt that is signed in as the user who will play.
 
 .EXAMPLE
-.\Install-Helios.ps1 -Package .\Helios-Launcher-0.2.0-x64.msix -Certificate .\Helios-Preview.cer -SetAsXboxHome -StartInXboxMode
+.\Install-Helios.ps1 -Package .\Helios-Launcher-0.3.0-x64.msix -Certificate .\Helios-Preview.cer
+
+.EXAMPLE
+.\Install-Helios.ps1 -HomeOnly -StartInXboxMode
 
 .EXAMPLE
 .\Install-Helios.ps1 -RestoreXboxApp
@@ -43,6 +46,10 @@ $XboxApp = 'Microsoft.GamingApp_8wekyb3d8bbwe!Microsoft.Xbox.App'
 $GamingKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\GamingConfiguration'
 $UnlockKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock'
 
+if ($PSCmdlet.ParameterSetName -eq 'Install' -and $StartInXboxMode -and -not $SetAsXboxHome) {
+    throw '-StartInXboxMode requires -SetAsXboxHome when installing Helios.'
+}
+
 function Test-Administrator {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     ([Security.Principal.WindowsPrincipal]$identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -70,7 +77,7 @@ switch ($PSCmdlet.ParameterSetName) {
         return
     }
     'Home' {
-        Set-GamingHome (Get-HeliosAppId) ([bool]$StartInXboxMode)
+        Set-GamingHome (Get-HeliosAppId) $(if ($StartInXboxMode) { $true } else { $null })
         return
     }
 }
@@ -112,5 +119,5 @@ if ($SetAsXboxHome) {
     Set-GamingHome (Get-HeliosAppId) $(if ($StartInXboxMode) { $true } else { $null })
     Write-Host 'Check Settings > Gaming > Xbox mode: Helios should be the selected home app.'
 } else {
-    Write-Host 'Choose Helios under Settings > Gaming > Xbox mode > Choose home app, or rerun with -SetAsXboxHome.'
+    Write-Host 'Choose Helios under Settings > Gaming > Xbox mode > Choose home app if the picker is available.'
 }
