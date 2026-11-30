@@ -1,0 +1,341 @@
+using System.Numerics;
+using Helios.Library;
+using Helios_Launcher.Graphics;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+
+namespace Helios_Launcher;
+
+/// <summary>
+/// Per-PC preferences (motion, focus, sound, display extras) and the Settings sidebar. Preferences are applied live,
+/// saved as one JSON value, and fed to the graphics engine, which folds them into the active graphics profile.
+/// </summary>
+public sealed partial class Dashboard
+{
+    private enum SettingsPage { XboxMode, Apps, Appearance, Motion, Graphics, Sound, Overlay, Input, Display, About }
+
+    private UiPreferences _preferences = UiPreferences.Default;
+    private readonly List<Action> _preferenceRenderers = [];
+    private readonly Dictionary<SettingsPage, Button> _settingsButtons = [];
+    private TabIndicator _settingsIndicator = null!;
+    private SettingsPage _settingsPage = SettingsPage.XboxMode;
+    private bool _renderingPreferences;
+    private bool _settingsNarrow;
+    private bool _preferencesPending;
+
+    private static readonly (SettingsPage Page, string Glyph, string Label)[] SettingsCategories =
+    [
+        (SettingsPage.XboxMode, "", "Xbox mode"),
+        (SettingsPage.Apps, "", "Apps and switching"),
+        (SettingsPage.Appearance, "", "Appearance"),
+        (SettingsPage.Motion, "", "Motion"),
+        (SettingsPage.Graphics, "", "Graphics"),
+        (SettingsPage.Sound, "", "Sound"),
+        (SettingsPage.Overlay, "", "In-game overlay"),
+        (SettingsPage.Input, "", "Input"),
+        (SettingsPage.Display, "", "Display and startup"),
+        (SettingsPage.About, "", "About"),
+    ];
+
+    private void InitializePreferences()
+    {
+        BuildSettingsNav();
+        BuildMotionRows();
+        RenderPreferences();
+        ApplySound();
+    }
+
+    private void LoadPreferences(IReadOnlyDictionary<string, string> settings)
+    {
+        bool pending = _preferencesPending;
+        _preferencesPending = false;
+        if (pending && _store is { } store)
+        {
+            // Changed before the library opened: keep the newer choice and save it now.
+            _ = SaveSettingAsync(store, UiPreferences.SettingKey, _preferences.ToJson(), "display preferences");
+            return;
+        }
+        ApplyPreferences(UiPreferences.FromJson(settings.GetValueOrDefault(UiPreferences.SettingKey)), persist: false);
+    }
+
+    private void ApplyPreferences(UiPreferences preferences, bool persist)
+    {
+        preferences = preferences.Normalize();
+        var previous = _preferences;
+        _preferences = preferences;
+        _graphics.SetPreferences(preferences); // Raises ProfileChanged when effects change: backdrop and particles follow.
+        if (previous.Focus != preferences.Focus || previous.Zoom != preferences.Zoom || previous.Labels != preferences.Labels)
+            TileEffects.ApplyAll();
+        ApplySound();
+        UpdateClock();
+        UpdateBattery();
+        ApplyBackdropBrightness();
+        RenderPreferences();
+        if (!persist)
+            return;
+        if (_store is { } store)
+            _ = SaveSettingAsync(store, UiPreferences.SettingKey, preferences.ToJson(), "display preferences");
+        else
+            _preferencesPending = true;
+    }
+
+    private void ApplySound()
+    {
+        ElementSoundPlayer.State = _preferences.Sounds ? ElementSoundPlayerState.On : ElementSoundPlayerState.Off;
+        ElementSoundPlayer.Volume = _preferences.SoundVolume / 100.0;
+    }
+
+    /// <summary>For moves XAML does not voice itself: Back, tab cycling and the like.</summary>
+    private void PlaySound(ElementSoundKind kind)
+    {
+        if (_preferences.Sounds && _windowActive)
+            ElementSoundPlayer.Play(kind);
+    }
+
+    private void ApplyBackdropBrightness() =>
+        _backdrop.SetOpacity((float)Math.Clamp(_backdropOpacity * _preferences.BrightnessFactor, 0, 1));
+
+    // ---- Settings sidebar ----
+
+    private void BuildSettingsNav()
+    {
+        var style = (Style)Application.Current.Resources["HeliosTab"];
+        foreach (var (page, glyph, label) in SettingsCategories)
+        {
+            var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14 };
+            content.Children.Add(new FontIcon { Glyph = glyph, FontSize = 16 });
+            content.Children.Add(new TextBlock { Text = label });
+            var button = new Button
+            {
+                Content = content,
+                Style = style,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Left,
+                Padding = new Thickness(18, 10, 18, 10),
+                MinHeight = 46,
+                FontSize = 15,
+                Tag = page,
+            };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, $"{label} settings");
+            // Moving through the list previews each page, like a console's settings menu.
+            button.GotFocus += (_, _) => ShowSettingsPage(page);
+            button.Click += (_, _) => ShowSettingsPage(page);
+            _settingsButtons[page] = button;
+            SettingsNav.Children.Add(button);
+        }
+        // Coming back from a page lands on that page's own category, never a neighbor that would switch pages.
+        SettingsNav.GettingFocus += (_, args) =>
+        {
+            if (args.NewFocusedElement is Button target && !ReferenceEquals(target, _settingsButtons[_settingsPage])
+                && args.OldFocusedElement is DependencyObject old && IsInside(old, SettingsPages))
+                args.TrySetNewFocusedElement(_settingsButtons[_settingsPage]);
+        };
+        _settingsIndicator = new TabIndicator(SettingsIndicatorHost, vertical: true);
+        SettingsNav.SizeChanged += (_, _) => MoveSettingsIndicator();
+        ShowSettingsPage(_settingsPage, animate: false);
+    }
+
+    private static bool IsInside(DependencyObject element, DependencyObject ancestor)
+    {
+        for (var current = element; current is not null; current = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(current))
+            if (ReferenceEquals(current, ancestor))
+                return true;
+        return false;
+    }
+
+    private Border SettingsCard(SettingsPage page) => page switch
+    {
+        SettingsPage.Apps => AppsCard,
+        SettingsPage.Appearance => AppearanceCard,
+        SettingsPage.Motion => MotionCard,
+        SettingsPage.Graphics => GraphicsCard,
+        SettingsPage.Sound => SoundCard,
+        SettingsPage.Overlay => OverlayCard,
+        SettingsPage.Input => InputCard,
+        SettingsPage.Display => DisplayCard,
+        SettingsPage.About => AboutCard,
+        _ => XboxModeCard,
+    };
+
+    private void ShowSettingsPage(SettingsPage page, bool animate = true)
+    {
+        bool changed = page != _settingsPage;
+        int direction = Math.Sign((int)page - (int)_settingsPage);
+        _settingsPage = page;
+        foreach (var (each, button) in _settingsButtons)
+        {
+            SettingsCard(each).Visibility = Visible(each == page);
+            button.Foreground = ThemeBrush(each == page ? "TextFillColorPrimaryBrush" : "HeliosMuted");
+        }
+        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, MoveSettingsIndicator);
+        if (!changed || !animate)
+            return;
+        var card = SettingsCard(page);
+        // The page rises from the direction you moved through the list.
+        Motion.Enter(card, _settingsNarrow ? new Vector3(28 * direction, 0, 0) : new Vector3(0, 22 * direction, 0), 420, fromOpacity: 0);
+        if (card.Child is Panel panel)
+            Motion.Stagger(panel.Children, new Vector3(0, 10, 0), stepMs: 22, durationMs: 380, startMs: 40, limit: 10);
+        if (page is SettingsPage.XboxMode or SettingsPage.Display)
+            _ = RefreshStartupAsync();
+    }
+
+    private void MoveSettingsIndicator()
+    {
+        if (!_settingsButtons.TryGetValue(_settingsPage, out var button) || button.ActualWidth <= 0)
+            return;
+        var position = button.TransformToVisual(SettingsNav).TransformPoint(new global::Windows.Foundation.Point(0, 0));
+        _settingsIndicator.MoveTo((float)position.X, (float)position.Y, (float)button.ActualWidth, (float)button.ActualHeight);
+    }
+
+    /// <summary>Below 900 px the sidebar becomes a scrolling row above the page.</summary>
+    private void LayoutSettings(bool narrow)
+    {
+        if (narrow == _settingsNarrow && SettingsNav.Children.Count > 0 && _settingsIndicator is not null)
+            return;
+        _settingsNarrow = narrow;
+        SettingsNav.Orientation = narrow ? Orientation.Horizontal : Orientation.Vertical;
+        SettingsNavColumn.Width = narrow ? new GridLength(0) : new GridLength(236);
+        SettingsPane.ColumnSpacing = narrow ? 0 : 36;
+        Grid.SetColumnSpan(SettingsNavScroll, narrow ? 2 : 1);
+        Grid.SetRow(SettingsPages, narrow ? 2 : 1);
+        Grid.SetColumn(SettingsPages, narrow ? 0 : 1);
+        Grid.SetColumnSpan(SettingsPages, narrow ? 2 : 1);
+        SettingsNavScroll.HorizontalScrollMode = narrow ? ScrollMode.Enabled : ScrollMode.Disabled;
+        SettingsNavScroll.HorizontalScrollBarVisibility = narrow ? ScrollBarVisibility.Hidden : ScrollBarVisibility.Disabled;
+        foreach (var button in _settingsButtons.Values)
+            button.HorizontalAlignment = narrow ? HorizontalAlignment.Left : HorizontalAlignment.Stretch;
+        if (_settingsIndicator is not null)
+            _settingsIndicator.Vertical = !narrow;
+        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, MoveSettingsIndicator);
+    }
+
+    private void UpdateSettingsColors()
+    {
+        if (_settingsIndicator is not null && ThemeBrush("HeliosChip") is Microsoft.UI.Xaml.Media.SolidColorBrush chip
+            && ThemeBrush("HeliosAccent") is Microsoft.UI.Xaml.Media.SolidColorBrush accent)
+            _settingsIndicator.SetColors(chip.Color, accent.Color);
+    }
+
+    // ---- Motion card ----
+
+    private void BuildMotionRows()
+    {
+        AddPreferenceRow(MotionRows, "Animation speed",
+            [(AnimationSpeed.Relaxed, "Relaxed"), (AnimationSpeed.Standard, "Standard"), (AnimationSpeed.Snappy, "Snappy")],
+            preferences => preferences.Speed, (preferences, value) => preferences with { Speed = value });
+        AddPreferenceRow(MotionRows, "Screen transitions",
+            [(TransitionStyle.Zoom, UiPreferences.Label(TransitionStyle.Zoom)), (TransitionStyle.Slide, UiPreferences.Label(TransitionStyle.Slide)),
+                (TransitionStyle.Fade, UiPreferences.Label(TransitionStyle.Fade))],
+            preferences => preferences.Transition, (preferences, value) => preferences with { Transition = value });
+        AddPreferenceRow(MotionRows, "Selected tile",
+            [(FocusStyle.Glow, UiPreferences.Label(FocusStyle.Glow)), (FocusStyle.Border, UiPreferences.Label(FocusStyle.Border))],
+            preferences => preferences.Focus, (preferences, value) => preferences with { Focus = value });
+        AddPreferenceRow(MotionRows, "Selected tile size",
+            [(FocusZoom.Subtle, UiPreferences.Label(FocusZoom.Subtle)), (FocusZoom.Standard, UiPreferences.Label(FocusZoom.Standard)),
+                (FocusZoom.Large, UiPreferences.Label(FocusZoom.Large))],
+            preferences => preferences.Zoom, (preferences, value) => preferences with { Zoom = value });
+        // Tile labels belong with the other appearance choices.
+        AddPreferenceRow(AppearanceRows, "Tile labels",
+            [(TileLabels.Always, UiPreferences.Label(TileLabels.Always)), (TileLabels.Focused, UiPreferences.Label(TileLabels.Focused))],
+            preferences => preferences.Labels, (preferences, value) => preferences with { Labels = value });
+    }
+
+    private void AddPreferenceRow<T>(Panel target, string label, IReadOnlyList<(T Value, string Text)> options,
+        Func<UiPreferences, T> read, Func<UiPreferences, T, UiPreferences> write)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var buttons = new List<(T Value, Button Button)>();
+        foreach (var (value, text) in options)
+        {
+            var button = new Button { Content = text, Style = (Style)Application.Current.Resources["HeliosPill"] };
+            button.Click += (_, _) => ApplyPreferences(write(_preferences, value), persist: true);
+            buttons.Add((value, button));
+            row.Children.Add(button);
+        }
+        _preferenceRenderers.Add(() => RenderOptions(label, buttons, read(_preferences)));
+        target.Children.Add(OptionGroup(label, row));
+    }
+
+    private void RenderPreferences()
+    {
+        _renderingPreferences = true;
+        foreach (var render in _preferenceRenderers)
+            render();
+        var preferences = _preferences;
+        Clock24Toggle.IsOn = preferences.Clock24Hour;
+        BatteryToggle.IsOn = preferences.ShowBattery;
+        SweepToggle.IsOn = preferences.LightSweep;
+        AnchorToggle.IsOn = preferences.AnchoredShelves;
+        HoverToggle.IsOn = preferences.HoverFeature;
+        ParticlesToggle.IsOn = preferences.Particles;
+        LivingToggle.IsOn = preferences.LivingBackground;
+        SoundsToggle.IsOn = preferences.Sounds;
+        BrightnessSlider.Value = preferences.BackgroundBrightness;
+        BrightnessText.Text = $"{preferences.BackgroundBrightness}%";
+        VolumeSlider.Value = preferences.SoundVolume;
+        VolumeSlider.IsEnabled = preferences.Sounds;
+        VolumeText.Text = $"{preferences.SoundVolume}%";
+        MotionMessage.Visibility = Visible(!_graphics.Profile.Motion);
+        // Explain effects the quality level or Windows rules out even though the switch is on.
+        var level = GraphicsProfile.For(_graphics.Quality, _graphics.Profile.Motion, true);
+        string? effects = !_graphics.Profile.Motion
+            ? "Particles and the living background need Animation effects, which are off in Windows."
+            : level.Particles == 0 ? "Particles and the living background are off at Performance quality. Choose Balanced or Ultra to use them."
+            : null;
+        EffectsMessage.Text = effects ?? string.Empty;
+        EffectsMessage.Visibility = Visible(effects is not null);
+        _renderingPreferences = false;
+    }
+
+    private void PreferenceToggled(object sender, RoutedEventArgs args)
+    {
+        if (_renderingPreferences)
+            return;
+        var p = _preferences;
+        var next = sender switch
+        {
+            _ when ReferenceEquals(sender, Clock24Toggle) => p with { Clock24Hour = Clock24Toggle.IsOn },
+            _ when ReferenceEquals(sender, BatteryToggle) => p with { ShowBattery = BatteryToggle.IsOn },
+            _ when ReferenceEquals(sender, SweepToggle) => p with { LightSweep = SweepToggle.IsOn },
+            _ when ReferenceEquals(sender, AnchorToggle) => p with { AnchoredShelves = AnchorToggle.IsOn },
+            _ when ReferenceEquals(sender, HoverToggle) => p with { HoverFeature = HoverToggle.IsOn },
+            _ when ReferenceEquals(sender, ParticlesToggle) => p with { Particles = ParticlesToggle.IsOn },
+            _ when ReferenceEquals(sender, LivingToggle) => p with { LivingBackground = LivingToggle.IsOn },
+            _ when ReferenceEquals(sender, SoundsToggle) => p with { Sounds = SoundsToggle.IsOn },
+            _ => p,
+        };
+        if (next != p)
+            ApplyPreferences(next, persist: true);
+    }
+
+    private void BrightnessChanged(object sender, RangeBaseValueChangedEventArgs args)
+    {
+        if (_renderingPreferences || BrightnessText is null)
+            return;
+        int value = (int)Math.Round(args.NewValue);
+        BrightnessText.Text = $"{value}%";
+        if (value != _preferences.BackgroundBrightness)
+            ApplyPreferences(_preferences with { BackgroundBrightness = value }, persist: true);
+    }
+
+    private void VolumeChanged(object sender, RangeBaseValueChangedEventArgs args)
+    {
+        if (_renderingPreferences || VolumeText is null)
+            return;
+        int value = (int)Math.Round(args.NewValue);
+        VolumeText.Text = $"{value}%";
+        if (value != _preferences.SoundVolume)
+        {
+            ApplyPreferences(_preferences with { SoundVolume = value }, persist: true);
+            PlaySound(ElementSoundKind.Focus); // A sample at the new volume.
+        }
+    }
+
+    private void ResetPreferencesClicked(object sender, RoutedEventArgs args)
+    {
+        ApplyPreferences(UiPreferences.Default, persist: true);
+        Status.Text = "Motion, sound and display options reset";
+    }
+}

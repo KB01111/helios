@@ -3,7 +3,7 @@
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
       xmlns:local="using:Helios_Launcher">
     <Page.Resources>
-        <!-- A tile is a shadow layer plus the button. Springs, pointer light, parallax and the shadow attach in TileLoaded. -->
+        <!-- A tile is an under layer (shadow and focus ring) plus the button. TileEffects attaches in TileLoaded. -->
         <DataTemplate x:Key="GameTile" x:DataType="local:Tile">
             <Grid Width="{x:Bind TileWidth}" Height="{x:Bind TileHeight}" CenterPoint="{x:Bind Center}" Loaded="TileLoaded">
             <Border IsHitTestVisible="False" />
@@ -16,18 +16,21 @@
                     <Image Source="{x:Bind Image}" Stretch="{x:Bind ArtStretch}" Margin="{x:Bind ArtMargin}"
                            Opacity="{x:Bind ArtOpacity}" />
                     <Border x:Name="SheenHost" IsHitTestVisible="False" />
-                    <Rectangle VerticalAlignment="Bottom" Height="78">
-                        <Rectangle.Fill>
-                            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                                <GradientStop Color="#000D0F15" Offset="0" />
-                                <GradientStop Color="#E60D0F15" Offset="1" />
-                            </LinearGradientBrush>
-                        </Rectangle.Fill>
-                    </Rectangle>
-                    <StackPanel VerticalAlignment="Bottom" Padding="14,0,14,10" Spacing="1">
-                        <TextBlock Text="{x:Bind Title}" TextTrimming="CharacterEllipsis" FontSize="{x:Bind TitleSize}" FontWeight="SemiBold" Foreground="White" />
-                        <TextBlock Text="{x:Bind Subtitle}" FontSize="12" Foreground="#B3FFFFFF" />
-                    </StackPanel>
+                    <!-- The caption can stay hidden until focus (Settings > Appearance > Tile labels); TileEffects fades it. -->
+                    <Grid x:Name="Caption" IsHitTestVisible="False">
+                        <Rectangle VerticalAlignment="Bottom" Height="78">
+                            <Rectangle.Fill>
+                                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                    <GradientStop Color="#000D0F15" Offset="0" />
+                                    <GradientStop Color="#E60D0F15" Offset="1" />
+                                </LinearGradientBrush>
+                            </Rectangle.Fill>
+                        </Rectangle>
+                        <StackPanel VerticalAlignment="Bottom" Padding="14,0,14,10" Spacing="1">
+                            <TextBlock Text="{x:Bind Title}" TextTrimming="CharacterEllipsis" FontSize="{x:Bind TitleSize}" FontWeight="SemiBold" Foreground="White" />
+                            <TextBlock Text="{x:Bind Subtitle}" FontSize="12" Foreground="#B3FFFFFF" />
+                        </StackPanel>
+                    </Grid>
                     <Border Visibility="{x:Bind FavoriteBadge}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="10"
                             Width="28" Height="28" CornerRadius="14" Background="#B30D0F15">
                         <FontIcon Glyph="&#xE735;" FontSize="13" Foreground="{ThemeResource HeliosAccent}" />
@@ -143,6 +146,8 @@
         </Rectangle>
         <!-- Ambient light tinted by the focused game's art (Graphics/AmbientLight). -->
         <Grid x:Name="AmbientHost" IsHitTestVisible="False" />
+        <!-- Floating motes of light, drawn with Win2D and animated on the compositor (Graphics/ParticleField). -->
+        <Grid x:Name="ParticleHost" IsHitTestVisible="False" />
 
         <Grid x:Name="ShellContent" RenderTransformOrigin=".5,.5">
             <Grid.RenderTransform><ScaleTransform x:Name="ShellZoom" /></Grid.RenderTransform>
@@ -224,9 +229,10 @@
                         </Grid>
                         <StackPanel x:Name="ShelfRow" Spacing="6" Visibility="Collapsed">
                             <TextBlock x:Name="ShelfTitle" Text="Jump back in" FontSize="20" FontWeight="SemiBold" />
+                            <!-- Negative margins give the focus glow room without moving the shelf. -->
                             <ScrollViewer x:Name="ShelfScroll" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Hidden"
-                                          VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled" Margin="-12,0">
-                                <ItemsRepeater x:Name="Shelf" ItemTemplate="{StaticResource GameTile}" Margin="12,10">
+                                          VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled" Margin="-20,-12,-20,-12">
+                                <ItemsRepeater x:Name="Shelf" ItemTemplate="{StaticResource GameTile}" Margin="20,22">
                                     <ItemsRepeater.Layout><StackLayout Orientation="Horizontal" Spacing="20" /></ItemsRepeater.Layout>
                                 </ItemsRepeater>
                             </ScrollViewer>
@@ -247,8 +253,8 @@
                         <StackPanel x:Name="FavoritesRow" Spacing="6" Visibility="Collapsed">
                             <TextBlock Text="Favorites" FontSize="20" FontWeight="SemiBold" />
                             <ScrollViewer x:Name="FavoritesScroll" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Hidden"
-                                          VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled" Margin="-12,0">
-                                <ItemsRepeater x:Name="Favorites" ItemTemplate="{StaticResource GameTile}" Margin="12,10">
+                                          VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled" Margin="-20,-12,-20,-12">
+                                <ItemsRepeater x:Name="Favorites" ItemTemplate="{StaticResource GameTile}" Margin="20,22">
                                     <ItemsRepeater.Layout><StackLayout Orientation="Horizontal" Spacing="20" /></ItemsRepeater.Layout>
                                 </ItemsRepeater>
                             </ScrollViewer>
@@ -340,111 +346,176 @@
                                    IsTextSelectionEnabled="True" Margin="0,8,0,0" />
                     </StackPanel>
 
-                    <!-- Settings -->
-                    <StackPanel x:Name="SettingsPane" Spacing="16" Visibility="Collapsed" HorizontalAlignment="Left" MaxWidth="760">
-                        <TextBlock Text="Settings" FontSize="40" FontWeight="Bold" />
+                    <!-- Settings: a category sidebar (a row on narrow screens) beside one page at a time. -->
+                    <Grid x:Name="SettingsPane" Visibility="Collapsed" HorizontalAlignment="Left" MaxWidth="1100"
+                          ColumnSpacing="36" RowSpacing="18">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition x:Name="SettingsNavColumn" Width="236" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+                        <TextBlock Text="Settings" FontSize="40" FontWeight="Bold" Grid.ColumnSpan="2" />
 
-                        <Border Style="{StaticResource HeliosCardStyle}">
-                            <StackPanel Spacing="12">
-                                <TextBlock Text="Xbox mode" FontSize="22" FontWeight="SemiBold" />
-                                <Grid ColumnSpacing="24" RowSpacing="8">
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                    <Grid.RowDefinitions><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /></Grid.RowDefinitions>
-                                    <TextBlock Text="Status" Foreground="{ThemeResource HeliosMuted}" />
-                                    <TextBlock x:Name="ModeState" Grid.Column="1" FontWeight="SemiBold" />
-                                    <TextBlock Grid.Row="1" Text="Helios registration" Foreground="{ThemeResource HeliosMuted}" />
-                                    <TextBlock x:Name="RegistrationState" Grid.Row="1" Grid.Column="1" FontWeight="SemiBold" Text="Checking…" />
-                                    <TextBlock Grid.Row="2" Text="Selected home app" Foreground="{ThemeResource HeliosMuted}" />
-                                    <TextBlock x:Name="HomeState" Grid.Row="2" Grid.Column="1" FontWeight="SemiBold" TextWrapping="Wrap" />
-                                    <TextBlock Grid.Row="3" Text="At sign-in" Foreground="{ThemeResource HeliosMuted}" />
-                                    <TextBlock x:Name="SignInState" Grid.Row="3" Grid.Column="1" FontWeight="SemiBold" />
-                                </Grid>
-                                <TextBlock x:Name="ModeMessage" TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
-                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <Button x:Name="ChooseHomeButton" Content="Windows Xbox mode settings" Style="{StaticResource HeliosPill}" Click="OpenModeClicked" />
-                                    <Button x:Name="ModeSwitchButton" Content="Enter Xbox mode" Style="{StaticResource HeliosPill}" Click="ModeSwitchClicked" />
+                        <ScrollViewer x:Name="SettingsNavScroll" Grid.Row="1" VerticalAlignment="Top"
+                                      HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
+                                      VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
+                            <Grid>
+                                <!-- The selected category's pill springs between items (Graphics/TabIndicator, vertical). -->
+                                <Border x:Name="SettingsIndicatorHost" IsHitTestVisible="False" />
+                                <StackPanel x:Name="SettingsNav" Spacing="4" />
+                            </Grid>
+                        </ScrollViewer>
+
+                        <Grid x:Name="SettingsPages" Grid.Row="1" Grid.Column="1" MaxWidth="760" HorizontalAlignment="Left">
+                            <Border x:Name="XboxModeCard" Style="{StaticResource HeliosCardStyle}">
+                                <StackPanel Spacing="12">
+                                    <TextBlock Text="Xbox mode" FontSize="22" FontWeight="SemiBold" />
+                                    <Grid ColumnSpacing="24" RowSpacing="8">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                        <Grid.RowDefinitions><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /></Grid.RowDefinitions>
+                                        <TextBlock Text="Status" Foreground="{ThemeResource HeliosMuted}" />
+                                        <TextBlock x:Name="ModeState" Grid.Column="1" FontWeight="SemiBold" />
+                                        <TextBlock Grid.Row="1" Text="Helios registration" Foreground="{ThemeResource HeliosMuted}" />
+                                        <TextBlock x:Name="RegistrationState" Grid.Row="1" Grid.Column="1" FontWeight="SemiBold" Text="Checking…" />
+                                        <TextBlock Grid.Row="2" Text="Selected home app" Foreground="{ThemeResource HeliosMuted}" />
+                                        <TextBlock x:Name="HomeState" Grid.Row="2" Grid.Column="1" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                        <TextBlock Grid.Row="3" Text="At sign-in" Foreground="{ThemeResource HeliosMuted}" />
+                                        <TextBlock x:Name="SignInState" Grid.Row="3" Grid.Column="1" FontWeight="SemiBold" />
+                                    </Grid>
+                                    <TextBlock x:Name="ModeMessage" TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <Button x:Name="ChooseHomeButton" Content="Windows Xbox mode settings" Style="{StaticResource HeliosPill}" Click="OpenModeClicked" />
+                                        <Button x:Name="ModeSwitchButton" Content="Enter Xbox mode" Style="{StaticResource HeliosPill}" Click="ModeSwitchClicked" />
+                                    </StackPanel>
                                 </StackPanel>
-                            </StackPanel>
-                        </Border>
+                            </Border>
 
-                        <Border Style="{StaticResource HeliosCardStyle}">
-                            <StackPanel Spacing="14">
-                                <TextBlock Text="Appearance" FontSize="22" FontWeight="SemiBold" />
-                                <TextBlock Text="Changes apply right away. Themes are saved on this PC and can be shared as files."
-                                           TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
-                                <StackPanel x:Name="AppearanceRows" Spacing="14" />
-                                <ToggleSwitch x:Name="HintsToggle" Header="Show navigation hints" Toggled="HintsChanged" />
-                                <ToggleSwitch x:Name="ClockToggle" Header="Show the clock" Toggled="ClockChanged" />
-                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <Button Content="Export theme" Style="{StaticResource HeliosPill}" Click="ExportThemeClicked" />
-                                    <Button Content="Import theme" Style="{StaticResource HeliosPill}" Click="ImportThemeClicked" />
+                            <Border x:Name="AppearanceCard" Style="{StaticResource HeliosCardStyle}" Visibility="Collapsed">
+                                <StackPanel Spacing="14">
+                                    <TextBlock Text="Appearance" FontSize="22" FontWeight="SemiBold" />
+                                    <TextBlock Text="Changes apply right away. Themes are saved on this PC and can be shared as files."
+                                               TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
+                                    <StackPanel x:Name="AppearanceRows" Spacing="14" />
+                                    <StackPanel Spacing="4">
+                                        <TextBlock Text="Background brightness" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource HeliosMuted}" />
+                                        <Grid ColumnSpacing="14" MaxWidth="460" HorizontalAlignment="Left">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="56" /></Grid.ColumnDefinitions>
+                                            <Slider x:Name="BrightnessSlider" Minimum="40" Maximum="150" StepFrequency="5" SmallChange="5" LargeChange="10"
+                                                    MinWidth="240" ValueChanged="BrightnessChanged" AutomationProperties.Name="Background brightness" />
+                                            <TextBlock x:Name="BrightnessText" Grid.Column="1" VerticalAlignment="Center" FontWeight="SemiBold" />
+                                        </Grid>
+                                    </StackPanel>
+                                    <ToggleSwitch x:Name="HintsToggle" Header="Show navigation hints" Toggled="HintsChanged" />
+                                    <ToggleSwitch x:Name="ClockToggle" Header="Show the clock" Toggled="ClockChanged" />
+                                    <ToggleSwitch x:Name="Clock24Toggle" Header="Use a 24-hour clock" Toggled="PreferenceToggled" />
+                                    <ToggleSwitch x:Name="BatteryToggle" Header="Show the battery level on handhelds and laptops" Toggled="PreferenceToggled" />
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <Button Content="Export theme" Style="{StaticResource HeliosPill}" Click="ExportThemeClicked" />
+                                        <Button Content="Import theme" Style="{StaticResource HeliosPill}" Click="ImportThemeClicked" />
+                                    </StackPanel>
                                 </StackPanel>
-                            </StackPanel>
-                        </Border>
+                            </Border>
 
-                        <Border Style="{StaticResource HeliosCardStyle}">
-                            <StackPanel Spacing="12">
-                                <TextBlock Text="Graphics" FontSize="22" FontWeight="SemiBold" />
-                                <TextBlock Text="Works like a game's quality setting. Helios stops its effects and frees their GPU memory whenever a game has the foreground."
-                                           TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
-                                <StackPanel x:Name="QualityRow" Orientation="Horizontal" Spacing="8" />
-                                <TextBlock x:Name="QualityMessage" TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
-                            </StackPanel>
-                        </Border>
-
-                        <Border Style="{StaticResource HeliosCardStyle}">
-                            <StackPanel Spacing="10">
-                                <TextBlock Text="In-game overlay" FontSize="22" FontWeight="SemiBold" />
-                                <ToggleSwitch x:Name="OverlayToggle" Header="Open Helios over games" Toggled="OverlayChanged" />
-                                <TextBlock x:Name="OverlayMessage" TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
-                                <Button Content="Game Bar settings" Style="{StaticResource HeliosPill}" Click="OpenGameBarClicked" />
-                            </StackPanel>
-                        </Border>
-
-                        <Border Style="{StaticResource HeliosCardStyle}">
-                            <StackPanel Spacing="10">
-                                <TextBlock Text="Apps and switching" FontSize="22" FontWeight="SemiBold" />
-                                <ToggleSwitch x:Name="SwitcherToggle" Header="Use the Helios app switcher for Alt+Tab in Xbox mode" Toggled="SwitcherChanged" />
-                                <TextBlock x:Name="SwitcherMessage" TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
-                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <Button Content="Open the app switcher" Style="{StaticResource HeliosPill}" Click="OpenSwitcherClicked" />
-                                    <Button Content="Manage apps" Style="{StaticResource HeliosPill}" Click="ManageAppsClicked" />
+                            <Border x:Name="MotionCard" Style="{StaticResource HeliosCardStyle}" Visibility="Collapsed">
+                                <StackPanel Spacing="14">
+                                    <TextBlock Text="Motion" FontSize="22" FontWeight="SemiBold" />
+                                    <TextBlock Text="How screens arrive and how the selected game is lit. Every animation runs on the Windows compositor, off the UI thread."
+                                               TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
+                                    <StackPanel x:Name="MotionRows" Spacing="14" />
+                                    <ToggleSwitch x:Name="SweepToggle" Header="Sweep light across the selected tile" Toggled="PreferenceToggled" />
+                                    <ToggleSwitch x:Name="AnchorToggle" Header="Keep the selected game in place and slide the shelf" Toggled="PreferenceToggled" />
+                                    <ToggleSwitch x:Name="HoverToggle" Header="Feature the game under the pointer" Toggled="PreferenceToggled" />
+                                    <TextBlock x:Name="MotionMessage" TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" Visibility="Collapsed"
+                                               Text="Animation effects are off in Windows, so Helios does not animate. Turn them on in Settings &gt; Accessibility &gt; Visual effects." />
+                                    <Button Content="Reset motion, sound and display options" Style="{StaticResource HeliosPill}" Click="ResetPreferencesClicked" />
                                 </StackPanel>
-                            </StackPanel>
-                        </Border>
+                            </Border>
 
-                        <Border Style="{StaticResource HeliosCardStyle}">
-                            <StackPanel Spacing="10">
-                                <TextBlock Text="Input" FontSize="22" FontWeight="SemiBold" />
-                                <ToggleSwitch x:Name="ControllerToggle" Header="Enable controller navigation" Toggled="InputSettingsChanged" IsEnabled="False" />
-                                <ToggleSwitch x:Name="AdaptiveHintsToggle" Header="Show controller hints after controller input" Toggled="InputSettingsChanged" IsEnabled="False" />
-                            </StackPanel>
-                        </Border>
-
-                        <Border Style="{StaticResource HeliosCardStyle}">
-                            <StackPanel Spacing="10">
-                                <TextBlock Text="Display and startup" FontSize="22" FontWeight="SemiBold" />
-                                <ToggleSwitch x:Name="FullScreenToggle" Header="Full screen on the desktop" Toggled="FullScreenChanged" />
-                                <TextBlock x:Name="FullScreenMessage" TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" Visibility="Collapsed"
-                                           Text="Xbox mode keeps Helios full screen. This setting applies when you return to the desktop." />
-                                <ToggleSwitch x:Name="StartupToggle" Header="Start Helios at Windows sign-in" Toggled="StartupChanged" />
-                                <TextBlock x:Name="StartupMessage" TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
-                                <Button Content="Windows startup settings" Style="{StaticResource HeliosPill}" Click="OpenStartupClicked" />
-                            </StackPanel>
-                        </Border>
-
-                        <Border Style="{StaticResource HeliosCardStyle}">
-                            <StackPanel Spacing="10">
-                                <TextBlock Text="About" FontSize="22" FontWeight="SemiBold" />
-                                <TextBlock x:Name="AboutText" TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
-                                <TextBlock x:Name="RecoveryText" TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" Visibility="Collapsed" />
-                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <Button Content="Power options" Style="{StaticResource HeliosPill}" Click="PowerClicked" />
-                                    <Button x:Name="AboutExitButton" Content="Exit Helios" Style="{StaticResource HeliosPill}" Click="AboutExitClicked" />
+                            <Border x:Name="GraphicsCard" Style="{StaticResource HeliosCardStyle}" Visibility="Collapsed">
+                                <StackPanel Spacing="12">
+                                    <TextBlock Text="Graphics" FontSize="22" FontWeight="SemiBold" />
+                                    <TextBlock Text="Works like a game's quality setting. Helios stops its effects and frees their GPU memory whenever a game has the foreground."
+                                               TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
+                                    <StackPanel x:Name="QualityRow" Orientation="Horizontal" Spacing="8" />
+                                    <TextBlock x:Name="QualityMessage" TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
+                                    <ToggleSwitch x:Name="ParticlesToggle" Header="Floating light particles" Toggled="PreferenceToggled" />
+                                    <ToggleSwitch x:Name="LivingToggle" Header="Living background (slow zoom and pan)" Toggled="PreferenceToggled" />
+                                    <TextBlock x:Name="EffectsMessage" TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" Visibility="Collapsed" />
                                 </StackPanel>
-                            </StackPanel>
-                        </Border>
-                    </StackPanel>
+                            </Border>
+
+                            <Border x:Name="AppsCard" Style="{StaticResource HeliosCardStyle}" Visibility="Collapsed">
+                                <StackPanel Spacing="12">
+                                    <TextBlock Text="Apps and switching" FontSize="22" FontWeight="SemiBold" />
+                                    <ToggleSwitch x:Name="SwitcherToggle" Header="Use the Helios app switcher for Alt+Tab in Xbox mode" Toggled="SwitcherChanged" />
+                                    <TextBlock x:Name="SwitcherMessage" TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <Button Content="Open the app switcher" Style="{StaticResource HeliosPill}" Click="OpenSwitcherClicked" />
+                                        <Button Content="Manage apps" Style="{StaticResource HeliosPill}" Click="ManageAppsClicked" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+
+                            <Border x:Name="SoundCard" Style="{StaticResource HeliosCardStyle}" Visibility="Collapsed">
+                                <StackPanel Spacing="12">
+                                    <TextBlock Text="Sound" FontSize="22" FontWeight="SemiBold" />
+                                    <ToggleSwitch x:Name="SoundsToggle" Header="Navigation sounds" Toggled="PreferenceToggled" />
+                                    <StackPanel Spacing="4">
+                                        <TextBlock Text="Volume" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource HeliosMuted}" />
+                                        <Grid ColumnSpacing="14" MaxWidth="460" HorizontalAlignment="Left">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="56" /></Grid.ColumnDefinitions>
+                                            <Slider x:Name="VolumeSlider" Minimum="0" Maximum="100" StepFrequency="5" SmallChange="5" LargeChange="10"
+                                                    MinWidth="240" ValueChanged="VolumeChanged" AutomationProperties.Name="Navigation sound volume" />
+                                            <TextBlock x:Name="VolumeText" Grid.Column="1" VerticalAlignment="Center" FontWeight="SemiBold" />
+                                        </Grid>
+                                    </StackPanel>
+                                    <TextBlock Text="Plays the Windows interface sounds as you move, select and go back."
+                                               TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
+                                </StackPanel>
+                            </Border>
+
+                            <Border x:Name="OverlayCard" Style="{StaticResource HeliosCardStyle}" Visibility="Collapsed">
+                                <StackPanel Spacing="10">
+                                    <TextBlock Text="In-game overlay" FontSize="22" FontWeight="SemiBold" />
+                                    <ToggleSwitch x:Name="OverlayToggle" Header="Open Helios over games" Toggled="OverlayChanged" />
+                                    <TextBlock x:Name="OverlayMessage" TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
+                                    <Button Content="Game Bar settings" Style="{StaticResource HeliosPill}" Click="OpenGameBarClicked" />
+                                </StackPanel>
+                            </Border>
+
+                            <Border x:Name="InputCard" Style="{StaticResource HeliosCardStyle}" Visibility="Collapsed">
+                                <StackPanel Spacing="10">
+                                    <TextBlock Text="Input" FontSize="22" FontWeight="SemiBold" />
+                                    <ToggleSwitch x:Name="ControllerToggle" Header="Enable controller navigation" Toggled="InputSettingsChanged" IsEnabled="False" />
+                                    <ToggleSwitch x:Name="AdaptiveHintsToggle" Header="Show controller hints after controller input" Toggled="InputSettingsChanged" IsEnabled="False" />
+                                </StackPanel>
+                            </Border>
+
+                            <Border x:Name="DisplayCard" Style="{StaticResource HeliosCardStyle}" Visibility="Collapsed">
+                                <StackPanel Spacing="10">
+                                    <TextBlock Text="Display and startup" FontSize="22" FontWeight="SemiBold" />
+                                    <ToggleSwitch x:Name="FullScreenToggle" Header="Full screen on the desktop" Toggled="FullScreenChanged" />
+                                    <TextBlock x:Name="FullScreenMessage" TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" Visibility="Collapsed"
+                                               Text="Xbox mode keeps Helios full screen. This setting applies when you return to the desktop." />
+                                    <ToggleSwitch x:Name="StartupToggle" Header="Start Helios at Windows sign-in" Toggled="StartupChanged" />
+                                    <TextBlock x:Name="StartupMessage" TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
+                                    <Button Content="Windows startup settings" Style="{StaticResource HeliosPill}" Click="OpenStartupClicked" />
+                                </StackPanel>
+                            </Border>
+
+                            <Border x:Name="AboutCard" Style="{StaticResource HeliosCardStyle}" Visibility="Collapsed">
+                                <StackPanel Spacing="10">
+                                    <TextBlock Text="About" FontSize="22" FontWeight="SemiBold" />
+                                    <TextBlock x:Name="AboutText" TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
+                                    <TextBlock x:Name="RecoveryText" TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" Visibility="Collapsed" />
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <Button Content="Power options" Style="{StaticResource HeliosPill}" Click="PowerClicked" />
+                                        <Button x:Name="AboutExitButton" Content="Exit Helios" Style="{StaticResource HeliosPill}" Click="AboutExitClicked" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+                    </Grid>
 
                     <!-- Installed app picker -->
                     <StackPanel x:Name="PickerPane" Spacing="12" Visibility="Collapsed" MaxWidth="900" HorizontalAlignment="Left">

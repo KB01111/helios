@@ -14,7 +14,7 @@ namespace Helios_Launcher.Graphics;
 internal static class Motion
 {
     private static Compositor? _compositor;
-    private static CompositionEasingFunction? _out, _in, _inOut, _overshoot;
+    private static CompositionEasingFunction? _out, _in, _inOut, _overshoot, _expo;
 
     // Animations are templates: StartAnimation copies them, so one object per spring shape serves every element.
     // Tiles retarget springs on every hover and focus change; reusing the templates avoids a pair of composition
@@ -30,6 +30,12 @@ internal static class Motion
 
     /// <summary>False when Windows Animation effects are off. Callers then jump straight to the final state.</summary>
     internal static bool Enabled { get; set; } = true;
+
+    /// <summary>Settings > Motion > Animation speed: multiplies every duration, delay and spring period.</summary>
+    internal static double DurationScale { get; set; } = 1;
+
+    /// <summary>The emphasized curve for big arrivals: a long, decelerating glide that lands without a bump.</summary>
+    internal static CompositionEasingFunction EaseOutExpo => _expo ??= Compositor.CreateCubicBezierEasingFunction(new(.19f, 1f), new(.22f, 1f));
 
     internal static Compositor Compositor => _compositor ??= CompositionTarget.GetCompositorForCurrentThread();
 
@@ -114,7 +120,7 @@ internal static class Motion
 
     /// <summary>Staggers a set of elements in, a few dozen milliseconds apart, like a console shelf settling.</summary>
     internal static void Stagger(IEnumerable<UIElement> elements, Vector3 offset, double stepMs = 34, double durationMs = 460,
-        double startMs = 0, int limit = 14, float fromScale = 1)
+        double startMs = 0, int limit = 14, float fromScale = 1, float fromOpacity = 0)
     {
         int index = 0;
         foreach (var element in elements)
@@ -126,7 +132,7 @@ internal static class Motion
                 element.Translation = Vector3.Zero;
                 continue;
             }
-            Enter(element, offset, durationMs, startMs + index * stepMs, fromScale: fromScale);
+            Enter(element, offset, durationMs, startMs + index * stepMs, fromOpacity, fromScale);
             index++;
         }
     }
@@ -143,6 +149,21 @@ internal static class Motion
         var spring = Spring("Scale", damping, periodMs);
         spring.FinalValue = target;
         element.StartAnimation(spring);
+    }
+
+    /// <summary>Animates an element's opacity from wherever it is now.</summary>
+    internal static void Fade(UIElement element, float to, double durationMs)
+    {
+        if (!Enabled)
+        {
+            element.Opacity = to;
+            return;
+        }
+        var opacity = Compositor.CreateScalarKeyFrameAnimation();
+        opacity.Target = "Opacity";
+        opacity.InsertKeyFrame(1, to, EaseOut);
+        opacity.Duration = Ms(durationMs);
+        element.StartAnimation(opacity);
     }
 
     internal static void SpringTranslation(UIElement element, Vector3 target, float damping = .7f, double periodMs = 45)
@@ -227,7 +248,8 @@ internal static class Motion
         timer.Start();
     }
 
-    internal static TimeSpan Ms(double milliseconds) => TimeSpan.FromMilliseconds(Math.Max(1, milliseconds));
+    /// <summary>A duration in milliseconds, scaled by the Animation speed setting.</summary>
+    internal static TimeSpan Ms(double milliseconds) => TimeSpan.FromMilliseconds(Math.Max(1, milliseconds * DurationScale));
 
     private static void Delay(KeyFrameAnimation animation, double delayMs)
     {

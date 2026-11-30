@@ -36,7 +36,10 @@ public sealed record GraphicsProfile(
     bool AmbientMotion,
     bool Glass,
     bool LivePreview,
-    bool RingGlow)
+    bool RingGlow,
+    int Particles = 0,
+    bool LivingBackground = false,
+    bool LightSweep = false)
 {
     public const string SettingKey = "graphics";
 
@@ -46,13 +49,29 @@ public sealed record GraphicsProfile(
     {
         GraphicsQuality.Performance => new(quality, animationsEnabled, Blur: false, BlurAmount: 0, Saturation: 1, Vignette: false,
             PointerLight: false, Parallax: false, ShadowMode.Off, AmbientMotion: false, Glass: false,
-            LivePreview: false, RingGlow: false),
+            LivePreview: false, RingGlow: false, Particles: 0, LivingBackground: false, LightSweep: false),
         GraphicsQuality.Ultra => new(quality, animationsEnabled, Blur: transparencyEnabled, BlurAmount: 26, Saturation: 1.22f, Vignette: true,
             PointerLight: animationsEnabled, Parallax: animationsEnabled, ShadowMode.Full, AmbientMotion: animationsEnabled, Glass: transparencyEnabled,
-            LivePreview: true, RingGlow: animationsEnabled),
+            LivePreview: true, RingGlow: animationsEnabled,
+            Particles: animationsEnabled ? UltraParticles : 0, LivingBackground: animationsEnabled, LightSweep: animationsEnabled),
         _ => new(GraphicsQuality.Balanced, animationsEnabled, Blur: transparencyEnabled, BlurAmount: 16, Saturation: 1.1f, Vignette: true,
             PointerLight: animationsEnabled, Parallax: false, ShadowMode.Selective, AmbientMotion: false, Glass: transparencyEnabled,
-            LivePreview: true, RingGlow: animationsEnabled),
+            LivePreview: true, RingGlow: animationsEnabled,
+            Particles: animationsEnabled ? BalancedParticles : 0, LivingBackground: animationsEnabled, LightSweep: animationsEnabled),
+    };
+
+    public const int BalancedParticles = 16;
+    public const int UltraParticles = 34;
+
+    /// <summary>
+    /// Turns off the effects the person switched off in Settings. Preferences can only remove effects: they never
+    /// bring back something the quality level or the Windows accessibility settings ruled out.
+    /// </summary>
+    public GraphicsProfile With(UiPreferences preferences) => this with
+    {
+        Particles = preferences.Particles ? Particles : 0,
+        LivingBackground = LivingBackground && preferences.LivingBackground,
+        LightSweep = LightSweep && preferences.LightSweep,
     };
 
     /// <summary>Balanced unless the saved value names another level. Unknown values from newer versions fall back too.</summary>
@@ -68,9 +87,9 @@ public sealed record GraphicsProfile(
 
     public static string Describe(GraphicsQuality quality) => quality switch
     {
-        GraphicsQuality.Performance => "Smooth motion and ambient color, without blur, shadows, pointer lighting or live window previews in the app switcher. Best for handhelds on battery.",
-        GraphicsQuality.Ultra => "Strong blur and color grading, shadows on every tile, pointer lighting, parallax, a slowly drifting ambient glow, and a glowing app switcher with live previews.",
-        _ => "Blurred, color-graded backgrounds, pointer lighting, shadows on the tile you point at or select, and live window previews in the app switcher.",
+        GraphicsQuality.Performance => "Smooth motion and ambient color, without blur, shadows, particles, pointer lighting or live window previews in the app switcher. Best for handhelds on battery.",
+        GraphicsQuality.Ultra => "Strong blur and color grading, shadows on every tile, pointer lighting, parallax, a dense particle field, a slowly drifting ambient glow, and a glowing app switcher with live previews.",
+        _ => "Blurred, color-graded backgrounds that slowly drift, floating light particles, pointer lighting, shadows on the tile you point at or select, and live window previews in the app switcher.",
     };
 
     /// <summary>

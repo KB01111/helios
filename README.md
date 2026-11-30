@@ -9,7 +9,7 @@ Helios is a keyboard-and-mouse-first gaming launcher for Windows 11, with option
 Helios needs Windows 11 24H2 or later. Use the x64 package and public preview certificate from the same build. The [v0.1.0 download](https://github.com/KB01111/helios-xbox/releases/tag/v0.1.0) predates Xbox-mode home registration and the widget. Build the current preview using the commands below. Install it from an elevated PowerShell prompt while signed in as the person who will play.
 
 ~~~powershell
-.\scripts\Install-Helios.ps1 -Package .\artifacts\Helios-Launcher-0.3.0-x64.msix -Certificate .\artifacts\Helios-Preview.cer
+.\scripts\Install-Helios.ps1 -Package .\artifacts\Helios-Launcher-0.4.0-x64.msix -Certificate .\artifacts\Helios-Preview.cer
 ~~~
 
 The script trusts the supplied preview certificate and temporarily enables Developer Mode if the gaming-home capability needs it for installation. Windows Settings is the main setup path. For preview automation, `-SetAsXboxHome` selects Helios and adding `-StartInXboxMode` also enables Xbox-mode startup. For an existing install, `-HomeOnly` selects Helios and preserves the current startup setting unless `-StartInXboxMode` is supplied.
@@ -28,7 +28,7 @@ Install the optional **Helios Home for Game Bar** x64 MSIX after installing the 
 
 ~~~powershell
 $dependencies = (Get-ChildItem .\artifacts\WidgetDependencies\x64\*.appx).FullName
-Add-AppxPackage -Path .\artifacts\Helios-Home-0.3.0-x64.msix -DependencyPath $dependencies
+Add-AppxPackage -Path .\artifacts\Helios-Home-0.4.0-x64.msix -DependencyPath $dependencies
 ~~~
 
 Press `Win+G`, or the controller’s Xbox button when it opens Game Bar, and choose **Helios Home** in the widget menu. Favorite it for quick access. **Helios Home** and **Library** open the matching launcher page. **Back to game** closes the widget. Use `Win+G` again if Game Bar remains open. Inside the launcher, the **Home menu** button or `Ctrl+Shift+H` opens a quick menu for Home, Library, Game Bar and power options. Overlay availability depends on Game Bar and the game’s display mode. [Game Bar fullscreen limits](https://learn.microsoft.com/en-us/xbox/game-bar/known-issues)
@@ -60,18 +60,23 @@ Pointing at an icon highlights it, and resting on it turns the ring to it. The r
 | Corners | Sharp, Soft, Round |
 | Accent | Eight colors. Button text switches between dark and light to stay readable. |
 | Background | Art from the focused game, a solid color, or your own picture (Helios keeps a private copy) |
-| Extras | Navigation hints and the clock can be turned on or off |
+| Tile labels | Always, or only on the focused tile so the shelf reads as pure art |
+| Background brightness | 40% to 150% of the layout's normal strength |
+| Extras | Navigation hints, the clock (12- or 24-hour) and the battery level can be turned on or off |
 
 Five presets are built in: Ember, Tide, Marquee, Arcade and Slate. **Export theme** saves the current theme as a `.helios-theme.json` file, and **Import theme** loads one.
 
 ## Graphics
 
-Helios draws its effects on the Windows compositor, with Win2D for the blur and color grade, so animations run off the UI thread and stay smooth while the library loads. **Settings → Graphics** works like a game's quality setting:
+Helios draws its effects on the Windows compositor, with Win2D for the blur, the color grade, the focus glow and the particles, so animations run off the UI thread and stay smooth while the library loads. **Settings → Graphics** works like a game's quality setting:
 
 | Effect | Performance | Balanced | Ultra |
 | --- | --- | --- | --- |
 | Spring motion, screen transitions, staggered shelves | Yes | Yes | Yes |
+| Glow ring and light sweep on the selected tile | Ring only | Yes | Yes |
 | Ambient light tinted by the focused game's art | Yes | Yes | Yes, slowly drifting |
+| Floating light particles, tinted like the ambient light | Off | Yes | Denser |
+| Living background: a slow zoom and pan of the art | Off | Yes | Yes |
 | Background blur and color grade | Off | Yes | Stronger |
 | Pointer highlight on tiles | Off | Yes | Yes |
 | Tile shadows | Off | Hovered or focused tile | Every tile |
@@ -82,7 +87,27 @@ Helios draws its effects on the Windows compositor, with Win2D for the blur and 
 
 The app switcher is driven by one animated angle on the compositor. Every icon's position, size and brightness is an expression of that angle, so turning the ring takes no per-frame UI-thread work. The live preview is a DWM thumbnail drawn straight from the app's own surface. Icons come from the Windows shell on a dedicated thread and are cached briefly. Helios drops them, with its artwork cache, whenever a game has the foreground. Shelves have no scrollbars. The focused tile glides to the middle of its row, and the mouse wheel scrolls a row sideways.
 
-Pointing at a tile lifts it, and resting on it for a moment features it in the hero, like keyboard focus does. Clicking springs the tile down. Cinema keeps the art sharp at every level. Helios stops every continuous effect and frees the backdrop's GPU memory whenever a game has the foreground. With **Animation effects** off in Windows, Helios does not animate. With **Transparency effects** off, it skips blur and glass.
+The particle and living-background switches under the quality buttons turn those effects off at any level. They never turn on an effect that the quality level excludes.
+
+Pointing at a tile lifts it, and resting on it for a moment features it in the hero, like keyboard focus does. Clicking springs the tile down. Playing a game grows its launch card out of the tile or art you chose. Cinema keeps the art sharp at every level. Helios stops every continuous effect, including the particles, the living background and the breathing focus ring, and frees the backdrop's GPU memory whenever a game has the foreground. With **Animation effects** off in Windows, Helios does not animate. With **Transparency effects** off, it skips blur and glass.
+
+## Motion and sound
+
+**Settings → Motion** tunes how Helios moves:
+
+| Option | Choices |
+| --- | --- |
+| Animation speed | Relaxed, Standard, Snappy. Scales every animation and spring. |
+| Screen transitions | **Zoom** (screens rise out of the background with depth; opening a game pushes in), **Slide**, **Fade** |
+| Selected tile | **Glow ring** (a breathing ring of light around the tile) or **Accent border** |
+| Selected tile size | Subtle, Standard, Large |
+| Light sweep | A band of light crosses the tile as it is selected |
+| Anchored shelves | The selected game stays at the start of the row and the shelf slides beneath it |
+| Feature the game under the pointer | Resting the pointer on a tile features it in the hero |
+
+**Reset motion, sound and display options** restores the defaults. **Settings → Sound** turns on the Windows navigation sounds for moving, selecting and going back, with a volume slider. These preferences are saved on this PC and are not part of exported themes.
+
+Settings opens on a sidebar of categories. Moving through it with the arrow keys or the D-pad previews each page, and Right moves into the page. On narrow screens the categories become a row above the page.
 
 ## In-game overlay
 
@@ -133,18 +158,18 @@ The run command registers an unpacked development package and requires Developer
 New-Item -ItemType Directory -Force artifacts | Out-Null
 winapp cert generate --manifest src/Helios.Launcher/Package.appxmanifest --output artifacts/Helios-Preview.pfx --export-cer --if-exists Skip
 dotnet build src/Helios.Launcher/Helios.Launcher.csproj -c Release -p:Platform=x64 -p:SelfContained=true -p:WindowsAppSDKSelfContained=true -p:GenerateAppxPackageOnBuild=true -p:AppxBundle=Never -p:UapAppxPackageBuildMode=SideloadOnly -p:AppxSymbolPackageEnabled=false
-Copy-Item src/Helios.Launcher/AppPackages/Helios.Launcher_0.3.0.0_x64_Test/Helios.Launcher_0.3.0.0_x64.msix artifacts/Helios-Launcher-0.3.0-x64.msix
-winapp sign artifacts/Helios-Launcher-0.3.0-x64.msix artifacts/Helios-Preview.pfx
+Copy-Item src/Helios.Launcher/AppPackages/Helios.Launcher_0.4.0.0_x64_Test/Helios.Launcher_0.4.0.0_x64.msix artifacts/Helios-Launcher-0.4.0-x64.msix
+winapp sign artifacts/Helios-Launcher-0.4.0-x64.msix artifacts/Helios-Preview.pfx
 ~~~
 
 The optional widget uses Visual Studio MSBuild with UWP tools and the Windows SDK 10.0.26100.0. Run from a Visual Studio Developer PowerShell.
 
 ~~~powershell
 msbuild src/Helios.GameBarWidget/Helios.GameBarWidget.csproj /restore /m /p:Configuration=Release /p:Platform=x64 /p:GenerateAppxPackageOnBuild=true /p:UapAppxPackageBuildMode=SideloadOnly
-Copy-Item src/Helios.GameBarWidget/AppPackages/Helios.GameBarWidget_0.3.0.0_x64_Test/Helios.GameBarWidget_0.3.0.0_x64.msix artifacts/Helios-Home-0.3.0-x64.msix
-winapp sign artifacts/Helios-Home-0.3.0-x64.msix artifacts/Helios-Preview.pfx
+Copy-Item src/Helios.GameBarWidget/AppPackages/Helios.GameBarWidget_0.4.0.0_x64_Test/Helios.GameBarWidget_0.4.0.0_x64.msix artifacts/Helios-Home-0.4.0-x64.msix
+winapp sign artifacts/Helios-Home-0.4.0-x64.msix artifacts/Helios-Preview.pfx
 New-Item -ItemType Directory -Force artifacts/WidgetDependencies/x64 | Out-Null
-Copy-Item src/Helios.GameBarWidget/AppPackages/Helios.GameBarWidget_0.3.0.0_x64_Test/Dependencies/x64/*.appx artifacts/WidgetDependencies/x64
+Copy-Item src/Helios.GameBarWidget/AppPackages/Helios.GameBarWidget_0.4.0.0_x64_Test/Dependencies/x64/*.appx artifacts/WidgetDependencies/x64
 ~~~
 
 For headless UI checks during development, set `HELIOS_INSPECT` to an existing folder before starting an unpackaged build. Helios keeps its windows off-screen and never takes the foreground. When the app switcher opens (for example through UI Automation: **Settings**, then **Open the app switcher**), it writes a timed series of frames to that folder.
