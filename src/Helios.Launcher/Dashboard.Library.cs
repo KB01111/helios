@@ -50,6 +50,7 @@ public sealed partial class Dashboard
             _games = saved.Games;
             ApplyTheme(ConsoleTheme.FromJson(saved.Settings.GetValueOrDefault(ThemeSetting)) ?? ConsoleTheme.Default, persist: false);
             _ready = true;
+            ApplySound();
             UpdateLibraryViews();
             XboxMode.WriteActivation(_window.DataDirectory, "LibraryReady", _window.StartupElapsedMilliseconds);
             IntroLibraryReady();
@@ -64,6 +65,7 @@ public sealed partial class Dashboard
         {
             Status.Text = $"Could not open the game library. {error.Message}";
             _ready = true; // Show the dashboard (Settings and power still work) instead of holding on the intro.
+            ApplySound();
             IntroLibraryReady();
         }
     }

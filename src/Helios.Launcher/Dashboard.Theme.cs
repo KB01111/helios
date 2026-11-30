@@ -142,7 +142,14 @@ public sealed partial class Dashboard
         foreach (var (value, text) in options)
         {
             var button = new Button { Content = text, Style = (Style)Application.Current.Resources["HeliosPill"] };
-            button.Click += (_, _) => ApplyTheme(write(_theme, value), persist: true);
+            button.Click += (_, _) =>
+            {
+                var next = write(_theme, value);
+                if (next == _theme)
+                    return;
+                ApplyTheme(next, persist: true);
+                PlayMenuSound(MenuCue.Confirm);
+            };
             buttons.Add((value, button));
             row.Children.Add(button);
         }

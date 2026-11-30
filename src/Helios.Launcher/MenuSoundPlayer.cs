@@ -17,6 +17,7 @@ internal sealed class MenuSoundPlayer
     private long _nextNavigation;
     private long _lastCueTime;
     private MenuCue? _lastCue;
+    private readonly HashSet<MenuCue> _reported = [];
 
     internal void SetVolume(int volume)
     {
@@ -44,13 +45,17 @@ internal sealed class MenuSoundPlayer
             return;
 
         var clip = GetClip(cue);
-        if (clip is not null && PlaySound(Marshal.UnsafeAddrOfPinnedArrayElement(clip, 0), 0, AsyncMemory))
+        if (clip is null)
+            return;
+        if (!PlaySound(Marshal.UnsafeAddrOfPinnedArrayElement(clip, 0), 0, AsyncMemory))
         {
-            _lastCue = cue;
-            _lastCueTime = now;
-            // Give action sounds time to resolve before the next navigation tick can interrupt them.
-            _nextNavigation = now + (cue == MenuCue.Scroll ? 115 : navigation ? 80 : 155);
+            Report(cue, "Windows could not play it");
+            return;
         }
+        _lastCue = cue;
+        _lastCueTime = now;
+        // Give action sounds time to resolve before the next navigation tick can interrupt them.
+        _nextNavigation = now + (cue == MenuCue.Scroll ? 115 : navigation ? 80 : 155);
     }
 
     private byte[]? GetClip(MenuCue cue)
@@ -62,7 +67,10 @@ internal sealed class MenuSoundPlayer
             byte[] wave = File.ReadAllBytes(Path.Combine(_directory, $"{cue}.wav"));
             // All six bundled WAVs are mono PCM16 with a 44-byte header.
             if (wave.Length < 44 || wave.Length % 2 != 0 || !wave.AsSpan(36, 4).SequenceEqual("data"u8))
+            {
+                Report(cue, "the file is not a 16-bit PCM WAV");
                 return null;
+            }
             var clip = GC.AllocateArray<byte>(wave.Length, pinned: true);
             wave.CopyTo(clip, 0);
             var samples = MemoryMarshal.Cast<byte, short>(clip.AsSpan(44));
@@ -73,8 +81,19 @@ internal sealed class MenuSoundPlayer
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
+            Report(cue, error.Message);
             return null;
         }
+    }
+
+    /// <summary>Notes a broken cue once in the diagnostics log; the menus keep working without it.</summary>
+    private void Report(MenuCue cue, string reason)
+    {
+        if (!_reported.Add(cue))
+            return;
+        string entry = $"{DateTimeOffset.UtcNow:O} Menu sound {cue} unavailable: {reason}";
+        System.Diagnostics.Debug.WriteLine(entry);
+        Helios.Library.DiagnosticsLog.Append(Path.Combine(MainWindow.GetDataDirectory(), "audio.log"), entry);
     }
 
     internal static bool IsKeyboardMove(GettingFocusEventArgs args) =>
