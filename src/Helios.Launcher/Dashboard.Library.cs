@@ -38,13 +38,14 @@ public sealed partial class Dashboard
                 Games: store.ReadGames(),
                 Settings: LibraryStore.PeekSettings(Path.Combine(_window.DataDirectory, "library.db"),
                     "fullScreen", ThemeSetting, ControllerSetting, AdaptiveHintsSetting,
-                    GraphicsProfile.SettingKey, OverlayPolicy.SettingKey)));
+                    GraphicsProfile.SettingKey, OverlayPolicy.SettingKey, UiPreferences.SettingKey)));
             if (_closed)
                 return;
             _store = store;
             LoadFullScreenPreference(store, saved.Settings.GetValueOrDefault("fullScreen"));
             LoadInputSettings(saved.Settings);
             LoadGraphicsQuality(saved.Settings);
+            LoadPreferences(saved.Settings);
             LoadOverlaySetting(saved.Settings);
             _games = saved.Games;
             ApplyTheme(ConsoleTheme.FromJson(saved.Settings.GetValueOrDefault(ThemeSetting)) ?? ConsoleTheme.Default, persist: false);
@@ -198,7 +199,8 @@ public sealed partial class Dashboard
         }
     }
 
-    private async Task LaunchAsync(GameEntry? game)
+    /// <param name="source">The tile or art the game was played from; the launch card grows out of it.</param>
+    private async Task LaunchAsync(GameEntry? game, FrameworkElement? source = null)
     {
         if (game is null || _launching)
             return;
@@ -208,7 +210,7 @@ public sealed partial class Dashboard
         _lastLaunchAttempt = now;
         _launching = true;
         Status.Text = $"Opening {game.Title}…";
-        ShowLaunch(game);
+        ShowLaunch(game, source);
         GameLaunchOutcome outcome;
         try
         {
@@ -373,11 +375,12 @@ public sealed partial class Dashboard
             or Win32Exception or COMException or SqliteException or System.Security.SecurityException;
 
     private async void RefreshClicked(object sender, RoutedEventArgs args) => await RefreshLibraryAsync();
-    private async void PlayClicked(object sender, RoutedEventArgs args) => await LaunchAsync(_selected);
+    private async void PlayClicked(object sender, RoutedEventArgs args) =>
+        await LaunchAsync(_selected, DetailsArtFrame.Visibility == Visibility.Visible ? DetailsArtFrame : null);
     private async void HeroClicked(object sender, RoutedEventArgs args)
     {
         if (_featured is { } game)
-            await LaunchAsync(game);
+            await LaunchAsync(game, RealizedTile(game.Id));
         else
             Navigate(Screen.Library);
     }

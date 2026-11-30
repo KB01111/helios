@@ -4,7 +4,7 @@
          xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
          xmlns:mp="http://schemas.microsoft.com/appx/2014/phone/manifest"
          IgnorableNamespaces="uap uap3 mp">
-  <Identity Name="KB01111.HeliosGameBarWidget" Publisher="CN=Helios Launcher" Version="0.3.0.0" />
+  <Identity Name="KB01111.HeliosGameBarWidget" Publisher="CN=Helios Launcher" Version="0.4.0.0" />
   <mp:PhoneIdentity PhoneProductId="a3a32318-9b66-4ae0-951a-c427cd567b75" PhonePublisherId="00000000-0000-0000-0000-000000000000" />
   <Properties>
     <DisplayName>Helios Home for Game Bar</DisplayName>

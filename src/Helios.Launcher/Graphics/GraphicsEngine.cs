@@ -14,12 +14,14 @@ internal sealed class GraphicsEngine
     private readonly UISettings _settings = new();
     private readonly DispatcherQueue _queue;
     private CompositionRadialGradientBrush? _sheen;
+    private SurfaceFactory? _surfaces;
 
     internal GraphicsEngine(DispatcherQueue queue)
     {
         _queue = queue;
         Profile = Build();
         Motion.Enabled = Profile.Motion;
+        Motion.DurationScale = Preferences.DurationScale;
         try
         {
             // Both settings can change while Helios runs; the events arrive on a background thread.
@@ -36,6 +38,12 @@ internal sealed class GraphicsEngine
     internal GraphicsProfile Profile { get; private set; }
     internal Compositor Compositor => Motion.Compositor;
 
+    /// <summary>Settings > Motion and Graphics choices. They can switch effects off, never on past the quality level.</summary>
+    internal UiPreferences Preferences { get; private set; } = UiPreferences.Default;
+
+    /// <summary>Win2D surfaces shared by every effect (focus glow, particles), created on first use.</summary>
+    internal SurfaceFactory Surfaces => _surfaces ??= new SurfaceFactory(Compositor, _queue);
+
     /// <summary>True while a game (or any other app) has the foreground and Helios renders nothing continuous.</summary>
     internal bool Suspended { get; private set; }
 
@@ -47,6 +55,15 @@ internal sealed class GraphicsEngine
         if (quality == Quality)
             return;
         Quality = quality;
+        Refresh();
+    }
+
+    internal void SetPreferences(UiPreferences preferences)
+    {
+        if (preferences == Preferences)
+            return;
+        Preferences = preferences;
+        Motion.DurationScale = preferences.DurationScale;
         Refresh();
     }
 
@@ -79,7 +96,7 @@ internal sealed class GraphicsEngine
         catch (System.Runtime.InteropServices.COMException)
         {
         }
-        return GraphicsProfile.For(Quality, animations, transparency);
+        return GraphicsProfile.For(Quality, animations, transparency).With(Preferences);
     }
 
     /// <summary>The soft specular highlight that follows the mouse across tiles. One brush serves every tile.</summary>

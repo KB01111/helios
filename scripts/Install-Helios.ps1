@@ -10,7 +10,7 @@ Developer Mode on for the install if needed and restores the previous setting af
 elevated PowerShell prompt that is signed in as the user who will play.
 
 .EXAMPLE
-.\Install-Helios.ps1 -Package .\Helios-Launcher-0.3.0-x64.msix -Certificate .\Helios-Preview.cer
+.\Install-Helios.ps1 -Package .\Helios-Launcher-0.4.0-x64.msix -Certificate .\Helios-Preview.cer
 
 .EXAMPLE
 .\Install-Helios.ps1 -HomeOnly -StartInXboxMode

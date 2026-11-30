@@ -1,0 +1,146 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Helios.Library;
+
+/// <summary>How fast every Helios animation plays.</summary>
+public enum AnimationSpeed { Relaxed, Standard, Snappy }
+
+/// <summary>How a screen arrives when you change tabs or open a game.</summary>
+public enum TransitionStyle
+{
+    /// <summary>Screens slide in the direction you moved.</summary>
+    Slide,
+    /// <summary>Screens rise out of the background with a slight zoom, like a console home.</summary>
+    Zoom,
+    /// <summary>A plain crossfade.</summary>
+    Fade,
+}
+
+/// <summary>How the focused tile is marked.</summary>
+public enum FocusStyle
+{
+    /// <summary>A soft, breathing ring of light around the tile.</summary>
+    Glow,
+    /// <summary>A solid accent border inside the tile.</summary>
+    Border,
+}
+
+/// <summary>How much the focused tile grows.</summary>
+public enum FocusZoom { Subtle, Standard, Large }
+
+/// <summary>When game titles are drawn on tiles.</summary>
+public enum TileLabels
+{
+    Always,
+    /// <summary>Only the focused or hovered tile shows its title, so the shelf reads as pure art.</summary>
+    Focused,
+}
+
+/// <summary>
+/// Per-PC motion, sound and display preferences. Unlike a <see cref="ConsoleTheme"/>, these are not shared as files:
+/// they describe this device and the person using it. Stored as JSON in the settings table.
+/// </summary>
+public sealed record UiPreferences(
+    AnimationSpeed Speed = AnimationSpeed.Standard,
+    TransitionStyle Transition = TransitionStyle.Zoom,
+    FocusStyle Focus = FocusStyle.Glow,
+    FocusZoom Zoom = FocusZoom.Standard,
+    TileLabels Labels = TileLabels.Always,
+    bool Particles = true,
+    bool LivingBackground = true,
+    bool LightSweep = true,
+    bool AnchoredShelves = true,
+    bool HoverFeature = true,
+    bool Sounds = false,
+    int SoundVolume = 60,
+    int BackgroundBrightness = 100,
+    bool ShowBattery = true,
+    bool Clock24Hour = false)
+{
+    public const string SettingKey = "preferences";
+    public const int MinBrightness = 40;
+    public const int MaxBrightness = 150;
+    private const int MaxJsonLength = 8 * 1024;
+
+    public static UiPreferences Default { get; } = new();
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase, allowIntegerValues: false) },
+    };
+
+    public string ToJson() => JsonSerializer.Serialize(this, JsonOptions);
+
+    /// <summary>Parses saved preferences. Missing fields keep their defaults; anything malformed gives the defaults.</summary>
+    public static UiPreferences FromJson(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json) || json.Length > MaxJsonLength)
+            return Default;
+        try
+        {
+            return JsonSerializer.Deserialize<UiPreferences>(json, JsonOptions)?.Normalize() ?? Default;
+        }
+        catch (JsonException)
+        {
+            return Default;
+        }
+    }
+
+    /// <summary>Clamps numbers and replaces unknown enum values so the UI can always render the result.</summary>
+    public UiPreferences Normalize() => this with
+    {
+        Speed = Enum.IsDefined(Speed) ? Speed : Default.Speed,
+        Transition = Enum.IsDefined(Transition) ? Transition : Default.Transition,
+        Focus = Enum.IsDefined(Focus) ? Focus : Default.Focus,
+        Zoom = Enum.IsDefined(Zoom) ? Zoom : Default.Zoom,
+        Labels = Enum.IsDefined(Labels) ? Labels : Default.Labels,
+        SoundVolume = Math.Clamp(SoundVolume, 0, 100),
+        BackgroundBrightness = Math.Clamp(BackgroundBrightness, MinBrightness, MaxBrightness),
+    };
+
+    /// <summary>Multiplies every animation duration and spring period.</summary>
+    public double DurationScale => Speed switch
+    {
+        AnimationSpeed.Relaxed => 1.3,
+        AnimationSpeed.Snappy => .7,
+        _ => 1,
+    };
+
+    /// <summary>The scale of the focused tile. Hover always uses a smaller lift.</summary>
+    public float FocusScale => Zoom switch
+    {
+        FocusZoom.Subtle => 1.035f,
+        FocusZoom.Large => 1.1f,
+        _ => 1.06f,
+    };
+
+    /// <summary>How strongly the background art shows, applied on top of the Home layout's own strength.</summary>
+    public float BrightnessFactor => BackgroundBrightness / 100f;
+
+    public static string Label(AnimationSpeed speed) => speed switch
+    {
+        AnimationSpeed.Relaxed => "Relaxed",
+        AnimationSpeed.Snappy => "Snappy",
+        _ => "Standard",
+    };
+
+    public static string Label(TransitionStyle style) => style switch
+    {
+        TransitionStyle.Slide => "Slide",
+        TransitionStyle.Fade => "Fade",
+        _ => "Zoom",
+    };
+
+    public static string Label(FocusStyle style) => style == FocusStyle.Border ? "Accent border" : "Glow ring";
+
+    public static string Label(FocusZoom zoom) => zoom switch
+    {
+        FocusZoom.Subtle => "Subtle",
+        FocusZoom.Large => "Large",
+        _ => "Standard",
+    };
+
+    public static string Label(TileLabels labels) => labels == TileLabels.Focused ? "Focused tile only" : "Always";
+}
