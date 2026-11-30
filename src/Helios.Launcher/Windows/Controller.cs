@@ -3,7 +3,8 @@ using Microsoft.UI.Dispatching;
 
 namespace Helios_Launcher.Windows;
 
-internal enum ControllerAction { Up, Down, Left, Right, Confirm, Back, PreviousTab, NextTab, Search, Favorite, Menu, PreviousFilter, NextFilter, View, Guide }
+/// <summary>Switcher is a quick double press of the Xbox button, like returning to the last app on a console.</summary>
+internal enum ControllerAction { Up, Down, Left, Right, Confirm, Back, PreviousTab, NextTab, Search, Favorite, Menu, PreviousFilter, NextFilter, View, Guide, Switcher }
 
 /// <summary>How much of the controller Helios listens to.</summary>
 internal enum ControllerMode
@@ -21,6 +22,7 @@ internal sealed class Controller
     private const uint LeftTriggerBit = 0x10000;
     private const uint RightTriggerBit = 0x20000;
     private const uint GuideBit = 0x0400;
+    private readonly DispatcherQueue _queue;
     private readonly DispatcherQueueTimer _timer;
     private ControllerMode _mode;
     private static bool _guideUnavailable;
@@ -30,11 +32,17 @@ internal sealed class Controller
     private uint _direction;
     private ulong _nextRepeat;
     private bool _needsNeutral;
+    private ulong _lastGuide;
+    private DispatcherQueueTimer? _rumbleStop;
+
+    /// <summary>A second Xbox button press within this window counts as a double press.</summary>
+    private const ulong DoublePressMs = 380;
 
     internal event Action<ControllerAction>? ActionReceived;
 
     internal Controller(DispatcherQueue queue)
     {
+        _queue = queue;
         _timer = queue.CreateTimer();
         _timer.Interval = PollInterval;
         _timer.Tick += (_, _) => Poll();
@@ -94,7 +102,7 @@ internal sealed class Controller
                 return;
             }
             if (guide != 0 && (_previous & GuideBit) == 0)
-                Emit(ControllerAction.Guide);
+                EmitGuide(now);
             _previous = guide;
             return;
         }
@@ -131,7 +139,7 @@ internal sealed class Controller
             else if ((direction & 4) != 0) Emit(ControllerAction.Left);
             else if ((direction & 8) != 0) Emit(ControllerAction.Right);
         }
-        if ((pressed & GuideBit) != 0) Emit(ControllerAction.Guide);
+        if ((pressed & GuideBit) != 0) EmitGuide(now);
         else if ((pressed & 0x1000) != 0) Emit(ControllerAction.Confirm);
         else if ((pressed & 0x2000) != 0) Emit(ControllerAction.Back);
         else if ((pressed & 0x0100) != 0) Emit(ControllerAction.PreviousTab);
@@ -172,6 +180,47 @@ internal sealed class Controller
 
     private void Emit(ControllerAction action) => ActionReceived?.Invoke(action);
 
+    // The first press acts at once (no added latency); a quick second press asks for the app switcher. The timestamp
+    // survives mode changes, because the first press usually moves Helios from background to full polling.
+    private void EmitGuide(ulong now)
+    {
+        if (_lastGuide != 0 && now - _lastGuide <= DoublePressMs)
+        {
+            _lastGuide = 0;
+            Emit(ControllerAction.Switcher);
+            return;
+        }
+        _lastGuide = now;
+        Emit(ControllerAction.Guide);
+    }
+
+    /// <summary>A short, light buzz in the right motor: the detent as the switcher ring clicks to the next app.</summary>
+    internal void Tick()
+    {
+        if (_connected is not { } port || _mode != ControllerMode.Full)
+            return;
+        var vibration = new XInputVibration { Left = 0, Right = 14000 };
+        if (XInputSetState(port, ref vibration) != 0)
+            return;
+        if (_rumbleStop is null)
+        {
+            _rumbleStop = _queue.CreateTimer();
+            _rumbleStop.Interval = TimeSpan.FromMilliseconds(38);
+            _rumbleStop.IsRepeating = false;
+            _rumbleStop.Tick += (_, _) => StopRumble();
+        }
+        _rumbleStop.Stop();
+        _rumbleStop.Start();
+    }
+
+    private void StopRumble()
+    {
+        if (_connected is not { } port)
+            return;
+        var still = default(XInputVibration);
+        XInputSetState(port, ref still);
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     private struct XInputState
     {
@@ -208,6 +257,15 @@ internal sealed class Controller
         }
         return XInputGetState(slot, out state);
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct XInputVibration
+    {
+        public ushort Left, Right;
+    }
+
+    [DllImport("xinput1_4.dll")]
+    private static extern uint XInputSetState(uint slot, ref XInputVibration vibration);
 
     [DllImport("xinput1_4.dll")]
     private static extern uint XInputGetState(uint slot, out XInputState state);

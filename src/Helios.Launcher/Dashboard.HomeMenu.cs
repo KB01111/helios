@@ -55,6 +55,8 @@ public sealed partial class Dashboard
 
         AddAction("Helios Home", () => Navigate(Screen.Home));
         AddAction("Library", () => Navigate(Screen.Library));
+        AddAction("Switch apps", () => OpenSwitcher(controller: _controllerInput));
+        AddAction("Apps", () => ManageAppsClicked(this, new RoutedEventArgs()));
         AddAction("Open Game Bar", () => OpenSystemSurface("ms-gamebar:", "Game Bar"));
         AddAction("Power options", () => OpenPowerMenu(fromClose: false));
 

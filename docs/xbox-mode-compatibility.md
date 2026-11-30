@@ -50,6 +50,8 @@ The optional **Helios Home for Game Bar** widget has its own package and uses th
 | Damaged `library.db` | Helios moves the file aside as `library.db.corrupt-<time>`, starts an empty library, rescans installed games, and says so in **Settings → About**. |
 | Entering or leaving Xbox mode from Helios | If Windows answers that the change applies after a restart (handhelds with **Enter Xbox mode on startup** do this to restore background-app limits), Helios says so instead of reporting a failure. |
 | Sleep and resume | Controller polling stops during suspend and waits for neutral input on restart. Helios refreshes the clock and battery on wake and queues a library scan for the foreground after a manual wake. |
+| Alt+Tab in Xbox mode | A low-level keyboard hook, installed only in Xbox mode with **Settings → Apps and switching** on, shows the Helios app switcher. Only Tab and the switcher's keys are swallowed while Alt is held. Alt itself always reaches the app. If Helios has nothing to show, it replays Tab so the Windows switcher appears. Elevated windows keep the Windows switcher. |
+| Xbox button over a desktop app in Xbox mode | Opens the app switcher. Xbox mode shows apps full screen, so known work apps (T3 Code, editors, browsers, terminals) and apps on the Apps shelf are not mistaken for borderless games. |
 | Power menu | **Sleep** requests S3 sleep. On Modern Standby PCs, **Turn off display** sends a display-off request. Actual standby depends on Windows and the PC. **Restart**, **Shut down** and **Sign out** ask for confirmation. |
 
 ## Staying light while a game runs

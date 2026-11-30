@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window
+    x:Class="Helios_Launcher.SwitcherWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Helios app switcher">
+
+    <Grid x:Name="Root" RequestedTheme="Dark" PreviewKeyDown="RootKeyDown" PointerWheelChanged="RootWheel"
+          PointerPressed="RootPressed" PointerMoved="RootPointerMoved" SizeChanged="RootResized" Background="Transparent">
+        <!-- The window is see-through (Graphics/TransparentBackdrop): this dims whatever is behind, and fading it out
+             reveals the chosen app. -->
+        <Rectangle x:Name="Scrim" Fill="#B8080A10" IsHitTestVisible="False" />
+        <Rectangle x:Name="Vignette" IsHitTestVisible="False">
+            <Rectangle.Fill>
+                <RadialGradientBrush>
+                    <GradientStop Color="#00080A10" Offset=".35" />
+                    <GradientStop Color="#C0080A10" Offset="1" />
+                </RadialGradientBrush>
+            </Rectangle.Fill>
+        </Rectangle>
+
+        <!-- The ring: composition track and halo underneath, icon tiles on top (Graphics/AppRing). -->
+        <Grid x:Name="Stage" IsHitTestVisible="True">
+            <Grid x:Name="DecorHost" IsHitTestVisible="False" />
+            <Canvas x:Name="Icons" />
+            <!-- Live preview area. DWM draws the window preview here; the frame and the icon show when it can't. -->
+            <Border x:Name="PreviewFrame" CornerRadius="14" BorderThickness="1" BorderBrush="#30FFFFFF" Background="#66101218"
+                    HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False">
+                <Grid>
+                    <Image x:Name="PreviewIcon" Width="96" Height="96" Opacity=".9" />
+                    <TextBlock x:Name="PreviewHint" FontSize="13" Foreground="#B3E9ECF5" HorizontalAlignment="Center"
+                               VerticalAlignment="Bottom" Margin="0,0,0,14" />
+                </Grid>
+            </Border>
+        </Grid>
+
+        <!-- Caption and hints, below the ring. -->
+        <StackPanel x:Name="Caption" VerticalAlignment="Bottom" HorizontalAlignment="Center" Spacing="4" Margin="24,0,24,26"
+                    IsHitTestVisible="False">
+            <TextBlock x:Name="AppName" FontSize="13" FontWeight="SemiBold" CharacterSpacing="160" HorizontalAlignment="Center"
+                       Foreground="{ThemeResource HeliosAccent}" />
+            <TextBlock x:Name="WindowTitle" FontSize="26" FontWeight="Bold" HorizontalAlignment="Center" TextAlignment="Center"
+                       TextTrimming="CharacterEllipsis" MaxLines="1" MaxWidth="900" />
+            <StackPanel x:Name="Hints" Orientation="Horizontal" Spacing="18" HorizontalAlignment="Center" Margin="0,10,0,0" />
+        </StackPanel>
+    </Grid>
+</Window>

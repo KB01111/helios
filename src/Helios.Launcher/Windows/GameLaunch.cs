@@ -8,7 +8,8 @@ internal enum GameLaunchOutcome { HandoffAccepted, WindowObserved }
 
 internal static class GameLaunch
 {
-    internal static async Task<GameLaunchOutcome> StartAsync(GameEntry game)
+    /// <param name="maximize">Ask desktop apps to open maximized (Xbox mode shows one app at a time).</param>
+    internal static async Task<GameLaunchOutcome> StartAsync(GameEntry game, bool maximize = false)
     {
         if (!game.IsAvailable || !GameEntry.IsValidTarget(game.Source, game.Target))
             throw new InvalidOperationException("This game is unavailable. Refresh the library or add it again.");
@@ -31,6 +32,19 @@ internal static class GameLaunch
                         return GameLaunchOutcome.WindowObserved;
                 }
                 break;
+            case GameSource.App when GameEntry.IsPackagedTarget(game.Target):
+                await ActivateAppAsync(game.Target);
+                break;
+            case GameSource.App:
+                if (!File.Exists(game.Target))
+                    throw new FileNotFoundException("The app moved or was uninstalled. Refresh the library or add it again.");
+                using (var process = Start(game.Target, Path.GetDirectoryName(game.Target), maximize))
+                {
+                    if (process is not null && string.Equals(Path.GetExtension(game.Target), ".exe", StringComparison.OrdinalIgnoreCase)
+                        && await ObserveWindowAsync(process))
+                        return GameLaunchOutcome.WindowObserved;
+                }
+                break;
         }
         return GameLaunchOutcome.HandoffAccepted;
     }
@@ -40,9 +54,11 @@ internal static class GameLaunch
         using var process = Start(target, workingDirectory);
     }
 
-    private static Process? Start(string target, string? workingDirectory)
+    private static Process? Start(string target, string? workingDirectory, bool maximize = false)
     {
         var start = new ProcessStartInfo(target) { UseShellExecute = true };
+        if (maximize)
+            start.WindowStyle = ProcessWindowStyle.Maximized;
         if (workingDirectory is not null)
             start.WorkingDirectory = workingDirectory;
         return Process.Start(start);
@@ -88,6 +104,6 @@ internal static class GameLaunch
             }
         }
 
-        throw new InvalidOperationException("Windows no longer lists this game. Refresh the library or reinstall it.");
+        throw new InvalidOperationException("Windows no longer lists this title. Refresh the library or reinstall it.");
     }
 }

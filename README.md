@@ -33,6 +33,22 @@ Add-AppxPackage -Path .\artifacts\Helios-Home-0.3.0-x64.msix -DependencyPath $de
 
 Press `Win+G`, or the controller’s Xbox button when it opens Game Bar, and choose **Helios Home** in the widget menu. Favorite it for quick access. **Helios Home** and **Library** open the matching launcher page. **Back to game** closes the widget. Use `Win+G` again if Game Bar remains open. Inside the launcher, the **Home menu** button or `Ctrl+Shift+H` opens a quick menu for Home, Library, Game Bar and power options. Overlay availability depends on Game Bar and the game’s display mode. [Game Bar fullscreen limits](https://learn.microsoft.com/en-us/xbox/game-bar/known-issues)
 
+## Work in Xbox mode
+
+Home has an **Apps** row next to your games. Helios finds work apps in the Start menu and a few Store packages: T3 Code, Visual Studio Code, Cursor, Visual Studio, Terminal, browsers, Obsidian, Notion, Office, Teams, Slack, Discord, Spotify and File Explorer. T3 Code comes first. To add anything else, open **Library → Apps** (or **Settings → Apps and switching → Manage apps**) and use **Add file** or **Installed app**. Apps open maximized in Xbox mode, show **Open** instead of **Play**, and never start a game session.
+
+### App switcher
+
+The app switcher is a ring of your open apps' icons over a dimmed screen, with a live preview of the selected window in the middle. It lists the same windows as Alt+Tab, Helios included, so it is also the way back home.
+
+| Open it with | Move | Switch | Close the app | Cancel |
+| --- | --- | --- | --- | --- |
+| Alt+Tab in Xbox mode (hold Alt) | Tab, Shift+Tab, arrows | Release Alt or Enter | Delete | Esc |
+| Double-press the Xbox button anywhere, or press it once over a desktop app in Xbox mode | D-pad, stick, LB/RB | A | X | B or the Xbox button |
+| **Switch apps** in the in-game overlay or the Home menu | Mouse wheel | Click an icon | | Click outside the ring |
+
+Pointing at an icon highlights it, and resting on it turns the ring to it. The ring springs round on every move, the selected app swells and the halo pulses. A controller also gives a light click in the right motor. Choosing an app zooms through its icon while the app comes forward. Coming back to Helios settles the dashboard into place. **Settings → Apps and switching** turns the Alt+Tab takeover off. The Xbox-button paths stay available. Games keep the in-game overlay on a single press of the Xbox button.
+
 ## Console themes
 
 **Settings → Appearance** restyles Helios live, and the theme is saved on this PC.
@@ -61,6 +77,10 @@ Helios draws its effects on the Windows compositor, with Win2D for the blur and 
 | Tile shadows | Off | Hovered or focused tile | Every tile |
 | Art parallax under the pointer | Off | Off | Yes |
 | Frosted glass on the power menu | Off | Yes | Yes |
+| App switcher: live window preview | Off (icon) | Yes | Yes |
+| App switcher: halo glow and pulse | Off | Yes | Yes |
+
+The app switcher is driven by one animated angle on the compositor. Every icon's position, size and brightness is an expression of that angle, so turning the ring takes no per-frame UI-thread work. The live preview is a DWM thumbnail drawn straight from the app's own surface. Icons come from the Windows shell on a dedicated thread and are cached briefly. Helios drops them, with its artwork cache, whenever a game has the foreground. Shelves have no scrollbars. The focused tile glides to the middle of its row, and the mouse wheel scrolls a row sideways.
 
 Pointing at a tile lifts it, and resting on it for a moment features it in the hero, like keyboard focus does. Clicking springs the tile down. Cinema keeps the art sharp at every level. Helios stops every continuous effect and frees the backdrop's GPU memory whenever a game has the foreground. With **Animation effects** off in Windows, Helios does not animate. With **Transparency effects** off, it skips blur and glass.
 
@@ -126,6 +146,8 @@ winapp sign artifacts/Helios-Home-0.3.0-x64.msix artifacts/Helios-Preview.pfx
 New-Item -ItemType Directory -Force artifacts/WidgetDependencies/x64 | Out-Null
 Copy-Item src/Helios.GameBarWidget/AppPackages/Helios.GameBarWidget_0.3.0.0_x64_Test/Dependencies/x64/*.appx artifacts/WidgetDependencies/x64
 ~~~
+
+For headless UI checks during development, set `HELIOS_INSPECT` to an existing folder before starting an unpackaged build. Helios keeps its windows off-screen and never takes the foreground. When the app switcher opens (for example through UI Automation: **Settings**, then **Open the app switcher**), it writes a timed series of frames to that folder.
 
 Keep the PFX locally. Distribute the MSIX and, for private preview builds, its public CER.
 

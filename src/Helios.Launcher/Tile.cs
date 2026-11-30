@@ -36,14 +36,17 @@ internal sealed class Tile(GameEntry game, TileStyle style)
         Style.Shape == TileShape.Portrait && Game.Source == GameSource.Steam ? CoverFor(Game) ?? Game.Artwork : Game.Artwork,
         (int)Math.Ceiling(Style.Width * 1.1));
 
-    // Store logos are square, transparent icons: show them whole above the title instead of cropping them.
-    public Stretch ArtStretch => Game.Source == GameSource.Windows ? Stretch.Uniform : Stretch.UniformToFill;
+    /// <summary>Store logos and app icons are square, transparent icons, not scenery.</summary>
+    internal bool IsIcon => Game.Source is GameSource.Windows or GameSource.App;
+
+    // Icons are shown whole above the title instead of being cropped.
+    public Stretch ArtStretch => IsIcon ? Stretch.Uniform : Stretch.UniformToFill;
 
     public Thickness ArtMargin
     {
         get
         {
-            if (Game.Source != GameSource.Windows)
+            if (!IsIcon)
                 return new Thickness(0);
             double box = Math.Min(Style.Width * 0.45, Style.Height * 0.5);
             double side = (Style.Width - box) / 2;
@@ -61,21 +64,23 @@ internal sealed class Tile(GameEntry game, TileStyle style)
     {
         GameSource.Steam => "Steam",
         GameSource.Windows => "Xbox & Store",
+        GameSource.App => "App",
         _ => "Manual",
     };
 
-    internal static string LastPlayed(DateTimeOffset? date)
+    internal static string LastPlayed(DateTimeOffset? date, bool app = false)
     {
+        string verb = app ? "Opened" : "Played";
         if (date is not { } value)
-            return "Not played yet";
+            return app ? "Not opened from Helios yet" : "Not played yet";
         var age = DateTimeOffset.UtcNow - value;
-        return age.TotalMinutes < 2 ? "Played just now"
-            : age.TotalHours < 1 ? $"Played {(int)age.TotalMinutes} minutes ago"
-            : age.TotalHours < 2 ? "Played an hour ago"
-            : age.TotalDays < 1 ? $"Played {(int)age.TotalHours} hours ago"
-            : age.TotalDays < 2 ? "Played yesterday"
-            : age.TotalDays < 30 ? $"Played {(int)age.TotalDays} days ago"
-            : $"Played {value.ToLocalTime():d}";
+        return age.TotalMinutes < 2 ? $"{verb} just now"
+            : age.TotalHours < 1 ? $"{verb} {(int)age.TotalMinutes} minutes ago"
+            : age.TotalHours < 2 ? $"{verb} an hour ago"
+            : age.TotalDays < 1 ? $"{verb} {(int)age.TotalHours} hours ago"
+            : age.TotalDays < 2 ? $"{verb} yesterday"
+            : age.TotalDays < 30 ? $"{verb} {(int)age.TotalDays} days ago"
+            : $"{verb} {value.ToLocalTime():d}";
     }
 
     private static readonly Dictionary<string, string?> Covers = [];

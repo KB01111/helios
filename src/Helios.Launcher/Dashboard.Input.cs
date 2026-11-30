@@ -174,6 +174,16 @@ public sealed partial class Dashboard
     private void HandleController(ControllerAction action)
     {
         SetInputSource(true);
+        if (_switcher?.IsOpen == true)
+        {
+            _switcher.HandleController(action);
+            return;
+        }
+        if (action == ControllerAction.Switcher)
+        {
+            SwitcherRequested(controller: true);
+            return;
+        }
         if (_overlay?.IsOpen == true)
         {
             _overlay.HandleController(action);

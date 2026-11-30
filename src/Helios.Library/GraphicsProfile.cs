@@ -34,7 +34,9 @@ public sealed record GraphicsProfile(
     bool Parallax,
     ShadowMode Shadows,
     bool AmbientMotion,
-    bool Glass)
+    bool Glass,
+    bool LivePreview,
+    bool RingGlow)
 {
     public const string SettingKey = "graphics";
 
@@ -43,11 +45,14 @@ public sealed record GraphicsProfile(
     public static GraphicsProfile For(GraphicsQuality quality, bool animationsEnabled, bool transparencyEnabled) => quality switch
     {
         GraphicsQuality.Performance => new(quality, animationsEnabled, Blur: false, BlurAmount: 0, Saturation: 1, Vignette: false,
-            PointerLight: false, Parallax: false, ShadowMode.Off, AmbientMotion: false, Glass: false),
+            PointerLight: false, Parallax: false, ShadowMode.Off, AmbientMotion: false, Glass: false,
+            LivePreview: false, RingGlow: false),
         GraphicsQuality.Ultra => new(quality, animationsEnabled, Blur: transparencyEnabled, BlurAmount: 26, Saturation: 1.22f, Vignette: true,
-            PointerLight: animationsEnabled, Parallax: animationsEnabled, ShadowMode.Full, AmbientMotion: animationsEnabled, Glass: transparencyEnabled),
+            PointerLight: animationsEnabled, Parallax: animationsEnabled, ShadowMode.Full, AmbientMotion: animationsEnabled, Glass: transparencyEnabled,
+            LivePreview: true, RingGlow: animationsEnabled),
         _ => new(GraphicsQuality.Balanced, animationsEnabled, Blur: transparencyEnabled, BlurAmount: 16, Saturation: 1.1f, Vignette: true,
-            PointerLight: animationsEnabled, Parallax: false, ShadowMode.Selective, AmbientMotion: false, Glass: transparencyEnabled),
+            PointerLight: animationsEnabled, Parallax: false, ShadowMode.Selective, AmbientMotion: false, Glass: transparencyEnabled,
+            LivePreview: true, RingGlow: animationsEnabled),
     };
 
     /// <summary>Balanced unless the saved value names another level. Unknown values from newer versions fall back too.</summary>
@@ -63,9 +68,9 @@ public sealed record GraphicsProfile(
 
     public static string Describe(GraphicsQuality quality) => quality switch
     {
-        GraphicsQuality.Performance => "Smooth motion and ambient color, without blur, shadows or pointer lighting. Best for handhelds on battery.",
-        GraphicsQuality.Ultra => "Strong blur and color grading, shadows on every tile, pointer lighting, parallax and a slowly drifting ambient glow.",
-        _ => "Blurred, color-graded backgrounds, pointer lighting, and shadows on the tile you point at or select.",
+        GraphicsQuality.Performance => "Smooth motion and ambient color, without blur, shadows, pointer lighting or live window previews in the app switcher. Best for handhelds on battery.",
+        GraphicsQuality.Ultra => "Strong blur and color grading, shadows on every tile, pointer lighting, parallax, a slowly drifting ambient glow, and a glowing app switcher with live previews.",
+        _ => "Blurred, color-graded backgrounds, pointer lighting, shadows on the tile you point at or select, and live window previews in the app switcher.",
     };
 
     /// <summary>

@@ -1,0 +1,638 @@
+using System.Diagnostics;
+using System.Numerics;
+using Helios.Library;
+using Helios_Launcher.Graphics;
+using Helios_Launcher.Windows;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.Graphics;
+using VirtualKey = Windows.System.VirtualKey;
+using WinRT.Interop;
+
+namespace Helios_Launcher;
+
+/// <summary>
+/// The app switcher: a ring of the open apps' icons over a dimmed screen, with a live preview of the selected
+/// window in the middle. Alt+Tab opens it in Xbox mode (the keyboard hook drives it while Alt is held), a double
+/// press of the Xbox button opens it with a controller, and the mouse can point, scroll and click. Choosing an app
+/// zooms through its icon while the app comes forward underneath; the window itself is transparent, so the ring
+/// dissolves straight into it.
+/// </summary>
+public sealed partial class SwitcherWindow : Window
+{
+    private const double CaptionSpace = 128;
+    private readonly nint _handle;
+    private readonly GraphicsEngine _graphics;
+    private readonly AppRing _ring;
+    private readonly DispatcherQueueTimer _previewRamp;
+    private readonly Dictionary<string, string> _appNames = new(StringComparer.OrdinalIgnoreCase);
+    private List<TaskWindow> _windows = [];
+    private nint _returnTo;
+    private nint _heliosWindow;
+    private DwmThumbnail? _preview;
+    private RingMetrics _metrics;
+    private Vector2 _center;
+    private int _previewOpacity;
+    private int _generation;
+    private bool _open, _closing, _activated, _controller, _allowClose;
+    private global::Windows.Foundation.Point? _lastPointer;
+    private global::Windows.Foundation.Point? _turnAnchor;
+    private DispatcherQueueTimer? _dwell;
+    private int _dwellIndex = -1;
+
+    /// <summary>Resting on an icon this long turns the ring to it.</summary>
+    private const double DwellMs = 420;
+
+    /// <summary>After a pointer turn, the pointer must travel this far before it can highlight or turn again.</summary>
+    private const double TurnRearmDistance = 36;
+
+    internal SwitcherWindow(GraphicsEngine graphics)
+    {
+        InitializeComponent();
+        _graphics = graphics;
+        _handle = WindowNative.GetWindowHandle(this);
+        var presenter = OverlappedPresenter.Create();
+        presenter.SetBorderAndTitleBar(false, false);
+        presenter.IsAlwaysOnTop = true;
+        presenter.IsResizable = false;
+        presenter.IsMaximizable = false;
+        presenter.IsMinimizable = false;
+        AppWindow.SetPresenter(presenter);
+        AppWindow.IsShownInSwitchers = false; // The switcher never lists itself, here or in Windows.
+        AppWindow.SetIcon("Assets/AppIcon.ico");
+        Foreground.SquareCorners(_handle);
+        try
+        {
+            SystemBackdrop = new TransparentBackdrop();
+        }
+        catch (Exception error) when (error is System.Runtime.InteropServices.COMException or DllNotFoundException or EntryPointNotFoundException)
+        {
+            // Without a see-through window, the switcher still works over a solid dimmed background.
+            Root.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(global::Windows.UI.Color.FromArgb(0xF2, 8, 10, 16));
+        }
+        _ring = new AppRing(graphics, DecorHost, Icons);
+        AppWindow.Closing += (_, args) =>
+        {
+            if (_allowClose)
+                return;
+            args.Cancel = true; // Alt+F4 here cancels the switch instead of closing anything.
+            Cancel();
+        };
+        Activated += (_, args) =>
+        {
+            if (args.WindowActivationState != WindowActivationState.Deactivated)
+            {
+                _activated = true;
+                return;
+            }
+            // Something else took the foreground (the Start menu, a notification): step aside without switching.
+            if (_open && _activated && !_closing)
+                Finish(animate: false, activate: null);
+        };
+        _previewRamp = DispatcherQueue.CreateTimer();
+        _previewRamp.Interval = TimeSpan.FromMilliseconds(16);
+        _previewRamp.Tick += (_, _) => RampPreview();
+    }
+
+    internal nint Handle => _handle;
+
+    internal bool IsOpen => _open && !_closing;
+
+    /// <summary>Brings the chosen window forward. The dashboard handles Helios's own window (it may need full screen).</summary>
+    internal Func<TaskWindow, bool>? ActivateWindow { get; set; }
+
+    /// <summary>The switcher finished hiding.</summary>
+    internal event Action? Hidden;
+
+    /// <summary>Opens over <paramref name="monitor"/> with the given windows, most recently used first.</summary>
+    internal void Open(IReadOnlyList<TaskWindow> windows, int selected, nint returnTo, nint heliosWindow, RectInt32 monitor,
+        double monitorScale, bool controller, global::Windows.UI.Color accent)
+    {
+        _generation++;
+        _windows = [.. windows];
+        _returnTo = returnTo;
+        _heliosWindow = heliosWindow;
+        _controller = controller;
+        _closing = false;
+        _activated = false;
+        _lastPointer = null;
+        _turnAnchor = null;
+        StopDwell();
+        DisposePreview();
+        _ring.Clear();
+        AppWindow.MoveAndResize(Inspection.Enabled ? Inspection.OffScreen(monitor) : monitor);
+        _ring.SetAccent(accent);
+
+        // Explicit from-values: the last close faded these out on the compositor.
+        Motion.Enter(Root, Vector3.Zero, 140, fromOpacity: .5f);
+        Motion.Enter(Scrim, Vector3.Zero, 200);
+        Motion.Enter(Vignette, Vector3.Zero, 260);
+        _open = true;
+        if (Inspection.Enabled)
+        {
+            AppWindow.Show(false); // Off-screen and never the foreground: see Inspection.
+        }
+        else
+        {
+            AppWindow.Show(true);
+            Activate();
+            Foreground.Take(_handle);
+        }
+
+        // Measure the window as XAML sees it now that it is on its monitor: the DPI there decides the layout.
+        Root.UpdateLayout();
+        double scale = Root.XamlRoot?.RasterizationScale is > 0 and var rasterization ? rasterization : monitorScale;
+        double width = Root.ActualWidth > 0 ? Root.ActualWidth : AppWindow.ClientSize.Width / scale;
+        double height = Root.ActualHeight > 0 ? Root.ActualHeight : AppWindow.ClientSize.Height / scale;
+        Layout(width, height);
+        // Measure first: the icons are built at the size this screen needs.
+        _ring.Measure(_center, _metrics);
+        _ring.Populate(_windows, selected, scale);
+        _ring.AnimateOpen();
+        RenderHints();
+        UpdateCaption(0);
+        int generation = _generation;
+        // Let the icons burst out before the preview appears in the middle; DWM draws it above everything.
+        Motion.After(Motion.Enabled ? 170 : 0, () =>
+        {
+            if (generation == _generation && IsOpen)
+                ShowPreview();
+        });
+        if (Inspection.Enabled)
+            RecordInspection();
+    }
+
+    /// <summary>
+    /// The headless test run: frames through the opening, a turn to the next app, a pointer-style turn and the
+    /// cancel, written to the inspection folder. Ends with the ring closed and nothing activated.
+    /// </summary>
+    private void RecordInspection()
+    {
+        void At(double ms, Action action) => Motion.After(ms, action);
+        void Frame(double ms, string name) => At(ms, () => _ = Inspection.CaptureAsync(Root, name));
+        foreach (int ms in new[] { 16, 70, 140, 220, 320, 480, 800 })
+            Frame(ms, $"ring-open-{ms:0000}");
+        At(900, Next);
+        foreach (int ms in new[] { 940, 1000, 1080, 1250 })
+            Frame(ms, $"ring-next-{ms:0000}");
+        At(1350, () =>
+        {
+            if (_windows.Count > 3 && _ring.TurnTo(RingLayout.Wrap(_ring.Selected + 3, _windows.Count)))
+            {
+                UpdateCaption(0);
+                ShowPreview();
+            }
+        });
+        foreach (int ms in new[] { 1400, 1480, 1700 })
+            Frame(ms, $"ring-turn-{ms:0000}");
+        At(1800, () => Finish(animate: true, activate: null, cancelled: true));
+        foreach (int ms in new[] { 1840, 1900 })
+            Frame(ms, $"ring-cancel-{ms:0000}");
+    }
+
+    // ---- Commands ----
+
+    internal void Next() => Move(1);
+
+    internal void Previous() => Move(-1);
+
+    private void Move(int direction)
+    {
+        if (!IsOpen || _windows.Count < 2)
+            return;
+        StopDwell();
+        _ring.Move(direction);
+        UpdateCaption(direction);
+        ShowPreview();
+        SelectionChanged?.Invoke();
+        // The pointer has to move again before it highlights anything.
+        _lastPointer = null;
+        _turnAnchor = null;
+    }
+
+    /// <summary>Raised on every selection change, for a controller tick.</summary>
+    internal event Action? SelectionChanged;
+
+    internal void Commit()
+    {
+        if (!IsOpen)
+            return;
+        if (_windows.Count == 0)
+        {
+            Cancel();
+            return;
+        }
+        int chosen = _ring.Focused;
+        Finish(animate: true, activate: _windows[chosen], chosen: chosen);
+    }
+
+    internal void Cancel()
+    {
+        if (!IsOpen)
+            return;
+        var original = _windows.FirstOrDefault(window => window.Handle == _returnTo);
+        Finish(animate: true, activate: original, cancelled: true);
+    }
+
+    /// <summary>Asks the selected app to close. Helios itself stays; it is the home.</summary>
+    internal void CloseSelected()
+    {
+        if (!IsOpen || _windows.Count == 0)
+            return;
+        int index = _ring.Focused;
+        var target = _windows[index];
+        if (target.Handle == _heliosWindow)
+        {
+            PreviewHint.Text = "Helios is your home and stays open";
+            return;
+        }
+        if (!TaskWindows.Close(target.Handle))
+            return;
+        DisposePreview();
+        int generation = _generation;
+        _ring.RemoveAt(index, () =>
+        {
+            if (generation != _generation || !IsOpen)
+                return;
+            _windows.Remove(target);
+            if (_windows.Count == 0)
+            {
+                Cancel();
+                return;
+            }
+            UpdateCaption(0);
+            ShowPreview();
+        });
+        // Apps that ask to save first keep their window showing: bring it forward so the question can be answered.
+        // Apps that hide to the tray on close are gone from view and stay that way.
+        Motion.After(800, () =>
+        {
+            if (generation == _generation && IsOpen && TaskWindows.IsShowing(target.Handle))
+                Finish(animate: true, activate: target);
+        });
+    }
+
+    internal void HandleController(ControllerAction action)
+    {
+        if (!_controller)
+        {
+            _controller = true;
+            RenderHints();
+        }
+        switch (action)
+        {
+            case ControllerAction.Right or ControllerAction.Down or ControllerAction.NextTab: Next(); break;
+            case ControllerAction.Left or ControllerAction.Up or ControllerAction.PreviousTab: Previous(); break;
+            case ControllerAction.Confirm: Commit(); break;
+            case ControllerAction.Back or ControllerAction.Guide: Cancel(); break;
+            case ControllerAction.Search: CloseSelected(); break;
+        }
+    }
+
+    /// <summary>Closes the window for good when Helios exits.</summary>
+    internal void Shutdown()
+    {
+        _allowClose = true;
+        DisposePreview();
+        _previewRamp.Stop();
+        Close();
+    }
+
+    // ---- Opening and closing ----
+
+    private void Finish(bool animate, TaskWindow? activate, bool cancelled = false, int chosen = -1)
+    {
+        if (!_open || _closing)
+            return;
+        _closing = true;
+        StopDwell();
+        int generation = ++_generation;
+        DisposePreview();
+        bool motion = animate && Motion.Enabled;
+        if (motion)
+        {
+            if (cancelled)
+                _ring.AnimateCancel();
+            else
+                _ring.AnimateCommit(chosen >= 0 ? chosen : _ring.Focused);
+        }
+        // Bring the app forward while the ring is still dissolving, so it is already there as the ring clears.
+        if (activate is { } target)
+        {
+            if (motion)
+                Motion.After(cancelled ? 40 : 90, () => ActivateTarget(target));
+            else
+                ActivateTarget(target);
+        }
+        void Done()
+        {
+            if (generation != _generation)
+                return;
+            _open = false;
+            _closing = false;
+            AppWindow.Hide();
+            _ring.Clear();
+            PreviewIcon.Source = null;
+            Hidden?.Invoke();
+        }
+        if (motion)
+            Motion.Exit(Root, Vector3.Zero, cancelled ? 170 : 240, Done);
+        else
+            Done();
+    }
+
+    private void ActivateTarget(TaskWindow target)
+    {
+        if (ActivateWindow?.Invoke(target) != true)
+            TaskWindows.Activate(target.Handle);
+    }
+
+    // ---- Layout ----
+
+    private void RootResized(object sender, SizeChangedEventArgs args)
+    {
+        if (!_open || args.NewSize.Width <= 0)
+            return;
+        Layout(args.NewSize.Width, args.NewSize.Height);
+        _ring.Measure(_center, _metrics);
+        if (_preview is not null)
+            ShowPreview();
+    }
+
+    private void Layout(double width, double height)
+    {
+        double ringHeight = Math.Max(240, height - CaptionSpace);
+        _metrics = RingLayout.Measure(width, ringHeight, Math.Max(1, _windows.Count));
+        _center = new Vector2((float)width / 2, (float)ringHeight / 2 + 12);
+        PreviewFrame.Width = _metrics.PreviewWidth;
+        PreviewFrame.Height = _metrics.PreviewHeight;
+        PreviewFrame.Margin = new Thickness(_center.X - _metrics.PreviewWidth / 2, _center.Y - _metrics.PreviewHeight / 2, 0, 0);
+        WindowTitle.MaxWidth = Math.Max(200, width - 48);
+    }
+
+    // ---- Caption and preview ----
+
+    private void UpdateCaption(int direction)
+    {
+        if (_windows.Count == 0)
+            return;
+        var selected = _windows[_ring.Focused];
+        bool helios = selected.Handle == _heliosWindow;
+        WindowTitle.Text = helios ? "Helios Home" : selected.Title;
+        AppName.Text = (helios ? "HELIOS" : DescribeApp(selected)).ToUpperInvariant();
+        PreviewHint.Text = selected.Minimized ? "Minimized" : string.Empty;
+        if (Motion.Enabled)
+            Motion.Enter(Caption, new Vector3(direction * 18, direction == 0 ? 10 : 0, 0), 280, fromOpacity: .15f);
+    }
+
+    private string DescribeApp(TaskWindow window)
+    {
+        if (window.ProcessPath is not { } path)
+            return "App";
+        if (_appNames.TryGetValue(path, out var cached))
+            return cached;
+        string name;
+        try
+        {
+            var info = FileVersionInfo.GetVersionInfo(path);
+            name = !string.IsNullOrWhiteSpace(info.FileDescription) ? info.FileDescription!
+                : !string.IsNullOrWhiteSpace(info.ProductName) ? info.ProductName!
+                : Path.GetFileNameWithoutExtension(path);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            name = Path.GetFileNameWithoutExtension(path);
+        }
+        if (_appNames.Count > 64)
+            _appNames.Clear();
+        return _appNames[path] = name;
+    }
+
+    /// <summary>
+    /// Shows the selected window's live preview, fitted into the frame. Minimized windows, and the Performance
+    /// level, show the app's icon instead.
+    /// </summary>
+    private void ShowPreview()
+    {
+        DisposePreview();
+        if (!IsOpen || _windows.Count == 0)
+            return;
+        var selected = _windows[_ring.Focused];
+        _ = ShowPreviewIconAsync(selected, _generation);
+        // Inspection renders off-screen without DWM; the live preview is DWM-only.
+        if (!_graphics.Profile.LivePreview || selected.Minimized || Inspection.Enabled)
+            return;
+        _preview = DwmThumbnail.Create(_handle, selected.Handle);
+        if (_preview is null)
+            return;
+        PreviewIcon.Opacity = 0;
+        _previewOpacity = Motion.Enabled ? 0 : 255;
+        PlacePreview();
+        if (Motion.Enabled)
+            _previewRamp.Start();
+    }
+
+    private void PlacePreview()
+    {
+        if (_preview is null)
+            return;
+        double scale = Root.XamlRoot?.RasterizationScale ?? 1;
+        const int inset = 6;
+        var bounds = new RectInt32(
+            (int)Math.Round((_center.X - _metrics.PreviewWidth / 2) * scale) + inset,
+            (int)Math.Round((_center.Y - _metrics.PreviewHeight / 2) * scale) + inset,
+            (int)Math.Round(_metrics.PreviewWidth * scale) - inset * 2,
+            (int)Math.Round(_metrics.PreviewHeight * scale) - inset * 2);
+        _preview.Show(bounds, (byte)_previewOpacity);
+    }
+
+    private void RampPreview()
+    {
+        if (_preview is null)
+        {
+            _previewRamp.Stop();
+            return;
+        }
+        _previewOpacity = Math.Min(255, _previewOpacity + 52);
+        _preview.SetOpacity((byte)_previewOpacity);
+        if (_previewOpacity >= 255)
+            _previewRamp.Stop();
+    }
+
+    private async Task ShowPreviewIconAsync(TaskWindow window, int generation)
+    {
+        PreviewIcon.Opacity = _preview is null ? .9 : 0;
+        var icon = await ShellIcons.GetAsync(window.IconSource, 96);
+        if (generation != _generation || icon is null)
+            return;
+        var bitmap = new WriteableBitmap(icon.Width, icon.Height);
+        using (var stream = System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.AsStream(bitmap.PixelBuffer))
+            await stream.WriteAsync(icon.Bgra);
+        bitmap.Invalidate();
+        PreviewIcon.Source = bitmap;
+    }
+
+    private void DisposePreview()
+    {
+        _previewRamp.Stop();
+        _preview?.Dispose();
+        _preview = null;
+    }
+
+    // ---- Input ----
+
+    private void RootKeyDown(object sender, KeyRoutedEventArgs args)
+    {
+        if (args.Key is >= VirtualKey.GamepadA and <= VirtualKey.GamepadRightThumbstickLeft)
+        {
+            args.Handled = true; // XInput drives the controller.
+            return;
+        }
+        if (_controller)
+        {
+            _controller = false;
+            RenderHints();
+        }
+        bool shift = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
+            .HasFlag(global::Windows.UI.Core.CoreVirtualKeyStates.Down);
+        switch (args.Key)
+        {
+            case VirtualKey.Tab: Move(shift ? -1 : 1); break;
+            case VirtualKey.Right or VirtualKey.Down: Next(); break;
+            case VirtualKey.Left or VirtualKey.Up: Previous(); break;
+            case VirtualKey.Enter or VirtualKey.Space: Commit(); break;
+            case VirtualKey.Escape: Cancel(); break;
+            case VirtualKey.Delete: CloseSelected(); break;
+            default: return;
+        }
+        args.Handled = true;
+    }
+
+    private void RootWheel(object sender, PointerRoutedEventArgs args)
+    {
+        int delta = args.GetCurrentPoint(Root).Properties.MouseWheelDelta;
+        if (delta != 0)
+            Move(delta > 0 ? -1 : 1);
+        args.Handled = true;
+    }
+
+    private void RootPressed(object sender, PointerRoutedEventArgs args)
+    {
+        if (!IsOpen)
+            return;
+        var point = args.GetCurrentPoint(Root).Position;
+        int index = _ring.ItemAt(new Vector2((float)point.X, (float)point.Y));
+        if (index >= 0)
+        {
+            // Spin the clicked app to the top, then dive into it. Already at the top: dive straight in.
+            StopDwell();
+            int generation = _generation;
+            if (_ring.TurnTo(index) && Motion.Enabled)
+            {
+                UpdateCaption(0);
+                SelectionChanged?.Invoke();
+                _turnAnchor = point;
+                Motion.After(230, () =>
+                {
+                    if (generation == _generation && IsOpen)
+                        Commit();
+                });
+            }
+            else
+            {
+                Commit();
+            }
+        }
+        else if (Vector2.Distance(new Vector2((float)point.X, (float)point.Y), _center) > _metrics.Radius + _metrics.IconSize)
+        {
+            Cancel(); // A click on the dimmed screen outside the ring.
+        }
+        args.Handled = true;
+    }
+
+    private void RootPointerMoved(object sender, PointerRoutedEventArgs args)
+    {
+        if (!IsOpen || args.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Touch)
+            return;
+        var point = args.GetCurrentPoint(Root).Position;
+        // Ignore the pointer until it actually moves, so wherever it rested does not steal the selection.
+        if (_lastPointer is not { } last)
+        {
+            _lastPointer = point;
+            return;
+        }
+        if (Math.Abs(point.X - last.X) + Math.Abs(point.Y - last.Y) < 4)
+            return;
+        _lastPointer = point;
+        if (_controller)
+        {
+            _controller = false;
+            RenderHints();
+        }
+        // After a turn, a still pointer sits over whichever icon slid under it. Wait for real movement before it
+        // counts again, or the ring would chase the cursor round and round.
+        if (_turnAnchor is { } anchor)
+        {
+            if (Math.Abs(point.X - anchor.X) + Math.Abs(point.Y - anchor.Y) < TurnRearmDistance)
+                return;
+            _turnAnchor = null;
+        }
+        int index = _ring.ItemAt(new Vector2((float)point.X, (float)point.Y));
+        // Leaving an icon keeps the last highlight until another icon is reached, so the caption does not flicker
+        // while the pointer crosses the gaps.
+        if (index < 0 || index == _ring.Focused && (_ring.Hovered == index || _ring.Hovered < 0))
+        {
+            if (index < 0)
+                StopDwell();
+            return;
+        }
+        _ring.SetHover(index);
+        UpdateCaption(0);
+        ShowPreview();
+        StartDwell(index, point);
+    }
+
+    // Resting on an icon turns the ring to it, with the same spring and pulse as a button press.
+    private void StartDwell(int index, global::Windows.Foundation.Point point)
+    {
+        if (!Motion.Enabled)
+            return;
+        _dwellIndex = index;
+        if (_dwell is null)
+        {
+            _dwell = DispatcherQueue.CreateTimer();
+            _dwell.Interval = TimeSpan.FromMilliseconds(DwellMs);
+            _dwell.IsRepeating = false;
+            _dwell.Tick += (_, _) =>
+            {
+                if (!IsOpen || _dwellIndex < 0 || _ring.Hovered != _dwellIndex)
+                    return;
+                _ring.TurnTo(_dwellIndex);
+                _turnAnchor = _lastPointer;
+                _dwellIndex = -1;
+                UpdateCaption(0);
+                ShowPreview();
+                SelectionChanged?.Invoke();
+            };
+        }
+        _dwell.Stop();
+        _dwell.Start();
+    }
+
+    private void StopDwell()
+    {
+        _dwell?.Stop();
+        _dwellIndex = -1;
+    }
+
+    private void RenderHints() => InputHints.Render(Hints,
+    [
+        InputHints.Of("Switch", "Enter", "A"),
+        InputHints.Of("Move", "← →", "◀ ▶"),
+        InputHints.Of("Close app", "Del", "X"),
+        InputHints.Of("Cancel", "Esc", "B"),
+    ], _controller);
+}

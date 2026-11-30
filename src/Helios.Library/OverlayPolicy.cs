@@ -11,6 +11,11 @@ public enum OverlayRoute
     Steam,
     /// <summary>Any other game is in front: open the Helios overlay over it.</summary>
     Game,
+    /// <summary>
+    /// A desktop app (an editor, a browser, T3 Code) is in front in Xbox mode: the Xbox button opens the app switcher,
+    /// which also leads back to Helios. On the desktop, ordinary windows keep the button for Game Bar.
+    /// </summary>
+    App,
 }
 
 /// <summary>A snapshot of the foreground window, as much as Windows lets Helios read about it.</summary>
@@ -19,7 +24,8 @@ public sealed record ForegroundApp(
     string? ProcessPath,
     bool CoversMonitor,
     bool IsSessionProcess = false,
-    GameSource? SessionSource = null);
+    GameSource? SessionSource = null,
+    bool IsKnownApp = false);
 
 public static class OverlayPolicy
 {
@@ -38,7 +44,7 @@ public static class OverlayPolicy
         "steam.exe", "steamwebhelper.exe", "gameoverlayui.exe", "gameoverlayui64.exe", "steamservice.exe",
     };
 
-    public static OverlayRoute Route(ForegroundApp app)
+    public static OverlayRoute Route(ForegroundApp app, bool xboxMode = false)
     {
         if (app.IsHelios)
             return OverlayRoute.Helios;
@@ -49,7 +55,9 @@ public static class OverlayPolicy
         if (IsShell(app.ProcessPath))
             return OverlayRoute.None;
         // Games run full screen or borderless on the whole monitor; ordinary windowed apps keep their own shortcuts.
-        return app.CoversMonitor ? OverlayRoute.Game : OverlayRoute.None;
+        if (app.CoversMonitor && !app.IsKnownApp)
+            return OverlayRoute.Game;
+        return xboxMode && !string.IsNullOrEmpty(app.ProcessPath) ? OverlayRoute.App : OverlayRoute.None;
     }
 
     /// <summary>
