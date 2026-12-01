@@ -61,7 +61,11 @@ Press `Win+G`, or the controller’s Xbox button when it opens Game Bar, and cho
 
 ## Work in Xbox mode
 
-Home has an **Apps** row next to your games. Helios finds work apps in the Start menu and a few Store packages: T3 Code, Visual Studio Code, Cursor, Visual Studio, Terminal, browsers, Obsidian, Notion, Office, Teams, Slack, Discord, Spotify and File Explorer. T3 Code comes first. To add anything else, open **Games → Apps** (or **Settings → Apps and switching → Manage apps**) and use **Add file** or **Installed app**. Apps open maximized in Xbox mode, show **Open** instead of **Play**, and never start a game session.
+Home has an **Apps** row next to your games. Helios finds work apps through the Start menu and Windows packages, including T3 Code, Claude, Cursor, OpenCode, Antigravity and VS Code. It also checks your PATH for supported coding tools such as Codex CLI, Claude Code and Gemini CLI. To add another app, open **Games → Apps** and use **Add file** or **Installed app**. Apps open maximized in Xbox mode, show **Open** instead of **Play**, and never start a game session.
+
+The coding shortcut on Home, in the Home menu, and in the command palette opens T3 Code by default. Change it in **Settings → Apps and switching → Default coding app**. The Home menu (**Ctrl+Shift+H**) also opens File Explorer and Bluetooth devices from any launcher screen.
+
+Use **Settings → Bluetooth** to see paired devices and scan for nearby ones. Choose **Pair** and follow Windows prompts. For reconnection and Bluetooth radio controls, open **Windows Bluetooth settings**. **Settings → Windows** links directly to system pages such as Network, Display, Sound, and Windows Update.
 
 ### App switcher
 

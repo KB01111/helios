@@ -61,6 +61,9 @@ public sealed partial class Dashboard
 
         AddAction("Helios Home", () => Navigate(Screen.Home, MenuCue.Switch));
         AddAction("Library", () => Navigate(Screen.Library, MenuCue.Switch));
+        AddAction("File Explorer", OpenFileExplorer);
+        AddAction(CodingApp is { } coding ? $"Open {coding.Title}" : "Open coding app", () => _ = OpenCodingAppAsync());
+        AddAction("Bluetooth devices", () => OpenSettingsPage(SettingsPage.Bluetooth));
         AddAction("Switch apps", () =>
         {
             PlayMenuSound(MenuCue.Open);
@@ -100,5 +103,11 @@ public sealed partial class Dashboard
         }
         if (!_closed)
             destination?.Invoke();
+    }
+
+    private void OpenFileExplorer()
+    {
+        string explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+        OpenSystemSurface(explorer, "File Explorer");
     }
 }

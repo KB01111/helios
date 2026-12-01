@@ -20,6 +20,8 @@ internal sealed class TileEffects
 {
     private const float HoverScale = 1.035f;
     private const float PressScale = .965f;
+    private const float FocusLift = 6;
+    private const float RingLandingScale = 1.06f;
     private static readonly ConditionalWeakTable<Button, TileEffects> ByButton = [];
     private static readonly List<WeakReference<TileEffects>> All = [];
 
@@ -105,6 +107,19 @@ internal sealed class TileEffects
     }
 
     internal static TileEffects? For(Button button) => ByButton.TryGetValue(button, out var effects) ? effects : null;
+
+    /// <summary>
+    /// Room a focused tile needs past its edges: the focus scale and lift, plus, for the glow style, the ring's outset
+    /// at its largest as focus arrives. The accent border is drawn inside the tile, so it needs no ring room.
+    /// </summary>
+    internal static Thickness FocusInsets(double width, double height, float focusScale, bool glow)
+    {
+        double outset = glow ? SurfaceFactory.RingOutset : 0;
+        double scale = focusScale * (glow ? RingLandingScale : 1);
+        double horizontal = Math.Ceiling((width / 2 + outset) * scale - width / 2);
+        double vertical = Math.Ceiling((height / 2 + outset) * scale - height / 2);
+        return new Thickness(horizontal, vertical + FocusLift, horizontal, vertical);
+    }
 
     /// <summary>Re-applies every live tile after the graphics quality, preferences or foreground state change.</summary>
     internal static void ApplyAll()
@@ -336,7 +351,7 @@ internal sealed class TileEffects
         var preferences = _graphics.Preferences;
         bool raised = _hover || _focus;
         float scale = _pressed ? PressScale : _focus ? preferences.FocusScale : _hover ? HoverScale : 1;
-        var lift = raised && !_pressed ? new Vector3(0, _focus ? -6 : -4, 0) : Vector3.Zero;
+        var lift = raised && !_pressed ? new Vector3(0, _focus ? -FocusLift : -4, 0) : Vector3.Zero;
         if (snap || !Motion.Enabled)
         {
             _root.Scale = new Vector3(scale, scale, 1);
@@ -408,7 +423,7 @@ internal sealed class TileEffects
                 Motion.Scalar(_ringHost, "Opacity", 1, 200);
                 // The ring lands slightly large and tightens onto the tile.
                 var tighten = _graphics.Compositor.CreateVector3KeyFrameAnimation();
-                tighten.InsertKeyFrame(0, new Vector3(1.06f, 1.06f, 1));
+                tighten.InsertKeyFrame(0, new Vector3(RingLandingScale, RingLandingScale, 1));
                 tighten.InsertKeyFrame(1, Vector3.One, Motion.EaseOutExpo);
                 tighten.Duration = Motion.Ms(420);
                 _ringHost.StartAnimation("Scale", tighten);

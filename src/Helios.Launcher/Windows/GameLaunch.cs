@@ -32,6 +32,9 @@ internal static class GameLaunch
             case GameSource.App when GameEntry.IsPackagedTarget(game.Target):
                 await ActivateAppAsync(game.Target);
                 break;
+            case GameSource.App when ProductivityApps.TerminalCommand(game.Target) is { } command:
+                TerminalToolLaunch.Open(command);
+                break;
             case GameSource.App:
                 if (!File.Exists(game.Target))
                     throw new FileNotFoundException("The app moved or was uninstalled. Refresh the library or add it again.");

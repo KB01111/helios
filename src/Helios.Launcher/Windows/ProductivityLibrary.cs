@@ -57,6 +57,22 @@ internal static class ProductivityLibrary
             complete = false;
         }
 
+        // A PATH lookup is always conclusive, even when the shortcut scan above was not. Tools that are gone are reported
+        // as unavailable outright: an incomplete scan keeps everything it does not mention, which would leave a removed
+        // tool on the shelf to fail at launch.
+        var missingTools = new List<GameEntry>();
+        foreach (var (key, name, command) in ProductivityApps.TerminalTools)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            if (found.ContainsKey(key))
+                continue;
+            if (TerminalToolLaunch.FindCommand(command) is not null)
+                found[key] = (name, ProductivityApps.TerminalTarget(command));
+            else if (!complete)
+                missingTools.Add(new GameEntry(ProductivityApps.IdPrefix + key, name, GameSource.App,
+                    ProductivityApps.TerminalTarget(command), IsAvailable: false));
+        }
+
         // File Explorer has no shortcut file on most PCs, but every PC has it.
         string explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
         if (!found.ContainsKey("explorer") && File.Exists(explorer))
@@ -72,6 +88,7 @@ internal static class ProductivityLibrary
             string? icon = await IconAsync(hit.Target, iconDirectory, cancellation);
             apps.Add(new GameEntry(ProductivityApps.IdFor(app), hit.Name, GameSource.App, hit.Target, icon));
         }
+        apps.AddRange(missingTools);
         return new GameScan(apps, complete);
     }
 
@@ -103,7 +120,9 @@ internal static class ProductivityLibrary
 
     /// <summary>What the shell draws an app's icon from.</summary>
     internal static string IconSource(string target) =>
-        GameEntry.IsPackagedTarget(target) ? @"shell:AppsFolder\" + target : target;
+        GameEntry.IsPackagedTarget(target) ? @"shell:AppsFolder\" + target
+        : ProductivityApps.TerminalCommand(target) is { } command ? TerminalToolLaunch.FindCommand(command) ?? target
+        : target;
 
     private static Task<string?> IconAsync(string target, string directory, CancellationToken cancellation) =>
         ShellIcons.CachePngAsync(IconSource(target), directory, IconSize, cancellation);

@@ -16,15 +16,66 @@ public static class ProductivityApps
 {
     public const string IdPrefix = "app:";
     public const string UserIdPrefix = "app:user:";
+    public const string DefaultCodingAppId = "app:t3code";
+    private const string TerminalTargetPrefix = "terminal:";
+
+    public static IReadOnlyList<(string Key, string Name, string Command)> TerminalTools { get; } =
+    [
+        ("codex-cli", "Codex CLI", "codex"),
+        ("claude-code", "Claude Code", "claude"),
+        ("opencode-cli", "OpenCode CLI", "opencode"),
+        ("gemini-cli", "Gemini CLI", "gemini"),
+        ("aider", "Aider", "aider"),
+    ];
+
+    private static IReadOnlyList<CatalogApp> CodingCatalog { get; } =
+    [
+        new("t3code", ["T3 Code*"]),
+        new("codex", ["Codex", "OpenAI Codex"]),
+        new("claude", ["Claude", "Claude Desktop"]),
+        new("cursor", ["Cursor", "Cursor Nightly"]),
+        new("opencode", ["OpenCode", "OpenCode Desktop"]),
+        new("antigravity", ["Antigravity", "Google Antigravity"]),
+        new("windsurf", ["Windsurf*", "Devin"]),
+        new("verdent", ["Verdent", "Verdent Deck"]),
+        new("zcode", ["ZCode"]),
+        new("commandcode", ["Command Code"]),
+        new("codeagentswarm", ["CodeAgentSwarm"]),
+        new("paseo", ["Paseo"]),
+        new("helios-agent-ide", ["Helios Agent IDE"]),
+        new("vscode", ["Visual Studio Code*"]),
+        new("zed", ["Zed*"]),
+        new("visualstudio", ["Visual Studio 2026*", "Visual Studio 2022*", "Visual Studio Insiders", "Visual Studio (2)", "Visual Studio"]),
+    ];
+
+    internal static IEnumerable<string> CodingAppKeys =>
+        CodingCatalog.Select(app => app.Key).Concat(TerminalTools.Select(tool => tool.Key));
+
+    public static IEnumerable<string> CodingAppIds => CodingAppKeys.Select(key => IdPrefix + key);
+
+    public static string TerminalTarget(string command) => TerminalTargetPrefix + command;
+
+    public static string? TerminalCommand(string target) =>
+        target.StartsWith(TerminalTargetPrefix, StringComparison.Ordinal)
+            && TerminalTools.Any(tool => TerminalTarget(tool.Command) == target)
+            ? target[TerminalTargetPrefix.Length..]
+            : null;
+
+    public static IReadOnlyList<GameEntry> InstalledCodingApps(IEnumerable<GameEntry> games)
+    {
+        var available = games.Where(game => game.IsApp && game.IsAvailable).ToDictionary(game => game.Id, StringComparer.Ordinal);
+        return CodingAppIds.Select(id => available.GetValueOrDefault(id)).OfType<GameEntry>().ToArray();
+    }
+
+    public static GameEntry? ResolveCodingApp(IReadOnlyList<GameEntry> installed, string? preferredId) =>
+        installed.FirstOrDefault(app => app.Id == preferredId)
+        ?? installed.FirstOrDefault(app => app.Id == DefaultCodingAppId)
+        ?? installed.FirstOrDefault();
 
     public static IReadOnlyList<CatalogApp> Catalog { get; } =
     [
-        new("t3code", ["T3 Code*"]),
-        new("vscode", ["Visual Studio Code*"]),
-        new("cursor", ["Cursor"]),
-        new("windsurf", ["Windsurf*"]),
-        new("zed", ["Zed*"]),
-        new("visualstudio", ["Visual Studio 2026*", "Visual Studio 2022*", "Visual Studio Insiders"]),
+        .. CodingCatalog,
+        .. TerminalTools.Select(tool => new CatalogApp(tool.Key, [tool.Name])),
         new("terminal", ["Terminal", "Windows Terminal*"]),
         new("warp", ["Warp"]),
         new("wezterm", ["WezTerm"]),
@@ -56,6 +107,8 @@ public static class ProductivityApps
     /// </summary>
     public static IReadOnlyList<(string Key, string Family)> PackageFamilies { get; } =
     [
+        ("codex", "OpenAI.Codex_2p2nqsd0c76g0"),
+        ("claude", "Claude_pzs8sxrjxfjjc"),
         ("terminal", "Microsoft.WindowsTerminal_8wekyb3d8bbwe"),
         ("terminal", "Microsoft.WindowsTerminalPreview_8wekyb3d8bbwe"),
         ("notepad", "Microsoft.WindowsNotepad_8wekyb3d8bbwe"),
@@ -100,6 +153,7 @@ public static class ProductivityApps
         "opera.exe", "arc.exe", "obsidian.exe", "notion.exe", "onenote.exe", "sublime_text.exe", "notepad++.exe", "notepad.exe",
         "winword.exe", "excel.exe", "powerpnt.exe", "outlook.exe", "olk.exe", "ms-teams.exe", "teams.exe", "slack.exe",
         "discord.exe", "spotify.exe", "explorer.exe",
+        "devin-desktop.exe", "verdent deck.exe",
     };
 
     /// <summary>True for a process that is a known work app, by executable name or by a catalog name such as "T3 Code (Beta).exe".</summary>

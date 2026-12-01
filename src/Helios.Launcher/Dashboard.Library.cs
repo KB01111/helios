@@ -41,7 +41,8 @@ public sealed partial class Dashboard
                 Games: store.ReadGames(),
                 Settings: LibraryStore.PeekSettings(Path.Combine(_window.DataDirectory, "library.db"),
                     "fullScreen", ThemeSetting, ControllerSetting, AdaptiveHintsSetting,
-                    GraphicsProfile.SettingKey, OverlayPolicy.SettingKey, SwitcherPolicy.SettingKey, UiPreferences.SettingKey)));
+                    GraphicsProfile.SettingKey, OverlayPolicy.SettingKey, SwitcherPolicy.SettingKey, UiPreferences.SettingKey,
+                    CodingAppSetting)));
             if (_closed)
                 return;
             _store = store;
@@ -52,6 +53,9 @@ public sealed partial class Dashboard
             LoadOverlaySetting(saved.Settings);
             LoadSwitcherSetting(saved.Settings);
             _games = saved.Games;
+            string? codingApp = saved.Settings.GetValueOrDefault(CodingAppSetting);
+            _preferredCodingApp = ProductivityApps.CodingAppIds.Contains(codingApp) && codingApp != ProductivityApps.DefaultCodingAppId
+                ? codingApp : null;
             ApplyTheme(ConsoleTheme.FromJson(saved.Settings.GetValueOrDefault(ThemeSetting)) ?? ConsoleTheme.Default, persist: false);
             _ready = true;
             _lifecycle.StartupComplete();
@@ -198,6 +202,7 @@ public sealed partial class Dashboard
     {
         var focusedId = XamlRoot is not null && Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(XamlRoot)
             is Button { Tag: GameEntry focused } ? focused.Id : null;
+        RefreshCodingApps();
         ShowHome();
         ShowLibrary();
         if (_selected is not null)
