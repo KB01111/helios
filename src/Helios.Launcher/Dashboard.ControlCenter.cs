@@ -27,6 +27,7 @@ public sealed partial class Dashboard
     private bool _keepAwake;
     private bool _renderingControl;
     private RadioSnapshot? _radios;
+    private IReadOnlyList<Radio> _observedRadios = [];
     private DispatcherQueueTimer? _volumeApply;
     private double _pendingVolume = -1;
     private Control? _controlReturnFocus;
@@ -43,6 +44,7 @@ public sealed partial class Dashboard
         _window.Closed += (_, _) =>
         {
             NetworkInformation.NetworkStatusChanged -= NetworkStatusChanged;
+            StopObservingRadios();
             _volumeApply.Stop();
             if (_keepAwake)
                 SessionControls.SetKeepAwake(false);
@@ -156,6 +158,7 @@ public sealed partial class Dashboard
         if (playSound)
             PlayMenuSound(MenuCue.Back);
         _controlClosing = true;
+        StopObservingRadios();
         ControlLayer.IsHitTestVisible = false;
         void Hide()
         {
@@ -212,7 +215,7 @@ public sealed partial class Dashboard
         if (radios?.Bluetooth is { } bluetooth)
             tiles.Add(new("bluetooth", "", "Bluetooth", bluetooth == RadioState.On ? "On" : "Off", bluetooth == RadioState.On,
                 () => SwitchRadio(RadioKind.Bluetooth, bluetooth != RadioState.On)));
-        if (radios is { WiFi: not null } or { Bluetooth: not null })
+        if (radios is { HasRadios: true })
             tiles.Add(new("airplane", "", "Airplane mode", radios.AirplaneMode ? "On" : "Off", radios.AirplaneMode,
                 () => SwitchRadio(null, radios.AirplaneMode)));
         tiles.Add(new("awake", "", "Keep awake", _keepAwake ? "Until Helios closes" : "Off", _keepAwake, ToggleKeepAwake));
@@ -279,10 +282,33 @@ public sealed partial class Dashboard
     private async void SwitchRadio(RadioKind? kind, bool on)
     {
         ShowControlMessage(null);
-        if (!await SessionControls.SetRadiosAsync(kind, on))
+        if (!await SessionControls.SetRadiosAsync(kind, on, ObserveRadios))
             ShowControlMessage("Windows did not allow Helios to switch that radio. Use Windows settings for this one.");
         await RefreshControlTilesAsync();
     }
+
+    private void ObserveRadios(IReadOnlyList<Radio> radios)
+    {
+        if (_closed || !ControlCenterOpen)
+            return;
+        StopObservingRadios();
+        _observedRadios = radios;
+        foreach (var radio in radios)
+            radio.StateChanged += RadioStateChanged;
+    }
+
+    private void StopObservingRadios()
+    {
+        foreach (var radio in _observedRadios)
+            radio.StateChanged -= RadioStateChanged;
+        _observedRadios = [];
+    }
+
+    private void RadioStateChanged(Radio sender, object args) => DispatcherQueue.TryEnqueue(() =>
+    {
+        if (!_closed && ControlCenterOpen)
+            _ = RefreshControlTilesAsync();
+    });
 
     private void ToggleKeepAwake()
     {
@@ -389,7 +415,6 @@ public sealed partial class Dashboard
         ControlMediaTitle.Text = media.Title;
         ControlMediaArtist.Text = media.Artist;
         ControlMediaGlyph.Glyph = media.IsPlaying ? "" : "";
-        ControlMediaArt.Source = DesktopMediaArt.Source;
     }
 
     // ---- Session ----

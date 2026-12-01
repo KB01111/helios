@@ -16,7 +16,7 @@ In Xbox mode Helios is the shell: there is no taskbar and no Windows quick setti
 | --- | --- |
 | **Bar** | Floating islands: Helios and its places on the left, live activities (what is playing, plugin widgets) in the middle, and the status island on the right with the network, volume, battery and time. Select the status island for the Control Center. |
 | **Clock** | Drawn on the wallpaper, large enough to read from the couch, with the date and a greeting. **Settings → Desktop** chooses **Grand**, **Stacked date** (a huge day number with the month across it) or **Minimal**. |
-| **Icons** | The selected workspace's apps, folders, websites and commands, column by column like desktop icons. **All apps** shows every app. Select an icon to open it. |
+| **Icons** | The selected workspace's apps, folders, websites and commands, column by column like desktop icons. The desktop shows at most 48 available apps in **All apps**. Open **Games → Apps** to find the remaining apps. Select an icon to open it. |
 | **Widgets** | What is playing, with progress and controls; a system monitor with CPU and network graphs, memory, free disk space and uptime; the month with today marked and the hours left in the day; **Jump back in** with your recent games; and the workspace's plugin widgets. **Settings → Desktop** turns each one on or off. |
 | **Dock** | **✦** opens the command palette. Your workspaces sit beside it as desktops, and the selected one shows its name. Next come the apps that have windows open, one icon per app with a dot for each, then **Switch apps** and **Games**. |
 

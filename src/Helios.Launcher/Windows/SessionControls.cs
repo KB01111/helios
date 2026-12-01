@@ -5,9 +5,11 @@ using Windows.Devices.Radios;
 namespace Helios_Launcher.Windows;
 
 /// <summary>The radios the Control Center can switch. Airplane mode is every one of them off.</summary>
-internal sealed record RadioSnapshot(RadioState? WiFi, RadioState? Bluetooth)
+internal sealed record RadioSnapshot(RadioState? WiFi, RadioState? Bluetooth, RadioState? MobileBroadband)
 {
-    internal bool AirplaneMode => WiFi is not RadioState.On && Bluetooth is not RadioState.On && (WiFi ?? Bluetooth) is not null;
+    internal bool HasRadios => (WiFi ?? Bluetooth ?? MobileBroadband) is not null;
+    internal bool AirplaneMode => HasRadios && WiFi is not RadioState.On
+        && Bluetooth is not RadioState.On && MobileBroadband is not RadioState.On;
 }
 
 /// <summary>
@@ -20,21 +22,37 @@ internal static partial class SessionControls
 
     internal static async Task<RadioSnapshot> ReadRadiosAsync()
     {
-        var radios = await RadiosAsync();
-        return new RadioSnapshot(
-            radios.FirstOrDefault(radio => radio.Kind == RadioKind.WiFi)?.State,
-            radios.FirstOrDefault(radio => radio.Kind == RadioKind.Bluetooth)?.State);
+        var radios = await RadiosAsync() ?? [];
+        return new RadioSnapshot(StateOf(RadioKind.WiFi), StateOf(RadioKind.Bluetooth), StateOf(RadioKind.MobileBroadband));
+
+        RadioState? StateOf(RadioKind kind)
+        {
+            RadioState? state = null;
+            foreach (var radio in radios)
+            {
+                if (radio.Kind != kind)
+                    continue;
+                var current = radio.State;
+                if (current == RadioState.On)
+                    return current;
+                state ??= current;
+            }
+            return state;
+        }
     }
 
-    /// <summary>Turns radios of one kind (or every kind, for airplane mode) on or off. False when Windows refused.</summary>
-    internal static async Task<bool> SetRadiosAsync(RadioKind? kind, bool on)
+    /// <summary>Turns radios of one kind (or every controlled kind for airplane mode) on or off. False when Windows refused.</summary>
+    internal static async Task<bool> SetRadiosAsync(RadioKind? kind, bool on, Action<IReadOnlyList<Radio>> observe)
     {
+        var radios = await RadiosAsync();
+        if (radios is null)
+            return false;
+        // Allowed means Windows accepted the request. Start observing before it can change any state.
+        observe(radios);
         bool all = true;
-        foreach (var radio in await RadiosAsync())
+        foreach (var radio in radios)
         {
             if (kind is { } only && radio.Kind != only)
-                continue;
-            if (radio.Kind is not (RadioKind.WiFi or RadioKind.Bluetooth or RadioKind.MobileBroadband))
                 continue;
             var result = await radio.SetStateAsync(on ? RadioState.On : RadioState.Off);
             all &= result == RadioAccessStatus.Allowed;
@@ -42,17 +60,19 @@ internal static partial class SessionControls
         return all;
     }
 
-    private static async Task<IReadOnlyList<Radio>> RadiosAsync()
+    // Null reports an access or enumeration failure; an empty list is a successful read with no controlled radios.
+    private static async Task<IReadOnlyList<Radio>?> RadiosAsync()
     {
         try
         {
             if (await Radio.RequestAccessAsync() != RadioAccessStatus.Allowed)
-                return [];
-            return await Radio.GetRadiosAsync();
+                return null;
+            var radios = await Radio.GetRadiosAsync();
+            return radios.Where(radio => radio.Kind is RadioKind.WiFi or RadioKind.Bluetooth or RadioKind.MobileBroadband).ToArray();
         }
         catch (Exception error) when (error is COMException or UnauthorizedAccessException or InvalidOperationException)
         {
-            return [];
+            return null;
         }
     }
 

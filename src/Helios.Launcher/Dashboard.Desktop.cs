@@ -13,9 +13,9 @@ namespace Helios_Launcher;
 
 /// <summary>
 /// The desktop Home (Settings > Appearance > Home > Desktop): icons on the wallpaper for the selected workspace (or
-/// every app), widgets on the right (time, media, games to jump back into, workspace plugin widgets), and a dock with
-/// search, the workspaces as desktops and the apps that have windows open. The dock only reads windows while the
-/// desktop is on screen and Helios is in front, so it costs nothing while a game or an app is in use.
+/// up to 48 available apps), widgets on the right (time, media, recent games, workspace plugin widgets), and a dock
+/// with search, workspaces and apps that have windows open. The dock only reads windows while the desktop is on screen
+/// and Helios is in front, so it costs nothing while a game or an app is in use.
 /// </summary>
 public sealed partial class Dashboard
 {
@@ -24,7 +24,7 @@ public sealed partial class Dashboard
     private const int SparkSamples = 40;
 
     private DispatcherQueueTimer? _dockRefresh;
-    private string _dockSignature = string.Empty;
+    private (string Key, TaskWindow Window)[]? _dockSignature;
     private int _dockGeneration;
     private DispatcherQueueTimer? _systemSample;
     private readonly SystemReadings _systemReadings = new();
@@ -72,8 +72,11 @@ public sealed partial class Dashboard
     }
 
     /// <summary>The wallpaper clock replaces the small one in the status island while the desktop shows.</summary>
-    private void UpdateClockVisibility() =>
+    private void UpdateClockVisibility()
+    {
+        WallClock.Visibility = Visible(_theme.ShowClock);
         Clock.Visibility = Visible(_theme.ShowClock && _size.Width >= 700 && !DesktopShowing);
+    }
 
     private void SizeDesktop()
     {
@@ -87,6 +90,7 @@ public sealed partial class Dashboard
         DesktopTime.LineHeight = DesktopTime.FontSize * 1.05;
         StackedDay.FontSize = compact ? 120 : 168;
         StackedDay.LineHeight = StackedDay.FontSize * .95;
+        UpdateSystemSampling();
     }
 
     // ---- Widgets ----
@@ -109,25 +113,26 @@ public sealed partial class Dashboard
         RenderClockNow();
         if (_ready)
             ShowDesktop();
-        UpdateSystemSampling();
     }
 
     private void RenderClockNow() => RenderDesktopClock(DateTime.Now);
 
+    private bool ShouldSampleSystem => DesktopShowing && _preferences.WidgetSystem
+        && DesktopWidgetScroll.Visibility == Visibility.Visible && _windowActive && !_suspended && !_closed;
+
     /// <summary>The system monitor samples only while it is on screen and Helios is in front.</summary>
     private void UpdateSystemSampling()
     {
-        bool sample = DesktopShowing && _preferences.WidgetSystem && _windowActive && !_suspended && !_closed;
-        if (sample == _systemSample?.IsRunning)
+        if (_systemSample is not { } timer || ShouldSampleSystem == timer.IsRunning)
             return;
-        if (sample)
+        if (ShouldSampleSystem)
         {
             SampleSystem();
-            _systemSample?.Start();
+            timer.Start();
         }
         else
         {
-            _systemSample?.Stop();
+            timer.Stop();
         }
     }
 
@@ -136,12 +141,7 @@ public sealed partial class Dashboard
     /// <summary>Reads off the UI thread (adapter statistics can take milliseconds), then draws.</summary>
     private async void SampleSystem()
     {
-        if (!DesktopShowing || !_windowActive)
-        {
-            _systemSample?.Stop();
-            return;
-        }
-        if (_sampling)
+        if (!ShouldSampleSystem || _sampling)
             return;
         _sampling = true;
         SystemReading reading;
@@ -153,7 +153,7 @@ public sealed partial class Dashboard
         {
             _sampling = false;
         }
-        if (_closed || !DesktopShowing)
+        if (!ShouldSampleSystem)
             return;
         _cpuHistory.Add(reading.CpuPercent);
         _netHistory.Add(reading.DownloadPerSecond + reading.UploadPerSecond);
@@ -193,6 +193,9 @@ public sealed partial class Dashboard
         line.Points = stroke;
         fill.Points = area;
     }
+
+    private void DesktopCalendarFocused(object sender, RoutedEventArgs args) =>
+        DesktopCalendarCard.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = AnimationsEnabled });
 
     /// <summary>The month grid, rebuilt only when the day changes.</summary>
     private void RenderCalendar(DateTime now)
@@ -241,7 +244,7 @@ public sealed partial class Dashboard
                 : label;
             CalendarGrid.Children.Add(Cell(cell, 1 + index / 7, index % 7));
         }
-        AutomationPropertiesHelper.SetName(DesktopCalendarCard, $"Calendar, {now.ToString("D", culture)}");
+        AutomationPropertiesHelper.SetName(DesktopCalendarFocus, $"Calendar, {now.ToString("D", culture)}");
 
         static UIElement Cell(UIElement element, int row, int column)
         {
@@ -509,8 +512,8 @@ public sealed partial class Dashboard
             return;
         }
         var groups = DesktopLayout.GroupWindows(windows, window => window.ProcessPath ?? window.IconSource);
-        string signature = string.Join('|', groups.Select(group => $"{group.Key}:{string.Join(',', group.Windows.Select(w => w.Handle))}"));
-        if (signature == _dockSignature)
+        var signature = groups.SelectMany(group => group.Windows.Select(window => (group.Key, window))).ToArray();
+        if (_dockSignature is not null && _dockSignature.SequenceEqual(signature))
             return;
         _dockSignature = signature;
         int generation = ++_dockGeneration;
@@ -569,7 +572,7 @@ public sealed partial class Dashboard
             {
                 foreach (var window in group.Windows)
                     TaskWindows.Close(window.Handle);
-                DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => { _dockSignature = string.Empty; RefreshDock(); });
+                DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => { _dockSignature = null; RefreshDock(); });
             };
             menu.Items.Add(close);
             ShowMenu(menu, button, args);
@@ -598,7 +601,7 @@ public sealed partial class Dashboard
         if (!TaskWindows.Activate(window.Handle))
         {
             Status.Text = $"Could not bring {window.Title} forward.";
-            _dockSignature = string.Empty;
+            _dockSignature = null;
             RefreshDock();
         }
     }
