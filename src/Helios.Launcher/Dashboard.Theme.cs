@@ -31,6 +31,7 @@ public sealed partial class Dashboard
             PlayMenuSound(MenuCue.Confirm);
         _theme = theme;
         ApplyAccent(theme.Accent);
+        ApplyTiling(); // The focused window's border wears the accent.
         UpdateTabColors();
         UpdateRingColor();
         ApplyLayout();

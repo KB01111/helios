@@ -27,6 +27,10 @@ public sealed partial class SwitcherWindow : Window
     private readonly nint _handle;
     private readonly GraphicsEngine _graphics;
     private readonly AppRing _ring;
+    private readonly WindowFrames _frames;
+    private ISwitcherView _view;
+    private SwitcherStyle _style = SwitcherStyle.Ring;
+    private FrameMetrics _frameMetrics;
     private readonly DispatcherQueueTimer _previewRamp;
     private readonly Dictionary<string, string> _appNames = new(StringComparer.OrdinalIgnoreCase);
     private List<TaskWindow> _windows = [];
@@ -75,6 +79,8 @@ public sealed partial class SwitcherWindow : Window
             Root.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(global::Windows.UI.Color.FromArgb(0xF2, 8, 10, 16));
         }
         _ring = new AppRing(graphics, DecorHost, Icons);
+        _frames = new WindowFrames(graphics, DecorHost, Icons, _handle);
+        _view = _ring;
         AppWindow.Closing += (_, args) =>
         {
             if (_allowClose)
@@ -113,9 +119,19 @@ public sealed partial class SwitcherWindow : Window
 
     /// <summary>Opens over <paramref name="monitor"/> with the given windows, most recently used first.</summary>
     internal void Open(IReadOnlyList<TaskWindow> windows, int selected, nint returnTo, nint heliosWindow, RectInt32 monitor,
-        double monitorScale, bool controller, global::Windows.UI.Color accent)
+        double monitorScale, bool controller, global::Windows.UI.Color accent, SwitcherStyle style = SwitcherStyle.Ring)
     {
         _generation++;
+        if (style != _style)
+        {
+            _view.Clear();
+            _style = style;
+            _view = style == SwitcherStyle.Frames ? _frames : _ring;
+            _view.Attach();
+        }
+        // The ring has one preview in its middle; frames carry their own.
+        PreviewFrame.Visibility = style == SwitcherStyle.Ring ? Visibility.Visible : Visibility.Collapsed;
+        _frames.LivePreviews = _graphics.Profile.LivePreview && !Inspection.Enabled;
         _windows = [.. windows];
         _returnTo = returnTo;
         _heliosWindow = heliosWindow;
@@ -126,9 +142,9 @@ public sealed partial class SwitcherWindow : Window
         _turnAnchor = null;
         StopDwell();
         DisposePreview();
-        _ring.Clear();
+        _view.Clear();
         AppWindow.MoveAndResize(Inspection.Enabled ? Inspection.OffScreen(monitor) : monitor);
-        _ring.SetAccent(accent);
+        _view.SetAccent(accent);
 
         // Explicit from-values: the last close faded these out on the compositor.
         Motion.Enter(Root, Vector3.Zero, 140, fromOpacity: .5f);
@@ -153,9 +169,9 @@ public sealed partial class SwitcherWindow : Window
         double height = Root.ActualHeight > 0 ? Root.ActualHeight : AppWindow.ClientSize.Height / scale;
         Layout(width, height);
         // Measure first: the icons are built at the size this screen needs.
-        _ring.Measure(_center, _metrics);
-        _ring.Populate(_windows, selected, scale);
-        _ring.AnimateOpen();
+        MeasureView();
+        _view.Populate(_windows, selected, scale);
+        _view.AnimateOpen();
         RenderHints();
         UpdateCaption(0);
         int generation = _generation;
@@ -184,7 +200,7 @@ public sealed partial class SwitcherWindow : Window
             Frame(ms, $"ring-next-{ms:0000}");
         At(1350, () =>
         {
-            if (_windows.Count > 3 && _ring.TurnTo(RingLayout.Wrap(_ring.Selected + 3, _windows.Count)))
+            if (_windows.Count > 3 && _view.TurnTo(RingLayout.Wrap(_view.Selected + 3, _windows.Count)))
             {
                 UpdateCaption(0);
                 ShowPreview();
@@ -208,7 +224,7 @@ public sealed partial class SwitcherWindow : Window
         if (!IsOpen || _windows.Count < 2)
             return;
         StopDwell();
-        _ring.Move(direction);
+        _view.Move(direction);
         UpdateCaption(direction);
         ShowPreview();
         SelectionChanged?.Invoke();
@@ -229,7 +245,7 @@ public sealed partial class SwitcherWindow : Window
             Cancel();
             return;
         }
-        int chosen = _ring.Focused;
+        int chosen = _view.Focused;
         Finish(animate: true, activate: _windows[chosen], chosen: chosen);
     }
 
@@ -246,7 +262,7 @@ public sealed partial class SwitcherWindow : Window
     {
         if (!IsOpen || _windows.Count == 0)
             return;
-        int index = _ring.Focused;
+        int index = _view.Focused;
         var target = _windows[index];
         if (target.Handle == _heliosWindow)
         {
@@ -257,7 +273,7 @@ public sealed partial class SwitcherWindow : Window
             return;
         DisposePreview();
         int generation = _generation;
-        _ring.RemoveAt(index, () =>
+        _view.RemoveAt(index, () =>
         {
             if (generation != _generation || !IsOpen)
                 return;
@@ -319,9 +335,9 @@ public sealed partial class SwitcherWindow : Window
         if (motion)
         {
             if (cancelled)
-                _ring.AnimateCancel();
+                _view.AnimateCancel();
             else
-                _ring.AnimateCommit(chosen >= 0 ? chosen : _ring.Focused);
+                _view.AnimateCommit(chosen >= 0 ? chosen : _view.Focused);
         }
         // Bring the app forward while the ring is still dissolving, so it is already there as the ring clears.
         if (activate is { } target)
@@ -342,7 +358,7 @@ public sealed partial class SwitcherWindow : Window
             _open = false;
             _closing = false;
             AppWindow.Hide();
-            _ring.Clear();
+            _view.Clear();
             PreviewIcon.Source = null;
             Hidden?.Invoke();
         }
@@ -365,14 +381,26 @@ public sealed partial class SwitcherWindow : Window
         if (!_open || args.NewSize.Width <= 0)
             return;
         Layout(args.NewSize.Width, args.NewSize.Height);
-        _ring.Measure(_center, _metrics);
-        if (_preview is not null)
+        MeasureView();
+        if (_preview is not null || _style == SwitcherStyle.Frames)
             ShowPreview();
+    }
+
+    private Vector2 _stage;
+
+    private void MeasureView()
+    {
+        if (_style == SwitcherStyle.Frames)
+            _frames.Measure(_stage, _frameMetrics);
+        else
+            _ring.Measure(_center, _metrics);
     }
 
     private void Layout(double width, double height)
     {
         double ringHeight = Math.Max(240, height - CaptionSpace);
+        _stage = new Vector2((float)width, (float)ringHeight);
+        _frameMetrics = FrameStripLayout.Measure(width, ringHeight, Math.Max(1, _windows.Count));
         _metrics = RingLayout.Measure(width, ringHeight, Math.Max(1, _windows.Count));
         _center = new Vector2((float)width / 2, (float)ringHeight / 2 + 12);
         PreviewFrame.Width = _metrics.PreviewWidth;
@@ -387,7 +415,7 @@ public sealed partial class SwitcherWindow : Window
     {
         if (_windows.Count == 0)
             return;
-        var selected = _windows[_ring.Focused];
+        var selected = _windows[_view.Focused];
         bool helios = selected.Handle == _heliosWindow;
         WindowTitle.Text = helios ? "Helios Home" : selected.Title;
         AppName.Text = (helios ? "HELIOS" : DescribeApp(selected)).ToUpperInvariant();
@@ -427,10 +455,17 @@ public sealed partial class SwitcherWindow : Window
     /// </summary>
     private void ShowPreview()
     {
+        if (_style == SwitcherStyle.Frames)
+        {
+            // Each frame keeps its own preview; re-placing them is cheap and never flickers.
+            if (IsOpen)
+                _frames.ShowPreviews();
+            return;
+        }
         DisposePreview();
         if (!IsOpen || _windows.Count == 0)
             return;
-        var selected = _windows[_ring.Focused];
+        var selected = _windows[_view.Focused];
         _ = ShowPreviewIconAsync(selected, _generation);
         // Inspection renders off-screen without DWM; the live preview is DWM-only.
         if (!_graphics.Profile.LivePreview || selected.Minimized || Inspection.Enabled)
@@ -487,6 +522,7 @@ public sealed partial class SwitcherWindow : Window
 
     private void DisposePreview()
     {
+        _frames.HidePreviews();
         _previewRamp.Stop();
         _preview?.Dispose();
         _preview = null;
@@ -529,18 +565,57 @@ public sealed partial class SwitcherWindow : Window
         args.Handled = true;
     }
 
+    private global::Windows.Foundation.Point? _touchStart;
+
+    /// <summary>A touch travelling this far sideways is a swipe through the apps, not a tap.</summary>
+    private const double SwipeDistance = 48;
+
+    /// <summary>A touch that moves less than this before it lifts is a tap.</summary>
+    private const double TapSlop = 14;
+
     private void RootPressed(object sender, PointerRoutedEventArgs args)
     {
         if (!IsOpen)
             return;
         var point = args.GetCurrentPoint(Root).Position;
-        int index = _ring.ItemAt(new Vector2((float)point.X, (float)point.Y));
+        if (args.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Touch)
+        {
+            // Touch decides on release: a tap switches, a sideways swipe moves through the apps.
+            _touchStart = point;
+            Root.CapturePointer(args.Pointer);
+            args.Handled = true;
+            return;
+        }
+        PressAt(point);
+        args.Handled = true;
+    }
+
+    private void RootReleased(object sender, PointerRoutedEventArgs args)
+    {
+        if (_touchStart is not { } start || !IsOpen)
+            return;
+        _touchStart = null;
+        Root.ReleasePointerCapture(args.Pointer);
+        var point = args.GetCurrentPoint(Root).Position;
+        double dx = point.X - start.X, dy = point.Y - start.Y;
+        if (Math.Abs(dx) >= SwipeDistance && Math.Abs(dx) > Math.Abs(dy))
+            Move(dx < 0 ? 1 : -1); // Swipe left to bring the next app in, as on a scrolling row.
+        else if (Math.Abs(dx) + Math.Abs(dy) <= TapSlop)
+            PressAt(start);
+        args.Handled = true;
+    }
+
+    private void RootTouchCanceled(object sender, PointerRoutedEventArgs args) => _touchStart = null;
+
+    private void PressAt(global::Windows.Foundation.Point point)
+    {
+        int index = _view.ItemAt(new Vector2((float)point.X, (float)point.Y));
         if (index >= 0)
         {
             // Spin the clicked app to the top, then dive into it. Already at the top: dive straight in.
             StopDwell();
             int generation = _generation;
-            if (_ring.TurnTo(index) && Motion.Enabled)
+            if (_view.TurnTo(index) && Motion.Enabled)
             {
                 UpdateCaption(0);
                 SelectionChanged?.Invoke();
@@ -556,11 +631,11 @@ public sealed partial class SwitcherWindow : Window
                 Commit();
             }
         }
-        else if (Vector2.Distance(new Vector2((float)point.X, (float)point.Y), _center) > _metrics.Radius + _metrics.IconSize)
+        else if (_style == SwitcherStyle.Frames
+            || Vector2.Distance(new Vector2((float)point.X, (float)point.Y), _center) > _metrics.Radius + _metrics.IconSize)
         {
-            Cancel(); // A click on the dimmed screen outside the ring.
+            Cancel(); // A click on the dimmed screen outside the ring or the frames.
         }
-        args.Handled = true;
     }
 
     private void RootPointerMoved(object sender, PointerRoutedEventArgs args)
@@ -590,16 +665,16 @@ public sealed partial class SwitcherWindow : Window
                 return;
             _turnAnchor = null;
         }
-        int index = _ring.ItemAt(new Vector2((float)point.X, (float)point.Y));
+        int index = _view.ItemAt(new Vector2((float)point.X, (float)point.Y));
         // Leaving an icon keeps the last highlight until another icon is reached, so the caption does not flicker
         // while the pointer crosses the gaps.
-        if (index < 0 || index == _ring.Focused && (_ring.Hovered == index || _ring.Hovered < 0))
+        if (index < 0 || index == _view.Focused && (_view.Hovered == index || _view.Hovered < 0))
         {
             if (index < 0)
                 StopDwell();
             return;
         }
-        _ring.SetHover(index);
+        _view.SetHover(index);
         UpdateCaption(0);
         ShowPreview();
         StartDwell(index, point);
@@ -618,9 +693,9 @@ public sealed partial class SwitcherWindow : Window
             _dwell.IsRepeating = false;
             _dwell.Tick += (_, _) =>
             {
-                if (!IsOpen || _dwellIndex < 0 || _ring.Hovered != _dwellIndex)
+                if (!IsOpen || _dwellIndex < 0 || _view.Hovered != _dwellIndex)
                     return;
-                _ring.TurnTo(_dwellIndex);
+                _view.TurnTo(_dwellIndex);
                 _turnAnchor = _lastPointer;
                 _dwellIndex = -1;
                 UpdateCaption(0);

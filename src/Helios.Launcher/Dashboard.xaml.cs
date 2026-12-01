@@ -80,6 +80,7 @@ public sealed partial class Dashboard : Page
         InitializeShell();
         InitializeOverlay();
         InitializeSwitcher();
+        InitializeTiling();
         InitializeWorkspaces();
         InitializeBar();
         InitializePalette();

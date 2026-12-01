@@ -60,6 +60,7 @@ public sealed partial class Dashboard
             _ready = true;
             _lifecycle.StartupComplete();
             ApplySound();
+            UpdateAltTabHook(); // Saved preferences are in: tiling may start now.
             UpdateLibraryViews();
             _ = LoadWorkspacesAsync(store);
             XboxMode.WriteActivation(_window.DataDirectory, "LibraryReady", _window.StartupElapsedMilliseconds);
@@ -77,6 +78,7 @@ public sealed partial class Dashboard
             _ready = true; // Show the dashboard (Settings and power still work) instead of holding on the intro.
             _lifecycle.StartupComplete();
             ApplySound();
+            UpdateAltTabHook(); // Saved preferences are in: tiling may start now.
             IntroLibraryReady();
         }
     }

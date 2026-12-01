@@ -121,7 +121,11 @@ public sealed partial class Dashboard
         if (_manualSession is { } manual)
         {
             if (manual.Update(window.ProcessId, out uint pid))
+            {
+                if (_sessionPid != pid)
+                    FloatGameProcess(pid);
                 _sessionPid = pid;
+            }
             else
                 EndSession();
         }
@@ -136,6 +140,7 @@ public sealed partial class Dashboard
         CheckGameHdr();
 
         var (_, route) = RouteForeground(window);
+        PauseTilingFor(route);
         // The hotkey is only taken while a non-Steam game is in front, so desktop apps keep Ctrl+Shift+H.
         _hooks?.SetHotKey(_overlayEnabled && route == OverlayRoute.Game);
         ClassifyForeground(route);
@@ -154,6 +159,7 @@ public sealed partial class Dashboard
             else
                 _sessionProcess = process;
             _sessionPid = window.ProcessId;
+            FloatGameProcess(window.ProcessId); // Its window may have been tiled before the game was recognized.
         }
         catch (Exception error) when (error is ArgumentException or InvalidOperationException)
         {

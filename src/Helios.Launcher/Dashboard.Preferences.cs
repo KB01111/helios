@@ -14,7 +14,7 @@ namespace Helios_Launcher;
 /// </summary>
 public sealed partial class Dashboard
 {
-    private enum SettingsPage { XboxMode, Apps, Bluetooth, Windows, Appearance, Motion, Graphics, Sound, Overlay, Input, Plugins, Display, About }
+    private enum SettingsPage { XboxMode, Apps, Tiling, Bluetooth, Windows, Appearance, Motion, Graphics, Sound, Overlay, Input, Plugins, Display, About }
 
     private UiPreferences _preferences = UiPreferences.Default;
     private readonly List<Action> _preferenceRenderers = [];
@@ -30,6 +30,7 @@ public sealed partial class Dashboard
     [
         (SettingsPage.XboxMode, "", "Xbox mode"),
         (SettingsPage.Apps, "", "Apps and switching"),
+        (SettingsPage.Tiling, "", "Window tiling"),
         (SettingsPage.Bluetooth, "\uE702", "Bluetooth"),
         (SettingsPage.Windows, "\uE713", "Windows"),
         (SettingsPage.Appearance, "", "Appearance"),
@@ -88,6 +89,7 @@ public sealed partial class Dashboard
         UpdateClock();
         UpdateBattery();
         ApplyBackdropBrightness();
+        ApplyTiling();
         RenderPreferences();
         if (!persist)
             return;
@@ -158,6 +160,7 @@ public sealed partial class Dashboard
     private Border SettingsCard(SettingsPage page) => page switch
     {
         SettingsPage.Apps => AppsCard,
+        SettingsPage.Tiling => TilingCard,
         SettingsPage.Bluetooth => BluetoothCard,
         SettingsPage.Windows => WindowsSettingsCard,
         SettingsPage.Appearance => AppearanceCard,
@@ -268,6 +271,18 @@ public sealed partial class Dashboard
         AddPreferenceRow(AppearanceRows, "Home",
             [(HomeFocus.Work, "Workspaces first"), (HomeFocus.Play, "Games first")],
             preferences => preferences.Home, (preferences, value) => preferences with { Home = value });
+        AddPreferenceRow(SwitcherRows, "Switcher style",
+            [(SwitcherStyle.Ring, "Ring of icons"), (SwitcherStyle.Frames, "Frames")],
+            preferences => preferences.Switcher, (preferences, value) => preferences with { Switcher = value });
+        AddPreferenceRow(TilingRows, "Layout",
+            [(TilingLayout.Dwindle, TilingPolicy.Label(TilingLayout.Dwindle)), (TilingLayout.Master, TilingPolicy.Label(TilingLayout.Master)),
+                (TilingLayout.Columns, TilingPolicy.Label(TilingLayout.Columns))],
+            preferences => preferences.Layout, (preferences, value) => preferences with { Layout = value });
+        AddPreferenceRow(TilingRows, "Gaps",
+            [(TilingGaps.None, TilingPolicy.Label(TilingGaps.None)), (TilingGaps.Small, TilingPolicy.Label(TilingGaps.Small)),
+                (TilingGaps.Medium, TilingPolicy.Label(TilingGaps.Medium)), (TilingGaps.Large, TilingPolicy.Label(TilingGaps.Large))],
+            preferences => preferences.Gaps, (preferences, value) => preferences with { Gaps = value });
+        TilingShortcuts.Text = TilingPolicy.Shortcuts;
         // Tile labels belong with the other appearance choices.
         AddPreferenceRow(AppearanceRows, "Tile labels",
             [(TileLabels.Always, UiPreferences.Label(TileLabels.Always)), (TileLabels.Focused, UiPreferences.Label(TileLabels.Focused))],
@@ -313,6 +328,10 @@ public sealed partial class Dashboard
         HdrGamesToggle.IsOn = preferences.HdrForGames;
         HdrBlackToggle.IsOn = preferences.HdrBlackLevel;
         SoundsToggle.IsOn = preferences.Sounds;
+        TilingToggle.IsOn = preferences.Tiling;
+        TilingDesktopToggle.IsOn = preferences.TilingOnDesktop;
+        FocusBorderToggle.IsOn = preferences.FocusBorder;
+        RenderTilingStatus();
         BrightnessSlider.Value = preferences.BackgroundBrightness;
         BrightnessText.Text = $"{preferences.BackgroundBrightness}%";
         VolumeSlider.Value = preferences.SoundVolume;
@@ -348,6 +367,9 @@ public sealed partial class Dashboard
             _ when ReferenceEquals(sender, HdrGamesToggle) => p with { HdrForGames = HdrGamesToggle.IsOn },
             _ when ReferenceEquals(sender, HdrBlackToggle) => p with { HdrBlackLevel = HdrBlackToggle.IsOn },
             _ when ReferenceEquals(sender, SoundsToggle) => p with { Sounds = SoundsToggle.IsOn },
+            _ when ReferenceEquals(sender, TilingToggle) => p with { Tiling = TilingToggle.IsOn },
+            _ when ReferenceEquals(sender, TilingDesktopToggle) => p with { TilingOnDesktop = TilingDesktopToggle.IsOn },
+            _ when ReferenceEquals(sender, FocusBorderToggle) => p with { FocusBorder = FocusBorderToggle.IsOn },
             _ => p,
         };
         if (next != p)

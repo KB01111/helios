@@ -48,8 +48,15 @@ public sealed partial class Dashboard
         args.Handled = true;
     }
 
-    /// <summary>The keyboard hook runs only in Xbox mode, with the setting on, while the PC is awake.</summary>
-    private void UpdateAltTabHook() => _altTab?.SetEnabled(_altTabEnabled && !Inspection.Enabled && !_suspended && !_closed && XboxMode.IsActive() == true);
+    /// <summary>
+    /// The keyboard hook runs while the PC is awake and something needs it: Alt+Tab in Xbox mode with the setting on,
+    /// or the tiling shortcuts while tiling is on.
+    /// </summary>
+    private void UpdateAltTabHook()
+    {
+        ApplyTiling(); // Starts or stops tiling for the current mode, then syncs the hook.
+        SyncKeyboardHook();
+    }
 
     private void AltTabKeyPressed(SwitcherKey key)
     {
@@ -103,7 +110,8 @@ public sealed partial class Dashboard
             ProcessMode.SetBackground(false);
         var monitor = front.Monitor.Width > 0 ? front.Monitor : DisplayArea.Primary.OuterBounds;
         SetInputSource(controller);
-        _switcher.Open(windows, selected, back, WindowNative.GetWindowHandle(_window), monitor, front.Scale, controller, AccentColor());
+        _switcher.Open(windows, selected, back, WindowNative.GetWindowHandle(_window), monitor, front.Scale, controller, AccentColor(),
+            _preferences.Switcher);
         UpdateControllerPolling();
         return true;
     }

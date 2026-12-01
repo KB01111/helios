@@ -35,20 +35,7 @@ internal static class TaskWindows
                 return false;
             if (exclude.Contains(window))
                 return true;
-            title.Clear();
-            className.Clear();
-            GetWindowText(window, title, title.Capacity);
-            GetClassName(window, className, className.Capacity);
-            long ex = GetWindowLongPtr(window, GwlExStyle).ToInt64();
-            var facts = new WindowFacts(
-                IsWindowVisible(window),
-                IsCloaked(window),
-                OwnsAltTabSlot(window),
-                (ex & WsExToolWindow) != 0,
-                (ex & WsExAppWindow) != 0,
-                (ex & WsExNoActivate) != 0,
-                title.ToString(),
-                className.ToString());
+            var facts = Describe(window, title, className);
             if (!SwitcherPolicy.IsCandidate(facts))
                 return true;
             uint process = AppProcess(window, className.ToString());
@@ -59,6 +46,27 @@ internal static class TaskWindows
             return true;
         }, 0);
         return windows;
+    }
+
+    /// <summary>What Alt+Tab looks at to decide whether it lists a window.</summary>
+    internal static WindowFacts Describe(nint window) => Describe(window, new StringBuilder(512), new StringBuilder(256));
+
+    private static WindowFacts Describe(nint window, StringBuilder title, StringBuilder className)
+    {
+        title.Clear();
+        className.Clear();
+        GetWindowText(window, title, title.Capacity);
+        GetClassName(window, className, className.Capacity);
+        long ex = GetWindowLongPtr(window, GwlExStyle).ToInt64();
+        return new WindowFacts(
+            IsWindowVisible(window),
+            IsCloaked(window),
+            OwnsAltTabSlot(window),
+            (ex & WsExToolWindow) != 0,
+            (ex & WsExAppWindow) != 0,
+            (ex & WsExNoActivate) != 0,
+            title.ToString(),
+            className.ToString());
     }
 
     /// <summary>
@@ -103,7 +111,7 @@ internal static class TaskWindows
         return walk == window;
     }
 
-    private static bool IsCloaked(nint window) =>
+    internal static bool IsCloaked(nint window) =>
         DwmGetWindowAttribute(window, DwmwaCloaked, out int cloaked, sizeof(int)) == 0 && cloaked != 0;
 
     /// <summary>Store apps run inside ApplicationFrameHost; the app's own process owns the CoreWindow child.</summary>

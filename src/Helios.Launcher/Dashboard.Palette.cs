@@ -238,6 +238,15 @@ public sealed partial class Dashboard
             Command("helios.framerate", "Show or hide the frame rate", "", "fps", "performance"),
             Command("helios.core.restart", "Restart Helios Core", "", "plugins", "backend"),
         };
+        commands.Add(Command("helios.tiling.toggle", _preferences.Tiling ? "Turn off window tiling" : "Turn on window tiling", "",
+            "tile", "tiling", "snap", "windows", "hyprland", "niri"));
+        commands.Add(Command("helios.tiling.retile", "Tile open windows again", "", "tile", "snap", "arrange", "windows"));
+        foreach (var layout in Enum.GetValues<TilingLayout>())
+            commands.Add(Command($"helios.tiling.{layout.ToString().ToLowerInvariant()}", $"Tiling layout: {TilingPolicy.Label(layout)}", "",
+                "tile", "tiling", "layout", "dwindle", "master", "columns", "scrolling"));
+        foreach (var style in Enum.GetValues<SwitcherStyle>())
+            commands.Add(Command($"helios.switcher.{style.ToString().ToLowerInvariant()}", $"Switcher style: {TilingPolicy.Label(style)}", "",
+                "alt tab", "switcher", "ring", "frames", "overview"));
         if (xbox)
             commands.Add(Command("helios.desktop", "Return to the Windows desktop", "", "exit", "leave", "xbox mode"));
         else if (XboxMode.CanSet())
@@ -308,6 +317,13 @@ public sealed partial class Dashboard
             case "helios.home.work": ApplyPreferences(_preferences with { Home = HomeFocus.Work }, persist: true); break;
             case "helios.home.play": ApplyPreferences(_preferences with { Home = HomeFocus.Play }, persist: true); break;
             case "helios.core.restart": await RestartCoreAsync(); break;
+            case "helios.tiling.toggle": ApplyPreferences(_preferences with { Tiling = !_preferences.Tiling }, persist: true); break;
+            case "helios.tiling.retile": Retile(); break;
+            case "helios.tiling.dwindle": ApplyPreferences(_preferences with { Layout = TilingLayout.Dwindle }, persist: true); break;
+            case "helios.tiling.master": ApplyPreferences(_preferences with { Layout = TilingLayout.Master }, persist: true); break;
+            case "helios.tiling.columns": ApplyPreferences(_preferences with { Layout = TilingLayout.Columns }, persist: true); break;
+            case "helios.switcher.ring": ApplyPreferences(_preferences with { Switcher = SwitcherStyle.Ring }, persist: true); break;
+            case "helios.switcher.frames": ApplyPreferences(_preferences with { Switcher = SwitcherStyle.Frames }, persist: true); break;
             case "helios.media.toggle": await MediaToggleAsync(); break;
             case "helios.media.next": if (_media is { } next) await next.NextAsync(); break;
             case "helios.media.previous": if (_media is { } previous) await previous.PreviousAsync(); break;

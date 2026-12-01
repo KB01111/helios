@@ -136,3 +136,70 @@ public static class RingLayout
         return new RingMetrics(radius, icon, previewWidth, previewWidth * 9 / 16);
     }
 }
+
+/// <summary>The frames switcher's size on a screen.</summary>
+/// <param name="Width">One frame's width, live preview and caption included.</param>
+/// <param name="Height">One frame's height.</param>
+/// <param name="Header">The caption strip at the top of each frame (icon and title); the preview fills the rest.</param>
+/// <param name="Gap">Space between frames.</param>
+public readonly record struct FrameMetrics(float Width, float Height, float Header, float Gap);
+
+/// <summary>
+/// Geometry for the frames switcher: open windows as a row of frames, like columns on a scrolling desktop. The row is
+/// centered while it fits; once it overflows, it scrolls as little as possible to keep the selection in view with part
+/// of the next frame peeking in, so there is always a hint of what lies beyond.
+/// </summary>
+public static class FrameStripLayout
+{
+    /// <summary>Frames never shrink below this share of their natural size to fit more of them; the row scrolls instead.</summary>
+    public const float MinShrink = .72f;
+
+    /// <summary>Preview aspect ratio (most app windows on a 16:10 or 16:9 screen).</summary>
+    public const float PreviewAspect = 16f / 10f;
+
+    public static FrameMetrics Measure(double width, double height, int count)
+    {
+        count = Math.Max(1, count);
+        float frameHeight = Math.Clamp((float)height * .42f, 150, 540);
+        float header = Math.Clamp(frameHeight * .11f, 30, 46);
+        float frameWidth = (frameHeight - header) * PreviewAspect;
+        float gap = Math.Clamp(frameWidth * .055f, 14, 34);
+        float available = (float)width * .92f;
+        float needed = count * frameWidth + (count - 1) * gap;
+        float maxWidth = (float)width * .62f;
+        float shrink = Math.Min(maxWidth / frameWidth, needed > available ? Math.Max(MinShrink, available / needed) : 1);
+        if (shrink < 1)
+        {
+            frameWidth *= shrink;
+            frameHeight = frameWidth / PreviewAspect + header;
+            gap *= shrink;
+        }
+        return new FrameMetrics(frameWidth, frameHeight, header, gap);
+    }
+
+    public static float StripWidth(int count, FrameMetrics metrics) =>
+        count <= 0 ? 0 : count * metrics.Width + (count - 1) * metrics.Gap;
+
+    /// <summary>A frame's left edge within the row.</summary>
+    public static float FrameX(int index, FrameMetrics metrics) => index * (metrics.Width + metrics.Gap);
+
+    /// <summary>
+    /// Where the row's left edge sits in a viewport <paramref name="viewport"/> wide, given where it is now: centered
+    /// when it fits, otherwise moved as little as possible to show the selection with a peek of its neighbors.
+    /// </summary>
+    public static float Scroll(float current, int selected, int count, float viewport, FrameMetrics metrics)
+    {
+        float strip = StripWidth(count, metrics);
+        if (strip <= viewport)
+            return (viewport - strip) / 2;
+        float edge = Math.Min(metrics.Gap * 2, viewport * .04f);
+        float peek = Math.Min(metrics.Gap + metrics.Width * .22f, Math.Max(edge, (viewport - metrics.Width) / 2));
+        float left = current + FrameX(Math.Clamp(selected, 0, count - 1), metrics);
+        float x = current;
+        if (left < peek)
+            x += peek - left;
+        else if (left + metrics.Width > viewport - peek)
+            x -= left + metrics.Width - (viewport - peek);
+        return Math.Clamp(x, viewport - strip - edge, edge);
+    }
+}
