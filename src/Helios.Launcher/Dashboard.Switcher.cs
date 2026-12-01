@@ -54,11 +54,8 @@ public sealed partial class Dashboard
     /// </summary>
     private void UpdateAltTabHook()
     {
-        bool altTab = _altTabEnabled && XboxMode.IsActive() == true;
-        if (_altTab is { } hook)
-            hook.AltTab = altTab;
-        ApplyTiling();
-        _altTab?.SetEnabled(!Inspection.Enabled && !_suspended && !_closed && (altTab || _tiler?.IsActive == true));
+        ApplyTiling(); // Starts or stops tiling for the current mode, then syncs the hook.
+        SyncKeyboardHook();
     }
 
     private void AltTabKeyPressed(SwitcherKey key)

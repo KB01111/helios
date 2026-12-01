@@ -125,7 +125,7 @@ public static class TilingPolicy
 
     public static string Describe(TilingLayout layout) => layout switch
     {
-        TilingLayout.Master => "The focused app gets the left of the screen; the others stack on the right. Move a window left onto the big tile to make it the main one.",
+        TilingLayout.Master => "The main app takes the left of the screen and the others stack on the right. Moving another window onto the main tile makes it the main app.",
         TilingLayout.Columns => "Each app is a column on an endless row that scrolls to keep the focused one in view, so opening an app never squeezes the others. Resizing changes the focused column's width.",
         _ => "Each new app splits the focused one in half across its longer side, so tiles spiral inward. Resizing moves the split.",
     };
@@ -150,10 +150,18 @@ public sealed class TilingWorkspace
     public const double DefaultColumnWidth = .5;
     public const double DefaultMasterRatio = .55;
 
+    /// <summary>
+    /// The smallest tile edge, in physical pixels, a split will produce. Below it the gap shrinks first; when even a
+    /// gapless split cannot give both sides this much, the two halves overlap in the same space instead (the focused
+    /// one in front), so a tile is never empty or negative.
+    /// </summary>
+    public const int MinTile = 48;
+
     private readonly List<long> _windows = [];
     private readonly Dictionary<long, double> _columnWidths = [];
     private readonly Dictionary<long, TileRect> _arranged = [];
     private Node? _root;
+    private TileRect _fullscreenRect;
     private double _masterRatio = DefaultMasterRatio;
     private int _scroll;
     private bool _scrollCentered = true;
@@ -229,6 +237,15 @@ public sealed class TilingWorkspace
         bool changed = Focused != window;
         Focused = window;
         return changed;
+    }
+
+    /// <summary>Leaves full screen, for instance because a floating window took focus.</summary>
+    public bool ExitFullscreen()
+    {
+        if (Fullscreen is null)
+            return false;
+        Fullscreen = null;
+        return true;
     }
 
     public bool ToggleFullscreen()
@@ -350,9 +367,15 @@ public sealed class TilingWorkspace
     /// <summary>The focused column's width as a share of the screen (Columns).</summary>
     public double ColumnWidth(long window) => _columnWidths.GetValueOrDefault(window, DefaultColumnWidth);
 
-    /// <summary>The window whose last arranged tile contains a point, for drag and drop.</summary>
+    /// <summary>
+    /// The window shown at a point, for drag and drop. A full-screen window covers the others; otherwise the window
+    /// whose tile contains the point. (Keyboard neighbors keep using the tiles, so moving focus out of a full-screen
+    /// window goes to the tile beside it.)
+    /// </summary>
     public long? WindowAt(int x, int y, long except = 0)
     {
+        if (Fullscreen is { } full && full != except && _fullscreenRect.Contains(x, y))
+            return full;
         foreach (var (window, rect) in _arranged)
             if (window != except && rect.Contains(x, y))
                 return window;
@@ -380,7 +403,10 @@ public sealed class TilingWorkspace
         {
             int index = placements.FindIndex(placement => placement.Window == full);
             if (index >= 0)
+            {
                 placements[index] = new TilePlacement(full, inner, true);
+                _fullscreenRect = inner;
+            }
         }
         return placements;
     }
@@ -448,8 +474,16 @@ public sealed class TilingWorkspace
         }
         node.SideBySide = area.Width >= area.Height;
         int length = node.SideBySide ? area.Width : area.Height;
-        int first = (int)Math.Round((length - gap) * node.Ratio);
-        int second = Math.Max(0, length - gap - first);
+        if (length < MinTile * 2)
+        {
+            // No room for two usable tiles: both halves share the space, overlapping.
+            ArrangeDwindle(node.First, area, gap, placements);
+            ArrangeDwindle(node.Second, area, gap, placements);
+            return;
+        }
+        gap = Math.Min(gap, length - MinTile * 2);
+        int first = Math.Clamp((int)Math.Round((length - gap) * node.Ratio), MinTile, length - gap - MinTile);
+        int second = length - gap - first;
         var (a, b) = node.SideBySide
             ? (area with { Width = first }, new TileRect(area.X + first + gap, area.Y, second, area.Height))
             : (area with { Height = first }, new TileRect(area.X, area.Y + first + gap, area.Width, second));
@@ -461,7 +495,16 @@ public sealed class TilingWorkspace
     private static IEnumerable<TileRect> Split(TileRect area, int count, int gap, bool sideBySide)
     {
         int length = sideBySide ? area.Width : area.Height;
-        int each = Math.Max(0, (length - gap * (count - 1)) / count);
+        if (length < MinTile * count)
+        {
+            // Too many windows for usable slices: they share the stack's space, overlapping.
+            for (int index = 0; index < count; index++)
+                yield return area;
+            yield break;
+        }
+        if (count > 1)
+            gap = Math.Min(gap, (length - MinTile * count) / (count - 1));
+        int each = (length - gap * (count - 1)) / count;
         int position = 0;
         for (int index = 0; index < count; index++)
         {

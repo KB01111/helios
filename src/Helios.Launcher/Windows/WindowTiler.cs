@@ -28,10 +28,11 @@ internal sealed partial class WindowTiler : IDisposable
     private const uint OutOfContextSkipOwnProcess = 0x0002;
     private const int GwlStyle = -16, GwlExStyle = -20;
     private const long WsThickFrame = 0x40000, WsMaximizeBox = 0x10000, WsExTopmost = 0x8;
-    private const uint GwOwner = 4, GaRoot = 2;
+    private const uint GwOwner = 4, GaRoot = 2, GaRootOwner = 3;
     private const uint SwpNoSize = 0x1, SwpNoMove = 0x2, SwpNoZOrder = 0x4, SwpNoActivate = 0x10, SwpNoOwnerZOrder = 0x200,
         SwpAsync = 0x4000;
-    private const int SwShowNoActivate = 4, SwMaximize = 3;
+    private const int SwShowNoActivate = 4, SwShowMaximized = 3, SwShowMinNoActive = 7;
+    private const uint WpfRestoreToMaximized = 2;
     private const int DwmwaExtendedFrameBounds = 9, DwmwaBorderColor = 34;
     private const uint DwmColorDefault = 0xFFFFFFFF;
 
@@ -44,6 +45,13 @@ internal sealed partial class WindowTiler : IDisposable
     private readonly HashSet<nint> _pending = [];
     private readonly HashSet<nint> _dirty = [];
     private readonly Dictionary<nint, uint> _borders = [];
+
+    /// <summary>
+    /// Where each window was before Helios first moved it. Kept while a window is out of the layout for a while
+    /// (minimized, hidden, floated), dropped when it closes, and put back when tiling stops.
+    /// </summary>
+    private readonly Dictionary<nint, WindowPlacement> _originals = [];
+    private nint _dragging;
     private readonly DispatcherQueueTimer _settle;
     private readonly DispatcherQueueTimer _verify;
     private readonly uint _ownProcess = (uint)Environment.ProcessId;
@@ -52,10 +60,9 @@ internal sealed partial class WindowTiler : IDisposable
     private TilingGaps _gaps = TilingGaps.Small;
     private uint _accent = 0x006BB8FF;
 
-    private sealed class Managed(nint monitor, bool wasMaximized)
+    private sealed class Managed(nint monitor)
     {
         internal nint Monitor { get; set; } = monitor;
-        internal bool WasMaximized { get; } = wasMaximized;
 
         /// <summary>The window rectangle last requested, so unchanged tiles cost nothing on the next arrangement.</summary>
         internal Rect? Applied { get; set; }
@@ -146,26 +153,54 @@ internal sealed partial class WindowTiler : IDisposable
             UpdateBorders();
     }
 
+    /// <summary>
+    /// A process turned out to be the running game (its window may have been tiled before Helios knew): its windows
+    /// leave the layout, go back where they were, and float from now on.
+    /// </summary>
+    internal void ReleaseProcess(uint process)
+    {
+        if (!_active || process == 0)
+            return;
+        bool changed = false;
+        foreach (nint window in _managed.Keys.ToArray())
+        {
+            if (GetWindowThreadProcessId(window, out uint owner) == 0 || owner != process)
+                continue;
+            Forget(window);
+            Restore(window);
+            _floating.Add(window);
+            changed = true;
+        }
+        if (changed)
+            ArrangeDirty();
+    }
+
     /// <summary>Forgets every placement and tiles the open windows again from scratch.</summary>
     internal void Retile()
     {
         if (!_active)
             return;
-        Stop();
+        Stop(handBack: false); // Keep where windows came from: they are tiled again straight away.
         _floating.Clear();
         Start();
     }
 
-    /// <summary>Runs a tiling shortcut on the window in front. Returns false when there was nothing to act on.</summary>
-    internal bool Handle(TilingAction action)
+    /// <summary>
+    /// Runs a tiling shortcut on the window in front. <paramref name="target"/> is the window that was in front when the
+    /// keys were pressed: if something else has come forward since, the shortcut is dropped rather than retargeted, so
+    /// Win+Q never closes a window you had already switched to. Returns false when there was nothing to act on.
+    /// </summary>
+    internal bool Handle(TilingAction action, nint target = 0)
     {
         if (!_active)
             return false;
         nint front = GetForegroundWindow();
+        if (target != 0 && target != front)
+            return false;
         if (action == TilingAction.Close)
             return front != 0 && GetWindowThreadProcessId(front, out uint process) != 0 && process != _ownProcess && Foreground.RequestClose(front);
         if (action == TilingAction.Float)
-            return ToggleFloating(front);
+            return !_paused && ToggleFloating(front); // Nothing moves while a game is in front.
         if (!_managed.TryGetValue(front, out var managed) || !_workspaces.TryGetValue(managed.Monitor, out var workspace))
             return false;
         workspace.Focus(front);
@@ -230,26 +265,30 @@ internal sealed partial class WindowTiler : IDisposable
         Adopt();
     }
 
-    /// <summary>Unhooks and hands every window back: full screen again if it was, and nothing left parked off screen.</summary>
-    private void Stop()
+    /// <summary>
+    /// Unhooks and, unless <paramref name="handBack"/> is false, hands every window back where it was before tiling:
+    /// maximized again if it was, and nothing left parked off screen.
+    /// </summary>
+    private void Stop(bool handBack = true)
     {
         _settle.Stop();
         _verify.Stop();
         foreach (nint hook in _hooks)
             UnhookWinEvent(hook);
         _hooks.Clear();
-        nint front = GetForegroundWindow();
-        foreach (var (window, managed) in _managed.OrderBy(pair => pair.Key == front))
+        foreach (nint window in _managed.Keys)
+            if (IsWindow(window))
+                SetBorder(window, DwmColorDefault);
+        // Put every window back where it was before Helios first moved it, maximized again if it was. The window in
+        // front goes last, so it stays in front.
+        if (handBack)
         {
-            if (!IsWindow(window))
-                continue;
-            SetBorder(window, DwmColorDefault);
-            if (managed.WasMaximized)
-                ShowWindowAsync(window, SwMaximize);
-            else if (managed.Parked && WorkArea(managed.Monitor) is { } area)
-                SetWindowPos(window, 0, area.X + area.Width / 8, area.Y + area.Height / 8, area.Width * 3 / 4, area.Height * 3 / 4,
-                    SwpNoZOrder | SwpNoActivate | SwpNoOwnerZOrder | SwpAsync);
+            nint front = GetForegroundWindow();
+            foreach (nint window in _originals.Keys.OrderBy(window => window == front).ToArray())
+                Restore(window);
+            _originals.Clear();
         }
+        _dragging = 0;
         _managed.Clear();
         _workspaces.Clear();
         _pending.Clear();
@@ -285,9 +324,15 @@ internal sealed partial class WindowTiler : IDisposable
         {
             case EventDestroy or EventHide or EventCloaked or EventMinimizeStart:
                 _pending.Remove(window);
-                if (eventType == EventDestroy)
+                bool destroyed = eventType == EventDestroy;
+                if (destroyed)
+                {
                     _floating.Remove(window);
-                if (Forget(window))
+                    _originals.Remove(window);
+                    if (_dragging == window)
+                        _dragging = 0;
+                }
+                if (Forget(window, destroyed))
                     ScheduleSettle();
                 break;
             case EventShow or EventUncloaked or EventMinimizeEnd:
@@ -300,7 +345,11 @@ internal sealed partial class WindowTiler : IDisposable
             case EventForeground:
                 Focused(window);
                 break;
+            case EventMoveSizeStart:
+                _dragging = window; // Held by the pointer: nothing moves it until it is let go.
+                break;
             case EventMoveSizeEnd:
+                _dragging = 0;
                 Dropped(window);
                 break;
         }
@@ -322,6 +371,18 @@ internal sealed partial class WindowTiler : IDisposable
 
     private void Focused(nint window)
     {
+        // Full screen ends when focus moves to another window, tiled or floating, on any monitor. Dialogs of the
+        // full-screen window itself (a save prompt) leave it alone.
+        nint owner = GetAncestor(window, GaRootOwner);
+        nint home = _managed.TryGetValue(window, out var own) ? own.Monitor : 0;
+        foreach (var (monitor, other) in _workspaces)
+        {
+            if (monitor != home && other.Fullscreen is { } full && (nint)full != window && (nint)full != owner && other.ExitFullscreen())
+                _dirty.Add(monitor);
+        }
+        if (_dirty.Count > 0)
+            ArrangeDirty();
+
         if (_managed.TryGetValue(window, out var managed))
         {
             var workspace = _workspaces[managed.Monitor];
@@ -386,15 +447,23 @@ internal sealed partial class WindowTiler : IDisposable
         if (!TilingPolicy.ShouldTile(candidate))
             return;
         nint monitor = MonitorFromWindow(window, 2);
-        _managed[window] = new Managed(monitor, IsZoomed(window));
+        if (!_originals.ContainsKey(window) && ReadPlacement(window) is { } original)
+            _originals[window] = original;
+        _managed[window] = new Managed(monitor);
         Workspace(monitor).Add(window);
         _dirty.Add(monitor);
     }
 
-    private bool Forget(nint window)
+    private bool Forget(nint window, bool destroyed = false)
     {
         if (!_managed.Remove(window, out var managed))
             return false;
+        // A window leaving the layout (minimized, floated, hidden) loses the accent; a closed one needs no call.
+        if (!destroyed && _borders.TryGetValue(window, out uint color) && color != DwmColorDefault && IsWindow(window))
+        {
+            uint reset = DwmColorDefault;
+            DwmSetWindowAttribute(window, DwmwaBorderColor, ref reset, sizeof(uint));
+        }
         _borders.Remove(window);
         if (_workspaces.TryGetValue(managed.Monitor, out var workspace))
         {
@@ -412,7 +481,6 @@ internal sealed partial class WindowTiler : IDisposable
         {
             Forget(window);
             _floating.Add(window);
-            SetBorder(window, DwmColorDefault);
             // Float it centered at a comfortable size, above the tiles.
             if (WorkArea(managed.Monitor) is { } area)
                 SetWindowPos(window, 0, area.X + area.Width / 6, area.Y + area.Height / 8, area.Width * 2 / 3, area.Height * 3 / 4,
@@ -440,13 +508,26 @@ internal sealed partial class WindowTiler : IDisposable
     {
         if (_paused)
             return;
-        foreach (nint monitor in _dirty.ToArray())
-            Arrange(monitor);
-        _dirty.Clear();
+        DrainDirty();
         UpdateBorders();
         _verify.Stop();
         if (_managed.Count > 0)
             _verify.Start();
+    }
+
+    /// <summary>
+    /// Arranges every monitor marked dirty. Arranging can mark more (a window that vanished mid-pass, windows moving
+    /// off a monitor that is gone), so it takes a snapshot each pass and runs again until nothing is left.
+    /// </summary>
+    private void DrainDirty()
+    {
+        for (int pass = 0; pass < 4 && _dirty.Count > 0; pass++)
+        {
+            var monitors = _dirty.ToArray();
+            _dirty.Clear();
+            foreach (nint monitor in monitors)
+                Arrange(monitor);
+        }
     }
 
     private void Arrange(nint monitor)
@@ -458,26 +539,38 @@ internal sealed partial class WindowTiler : IDisposable
         }
         _dirty.Remove(monitor);
         if (WorkArea(monitor) is not { } area)
+        {
+            Rehome(monitor, workspace);
             return;
+        }
         double scale = GetDpiForMonitor(monitor, 0, out uint dpi, out _) == 0 && dpi > 0 ? dpi / 96.0 : 1;
         var (inner, outer) = TilingPolicy.Pixels(_gaps, scale);
+        var bounds = MonitorBounds(monitor) ?? area;
         foreach (var placement in workspace.Arrange(area, inner, outer))
-            Place((nint)placement.Window, placement, area);
+            Place((nint)placement.Window, placement, area, bounds);
         if (workspace.Fullscreen is { } full)
             SetWindowPos((nint)full, 0, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate | SwpAsync); // To the top.
     }
 
-    private void Place(nint window, TilePlacement placement, TileRect area)
+    private void Place(nint window, TilePlacement placement, TileRect area, TileRect bounds)
     {
         if (!_managed.TryGetValue(window, out var managed))
             return;
         if (!IsWindow(window))
         {
-            Forget(window);
+            Forget(window, destroyed: true);
+            return;
+        }
+        if (window == _dragging)
+        {
+            managed.Applied = null; // Placed when it is let go.
             return;
         }
         var tile = placement.Rect;
-        if (!placement.OnScreen)
+        // A column scrolled partly off its monitor peeks in from the edge, unless another display sits on that side:
+        // then it would cover part of that display, so it parks like a column that is fully out of view.
+        bool parked = !placement.OnScreen || SpillsOntoAnotherDisplay(tile, bounds);
+        if (parked)
         {
             // Park the column beyond every display on its side, at full size, so it keeps rendering (and its live
             // preview in the switcher keeps working) without showing on a neighboring monitor.
@@ -495,7 +588,7 @@ internal sealed partial class WindowTiler : IDisposable
             ? new Rect(frame.Left - current.Left, frame.Top - current.Top, current.Right - frame.Right, current.Bottom - frame.Bottom)
             : default; // Unknown until the window is restored: refined on the next check.
         var target = new Rect(tile.X - inset.Left, tile.Y - inset.Top, tile.Right + inset.Right, tile.Bottom + inset.Bottom);
-        managed.Parked = !placement.OnScreen;
+        managed.Parked = parked;
         managed.Refine = restore;
         if (!restore && managed.Applied == target && current == target)
             return;
@@ -511,7 +604,7 @@ internal sealed partial class WindowTiler : IDisposable
             return;
         foreach (var (window, managed) in _managed)
         {
-            if (managed.Applied is not { } applied)
+            if (managed.Applied is not { } applied || window == _dragging)
                 continue;
             if (managed.Refine || IsZoomed(window) || GetWindowRect(window, out var current) && current != applied)
             {
@@ -519,11 +612,7 @@ internal sealed partial class WindowTiler : IDisposable
                 _dirty.Add(managed.Monitor);
             }
         }
-        if (_dirty.Count == 0)
-            return;
-        foreach (nint monitor in _dirty.ToArray())
-            Arrange(monitor);
-        _dirty.Clear();
+        DrainDirty();
     }
 
     /// <summary>The focused tile wears the accent on its window border, the others the system default.</summary>
@@ -540,6 +629,69 @@ internal sealed partial class WindowTiler : IDisposable
             return;
         _borders[window] = color;
         DwmSetWindowAttribute(window, DwmwaBorderColor, ref color, sizeof(uint));
+    }
+
+    /// <summary>Windows on a monitor that has been disconnected move to the monitor Windows put them on.</summary>
+    private void Rehome(nint monitor, TilingWorkspace workspace)
+    {
+        _workspaces.Remove(monitor);
+        foreach (long id in workspace.Windows.ToArray())
+        {
+            nint window = (nint)id;
+            if (!_managed.TryGetValue(window, out var managed))
+                continue;
+            nint target = MonitorFromWindow(window, 2);
+            managed.Monitor = target;
+            managed.Applied = null;
+            Workspace(target).Add(id);
+            _dirty.Add(target);
+        }
+    }
+
+    private static bool SpillsOntoAnotherDisplay(TileRect tile, TileRect bounds)
+    {
+        if (tile.X < bounds.X && MonitorFromRect(new Rect(tile.X, tile.Y, bounds.X, tile.Bottom), 0) != 0)
+            return true;
+        return tile.Right > bounds.Right && MonitorFromRect(new Rect(bounds.Right, tile.Y, tile.Right, tile.Bottom), 0) != 0;
+    }
+
+    /// <summary>Where a window was, for handing it back.</summary>
+    private static WindowPlacement? ReadPlacement(nint window)
+    {
+        var placement = new WindowPlacement { Length = Marshal.SizeOf<WindowPlacement>() };
+        return GetWindowPlacement(window, ref placement) ? placement : null;
+    }
+
+    /// <summary>
+    /// Puts a window back where it was before Helios tiled it, maximized again if it was. A window minimized now stays
+    /// minimized but restores to its old place; one hidden to the tray, or not responding, is left alone.
+    /// </summary>
+    private void Restore(nint window)
+    {
+        if (!_originals.Remove(window, out var placement) || !IsWindow(window) || !IsWindowVisible(window)
+            || TaskWindows.IsCloaked(window) || IsHungAppWindow(window))
+            return;
+        bool maximized = placement.ShowCmd == SwShowMaximized;
+        if (IsIconic(window))
+        {
+            placement.ShowCmd = SwShowMinNoActive;
+            placement.Flags = maximized ? placement.Flags | WpfRestoreToMaximized : placement.Flags & ~WpfRestoreToMaximized;
+        }
+        else
+        {
+            placement.ShowCmd = maximized ? SwShowMaximized : SwShowNoActivate;
+        }
+        placement.Length = Marshal.SizeOf<WindowPlacement>();
+        SetWindowPlacement(window, ref placement);
+    }
+
+    private static TileRect? MonitorBounds(nint monitor)
+    {
+        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+        if (!GetMonitorInfo(monitor, ref info))
+            return null;
+        var bounds = info.Monitor;
+        return new TileRect(bounds.Left, bounds.Top, bounds.Right - bounds.Left, bounds.Bottom - bounds.Top);
     }
 
     private static TileRect? WorkArea(nint monitor)
@@ -560,6 +712,17 @@ internal sealed partial class WindowTiler : IDisposable
     private struct Point
     {
         public int X, Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WindowPlacement
+    {
+        public int Length;
+        public uint Flags;
+        public int ShowCmd;
+        public Point MinPosition;
+        public Point MaxPosition;
+        public Rect NormalPosition;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -590,6 +753,11 @@ internal sealed partial class WindowTiler : IDisposable
     [DllImport("user32.dll")][return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll")][return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetCursorPos(out Point point);
     [DllImport("user32.dll")] private static extern nint MonitorFromPoint(Point point, uint flags);
+    [DllImport("user32.dll")] private static extern nint MonitorFromRect(in Rect rect, uint flags);
+    [DllImport("user32.dll")][return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetWindowPlacement(nint window, ref WindowPlacement placement);
+    [DllImport("user32.dll")][return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetWindowPlacement(nint window, ref WindowPlacement placement);
+    [DllImport("user32.dll")][return: MarshalAs(UnmanagedType.Bool)] private static extern bool IsWindowVisible(nint window);
+    [DllImport("user32.dll")][return: MarshalAs(UnmanagedType.Bool)] private static extern bool IsHungAppWindow(nint window);
     [DllImport("user32.dll")] private static extern nint MonitorFromWindow(nint window, uint flags);
     [DllImport("user32.dll")][return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetMonitorInfo(nint monitor, ref MonitorInfo info);
     [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);

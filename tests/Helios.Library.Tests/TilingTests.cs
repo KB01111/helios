@@ -233,6 +233,36 @@ public sealed class TilingLayoutTests
         Assert.False(workspace.Add(2));
     }
 
+    [Theory]
+    [InlineData(TilingLayout.Dwindle)]
+    [InlineData(TilingLayout.Master)]
+    public void SmallScreensWithLargeGapsNeverProduceUnusableTiles(TilingLayout layout)
+    {
+        // A handheld at 200% with Large gaps (36 px between tiles) and many windows.
+        var workspace = new TilingWorkspace(layout);
+        for (long window = 1; window <= 14; window++)
+            workspace.Add(window);
+        foreach (var placement in workspace.Arrange(new TileRect(0, 0, 800, 480), 36, 52))
+        {
+            Assert.True(placement.Rect.Width >= TilingWorkspace.MinTile, $"{layout}: {placement.Rect}");
+            Assert.True(placement.Rect.Height >= TilingWorkspace.MinTile, $"{layout}: {placement.Rect}");
+        }
+    }
+
+    [Fact]
+    public void AFullScreenWindowIsTheDropTargetEverywhereItCovers()
+    {
+        var workspace = With(TilingLayout.Dwindle, 1, 2);
+        workspace.ToggleFullscreen();
+        Arrange(workspace);
+        Assert.Equal(2, workspace.WindowAt(100, 100));
+        Assert.Equal(1, workspace.WindowAt(100, 100, except: 2));
+        Assert.True(workspace.ExitFullscreen());
+        Assert.False(workspace.ExitFullscreen());
+        Arrange(workspace);
+        Assert.Equal(1, workspace.WindowAt(100, 100));
+    }
+
     [Fact]
     public void TilesNeverOverlap()
     {

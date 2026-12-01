@@ -41,10 +41,28 @@ public sealed partial class Dashboard
             return;
         var preferences = _preferences;
         tiler.Configure(TilingActive, preferences.Layout, preferences.Gaps, preferences.FocusBorder, AccentColor());
-        if (_altTab is { } hook)
-            hook.TilingKeys = tiler.IsActive;
+        SyncKeyboardHook();
         RenderTilingStatus();
     }
+
+    /// <summary>
+    /// The keyboard hook runs while something needs it: Alt+Tab in Xbox mode with the setting on, or the tiling
+    /// shortcuts while tiling is on. Every change to either (a setting, Xbox mode, sleep) comes through here, so turning
+    /// tiling on from Settings or the palette starts the shortcuts at once.
+    /// </summary>
+    private void SyncKeyboardHook()
+    {
+        if (_altTab is not { } hook)
+            return;
+        bool altTab = _altTabEnabled && XboxMode.IsActive() == true;
+        bool tiling = _tiler?.IsActive == true;
+        hook.AltTab = altTab;
+        hook.TilingKeys = tiling;
+        hook.SetEnabled(!Inspection.Enabled && !_suspended && !_closed && (altTab || tiling));
+    }
+
+    /// <summary>The game Helios launched has been identified: if its window was tiled before that, it floats again.</summary>
+    private void FloatGameProcess(uint process) => _tiler?.ReleaseProcess(process);
 
     /// <summary>Nothing moves while a game is in front; the tiles catch up when it leaves.</summary>
     private void PauseTilingFor(OverlayRoute route)
@@ -53,7 +71,7 @@ public sealed partial class Dashboard
         _tiler?.RefreshFocus(); // Helios's own windows send no events to the tiler; the border still moves off the app.
     }
 
-    private void TilingKeyPressed(TilingAction action)
+    private void TilingKeyPressed(TilingAction action, nint target)
     {
         if (action == TilingAction.Switcher)
         {
@@ -62,7 +80,7 @@ public sealed partial class Dashboard
             _switcher?.Next();
             return;
         }
-        _tiler?.Handle(action);
+        _tiler?.Handle(action, target);
     }
 
     private void RetileClicked(object sender, RoutedEventArgs args) => Retile();

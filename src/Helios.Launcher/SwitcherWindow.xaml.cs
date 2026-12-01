@@ -565,11 +565,50 @@ public sealed partial class SwitcherWindow : Window
         args.Handled = true;
     }
 
+    private global::Windows.Foundation.Point? _touchStart;
+
+    /// <summary>A touch travelling this far sideways is a swipe through the apps, not a tap.</summary>
+    private const double SwipeDistance = 48;
+
+    /// <summary>A touch that moves less than this before it lifts is a tap.</summary>
+    private const double TapSlop = 14;
+
     private void RootPressed(object sender, PointerRoutedEventArgs args)
     {
         if (!IsOpen)
             return;
         var point = args.GetCurrentPoint(Root).Position;
+        if (args.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Touch)
+        {
+            // Touch decides on release: a tap switches, a sideways swipe moves through the apps.
+            _touchStart = point;
+            Root.CapturePointer(args.Pointer);
+            args.Handled = true;
+            return;
+        }
+        PressAt(point);
+        args.Handled = true;
+    }
+
+    private void RootReleased(object sender, PointerRoutedEventArgs args)
+    {
+        if (_touchStart is not { } start || !IsOpen)
+            return;
+        _touchStart = null;
+        Root.ReleasePointerCapture(args.Pointer);
+        var point = args.GetCurrentPoint(Root).Position;
+        double dx = point.X - start.X, dy = point.Y - start.Y;
+        if (Math.Abs(dx) >= SwipeDistance && Math.Abs(dx) > Math.Abs(dy))
+            Move(dx < 0 ? 1 : -1); // Swipe left to bring the next app in, as on a scrolling row.
+        else if (Math.Abs(dx) + Math.Abs(dy) <= TapSlop)
+            PressAt(start);
+        args.Handled = true;
+    }
+
+    private void RootTouchCanceled(object sender, PointerRoutedEventArgs args) => _touchStart = null;
+
+    private void PressAt(global::Windows.Foundation.Point point)
+    {
         int index = _view.ItemAt(new Vector2((float)point.X, (float)point.Y));
         if (index >= 0)
         {
@@ -597,7 +636,6 @@ public sealed partial class SwitcherWindow : Window
         {
             Cancel(); // A click on the dimmed screen outside the ring or the frames.
         }
-        args.Handled = true;
     }
 
     private void RootPointerMoved(object sender, PointerRoutedEventArgs args)

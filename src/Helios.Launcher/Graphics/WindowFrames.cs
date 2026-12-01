@@ -40,8 +40,11 @@ internal sealed class WindowFrames : ISwitcherView
     private double _rasterScale = 1;
     private int _selected;
     private int _hovered = -1;
-    private int _scrollGeneration;
-    private bool _scrolling, _previewsWanted;
+    private int _settleGeneration;
+
+    /// <summary>Cards are moving (opening, scrolling, closing a gap): DWM previews wait for them to land.</summary>
+    private bool _settling;
+    private bool _previewsWanted;
 
     /// <summary>
     /// <see cref="Host"/> rides the row's scroll through an expression; <see cref="Element"/>, the card inside it, takes
@@ -156,8 +159,8 @@ internal sealed class WindowFrames : ISwitcherView
     public void Clear()
     {
         HidePreviews();
-        _scrollGeneration++;
-        _scrolling = false;
+        _settleGeneration++;
+        _settling = false;
         _frames.Clear();
         _host.Children.Clear();
     }
@@ -175,6 +178,10 @@ internal sealed class WindowFrames : ISwitcherView
         }
         _strip.InsertScalar("Open", 0);
         Spring(_strip, "Open", 1, damping: .72f, periodMs: 60);
+        int farthest = 0;
+        for (int index = 0; index < _frames.Count; index++)
+            farthest = Math.Max(farthest, Math.Min(Math.Abs(index - _selected), 6));
+        HoldPreviews(20 + farthest * 34 + 420); // The last card's delay plus its rise.
         for (int index = 0; index < _frames.Count; index++)
         {
             int distance = Math.Abs(index - _selected);
@@ -273,6 +280,8 @@ internal sealed class WindowFrames : ISwitcherView
             }
             if (_frames.Count > 0)
                 Select(Math.Min(index, _frames.Count - 1));
+            if (Motion.Enabled)
+                HoldPreviews(330); // The cards beside the gap slide over, even when the row does not scroll.
             removed();
         }
         if (!Motion.Enabled)
@@ -304,24 +313,32 @@ internal sealed class WindowFrames : ISwitcherView
         if (Math.Abs(next - _scroll) > .5f)
         {
             _scroll = next;
-            int generation = ++_scrollGeneration;
-            // DWM previews cannot ride the compositor animation: they step aside and come back where the row lands.
-            DisposePreviews();
-            _scrolling = true;
             if (Motion.Enabled)
                 Spring(_strip, "Scroll", next, damping: .82f, periodMs: 55);
             else
                 _strip.InsertScalar("Scroll", next);
-            Motion.After(Motion.Enabled ? 260 : 0, () =>
-            {
-                if (generation != _scrollGeneration)
-                    return;
-                _scrolling = false;
-                if (_previewsWanted)
-                    ShowPreviews();
-            });
+            HoldPreviews(260);
         }
         UpdateEmphasis();
+    }
+
+    /// <summary>
+    /// DWM previews sit in fixed screen rectangles and cannot ride compositor animations: they step aside while cards
+    /// move and come back where the cards land. The newest hold wins.
+    /// </summary>
+    private void HoldPreviews(double milliseconds)
+    {
+        int generation = ++_settleGeneration;
+        DisposePreviews();
+        _settling = true;
+        Motion.After(Motion.Enabled ? milliseconds : 0, () =>
+        {
+            if (generation != _settleGeneration)
+                return;
+            _settling = false;
+            if (_previewsWanted)
+                ShowPreviews();
+        });
     }
 
     private void MoveRing(int index)
@@ -365,7 +382,7 @@ internal sealed class WindowFrames : ISwitcherView
     internal void ShowPreviews()
     {
         _previewsWanted = true;
-        if (!LivePreviews || _scrolling)
+        if (!LivePreviews || _settling)
             return;
         for (int index = 0; index < _frames.Count; index++)
         {

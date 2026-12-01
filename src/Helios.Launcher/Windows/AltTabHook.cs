@@ -38,8 +38,11 @@ internal sealed partial class AltTabHook : IDisposable
     /// <summary>Raised on the UI thread.</summary>
     internal event Action<SwitcherKey>? KeyPressed;
 
-    /// <summary>A tiling shortcut, raised on the UI thread. Key repeat repeats it, so holding a resize keeps resizing.</summary>
-    internal event Action<TilingAction>? TilingKeyPressed;
+    /// <summary>
+    /// A tiling shortcut, raised on the UI thread with the window that was in front when it was pressed. Key repeat
+    /// repeats it, so holding a resize keeps resizing.
+    /// </summary>
+    internal event Action<TilingAction, nint>? TilingKeyPressed;
 
     /// <summary>Alt+Tab opens the Helios switcher (Xbox mode with the setting on).</summary>
     internal bool AltTab { get => _altTabKeys; set => _altTabKeys = value; }
@@ -49,6 +52,10 @@ internal sealed partial class AltTabHook : IDisposable
 
     // Read on the hook thread.
     private volatile bool _altTabKeys = true, _tilingKeys;
+
+    // Keys whose press a tiling shortcut swallowed. Their release goes the same way, whatever the modifiers are by
+    // then, so an app never sees a release without its press, or misses one. Only the hook thread touches it.
+    private readonly HashSet<int> _consumed = [];
 
     internal bool IsRunning => _thread is not null;
 
@@ -136,14 +143,14 @@ internal sealed partial class AltTabHook : IDisposable
         bool down = message == WmKeyDown || message == WmSysKeyDown;
         int vk = (int)key.VirtualKey;
 
-        if (!_session && TilingKeys && IsWinDown() && !IsDown(VkMenu) && Tiling(vk) is { } tiling)
+        if (!down && _consumed.Remove(vk))
+            return 1;
+        if (down && !_session && TilingKeys && IsWinDown() && !IsDown(VkMenu) && Tiling(vk) is { } tiling)
         {
-            if (down)
-            {
-                Post(tiling);
-                PostThreadMessage(_threadId, WmMaskWin, 0, 0);
-            }
-            return 1; // Swallow the press and its release, so Windows does not snap or open Task View too.
+            _consumed.Add(vk);
+            Post(tiling, GetForegroundWindow());
+            PostThreadMessage(_threadId, WmMaskWin, 0, 0);
+            return 1; // Swallowed, so Windows does not snap or open Task View too.
         }
 
         if (!_session)
@@ -191,7 +198,7 @@ internal sealed partial class AltTabHook : IDisposable
 
     private void Post(SwitcherKey key) => _queue.TryEnqueue(() => KeyPressed?.Invoke(key));
 
-    private void Post(TilingAction action) => _queue.TryEnqueue(() => TilingKeyPressed?.Invoke(action));
+    private void Post(TilingAction action, nint target) => _queue.TryEnqueue(() => TilingKeyPressed?.Invoke(action, target));
 
     /// <summary>Win+Arrow focuses, with Shift moves, with Ctrl resizes; Win+F, Win+Shift+F, Win+Q and Win+Tab.</summary>
     private static TilingAction? Tiling(int vk)
@@ -279,5 +286,6 @@ internal sealed partial class AltTabHook : IDisposable
     [DllImport("user32.dll")][return: MarshalAs(UnmanagedType.Bool)] private static extern bool PostThreadMessage(uint thread, uint message, nint wParam, nint lParam);
     [DllImport("user32.dll")] private static extern uint SendInput(uint count, Input[] inputs, int size);
     [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern nint GetModuleHandle(string? name);
 }
