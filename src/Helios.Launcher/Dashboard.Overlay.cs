@@ -21,7 +21,9 @@ public sealed partial class Dashboard
     private OverlayWindow? _overlay;
     private ShellHooks? _hooks;
     private DispatcherQueueTimer? _foregroundCheck;
+    private DispatcherQueueTimer? _gameCheck;
     private GameSession? _session;
+    private ManualGameProcess? _manualSession;
     private Process? _sessionProcess;
     private uint? _sessionPid;
     private nint _overlayTarget;
@@ -43,16 +45,30 @@ public sealed partial class Dashboard
         // Games often switch to full screen a moment after they take the foreground, so look again periodically.
         _foregroundCheck = DispatcherQueue.CreateTimer();
         _foregroundCheck.Interval = TimeSpan.FromSeconds(1.5);
-        _foregroundCheck.Tick += (_, _) => ForegroundChanged();
+        _foregroundCheck.Tick += (_, _) =>
+        {
+            if (_gameCheck?.IsRunning != true)
+                ForegroundChanged();
+        };
+        // Observe the game even while Helios is in front or the overlay is disabled.
+        _gameCheck = DispatcherQueue.CreateTimer();
+        _gameCheck.Interval = _foregroundCheck.Interval;
+        _gameCheck.Tick += (_, _) =>
+        {
+            ForegroundChanged();
+            if (_session is null && _hdrForGame.Length == 0 && !_launching)
+                _gameCheck.Stop();
+        };
         Root.AddHandler(PointerMovedEvent, new PointerEventHandler(RootPointerMoved), true);
         _window.Closed += (_, _) =>
         {
             _foregroundCheck.Stop();
             _hooks?.Dispose();
             _overlay?.Shutdown();
-            _sessionProcess?.Dispose();
-            if (_hdrForGame)
-                HdrDisplay.Set(false); // Leave the desktop as it was.
+            _gameCheck.Stop();
+            EndSession();
+            // The queue runs off the UI thread, so close can finish pending work and retry before exit.
+            QueueHdrWork(RestoreGameHdr).GetAwaiter().GetResult();
         };
         RenderOverlaySetting();
     }
@@ -83,9 +99,11 @@ public sealed partial class Dashboard
 
     // ---- Foreground tracking ----
 
-    private (ForegroundWindow Window, OverlayRoute Route) ReadForeground()
+    private (ForegroundWindow Window, OverlayRoute Route) ReadForeground() =>
+        RouteForeground(Helios_Launcher.Windows.Foreground.Read());
+
+    private (ForegroundWindow Window, OverlayRoute Route) RouteForeground(ForegroundWindow window)
     {
-        var window = Helios_Launcher.Windows.Foreground.Read();
         bool helios = window.ProcessId == (uint)Environment.ProcessId;
         bool session = _session is not null && _sessionPid == window.ProcessId && window.ProcessId != 0;
         // Xbox mode shows apps full screen, so a maximized editor must not pass for a borderless game.
@@ -97,30 +115,49 @@ public sealed partial class Dashboard
 
     private void ForegroundChanged()
     {
-        if (_session is not null && _sessionProcess is { } process && HasExited(process))
-            EndSession();
+        if (_closed)
+            return;
+        var window = Helios_Launcher.Windows.Foreground.Read();
+        if (_manualSession is { } manual)
+        {
+            if (manual.Update(window.ProcessId, out uint pid))
+                _sessionPid = pid;
+            else
+                EndSession();
+        }
+        else if (_session is { } current)
+        {
+            if (_sessionProcess is { } process && HasExited(process)
+                || _sessionProcess is null && Environment.TickCount64 - current.LaunchTick > 180_000)
+                EndSession();
+            else if (_sessionProcess is null && window.ProcessId != 0)
+                TryBindForeground(current, window);
+        }
         CheckGameHdr();
 
-        var (window, route) = ReadForeground();
-        if (_session is { } current && _sessionPid is null && window.ProcessId != 0)
-        {
-            var since = TimeSpan.FromMilliseconds(Environment.TickCount64 - current.LaunchTick);
-            if (OverlayPolicy.CanBeSession(current.Game.Source, window.ProcessPath, window.ProcessId == (uint)Environment.ProcessId, since))
-            {
-                _sessionPid = window.ProcessId;
-                try
-                {
-                    _sessionProcess = Process.GetProcessById((int)window.ProcessId);
-                }
-                catch (Exception error) when (error is ArgumentException or InvalidOperationException)
-                {
-                    _sessionProcess = null;
-                }
-                (window, route) = ReadForeground();
-            }
-        }
+        var (_, route) = RouteForeground(window);
         // The hotkey is only taken while a non-Steam game is in front, so desktop apps keep Ctrl+Shift+H.
         _hooks?.SetHotKey(_overlayEnabled && route == OverlayRoute.Game);
+    }
+
+    private void TryBindForeground(GameSession current, ForegroundWindow window)
+    {
+        var since = TimeSpan.FromMilliseconds(Environment.TickCount64 - current.LaunchTick);
+        if (!OverlayPolicy.CanBeSession(current.Game.Source, window.ProcessPath, window.ProcessId == (uint)Environment.ProcessId, since))
+            return;
+        try
+        {
+            var process = Process.GetProcessById((int)window.ProcessId);
+            if (current.Game.Source == GameSource.Manual)
+                _manualSession = new ManualGameProcess(process);
+            else
+                _sessionProcess = process;
+            _sessionPid = window.ProcessId;
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException)
+        {
+            // The window disappeared before it could be bound.
+        }
     }
 
     /// <summary>True when a process is one of the apps on the Apps shelf (an executable added by hand, say).</summary>
@@ -139,15 +176,21 @@ public sealed partial class Dashboard
         }
     }
 
-    private void StartSession(GameEntry game)
+    private void StartSession(GameEntry game, Process? manualProcess)
     {
         EndSession();
         _session = new GameSession(game, DateTimeOffset.UtcNow, Environment.TickCount64);
+        if (manualProcess is not null)
+            _manualSession = new ManualGameProcess(manualProcess);
+        _gameCheck?.Start();
+        ForegroundChanged();
     }
 
     private void EndSession()
     {
         _session = null;
+        _manualSession?.Dispose();
+        _manualSession = null;
         _sessionPid = null;
         _sessionProcess?.Dispose();
         _sessionProcess = null;

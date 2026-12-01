@@ -29,23 +29,29 @@ internal sealed class CinematicBackdrop
 
     private readonly GraphicsEngine _graphics;
     private readonly ContainerVisual _root;
+    private readonly LayerVisual _artwork;
     private readonly Layer _a, _b;
     private readonly SpriteVisual _vignette;
     private Layer _front;
     private Art? _art;
     private string? _path;
-    private int _request;
+    private int _request, _transition;
     private float _opacity = .55f;
     private float _blur;
     private float _bakedCover, _bakedBlur = -1, _bakedSaturation = -1;
     private Vector2 _size;
-    private bool _living;
+    private bool _living, _artworkFadingOut;
 
     internal CinematicBackdrop(UIElement host, GraphicsEngine graphics)
     {
         _graphics = graphics;
         var compositor = graphics.Compositor;
         _root = compositor.CreateContainerVisual();
+        // Flatten the crossfade before applying the layout's opacity.
+        _artwork = compositor.CreateLayerVisual();
+        _artwork.RelativeSizeAdjustment = Vector2.One;
+        _artwork.Opacity = _opacity;
+        _root.Children.InsertAtTop(_artwork);
         _a = new Layer(compositor.CreateSpriteVisual());
         _b = new Layer(compositor.CreateSpriteVisual());
         _front = _a;
@@ -53,7 +59,7 @@ internal sealed class CinematicBackdrop
         {
             layer.Visual.RelativeSizeAdjustment = Vector2.One;
             layer.Visual.Opacity = 0;
-            _root.Children.InsertAtTop(layer.Visual);
+            _artwork.Children.InsertAtTop(layer.Visual);
         }
 
         // Darkened corners pull the eye toward the hero and the shelf; drawn as a gradient, so it costs almost nothing.
@@ -111,8 +117,8 @@ internal sealed class CinematicBackdrop
     internal void SetOpacity(float opacity)
     {
         _opacity = opacity;
-        if (_front.HasImage)
-            Fade(_front.Visual, opacity, 450);
+        if (_art is not null)
+            Fade(_artwork, opacity, 450);
     }
 
     /// <summary>Eases the blur to a new strength, for example sharper art on a game's details page.</summary>
@@ -174,7 +180,16 @@ internal sealed class CinematicBackdrop
         if (art is null)
         {
             // Nothing to show: fade the current picture out.
-            Fade(_front.Visual, 0, 520);
+            int fade = ++_transition;
+            _artworkFadingOut = true;
+            Fade(_artwork, 0, 520);
+            Motion.After(Motion.Enabled ? 560 : 0, () =>
+            {
+                if (fade != _transition)
+                    return;
+                HideLayer(_a);
+                HideLayer(_b);
+            });
             return;
         }
         Present(art, transition);
@@ -221,19 +236,25 @@ internal sealed class CinematicBackdrop
         var target = transition == Transition.Instant ? _front : Other(_front);
         if (Bake(art) is not { } surface)
             return;
+        int fade = ++_transition;
+        bool hasOutgoing = _front.IsVisible;
+        if (!hasOutgoing || transition == Transition.Instant || !Motion.Enabled)
+            Fade(_artwork, _opacity, 0);
+        else if (_artworkFadingOut)
+            Fade(_artwork, _opacity, 450);
+        _artworkFadingOut = false;
         target.Set(surface, _graphics.Compositor);
         var visual = target.Visual;
         visual.CenterPoint = new Vector3(_size / 2, 0);
 
         if (transition == Transition.Instant || !Motion.Enabled)
         {
-            var other = Other(target);
-            other.Visual.StopAnimation("Opacity");
-            other.Visual.Opacity = 0;
+            HideLayer(Other(target));
             visual.StopAnimation("Scale");
             visual.Scale = Vector3.One;
             visual.StopAnimation("Opacity");
-            visual.Opacity = _opacity;
+            visual.Opacity = 1;
+            target.IsVisible = true;
             _front = target;
             return;
         }
@@ -242,8 +263,9 @@ internal sealed class CinematicBackdrop
         // is done: a true crossfade, without the dip toward the base color that fading both layers would cause.
         var outgoing = _front;
         _front = target;
-        _root.Children.Remove(visual);
-        _root.Children.InsertBelow(visual, _vignette);
+        _artwork.Children.Remove(visual);
+        _artwork.Children.InsertAtTop(visual);
+        target.IsVisible = true;
         visual.StopAnimation("Opacity");
         visual.Opacity = 0;
         double duration = transition == Transition.Reveal ? 560 : 600;
@@ -255,13 +277,11 @@ internal sealed class CinematicBackdrop
             settle.Duration = Motion.Ms(1400);
             visual.StartAnimation("Scale", settle);
         }
-        Motion.Scalar(visual, "Opacity", _opacity, duration, Motion.EaseInOut);
+        Motion.Scalar(visual, "Opacity", 1, duration, Motion.EaseInOut);
         Motion.After(duration + 40, () =>
         {
-            if (outgoing == _front)
-                return; // Another bake already went into the outgoing layer.
-            outgoing.Visual.StopAnimation("Opacity");
-            outgoing.Visual.Opacity = 0;
+            if (fade == _transition)
+                HideLayer(outgoing);
         });
     }
 
@@ -319,9 +339,16 @@ internal sealed class CinematicBackdrop
 
     private Layer Other(Layer layer) => layer == _a ? _b : _a;
 
+    private static void HideLayer(Layer layer)
+    {
+        layer.IsVisible = false;
+        layer.Visual.StopAnimation("Opacity");
+        layer.Visual.Opacity = 0;
+    }
+
     private static void Fade(Visual visual, float to, double durationMs)
     {
-        if (!Motion.Enabled)
+        if (!Motion.Enabled || durationMs == 0)
         {
             visual.StopAnimation("Opacity");
             visual.Opacity = to;
@@ -363,6 +390,7 @@ internal sealed class CinematicBackdrop
         if (_graphics.Suspended)
         {
             _request++;
+            _transition++;
             _art?.Dispose();
             _art = null;
             _a.Release();
@@ -413,7 +441,7 @@ internal sealed class CinematicBackdrop
         private CompositionSurfaceBrush? _brush;
 
         internal SpriteVisual Visual { get; } = visual;
-        internal bool HasImage => _surface is not null;
+        internal bool IsVisible { get; set; }
 
         internal void Set(CompositionDrawingSurface surface, Compositor compositor)
         {
@@ -438,6 +466,7 @@ internal sealed class CinematicBackdrop
             _surface?.Dispose();
             _surface = null;
             Visual.Opacity = 0;
+            IsVisible = false;
         }
     }
 }
