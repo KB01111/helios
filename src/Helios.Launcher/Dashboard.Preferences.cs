@@ -14,7 +14,7 @@ namespace Helios_Launcher;
 /// </summary>
 public sealed partial class Dashboard
 {
-    private enum SettingsPage { XboxMode, Apps, Tiling, Appearance, Motion, Graphics, Sound, Overlay, Input, Display, Plugins, About }
+    private enum SettingsPage { XboxMode, Apps, Tiling, Bluetooth, Windows, Appearance, Motion, Graphics, Sound, Overlay, Input, Plugins, Display, About }
 
     private UiPreferences _preferences = UiPreferences.Default;
     private readonly List<Action> _preferenceRenderers = [];
@@ -31,6 +31,8 @@ public sealed partial class Dashboard
         (SettingsPage.XboxMode, "", "Xbox mode"),
         (SettingsPage.Apps, "", "Apps and switching"),
         (SettingsPage.Tiling, "", "Window tiling"),
+        (SettingsPage.Bluetooth, "\uE702", "Bluetooth"),
+        (SettingsPage.Windows, "\uE713", "Windows"),
         (SettingsPage.Appearance, "", "Appearance"),
         (SettingsPage.Motion, "", "Motion"),
         (SettingsPage.Graphics, "", "Graphics"),
@@ -76,6 +78,8 @@ public sealed partial class Dashboard
             switcher.BlackLevel.Enabled = preferences.HdrBlackLevel;
         if (previous.Focus != preferences.Focus || previous.Zoom != preferences.Zoom || previous.Labels != preferences.Labels)
             TileEffects.ApplyAll();
+        if (previous.Zoom != preferences.Zoom || previous.Focus != preferences.Focus)
+            ApplyLayoutMetrics();
         if (previous.Home != preferences.Home)
         {
             ApplyHomeFocus();
@@ -157,6 +161,8 @@ public sealed partial class Dashboard
     {
         SettingsPage.Apps => AppsCard,
         SettingsPage.Tiling => TilingCard,
+        SettingsPage.Bluetooth => BluetoothCard,
+        SettingsPage.Windows => WindowsSettingsCard,
         SettingsPage.Appearance => AppearanceCard,
         SettingsPage.Motion => MotionCard,
         SettingsPage.Graphics => GraphicsCard,
@@ -180,6 +186,13 @@ public sealed partial class Dashboard
             button.Foreground = ThemeBrush(each == page ? "TextFillColorPrimaryBrush" : "HeliosMuted");
         }
         DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, MoveSettingsIndicator);
+        if (changed)
+        {
+            if (page == SettingsPage.Bluetooth)
+                _ = RefreshBluetoothAsync();
+            else
+                StopBluetoothScan();
+        }
         if (!changed || !animate)
             return;
         var card = SettingsCard(page);
@@ -191,6 +204,12 @@ public sealed partial class Dashboard
             _ = RefreshStartupAsync();
         if (page == SettingsPage.Plugins)
             _ = RenderPluginsAsync();
+    }
+
+    private void OpenSettingsPage(SettingsPage page)
+    {
+        ShowSettingsPage(page);
+        Navigate(Screen.Settings, MenuCue.Switch);
     }
 
     private void MoveSettingsIndicator()

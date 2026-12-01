@@ -266,10 +266,9 @@
                         </Grid>
                         <StackPanel x:Name="ShelfRow" Spacing="6" Visibility="Collapsed">
                             <TextBlock x:Name="ShelfTitle" Text="Jump back in" FontSize="20" FontWeight="SemiBold" />
-                            <!-- Negative margins give the focus glow room without moving the shelf. -->
                             <ScrollViewer x:Name="ShelfScroll" Loaded="MenuScrollLoaded" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Hidden"
-                                          VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled" Margin="-20,-12,-20,-12">
-                                <ItemsRepeater x:Name="Shelf" ItemTemplate="{StaticResource GameTile}" Margin="20,22">
+                                          VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
+                                <ItemsRepeater x:Name="Shelf" ItemTemplate="{StaticResource GameTile}">
                                     <ItemsRepeater.Layout><StackLayout Orientation="Horizontal" Spacing="20" /></ItemsRepeater.Layout>
                                 </ItemsRepeater>
                             </ScrollViewer>
@@ -278,11 +277,13 @@
                         <StackPanel x:Name="AppsRow" Spacing="6" Visibility="Collapsed">
                             <StackPanel Orientation="Horizontal" Spacing="12">
                                 <TextBlock x:Name="AppsTitle" Text="Apps" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                <Button x:Name="CodingHomeButton" Content="Open coding app" Style="{StaticResource HeliosPill}"
+                                        Padding="10,3" MinHeight="28" Visibility="Collapsed" Click="OpenCodingAppClicked" />
                                 <TextBlock x:Name="AppsHint" FontSize="13" Foreground="{ThemeResource HeliosMuted}" VerticalAlignment="Center" />
                             </StackPanel>
                             <ScrollViewer x:Name="AppsScroll" Loaded="MenuScrollLoaded" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Hidden"
-                                          VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled" Margin="-12,0">
-                                <ItemsRepeater x:Name="AppsShelf" ItemTemplate="{StaticResource GameTile}" Margin="12,10">
+                                          VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
+                                <ItemsRepeater x:Name="AppsShelf" ItemTemplate="{StaticResource GameTile}">
                                     <ItemsRepeater.Layout><StackLayout Orientation="Horizontal" Spacing="16" /></ItemsRepeater.Layout>
                                 </ItemsRepeater>
                             </ScrollViewer>
@@ -290,8 +291,8 @@
                         <StackPanel x:Name="FavoritesRow" Spacing="6" Visibility="Collapsed">
                             <TextBlock Text="Favorites" FontSize="20" FontWeight="SemiBold" />
                             <ScrollViewer x:Name="FavoritesScroll" Loaded="MenuScrollLoaded" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Hidden"
-                                          VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled" Margin="-20,-12,-20,-12">
-                                <ItemsRepeater x:Name="Favorites" ItemTemplate="{StaticResource GameTile}" Margin="20,22">
+                                          VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
+                                <ItemsRepeater x:Name="Favorites" ItemTemplate="{StaticResource GameTile}">
                                     <ItemsRepeater.Layout><StackLayout Orientation="Horizontal" Spacing="20" /></ItemsRepeater.Layout>
                                 </ItemsRepeater>
                             </ScrollViewer>
@@ -490,6 +491,11 @@
                             <Border x:Name="AppsCard" Style="{StaticResource HeliosCardStyle}" Visibility="Collapsed">
                                 <StackPanel Spacing="12">
                                     <TextBlock Text="Apps and switching" FontSize="22" FontWeight="SemiBold" />
+                                    <ComboBox x:Name="CodingAppPicker" Header="Default coding app" MinWidth="220" IsEnabled="False"
+                                              SelectionChanged="CodingAppChanged" />
+                                    <TextBlock x:Name="CodingAppHint" TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
+                                    <Button x:Name="OpenCodingButton" Content="Open coding app" Style="{StaticResource HeliosPill}"
+                                            IsEnabled="False" Click="OpenCodingAppClicked" />
                                     <ToggleSwitch x:Name="SwitcherToggle" Header="Use the Helios app switcher for Alt+Tab in Xbox mode" Toggled="SwitcherChanged" />
                                     <TextBlock x:Name="SwitcherMessage" TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
                                     <!-- Ring of icons or a row of live window frames (Graphics/AppRing, Graphics/WindowFrames). -->
@@ -516,6 +522,56 @@
                                     <StackPanel Orientation="Horizontal" Spacing="8">
                                         <Button x:Name="RetileButton" Content="Tile open windows again" Style="{StaticResource HeliosPill}" Click="RetileClicked" />
                                     </StackPanel>
+                                </StackPanel>
+                            </Border>
+
+                            <Border x:Name="BluetoothCard" Style="{StaticResource HeliosCardStyle}" Visibility="Collapsed">
+                                <StackPanel Spacing="12">
+                                    <TextBlock Text="Bluetooth" FontSize="22" FontWeight="SemiBold" />
+                                    <TextBlock Text="Put your headphones, controller, keyboard, or other device in pairing mode before scanning."
+                                               TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
+                                    <Button x:Name="ScanBluetoothButton" Content="Scan for devices" Style="{StaticResource HeliosPill}"
+                                            Click="ScanBluetoothClicked" />
+                                    <Button Content="Windows Bluetooth settings" Style="{StaticResource HeliosPill}"
+                                            Click="OpenBluetoothSettingsClicked" />
+                                    <Grid ColumnSpacing="10">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                        <ProgressRing x:Name="BluetoothProgress" Width="18" Height="18" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="BluetoothStatus" Grid.Column="1" TextWrapping="Wrap" VerticalAlignment="Center"
+                                                   Foreground="{ThemeResource HeliosMuted}" AutomationProperties.LiveSetting="Polite" />
+                                    </Grid>
+                                    <TextBlock x:Name="PairedBluetoothHeading" Text="Paired devices" FontWeight="SemiBold"
+                                               Visibility="Collapsed" />
+                                    <StackPanel x:Name="PairedBluetoothDevices" Spacing="4" />
+                                    <TextBlock x:Name="NearbyBluetoothHeading" Text="Nearby devices" FontWeight="SemiBold"
+                                               Visibility="Collapsed" />
+                                    <StackPanel x:Name="NearbyBluetoothDevices" Spacing="4" />
+                                </StackPanel>
+                            </Border>
+
+                            <Border x:Name="WindowsSettingsCard" Style="{StaticResource HeliosCardStyle}" Visibility="Collapsed">
+                                <StackPanel Spacing="10" MinWidth="250">
+                                    <TextBlock Text="Windows settings" FontSize="22" FontWeight="SemiBold" />
+                                    <TextBlock Text="Open the settings page for the part of Windows you want to change."
+                                               TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
+                                    <Button Content="All Windows settings" Tag="ms-settings:" Style="{StaticResource HeliosPill}"
+                                            Click="OpenWindowsSettingsClicked" />
+                                    <Button Content="Bluetooth &amp; devices" Tag="ms-settings:bluetooth" Style="{StaticResource HeliosPill}"
+                                            Click="OpenWindowsSettingsClicked" />
+                                    <Button Content="Network &amp; internet" Tag="ms-settings:network" Style="{StaticResource HeliosPill}"
+                                            Click="OpenWindowsSettingsClicked" />
+                                    <Button Content="Display" Tag="ms-settings:display" Style="{StaticResource HeliosPill}"
+                                            Click="OpenWindowsSettingsClicked" />
+                                    <Button Content="Sound" Tag="ms-settings:sound" Style="{StaticResource HeliosPill}"
+                                            Click="OpenWindowsSettingsClicked" />
+                                    <Button Content="Power &amp; battery" Tag="ms-settings:powersleep" Style="{StaticResource HeliosPill}"
+                                            Click="OpenWindowsSettingsClicked" />
+                                    <Button Content="Accessibility" Tag="ms-settings:easeofaccess" Style="{StaticResource HeliosPill}"
+                                            Click="OpenWindowsSettingsClicked" />
+                                    <Button Content="Xbox mode" Tag="ms-settings:gaming-fullscreen" Style="{StaticResource HeliosPill}"
+                                            Click="OpenWindowsSettingsClicked" />
+                                    <Button Content="Windows Update" Tag="ms-settings:windowsupdate" Style="{StaticResource HeliosPill}"
+                                            Click="OpenWindowsSettingsClicked" />
                                 </StackPanel>
                             </Border>
 

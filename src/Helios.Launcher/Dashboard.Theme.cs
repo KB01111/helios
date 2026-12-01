@@ -1,4 +1,5 @@
 using Helios.Library;
+using Helios_Launcher.Graphics;
 using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -77,7 +78,7 @@ public sealed partial class Dashboard
             ? new UniformGridLayout { MinItemWidth = home.Width, MinItemHeight = home.Height, MinColumnSpacing = 20, MinRowSpacing = 24 }
             : new StackLayout { Orientation = Orientation.Horizontal, Spacing = _theme.Layout == HomeLayout.Shelves ? 20 : 16 };
         GameGrid.Layout = new UniformGridLayout { MinItemWidth = grid.Width, MinItemHeight = grid.Height, MinColumnSpacing = 20, MinRowSpacing = 24 };
-        UpdateHeroVisibility();
+        ApplyHeroVisibility();
         HeroDescription.Visibility = Visible(_theme.Layout != HomeLayout.Cinema);
         ScrimSide.Opacity = _theme.Layout == HomeLayout.Cinema ? .55 : 1;
         _backdropOpacity = _theme.Layout switch
@@ -91,13 +92,6 @@ public sealed partial class Dashboard
         UpdateBlur();
     }
 
-    /// <summary>
-    /// The featured-game hero shows only in the Play focus and never in the Grid layout. Both the theme and the Home
-    /// focus decide it, so they share this one rule: either applying alone used to undo the other.
-    /// </summary>
-    private void UpdateHeroVisibility() =>
-        HeroArea.Visibility = Visible(_theme.Layout != HomeLayout.Grid && _preferences.Home != HomeFocus.Work);
-
     /// <summary>Size- and theme-dependent metrics, re-run on every resize.</summary>
     private void ApplyLayoutMetrics()
     {
@@ -106,8 +100,13 @@ public sealed partial class Dashboard
         Hints.Visibility = Visible(_theme.ShowHints && width >= 760);
         Clock.Visibility = Visible(_theme.ShowClock && width >= 700);
 
-        // Header, footer, shelf label and padding take about 221 px plus the focused tile, and the Apps row its own.
-        double room = height - 221 - HomeTileStyle.Height * 1.06 - (AppsRow.Visibility == Visibility.Visible ? AppsRowHeight : 0);
+        double gutter = narrow ? 16 : 40;
+        double gamesHeight = LayoutHomeShelf(ShelfScroll, Shelf, HomeTileStyle, gutter);
+        double appsHeight = LayoutHomeShelf(AppsScroll, AppsShelf, AppTileStyle, gutter);
+        LayoutHomeShelf(FavoritesScroll, Favorites, HomeTileStyle, gutter);
+
+        // Header, footer, shelf label and page padding take about 221 px.
+        double room = height - 221 - gamesHeight - (AppsRow.Visibility == Visibility.Visible ? 34 + appsHeight : 0);
         HeroArea.Height = _theme.Layout == HomeLayout.Shelves ? Math.Clamp(room, 180, 460) : Math.Max(180, room);
         double title = _theme.Layout switch
         {
@@ -120,6 +119,18 @@ public sealed partial class Dashboard
         HeroTitle.FontSize = narrow ? Math.Min(title, 38) : title;
         HeroTitle.LineHeight = HeroTitle.FontSize * 1.1;
     }
+
+    private double LayoutHomeShelf(ScrollViewer scroll, ItemsRepeater shelf, TileStyle tile, double gutter)
+    {
+        var insets = TileEffects.FocusInsets(tile.Width, tile.Height, _preferences.FocusScale, _preferences.Focus == FocusStyle.Glow);
+        double bleed = Math.Min(gutter, insets.Left);
+        scroll.Margin = new Thickness(-bleed, 0, -bleed, 0);
+        shelf.Margin = insets;
+        return tile.Height + insets.Top + insets.Bottom;
+    }
+
+    private void ApplyHeroVisibility() =>
+        HeroArea.Visibility = Visible(_preferences.Home == HomeFocus.Play && _theme.Layout != HomeLayout.Grid);
 
     // ---- Settings: Appearance card ----
 

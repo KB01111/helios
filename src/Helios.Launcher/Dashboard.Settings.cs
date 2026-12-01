@@ -1,6 +1,7 @@
 using Helios.Library;
 using Helios_Launcher.Windows;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 using Windows.ApplicationModel;
 
 namespace Helios_Launcher;
@@ -237,6 +238,12 @@ public sealed partial class Dashboard
 
     private void OpenModeClicked(object sender, RoutedEventArgs args) => OpenSystemSurface("ms-settings:gaming-fullscreen", "Windows settings");
     private void OpenStartupClicked(object sender, RoutedEventArgs args) => OpenSystemSurface("ms-settings:startupapps", "Windows settings");
+
+    private void OpenWindowsSettingsClicked(object sender, RoutedEventArgs args)
+    {
+        if (sender is Button { Tag: string uri })
+            OpenSystemSurface(uri, "Windows Settings");
+    }
 
     private void OpenSystemSurface(string uri, string name)
     {

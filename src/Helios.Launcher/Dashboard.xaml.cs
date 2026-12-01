@@ -71,6 +71,7 @@ public sealed partial class Dashboard : Page
         {
             _closed = true;
             _scanCancellation?.Cancel();
+            StopBluetoothScan();
             _controller.SetActive(false);
             _clock.Stop();
             _backgroundDelay.Stop();
@@ -131,6 +132,8 @@ public sealed partial class Dashboard : Page
         ApplyBackdrop(_pendingBackdrop);
         if (_refreshPending)
             _ = RefreshLibraryAsync();
+        if (returning && BluetoothPageOpen)
+            _ = RefreshBluetoothAsync();
         if (_screen == Screen.Settings)
             _ = RefreshStartupAsync();
     }
@@ -204,6 +207,10 @@ public sealed partial class Dashboard : Page
             PlayMenuSound(sound);
         var previous = _screen;
         _screen = screen;
+        if (screen != Screen.Settings)
+            StopBluetoothScan();
+        else if (changed && BluetoothPageOpen)
+            _ = RefreshBluetoothAsync();
         HomePane.Visibility = Visible(screen == Screen.Home);
         LibraryPane.Visibility = Visible(screen == Screen.Library);
         SettingsPane.Visibility = Visible(screen == Screen.Settings);
@@ -514,7 +521,12 @@ public sealed partial class Dashboard : Page
             tile.BorderThickness = new Thickness(3);
         // Shelves have no scrollbar: the focused tile glides to the middle of its row instead.
         if (_screen == Screen.Home)
-            tile.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = AnimationsEnabled, HorizontalAlignmentRatio = .5 });
+            tile.StartBringIntoView(new BringIntoViewOptions
+            {
+                AnimationDesired = AnimationsEnabled,
+                HorizontalAlignmentRatio = .5,
+                TargetRect = TileFocusRect(tile),
+            });
         if (_screen == Screen.Home)
         {
             _featured = game;

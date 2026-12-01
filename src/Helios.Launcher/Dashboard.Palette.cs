@@ -225,6 +225,7 @@ public sealed partial class Dashboard
             Command("helios.home", "Go to Home", "", "start", "dashboard"),
             Command("helios.gaming", "Open the Gaming Center", "", "games", "library", "steam", "xbox", "play"),
             Command("helios.apps", "Manage apps", "", "add", "shelf"),
+            Command("helios.coding", "Open default coding app", "\uE943", "t3 code", "development", "editor"),
             Command("helios.switcher", "Switch apps", "", "alt tab", "windows", "task"),
             Command("helios.refresh", "Refresh the library", "", "rescan", "scan"),
             Command("helios.power", "Power options", "", "sleep", "shut down", "sign out"),
@@ -284,8 +285,7 @@ public sealed partial class Dashboard
         if (id.StartsWith("helios.settings.", StringComparison.Ordinal)
             && Enum.TryParse<SettingsPage>(id["helios.settings.".Length..], ignoreCase: true, out var page))
         {
-            Navigate(Screen.Settings, MenuCue.Switch);
-            ShowSettingsPage(page);
+            OpenSettingsPage(page);
             return;
         }
         if (id.StartsWith("helios.theme.", StringComparison.Ordinal)
@@ -299,6 +299,7 @@ public sealed partial class Dashboard
             case "helios.home": Navigate(Screen.Home, MenuCue.Switch); break;
             case "helios.gaming": ShowAllGames(); Navigate(Screen.Library, MenuCue.Switch); break;
             case "helios.apps": ManageAppsClicked(this, new RoutedEventArgs()); break;
+            case "helios.coding": await OpenCodingAppAsync(); break;
             case "helios.switcher": OpenSwitcher(controller: false); break;
             case "helios.refresh": await RefreshLibraryAsync(); break;
             case "helios.power": OpenPowerMenu(fromClose: false); break;

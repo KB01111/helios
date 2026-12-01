@@ -10,6 +10,11 @@ public sealed class ProductivityAppsTests
     [InlineData("Visual Studio Code", "vscode")]
     [InlineData("Visual Studio Code - Insiders", "vscode")]
     [InlineData("Visual Studio 2026", "visualstudio")]
+    [InlineData("Antigravity", "antigravity")]
+    [InlineData("OpenCode", "opencode")]
+    [InlineData("Claude", "claude")]
+    [InlineData("Claude Code", "claude-code")]
+    [InlineData("Devin", "windsurf")]
     [InlineData("Terminal", "terminal")]
     [InlineData("Zen", "zen")]
     [InlineData("Notepad++", "notepadplusplus")]
@@ -54,6 +59,9 @@ public sealed class ProductivityAppsTests
     [InlineData(@"C:\Users\p\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\T3 Code (Beta).lnk", true)]
     [InlineData("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", true)]
     [InlineData(@"C:\Tools\script.cmd", false)]
+    [InlineData("terminal:codex", true)]
+    [InlineData("terminal:claude & calc", false)]
+    [InlineData("terminal:cmd", false)]
     [InlineData("ms-settings:display", false)]
     public void AppTargetsArePathsOrPackageIdentities(string target, bool valid) =>
         Assert.Equal(valid, GameEntry.IsValidTarget(GameSource.App, target));
@@ -84,6 +92,19 @@ public sealed class AppViewsTests
     {
         var shelf = LibraryViews.Apps([Mine, Code, Gone, T3, Spotify, Game]);
         Assert.Equal(["Spotify", "T3 Code (Beta)", "Visual Studio Code", "Blender"], shelf.Select(entry => entry.Title));
+    }
+
+    [Fact]
+    public void CodingActionUsesT3UntilAnInstalledOverrideIsChosen()
+    {
+        var installed = ProductivityApps.InstalledCodingApps([Code, Spotify, Game, T3, Gone]);
+
+        Assert.Equal([T3, Code], installed);
+        Assert.Equal(T3, ProductivityApps.ResolveCodingApp(installed, null));
+        Assert.Equal(Code, ProductivityApps.ResolveCodingApp(installed, Code.Id));
+        Assert.Equal(T3, ProductivityApps.ResolveCodingApp(installed, Gone.Id));
+        Assert.Equal(Code, ProductivityApps.ResolveCodingApp([Code], null));
+        Assert.Null(ProductivityApps.ResolveCodingApp([], null));
     }
 
     [Fact]
