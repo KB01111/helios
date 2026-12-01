@@ -95,7 +95,7 @@ internal sealed class FrameRateMeter
             {
                 File.AppendAllText(_log, $"{DateTime.Now:HH:mm:ss.fff} {_logFrames / logElapsed:0.0} fps, {_logWorst:0.00} ms max, display {RefreshRate():0} Hz{Environment.NewLine}");
             }
-            catch (IOException)
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
             }
             _logFrames = 0;

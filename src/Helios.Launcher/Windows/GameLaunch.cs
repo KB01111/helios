@@ -9,7 +9,7 @@ internal enum GameLaunchOutcome { HandoffAccepted, WindowObserved }
 internal static class GameLaunch
 {
     /// <param name="maximize">Ask desktop apps to open maximized (Xbox mode shows one app at a time).</param>
-    internal static async Task<GameLaunchOutcome> StartAsync(GameEntry game, bool maximize = false)
+    internal static async Task<(GameLaunchOutcome Outcome, Process? ManualProcess)> StartAsync(GameEntry game, bool maximize = false)
     {
         if (!game.IsAvailable || !GameEntry.IsValidTarget(game.Source, game.Target))
             throw new InvalidOperationException("This game is unavailable. Refresh the library or add it again.");
@@ -25,13 +25,10 @@ internal static class GameLaunch
             case GameSource.Manual:
                 if (!File.Exists(game.Target))
                     throw new FileNotFoundException("The game moved or its drive is disconnected. Add it again from its new location.");
-                using (var process = Start(game.Target, Path.GetDirectoryName(game.Target)))
-                {
-                    if (process is not null && string.Equals(Path.GetExtension(game.Target), ".exe", StringComparison.OrdinalIgnoreCase)
-                        && await ObserveWindowAsync(process))
-                        return GameLaunchOutcome.WindowObserved;
-                }
-                break;
+                var manualProcess = Start(game.Target, Path.GetDirectoryName(game.Target));
+                return (manualProcess is not null && string.Equals(Path.GetExtension(game.Target), ".exe", StringComparison.OrdinalIgnoreCase)
+                    && await ObserveWindowAsync(manualProcess) ? GameLaunchOutcome.WindowObserved : GameLaunchOutcome.HandoffAccepted,
+                    manualProcess);
             case GameSource.App when GameEntry.IsPackagedTarget(game.Target):
                 await ActivateAppAsync(game.Target);
                 break;
@@ -42,11 +39,11 @@ internal static class GameLaunch
                 {
                     if (process is not null && string.Equals(Path.GetExtension(game.Target), ".exe", StringComparison.OrdinalIgnoreCase)
                         && await ObserveWindowAsync(process))
-                        return GameLaunchOutcome.WindowObserved;
+                        return (GameLaunchOutcome.WindowObserved, null);
                 }
                 break;
         }
-        return GameLaunchOutcome.HandoffAccepted;
+        return (GameLaunchOutcome.HandoffAccepted, null);
     }
 
     internal static void Open(string target, string? workingDirectory = null)

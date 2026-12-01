@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using Helios.Library;
@@ -225,26 +226,41 @@ public sealed partial class Dashboard
         Status.Text = $"Opening {game.Title}…";
         ShowLaunch(game, source);
         GameLaunchOutcome outcome;
+        Process? manualProcess;
+        bool acquiredHdr = false;
         bool maximize = game.IsApp && XboxMode.IsActive() == true;
-        if (!game.IsApp)
-            await EnterGameHdrAsync();
         try
         {
-            outcome = await Task.Run(() => GameLaunch.StartAsync(game, maximize));
+            if (!game.IsApp)
+                acquiredHdr = await EnterGameHdrAsync();
+            if (_closed)
+                return;
+            if (acquiredHdr)
+                _gameCheck?.Start();
+            (outcome, manualProcess) = await Task.Run(() => GameLaunch.StartAsync(game, maximize));
         }
         catch (Exception error) when (IsLocalError(error))
         {
-            Status.Text = $"Could not start {game.Title}. {error.Message}";
-            DiagnosticsLog.Append(Path.Combine(_window.DataDirectory, "activation.log"),
-                $"{DateTimeOffset.UtcNow:O} launch source={game.Source} result=Failed hresult=0x{error.HResult:X8}");
-            _lastLaunchAttempt = long.MinValue;
-            HideLaunch(animate: true);
-            await LeaveGameHdrAsync();
+            if (!_closed)
+            {
+                Status.Text = $"Could not start {game.Title}. {error.Message}";
+                DiagnosticsLog.Append(Path.Combine(_window.DataDirectory, "activation.log"),
+                    $"{DateTimeOffset.UtcNow:O} launch source={game.Source} result=Failed hresult=0x{error.HResult:X8}");
+                _lastLaunchAttempt = long.MinValue;
+                HideLaunch(animate: true);
+                if (acquiredHdr)
+                    await LeaveGameHdrAsync();
+            }
             return;
         }
         finally
         {
             _launching = false;
+        }
+        if (_closed)
+        {
+            manualProcess?.Dispose();
+            return;
         }
         string message = outcome == GameLaunchOutcome.WindowObserved ? $"Window opened for {game.Title}" : $"Launch request accepted for {game.Title}";
         DiagnosticsLog.Append(Path.Combine(_window.DataDirectory, "activation.log"),
@@ -252,7 +268,7 @@ public sealed partial class Dashboard
         // The overlay recognizes this game when its window takes the foreground. Apps are not sessions: the Xbox
         // button over them opens the switcher instead.
         if (!game.IsApp)
-            StartSession(game);
+            StartSession(game, manualProcess);
         try
         {
             if (_store is { } store)

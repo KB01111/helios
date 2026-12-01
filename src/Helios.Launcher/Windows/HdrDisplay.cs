@@ -35,11 +35,10 @@ internal static class HdrDisplay
         foreach (var target in Targets())
         {
             displays++;
-            var info = new AdvancedColorInfo2 { Header = Header(GetAdvancedColorInfo2, Marshal.SizeOf<AdvancedColorInfo2>(), target) };
-            if (DisplayConfigGetDeviceInfo(ref info) != 0 || (info.Value & HdrSupportedBit) == 0)
+            if (ReadTarget(target) is not { } enabled)
                 continue;
             capable++;
-            if (info.ActiveColorMode != ColorModeHdr && (info.Value & HdrUserEnabledBit) == 0)
+            if (!enabled)
                 continue;
             on++;
             var level = new SdrWhiteLevel { Header = Header(GetSdrWhiteLevel, Marshal.SizeOf<SdrWhiteLevel>(), target) };
@@ -49,23 +48,57 @@ internal static class HdrDisplay
         return new State(displays, capable, on, white);
     }
 
-    /// <summary>Turns HDR on or off on every HDR-capable display. Returns how many displays changed.</summary>
-    internal static int Set(bool enabled)
+    internal readonly record struct Target(Luid Adapter, uint Id);
+
+    /// <summary>Turns HDR on or off on every HDR-capable display. Returns only the targets that changed.</summary>
+    internal static Target[] Set(bool enabled)
     {
-        int changed = 0;
+        var changed = new List<Target>();
         foreach (var target in Targets())
         {
-            var info = new AdvancedColorInfo2 { Header = Header(GetAdvancedColorInfo2, Marshal.SizeOf<AdvancedColorInfo2>(), target) };
-            if (DisplayConfigGetDeviceInfo(ref info) != 0 || (info.Value & HdrSupportedBit) == 0)
-                continue;
-            bool current = info.ActiveColorMode == ColorModeHdr || (info.Value & HdrUserEnabledBit) != 0;
-            if (current == enabled)
-                continue;
-            var state = new SetHdrState { Header = Header(SetHdrStateType, Marshal.SizeOf<SetHdrState>(), target), Value = enabled ? 1u : 0u };
-            if (DisplayConfigSetDeviceInfo(ref state) == 0)
-                changed++;
+            if (ReadTarget(target) is { } current && current != enabled && SetTarget(target, enabled))
+                changed.Add(target);
         }
-        return changed;
+        return [.. changed];
+    }
+
+    /// <summary>Restores only owned targets. Missing or unreadable displays remain pending.</summary>
+    internal static Target[] Restore(Target[] owned)
+    {
+        if (owned.Length == 0)
+            return owned;
+
+        var active = Targets();
+        var pending = new List<Target>();
+        foreach (var target in owned)
+        {
+            if (!active.Contains(target) || ReadTarget(target) is not { } enabled)
+            {
+                pending.Add(target);
+                continue;
+            }
+            if (enabled)
+            {
+                SetTarget(target, false);
+                if (ReadTarget(target) != false)
+                    pending.Add(target);
+            }
+        }
+        return [.. pending];
+    }
+
+    private static bool? ReadTarget(Target target)
+    {
+        var info = new AdvancedColorInfo2 { Header = Header(GetAdvancedColorInfo2, Marshal.SizeOf<AdvancedColorInfo2>(), target) };
+        if (DisplayConfigGetDeviceInfo(ref info) != 0 || (info.Value & HdrSupportedBit) == 0)
+            return null;
+        return info.ActiveColorMode == ColorModeHdr || (info.Value & HdrUserEnabledBit) != 0;
+    }
+
+    private static bool SetTarget(Target target, bool enabled)
+    {
+        var state = new SetHdrState { Header = Header(SetHdrStateType, Marshal.SizeOf<SetHdrState>(), target), Value = enabled ? 1u : 0u };
+        return DisplayConfigSetDeviceInfo(ref state) == 0;
     }
 
     /// <summary>
@@ -85,9 +118,9 @@ internal static class HdrDisplay
         }
     }
 
-    private static List<(Luid Adapter, uint Id)> Targets()
+    private static List<Target> Targets()
     {
-        var targets = new List<(Luid, uint)>();
+        var targets = new List<Target>();
         try
         {
             // The configuration can change between the two calls (a display plugged in); retry once on that.
@@ -104,7 +137,7 @@ internal static class HdrDisplay
                     return targets;
                 for (int index = 0; index < pathCount; index++)
                 {
-                    var target = (paths[index].Target.AdapterId, paths[index].Target.Id);
+                    var target = new Target(paths[index].Target.AdapterId, paths[index].Target.Id);
                     if (!targets.Contains(target))
                         targets.Add(target);
                 }
@@ -119,11 +152,11 @@ internal static class HdrDisplay
 
     private const int ErrorInsufficientBuffer = 122;
 
-    private static DeviceInfoHeader Header(uint type, int size, (Luid Adapter, uint Id) target) =>
+    private static DeviceInfoHeader Header(uint type, int size, Target target) =>
         new() { Type = type, Size = (uint)size, AdapterId = target.Adapter, Id = target.Id };
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct Luid : IEquatable<Luid>
+    internal struct Luid : IEquatable<Luid>
     {
         public uint LowPart;
         public int HighPart;

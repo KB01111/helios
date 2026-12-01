@@ -65,6 +65,7 @@ internal sealed partial class AmbientLight
             element.SizeChanged += (_, args) => Resize(new Vector2((float)args.NewSize.Width, (float)args.NewSize.Height));
         graphics.ProfileChanged += Rebuild;
         graphics.SuspendedChanged += Rebuild;
+        graphics.Surfaces.DeviceReplaced += RetryRays;
         Rebuild();
     }
 
@@ -133,10 +134,7 @@ internal sealed partial class AmbientLight
 
         StopClock();
         if (pools != _pools.Count || rays != _rays.Count)
-        {
-            if (!CreateSprites(pools, rays))
-                return;
-        }
+            CreateSprites(pools, rays);
         _moving = moving;
         foreach (var pool in _pools)
             Animate(pool);
@@ -146,7 +144,13 @@ internal sealed partial class AmbientLight
             StartClock();
     }
 
-    private bool CreateSprites(int pools, int rays)
+    private void RetryRays()
+    {
+        if (_rays.Count == 0 && !_graphics.Suspended && _graphics.Profile.LightRays > 0)
+            Rebuild();
+    }
+
+    private void CreateSprites(int pools, int rays)
     {
         foreach (var pool in _pools)
             pool.Dispose();
@@ -158,9 +162,6 @@ internal sealed partial class AmbientLight
         _rayLayer.Children.RemoveAll();
         _rayMask?.Dispose();
         _rayMask = null;
-        if (pools == 0 && rays == 0)
-            return true;
-
         var compositor = _graphics.Compositor;
         try
         {
@@ -171,7 +172,7 @@ internal sealed partial class AmbientLight
         catch (Exception error) when (error is System.Runtime.InteropServices.COMException or InvalidOperationException
             or ArgumentException or ObjectDisposedException)
         {
-            return false; // No usable GPU device right now; the dashboard does not need the aurora.
+            rays = 0; // The native gradient pools do not need the ray surface.
         }
         for (int index = 0; index < pools; index++)
         {
@@ -198,7 +199,6 @@ internal sealed partial class AmbientLight
                 _rayLayer.Children.InsertAtTop(sprite);
             }
         }
-        return true;
     }
 
     // ---- Pools ----

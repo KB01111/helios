@@ -12,44 +12,65 @@ namespace Helios_Launcher;
 /// </summary>
 public sealed partial class Dashboard
 {
-    /// <summary>True while HDR is on because Helios turned it on for the current game.</summary>
-    private bool _hdrForGame;
+    // Native HDR operations share one queue, including the player's choices and the last restore on close.
+    private Task _hdrWork = Task.CompletedTask;
+    private volatile HdrDisplay.Target[] _hdrForGame = [];
+    private int _hdrChoice;
 
-    /// <summary>
-    /// A game is starting or underway: its process is alive, or it has not been identified yet but is in front or was
-    /// launched in the last minute and a half (launchers like Steam take a while to bring the game up).
-    /// </summary>
-    private bool GameRunning => _launching || _session is { } session && (_sessionProcess is { } process
-        ? !HasExited(process)
-        : !_windowActive || Environment.TickCount64 - session.LaunchTick < 90_000);
+    /// <summary>A game is starting, or its session is still active.</summary>
+    private bool GameRunning => _launching || _session is { } session && (_manualSession is not null
+        || (_sessionProcess is { } process
+            ? !HasExited(process)
+            : !_windowActive || Environment.TickCount64 - session.LaunchTick < 90_000));
 
-    /// <summary>Back in Helios with no game left running: give the desktop its SDR mode back.</summary>
     private void CheckGameHdr()
     {
-        if (_hdrForGame && !GameRunning)
+        if (!_closed && _hdrForGame.Length > 0 && _hdrWork.IsCompleted && !GameRunning)
             _ = LeaveGameHdrAsync();
     }
 
-    private async Task EnterGameHdrAsync()
+    private Task<T> QueueHdrWork<T>(Func<T> work)
     {
-        if (!_preferences.HdrForGames || _hdrForGame)
-            return;
-        var state = await Task.Run(HdrDisplay.Read);
-        if (!state.Supported || state.On)
-            return; // Nothing to do, and HDR the player turned on stays theirs.
-        int changed = await Task.Run(() => HdrDisplay.Set(true));
-        _hdrForGame = changed > 0;
-        Log($"hdr on for game displays={changed}");
+        var next = _hdrWork.ContinueWith(_ => work(), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+        _hdrWork = next;
+        return next;
+    }
+
+    private async Task<bool> EnterGameHdrAsync()
+    {
+        int choice = _hdrChoice;
+        bool enabled = _preferences.HdrForGames;
+        // Joining the queue ensures a previous restore has completed before Set reads any display state.
+        bool acquired = await QueueHdrWork(() =>
+        {
+            if (!enabled || _hdrForGame.Length > 0 || choice != Volatile.Read(ref _hdrChoice))
+                return false;
+            var changed = HdrDisplay.Set(true);
+            if (choice != Volatile.Read(ref _hdrChoice))
+                return false; // A newer player choice is queued and owns the mode.
+            _hdrForGame = changed;
+            Log($"hdr on for game displays={changed.Length}");
+            return changed.Length > 0;
+        });
+        return acquired && choice == _hdrChoice;
     }
 
     private async Task LeaveGameHdrAsync()
     {
-        if (!_hdrForGame)
-            return;
-        _hdrForGame = false;
-        int changed = await Task.Run(() => HdrDisplay.Set(false));
-        Log($"hdr restored displays={changed}");
-        RenderHdr();
+        await QueueHdrWork(RestoreGameHdr);
+        if (!_closed)
+            RenderHdr();
+    }
+
+    private int RestoreGameHdr()
+    {
+        int owned = _hdrForGame.Length;
+        if (owned == 0)
+            return 0;
+        _hdrForGame = HdrDisplay.Restore(_hdrForGame);
+        int restored = owned - _hdrForGame.Length;
+        Log($"hdr restored displays={restored} pending={_hdrForGame.Length}");
+        return restored;
     }
 
     private void Log(string message) =>
@@ -76,9 +97,14 @@ public sealed partial class Dashboard
             return;
         bool on = HdrToggle.IsOn;
         PlayMenuSound(MenuCue.Confirm);
-        _hdrForGame = false; // The player chose; Helios no longer owns the mode.
-        await Task.Run(() => HdrDisplay.Set(on));
-        RenderHdr();
+        Interlocked.Increment(ref _hdrChoice);
+        await QueueHdrWork(() =>
+        {
+            _hdrForGame = []; // The player chose; Helios no longer owns the mode.
+            return HdrDisplay.Set(on);
+        });
+        if (!_closed)
+            RenderHdr();
     }
 
     private void OpenHdrClicked(object sender, RoutedEventArgs args) => OpenSystemSurface("ms-settings:display-hdr", "HDR settings");

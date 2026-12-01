@@ -49,7 +49,7 @@ public sealed partial class Dashboard
     }
 
     /// <summary>The keyboard hook runs only in Xbox mode, with the setting on, while the PC is awake.</summary>
-    private void UpdateAltTabHook() => _altTab?.SetEnabled(_altTabEnabled && !_suspended && !_closed && XboxMode.IsActive() == true);
+    private void UpdateAltTabHook() => _altTab?.SetEnabled(_altTabEnabled && !Inspection.Enabled && !_suspended && !_closed && XboxMode.IsActive() == true);
 
     private void AltTabKeyPressed(SwitcherKey key)
     {
