@@ -17,7 +17,7 @@ internal sealed class ParticleField
 {
     private readonly GraphicsEngine _graphics;
     private readonly ContainerVisual _root;
-    private readonly CompositionColorBrush _color;
+    private readonly CompositionColorBrush _color, _glintColor;
     private CompositionMaskBrush? _bokeh, _glint;
     private Vector2 _size;
     private int _count;
@@ -30,6 +30,7 @@ internal sealed class ParticleField
         _root = compositor.CreateContainerVisual();
         _root.RelativeSizeAdjustment = Vector2.One;
         _color = compositor.CreateColorBrush(WinColor.FromArgb(255, 255, 214, 170));
+        _glintColor = compositor.CreateColorBrush(WinColor.FromArgb(255, 255, 214, 170));
         ElementCompositionPreview.SetElementChildVisual(host, _root);
         host.SizeChanged += (_, args) =>
         {
@@ -44,20 +45,30 @@ internal sealed class ParticleField
         graphics.SuspendedChanged += () => Rebuild(force: false);
     }
 
-    /// <summary>Retints every mote toward a color, usually the ambient light's.</summary>
-    internal void SetColor((byte R, byte G, byte B) color)
+    /// <summary>
+    /// Retints the field, usually toward the aurora's colors: the near bokeh take the first color and the far glints
+    /// the second, so the field has depth in color as well as in size.
+    /// </summary>
+    internal void SetColors((byte R, byte G, byte B) near, (byte R, byte G, byte B) far)
+    {
+        Tint(_color, near);
+        Tint(_glintColor, far);
+    }
+
+    private void Tint(CompositionColorBrush brush, (byte R, byte G, byte B) color)
     {
         // Lift the color toward white so motes read as light rather than paint.
         var target = WinColor.FromArgb(255, Lift(color.R), Lift(color.G), Lift(color.B));
         if (!Motion.Enabled)
         {
-            _color.Color = target;
+            brush.StopAnimation("Color");
+            brush.Color = target;
             return;
         }
         var animation = _graphics.Compositor.CreateColorKeyFrameAnimation();
         animation.InsertKeyFrame(1, target, Motion.EaseInOut);
         animation.Duration = TimeSpan.FromMilliseconds(1200);
-        _color.StartAnimation("Color", animation);
+        brush.StartAnimation("Color", animation);
 
         static byte Lift(byte value) => (byte)(value + (255 - value) * .45);
     }
@@ -79,8 +90,8 @@ internal sealed class ParticleField
         var compositor = _graphics.Compositor;
         try
         {
-            _bokeh ??= Mask(_graphics.Surfaces.Bokeh);
-            _glint ??= Mask(_graphics.Surfaces.Glint);
+            _bokeh ??= Mask(_graphics.Surfaces.Bokeh, _color);
+            _glint ??= Mask(_graphics.Surfaces.Glint, _glintColor);
         }
         catch (Exception error) when (error is System.Runtime.InteropServices.COMException or InvalidOperationException
             or ArgumentException or ObjectDisposedException)
@@ -162,13 +173,13 @@ internal sealed class ParticleField
         sprite.StartAnimation("Opacity", twinkle);
     }
 
-    private CompositionMaskBrush Mask(CompositionDrawingSurface surface)
+    private CompositionMaskBrush Mask(CompositionDrawingSurface surface, CompositionColorBrush color)
     {
         var compositor = _graphics.Compositor;
         var shape = compositor.CreateSurfaceBrush(surface);
         shape.Stretch = CompositionStretch.Fill;
         var mask = compositor.CreateMaskBrush();
-        mask.Source = _color;
+        mask.Source = color;
         mask.Mask = shape;
         return mask;
     }

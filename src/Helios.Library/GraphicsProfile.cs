@@ -39,7 +39,9 @@ public sealed record GraphicsProfile(
     bool RingGlow,
     int Particles = 0,
     bool LivingBackground = false,
-    bool LightSweep = false)
+    bool LightSweep = false,
+    int AuroraPools = 0,
+    int LightRays = 0)
 {
     public const string SettingKey = "graphics";
 
@@ -49,15 +51,18 @@ public sealed record GraphicsProfile(
     {
         GraphicsQuality.Performance => new(quality, animationsEnabled, Blur: false, BlurAmount: 0, Saturation: 1, Vignette: false,
             PointerLight: false, Parallax: false, ShadowMode.Off, AmbientMotion: false, Glass: false,
-            LivePreview: false, RingGlow: false, Particles: 0, LivingBackground: false, LightSweep: false),
+            LivePreview: false, RingGlow: false, Particles: 0, LivingBackground: false, LightSweep: false,
+            AuroraPools: 3, LightRays: 0),
         GraphicsQuality.Ultra => new(quality, animationsEnabled, Blur: transparencyEnabled, BlurAmount: 26, Saturation: 1.22f, Vignette: true,
             PointerLight: animationsEnabled, Parallax: animationsEnabled, ShadowMode.Full, AmbientMotion: animationsEnabled, Glass: transparencyEnabled,
             LivePreview: true, RingGlow: animationsEnabled,
-            Particles: animationsEnabled ? UltraParticles : 0, LivingBackground: animationsEnabled, LightSweep: animationsEnabled),
+            Particles: animationsEnabled ? UltraParticles : 0, LivingBackground: animationsEnabled, LightSweep: animationsEnabled,
+            AuroraPools: 6, LightRays: animationsEnabled ? 5 : 0),
         _ => new(GraphicsQuality.Balanced, animationsEnabled, Blur: transparencyEnabled, BlurAmount: 16, Saturation: 1.1f, Vignette: true,
-            PointerLight: animationsEnabled, Parallax: false, ShadowMode.Selective, AmbientMotion: false, Glass: transparencyEnabled,
+            PointerLight: animationsEnabled, Parallax: false, ShadowMode.Selective, AmbientMotion: animationsEnabled, Glass: transparencyEnabled,
             LivePreview: true, RingGlow: animationsEnabled,
-            Particles: animationsEnabled ? BalancedParticles : 0, LivingBackground: animationsEnabled, LightSweep: animationsEnabled),
+            Particles: animationsEnabled ? BalancedParticles : 0, LivingBackground: animationsEnabled, LightSweep: animationsEnabled,
+            AuroraPools: 4, LightRays: animationsEnabled ? 3 : 0),
     };
 
     public const int BalancedParticles = 16;
@@ -65,12 +70,16 @@ public sealed record GraphicsProfile(
 
     /// <summary>
     /// Turns off the effects the person switched off in Settings. Preferences can only remove effects: they never
-    /// bring back something the quality level or the Windows accessibility settings ruled out.
+    /// bring back something the quality level or the Windows accessibility settings ruled out. Living background
+    /// covers everything in the background that moves on its own except the particles: the zoom and pan of the art,
+    /// the drifting aurora and the light rays. With it off, the aurora still colors the screen, standing still.
     /// </summary>
     public GraphicsProfile With(UiPreferences preferences) => this with
     {
         Particles = preferences.Particles ? Particles : 0,
         LivingBackground = LivingBackground && preferences.LivingBackground,
+        AmbientMotion = AmbientMotion && preferences.LivingBackground,
+        LightRays = preferences.LivingBackground ? LightRays : 0,
         LightSweep = LightSweep && preferences.LightSweep,
     };
 
@@ -87,9 +96,9 @@ public sealed record GraphicsProfile(
 
     public static string Describe(GraphicsQuality quality) => quality switch
     {
-        GraphicsQuality.Performance => "Smooth motion and ambient color, without blur, shadows, particles, pointer lighting or live window previews in the app switcher. Best for handhelds on battery.",
-        GraphicsQuality.Ultra => "Strong blur and color grading, shadows on every tile, pointer lighting, parallax, a dense particle field, a slowly drifting ambient glow, and a glowing app switcher with live previews.",
-        _ => "Blurred, color-graded backgrounds that slowly drift, floating light particles, pointer lighting, shadows on the tile you point at or select, and live window previews in the app switcher.",
+        GraphicsQuality.Performance => "Smooth motion and still ambient color, without blur, shadows, particles, light rays, pointer lighting or live window previews in the app switcher. Best for handhelds on battery.",
+        GraphicsQuality.Ultra => "Strong blur and color grading, a six-color aurora and five light rays drifting behind everything, shadows on every tile, pointer lighting, parallax, a dense particle field and a glowing app switcher with live previews.",
+        _ => "Blurred, color-graded backgrounds that slowly drift, a flowing aurora of the game's colors with soft light rays, floating light particles, pointer lighting, shadows on the tile you point at or select, and live window previews in the app switcher.",
     };
 
     /// <summary>

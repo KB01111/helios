@@ -52,6 +52,7 @@ public sealed partial class SwitcherWindow : Window
     internal SwitcherWindow(GraphicsEngine graphics)
     {
         InitializeComponent();
+        BlackLevel = HdrBlackLevel.ForSeeThroughWindow(Root, HdrHider, HdrHost, Motion.Compositor, AppWindow.Id);
         _graphics = graphics;
         _handle = WindowNative.GetWindowHandle(this);
         var presenter = OverlappedPresenter.Create();
@@ -98,6 +99,9 @@ public sealed partial class SwitcherWindow : Window
     }
 
     internal nint Handle => _handle;
+
+    /// <summary>Keeps the switcher's dark tones deep while its display is in HDR.</summary>
+    internal HdrBlackLevel BlackLevel { get; }
 
     internal bool IsOpen => _open && !_closing;
 

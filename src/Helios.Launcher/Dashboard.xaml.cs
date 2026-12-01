@@ -105,6 +105,7 @@ public sealed partial class Dashboard : Page
         }
         _backgroundDelay.Stop();
         _graphics.SetSuspended(false);
+        CheckGameHdr();
         if (returning)
             AnimateReturn();
         if (ProcessMode.IsBackground)

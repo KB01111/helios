@@ -26,7 +26,7 @@ internal sealed class SurfaceFactory
     private readonly List<(WeakReference<CompositionDrawingSurface> Surface, Action<CanvasDrawingSession, Size> Draw)> _drawn = [];
     private readonly Dictionary<(float Radius, WinColor Color), CompositionDrawingSurface> _rings = [];
     private CanvasDevice _device;
-    private CompositionDrawingSurface? _bokeh, _glint;
+    private CompositionDrawingSurface? _bokeh, _glint, _ray;
 
     internal SurfaceFactory(Compositor compositor, DispatcherQueue queue)
     {
@@ -34,8 +34,21 @@ internal sealed class SurfaceFactory
         _device = CanvasDevice.GetSharedDevice();
         _device.DeviceLost += DeviceLost;
         _graphicsDevice = CanvasComposition.CreateCompositionGraphicsDevice(compositor, _device);
-        _graphicsDevice.RenderingDeviceReplaced += (_, _) => _queue.TryEnqueue(RedrawAll);
+        _graphicsDevice.RenderingDeviceReplaced += (_, _) => _queue.TryEnqueue(() =>
+        {
+            RedrawAll();
+            DeviceReplaced?.Invoke();
+        });
     }
+
+    /// <summary>
+    /// Raised on the UI thread after the GPU device was replaced and the shared surfaces were redrawn. Owners of
+    /// surfaces drawn from their own bitmaps (the backdrop) draw them again from the source.
+    /// </summary>
+    internal event Action? DeviceReplaced;
+
+    /// <summary>The Win2D device behind every surface. Bitmaps drawn into a surface must be created on it.</summary>
+    internal CanvasDevice Device => _device;
 
     // ---- Focus ring ----
 
@@ -134,6 +147,76 @@ internal sealed class SurfaceFactory
         };
         session.FillCircle(center, radius, fill);
     });
+
+    // ---- Background light ----
+
+    /// <summary>
+    /// A shaft of light falling from the top: it fades in just below the top edge, widens as it falls, and fades out
+    /// long before the bottom. Rotated around its top, a few of them read as light pouring through haze.
+    /// </summary>
+    internal CompositionDrawingSurface Ray => _ray ??= Pixels(96, 512, (x, y) =>
+    {
+        double u = (x + .5) / 48 - 1, v = (y + .5) / 512;
+        double half = .32 + .68 * v;
+        double across = Math.Exp(-3.2 * (u / half) * (u / half)) * (1 - SmoothStep(.82, 1, Math.Abs(u)));
+        double along = SmoothStep(0, .1, v) * Math.Pow(1 - v, 1.7);
+        return (byte)Math.Round(255 * across * along);
+    });
+
+    private static double SmoothStep(double edge0, double edge1, double x)
+    {
+        double t = Math.Clamp((x - edge0) / (edge1 - edge0), 0, 1);
+        return t * t * (3 - 2 * t);
+    }
+
+    /// <summary>A white-on-transparent mask computed pixel by pixel, so falloffs follow exact curves.</summary>
+    private CompositionDrawingSurface Pixels(int width, int height, Func<int, int, byte> alpha)
+    {
+        var pixels = new byte[width * height * 4];
+        for (int y = 0; y < height; y++)
+        {
+            for (int x = 0; x < width; x++)
+            {
+                byte a = alpha(x, y);
+                int index = (y * width + x) * 4;
+                pixels[index] = pixels[index + 1] = pixels[index + 2] = pixels[index + 3] = a;
+            }
+        }
+        return Premultiplied(width, height, pixels);
+    }
+
+    private CompositionDrawingSurface Premultiplied(int width, int height, byte[] pixels) =>
+        Create(new Size(width, height), (session, _) =>
+        {
+            using var bitmap = CanvasBitmap.CreateFromBytes(session, pixels, width, height,
+                global::Windows.Graphics.DirectX.DirectXPixelFormat.B8G8R8A8UIntNormalized, 96, CanvasAlphaMode.Premultiplied);
+            session.DrawImage(bitmap);
+        });
+
+    // ---- Baked images ----
+
+    /// <summary>
+    /// A surface drawn once by its owner, which keeps the source and draws it again after <see cref="DeviceReplaced"/>.
+    /// Returns null when the device is lost mid-draw; the owner retries once the new device is in place.
+    /// </summary>
+    internal CompositionDrawingSurface? Bake(Size pixels, Action<CanvasDrawingSession> draw)
+    {
+        var surface = _graphicsDevice.CreateDrawingSurface(pixels,
+            Microsoft.Graphics.DirectX.DirectXPixelFormat.B8G8R8A8UIntNormalized,
+            Microsoft.Graphics.DirectX.DirectXAlphaMode.Premultiplied);
+        try
+        {
+            using var session = CanvasComposition.CreateDrawingSession(surface);
+            session.Clear(Colors.Transparent);
+            draw(session);
+            return surface;
+        }
+        catch (Exception error) when (_device.IsDeviceLost(error.HResult))
+        {
+            surface.Dispose();
+            return null;
+        }
+    }
 
     // ---- Drawing and device loss ----
 

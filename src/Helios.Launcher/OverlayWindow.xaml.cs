@@ -41,6 +41,7 @@ public sealed partial class OverlayWindow : Window
     internal OverlayWindow(MenuSoundPlayer menuSounds)
     {
         InitializeComponent();
+        BlackLevel = HdrBlackLevel.ForSeeThroughWindow(Root, HdrHider, HdrHost, Motion.Compositor, AppWindow.Id);
         _menuSounds = menuSounds;
         Root.GettingFocus += (_, args) =>
         {
@@ -86,6 +87,9 @@ public sealed partial class OverlayWindow : Window
         _tick.Interval = TimeSpan.FromSeconds(20);
         _tick.Tick += (_, _) => UpdateLiveText();
     }
+    /// <summary>Keeps the overlay's dark tones deep while its display is in HDR.</summary>
+    internal HdrBlackLevel BlackLevel { get; }
+
 
     internal bool IsOpen => _open && !_closing;
 

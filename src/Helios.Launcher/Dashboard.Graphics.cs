@@ -18,6 +18,8 @@ public sealed partial class Dashboard
     private CinematicBackdrop _backdrop = null!;
     private AmbientLight _ambient = null!;
     private ParticleField _particles = null!;
+    private FrameRateMeter _frameRate = null!;
+    private HdrBlackLevel _hdrBlackLevel = null!;
     private TabIndicator _tabIndicator = null!;
     private readonly Dictionary<GraphicsQuality, Button> _qualityButtons = [];
     private string? _heroGameId;
@@ -37,6 +39,12 @@ public sealed partial class Dashboard
         _backdrop = new CinematicBackdrop(BackdropHost, _graphics);
         _ambient = new AmbientLight(AmbientHost, _graphics);
         _particles = new ParticleField(ParticleHost, _graphics);
+        _frameRate = new FrameRateMeter(FrameRateChip, FrameRateText);
+        _hdrBlackLevel = HdrBlackLevel.OverOpaqueWindow(HdrHost, _graphics.Compositor, _window.AppWindow.Id);
+        _hdrBlackLevel.Enabled = _preferences.HdrBlackLevel;
+        _hdrBlackLevel.HdrChanged += RenderHdr;
+        if (Inspection.Enabled)
+            _frameRate.Start(); // Headless inspection records the frame rate to frames.txt.
         // Focused tiles stop breathing while a game has the foreground, and resume when Helios returns.
         _graphics.SuspendedChanged += TileEffects.ApplyAll;
         _tabIndicator = new TabIndicator(TabIndicatorHost);
@@ -241,22 +249,30 @@ public sealed partial class Dashboard
     private void UpdateBlur() =>
         _backdrop.SetBlur(_graphics.Profile.BlurFor(_screen == Screen.Home ? _theme.Layout : HomeLayout.Grid, _screen == Screen.Details));
 
-    /// <summary>Washes the ambient light in the game's dominant color, or the accent for neutral art and solid themes.</summary>
+    /// <summary>
+    /// Washes the aurora in the game's own colors, or in colors around the accent for neutral art and solid themes.
+    /// </summary>
     private async void UpdateAmbient(GameEntry? game)
     {
         int request = ++_ambientRequest;
-        (byte R, byte G, byte B)? color = null;
+        IReadOnlyList<(byte R, byte G, byte B)> colors = [];
         if (_theme.Backdrop == BackdropStyle.GameArt && game?.Artwork is { } artwork)
-            color = await ArtworkColors.DominantAsync(artwork);
+            colors = await ArtworkColors.PaletteAsync(artwork);
         if (request != _ambientRequest)
             return; // Focus moved on while the art was sampled.
-        (byte R, byte G, byte B)? tint = color is { } found ? ArtworkPalette.Glow(found)
-            : ConsoleTheme.TryParseColor(_theme.Accent, out var accent) ? accent : null;
-        if (tint is { } light)
-        {
-            _ambient.SetColor(light);
-            _particles.SetColor(light);
-        }
+        if (colors.Count == 0 && ConsoleTheme.TryParseColor(_theme.Accent, out var accent))
+            colors = [accent];
+        var aurora = ArtworkPalette.Aurora(colors, 6);
+        if (aurora.Count == 0)
+            return;
+        _ambient.SetPalette(aurora);
+        _particles.SetColors(aurora[0], aurora[1]);
+    }
+
+    private void FrameRateShortcutInvoked(Microsoft.UI.Xaml.Input.KeyboardAccelerator sender, Microsoft.UI.Xaml.Input.KeyboardAcceleratorInvokedEventArgs args)
+    {
+        args.Handled = true;
+        _frameRate.Toggle();
     }
 
     private global::Windows.UI.Color AccentColor() =>

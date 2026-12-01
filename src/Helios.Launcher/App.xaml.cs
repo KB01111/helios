@@ -47,7 +47,8 @@ public partial class App : Application
         WinRT.ComWrappersSupport.InitializeComWrappers();
         var activation = AppInstance.GetCurrent().GetActivatedEventArgs();
         var primary = AppInstance.FindOrRegisterForKey("HeliosLauncher");
-        if (!primary.IsCurrent)
+        // Headless inspection runs beside any Helios already open, and never hands it the foreground.
+        if (!primary.IsCurrent && !Inspection.Enabled)
         {
             NativeWindow.AllowForeground(primary.ProcessId);
             Task.Run(async () => await primary.RedirectActivationToAsync(activation)).GetAwaiter().GetResult();

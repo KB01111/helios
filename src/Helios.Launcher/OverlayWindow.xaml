@@ -9,76 +9,83 @@
         <DesktopAcrylicBackdrop />
     </Window.SystemBackdrop>
 
-    <Grid x:Name="Root" Background="#A60D0F15" RequestedTheme="Dark" XYFocusKeyboardNavigation="Enabled"
-          TabFocusNavigation="Cycle" PreviewKeyDown="RootKeyDown" PointerMoved="RootPointerMoved">
-        <!-- Accent edge where the panel meets the game. -->
-        <Rectangle HorizontalAlignment="Right" Width="1.5" IsHitTestVisible="False">
-            <Rectangle.Fill>
-                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                    <GradientStop x:Name="EdgeTop" Color="#00FFB86B" Offset="0" />
-                    <GradientStop x:Name="EdgeMid" Color="#CCFFB86B" Offset=".45" />
-                    <GradientStop x:Name="EdgeBottom" Color="#00FFB86B" Offset="1" />
-                </LinearGradientBrush>
-            </Rectangle.Fill>
-        </Rectangle>
+    <!-- In HDR, HdrHost shows Root with its dark tones corrected and HdrHider hides the original output
+         (Graphics/HdrBlackLevel). Input still goes to Root. -->
+    <Grid x:Name="HdrFrame">
+        <Grid x:Name="HdrHider">
+            <Grid x:Name="Root" Background="#A60D0F15" RequestedTheme="Dark" XYFocusKeyboardNavigation="Enabled"
+                  TabFocusNavigation="Cycle" PreviewKeyDown="RootKeyDown" PointerMoved="RootPointerMoved">
+                <!-- Accent edge where the panel meets the game. -->
+                <Rectangle HorizontalAlignment="Right" Width="1.5" IsHitTestVisible="False">
+                    <Rectangle.Fill>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                            <GradientStop x:Name="EdgeTop" Color="#00FFB86B" Offset="0" />
+                            <GradientStop x:Name="EdgeMid" Color="#CCFFB86B" Offset=".45" />
+                            <GradientStop x:Name="EdgeBottom" Color="#00FFB86B" Offset="1" />
+                        </LinearGradientBrush>
+                    </Rectangle.Fill>
+                </Rectangle>
 
-        <Grid x:Name="Panel" Padding="28,24,30,20" RowSpacing="20">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" />
-            </Grid.RowDefinitions>
+                <Grid x:Name="Panel" Padding="28,24,30,20" RowSpacing="20">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
 
-            <!-- Brand, battery and clock -->
-            <Grid x:Name="TopBar" ColumnSpacing="12">
-                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-                    <Border Width="30" Height="30" CornerRadius="15" Background="{ThemeResource HeliosAccent}">
-                        <TextBlock Text="✦" FontSize="16" FontWeight="Bold" Foreground="{ThemeResource HeliosOnAccent}"
-                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    <!-- Brand, battery and clock -->
+                    <Grid x:Name="TopBar" ColumnSpacing="12">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                        <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                            <Border Width="30" Height="30" CornerRadius="15" Background="{ThemeResource HeliosAccent}">
+                                <TextBlock Text="✦" FontSize="16" FontWeight="Bold" Foreground="{ThemeResource HeliosOnAccent}"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <TextBlock Text="HELIOS" FontSize="15" FontWeight="Bold" CharacterSpacing="220" VerticalAlignment="Center" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="14" VerticalAlignment="Center">
+                            <StackPanel x:Name="Battery" Orientation="Horizontal" Spacing="6" Visibility="Collapsed">
+                                <FontIcon x:Name="BatteryGlyph" FontSize="16" />
+                                <TextBlock x:Name="BatteryText" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            </StackPanel>
+                            <TextBlock x:Name="Clock" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- Now playing -->
+                    <Border x:Name="NowPlaying" Grid.Row="1" Height="196" CornerRadius="16" Background="{ThemeResource HeliosArtwork}">
+                        <Grid>
+                            <Image x:Name="NowArt" Stretch="UniformToFill" />
+                            <Rectangle>
+                                <Rectangle.Fill>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                        <GradientStop Color="#000D0F15" Offset=".2" />
+                                        <GradientStop Color="#F00D0F15" Offset="1" />
+                                    </LinearGradientBrush>
+                                </Rectangle.Fill>
+                            </Rectangle>
+                            <StackPanel VerticalAlignment="Bottom" Padding="18,0,18,16" Spacing="3">
+                                <TextBlock x:Name="NowSource" Text="NOW PLAYING" FontSize="11" FontWeight="SemiBold" CharacterSpacing="160"
+                                           Foreground="{ThemeResource HeliosAccent}" />
+                                <TextBlock x:Name="NowTitle" FontSize="24" FontWeight="Bold" TextTrimming="CharacterEllipsis" MaxLines="2"
+                                           TextWrapping="WrapWholeWords" />
+                                <TextBlock x:Name="NowTime" FontSize="13" Foreground="{ThemeResource HeliosMuted}" />
+                            </StackPanel>
+                        </Grid>
                     </Border>
-                    <TextBlock Text="HELIOS" FontSize="15" FontWeight="Bold" CharacterSpacing="220" VerticalAlignment="Center" />
-                </StackPanel>
-                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="14" VerticalAlignment="Center">
-                    <StackPanel x:Name="Battery" Orientation="Horizontal" Spacing="6" Visibility="Collapsed">
-                        <FontIcon x:Name="BatteryGlyph" FontSize="16" />
-                        <TextBlock x:Name="BatteryText" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" />
-                    </StackPanel>
-                    <TextBlock x:Name="Clock" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" />
-                </StackPanel>
-            </Grid>
 
-            <!-- Now playing -->
-            <Border x:Name="NowPlaying" Grid.Row="1" Height="196" CornerRadius="16" Background="{ThemeResource HeliosArtwork}">
-                <Grid>
-                    <Image x:Name="NowArt" Stretch="UniformToFill" />
-                    <Rectangle>
-                        <Rectangle.Fill>
-                            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                                <GradientStop Color="#000D0F15" Offset=".2" />
-                                <GradientStop Color="#F00D0F15" Offset="1" />
-                            </LinearGradientBrush>
-                        </Rectangle.Fill>
-                    </Rectangle>
-                    <StackPanel VerticalAlignment="Bottom" Padding="18,0,18,16" Spacing="3">
-                        <TextBlock x:Name="NowSource" Text="NOW PLAYING" FontSize="11" FontWeight="SemiBold" CharacterSpacing="160"
-                                   Foreground="{ThemeResource HeliosAccent}" />
-                        <TextBlock x:Name="NowTitle" FontSize="24" FontWeight="Bold" TextTrimming="CharacterEllipsis" MaxLines="2"
-                                   TextWrapping="WrapWholeWords" />
-                        <TextBlock x:Name="NowTime" FontSize="13" Foreground="{ThemeResource HeliosMuted}" />
-                    </StackPanel>
+                    <!-- Choices: rebuilt for each card (main, power, confirmations) -->
+                    <ScrollViewer x:Name="ChoiceScroll" Grid.Row="2" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled">
+                        <StackPanel Spacing="8">
+                            <TextBlock x:Name="CardTitle" FontSize="20" FontWeight="SemiBold" Visibility="Collapsed" Margin="2,0,0,2" />
+                            <TextBlock x:Name="CardMessage" TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" Visibility="Collapsed"
+                                       Margin="2,0,0,6" />
+                            <StackPanel x:Name="Choices" Spacing="8" />
+                        </StackPanel>
+                    </ScrollViewer>
+
+                    <StackPanel x:Name="Hints" Grid.Row="3" Orientation="Horizontal" Spacing="18" />
                 </Grid>
-            </Border>
-
-            <!-- Choices: rebuilt for each card (main, power, confirmations) -->
-            <ScrollViewer x:Name="ChoiceScroll" Grid.Row="2" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled">
-                <StackPanel Spacing="8">
-                    <TextBlock x:Name="CardTitle" FontSize="20" FontWeight="SemiBold" Visibility="Collapsed" Margin="2,0,0,2" />
-                    <TextBlock x:Name="CardMessage" TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" Visibility="Collapsed"
-                               Margin="2,0,0,6" />
-                    <StackPanel x:Name="Choices" Spacing="8" />
-                </StackPanel>
-            </ScrollViewer>
-
-            <StackPanel x:Name="Hints" Grid.Row="3" Orientation="Horizontal" Spacing="18" />
+            </Grid>
         </Grid>
+        <Grid x:Name="HdrHost" IsHitTestVisible="False" />
     </Grid>
 </Window>

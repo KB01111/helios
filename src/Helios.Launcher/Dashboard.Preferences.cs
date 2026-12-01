@@ -67,6 +67,11 @@ public sealed partial class Dashboard
         var previous = _preferences;
         _preferences = preferences;
         _graphics.SetPreferences(preferences); // Raises ProfileChanged when effects change: backdrop and particles follow.
+        _hdrBlackLevel.Enabled = preferences.HdrBlackLevel;
+        if (_overlay is { } overlay)
+            overlay.BlackLevel.Enabled = preferences.HdrBlackLevel;
+        if (_switcher is { } switcher)
+            switcher.BlackLevel.Enabled = preferences.HdrBlackLevel;
         if (previous.Focus != preferences.Focus || previous.Zoom != preferences.Zoom || previous.Labels != preferences.Labels)
             TileEffects.ApplyAll();
         ApplySound();
@@ -273,6 +278,8 @@ public sealed partial class Dashboard
         HoverToggle.IsOn = preferences.HoverFeature;
         ParticlesToggle.IsOn = preferences.Particles;
         LivingToggle.IsOn = preferences.LivingBackground;
+        HdrGamesToggle.IsOn = preferences.HdrForGames;
+        HdrBlackToggle.IsOn = preferences.HdrBlackLevel;
         SoundsToggle.IsOn = preferences.Sounds;
         BrightnessSlider.Value = preferences.BackgroundBrightness;
         BrightnessText.Text = $"{preferences.BackgroundBrightness}%";
@@ -288,6 +295,7 @@ public sealed partial class Dashboard
             : null;
         EffectsMessage.Text = effects ?? string.Empty;
         EffectsMessage.Visibility = Visible(effects is not null);
+        RenderHdr();
         _renderingPreferences = false;
     }
 
@@ -305,6 +313,8 @@ public sealed partial class Dashboard
             _ when ReferenceEquals(sender, HoverToggle) => p with { HoverFeature = HoverToggle.IsOn },
             _ when ReferenceEquals(sender, ParticlesToggle) => p with { Particles = ParticlesToggle.IsOn },
             _ when ReferenceEquals(sender, LivingToggle) => p with { LivingBackground = LivingToggle.IsOn },
+            _ when ReferenceEquals(sender, HdrGamesToggle) => p with { HdrForGames = HdrGamesToggle.IsOn },
+            _ when ReferenceEquals(sender, HdrBlackToggle) => p with { HdrBlackLevel = HdrBlackToggle.IsOn },
             _ when ReferenceEquals(sender, SoundsToggle) => p with { Sounds = SoundsToggle.IsOn },
             _ => p,
         };

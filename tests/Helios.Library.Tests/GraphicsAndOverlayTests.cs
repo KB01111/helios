@@ -24,6 +24,34 @@ public sealed class GraphicsProfileTests
         Assert.False(profile.Parallax);
         Assert.False(profile.AmbientMotion);
         Assert.Equal(ShadowMode.Off, profile.Shadows);
+        Assert.Equal(0, profile.LightRays);
+        Assert.True(profile.AuroraPools > 0); // The aurora still colors the screen, standing still.
+    }
+
+    [Fact]
+    public void HigherQualityDrawsARicherAurora()
+    {
+        var balanced = GraphicsProfile.For(GraphicsQuality.Balanced, true, true);
+        var ultra = GraphicsProfile.For(GraphicsQuality.Ultra, true, true);
+        Assert.True(balanced.AmbientMotion);
+        Assert.True(balanced.LightRays > 0);
+        Assert.True(ultra.AuroraPools > balanced.AuroraPools);
+        Assert.True(ultra.LightRays > balanced.LightRays);
+
+        var still = GraphicsProfile.For(GraphicsQuality.Ultra, animationsEnabled: false, true);
+        Assert.Equal(0, still.LightRays);
+        Assert.True(still.AuroraPools > 0);
+    }
+
+    [Fact]
+    public void LivingBackgroundOffStillsTheAuroraAndRays()
+    {
+        var calm = GraphicsProfile.For(GraphicsQuality.Ultra, true, true).With(UiPreferences.Default with { LivingBackground = false });
+        Assert.False(calm.AmbientMotion);
+        Assert.Equal(0, calm.LightRays);
+        Assert.False(calm.LivingBackground);
+        Assert.True(calm.AuroraPools > 0);
+        Assert.True(calm.Particles > 0); // Particles have their own switch.
     }
 
     [Fact]
@@ -112,6 +140,59 @@ public sealed class ArtworkPaletteTests
         }
         Assert.True(muddy.R > muddy.B); // Keeps the hue.
     }
+
+    [Fact]
+    public void PaletteFindsDistinctHuesMostProminentFirst()
+    {
+        // Half deep blue sky, a third orange sunset, the rest a slightly different blue that must not count twice.
+        var art = Fill(30, 30, (x, _) => x < 15 ? ((byte)30, (byte)60, (byte)200, (byte)255)
+            : x < 25 ? ((byte)230, (byte)120, (byte)30, (byte)255)
+            : ((byte)40, (byte)70, (byte)210, (byte)255));
+        var palette = ArtworkPalette.Palette(art, 30, 30);
+        Assert.Equal(2, palette.Count);
+        Assert.True(palette[0].B > 150 && palette[0].R < 80); // Blue first.
+        Assert.True(palette[1].R > 200 && palette[1].B < 80); // Then orange.
+        Assert.Equal(palette[0], ArtworkPalette.Dominant(art, 30, 30));
+    }
+
+    [Fact]
+    public void PaletteIgnoresAHandfulOfStrayPixels()
+    {
+        // Green art with a few red pixels: far below an eighth of the green, so the red never colors the light.
+        var art = Fill(32, 32, (x, y) => x == 0 && y < 4 ? ((byte)220, (byte)20, (byte)20, (byte)255) : ((byte)40, (byte)170, (byte)60, (byte)255));
+        Assert.Single(ArtworkPalette.Palette(art, 32, 32));
+        Assert.Empty(ArtworkPalette.Palette(Fill(16, 16, (_, _) => ((byte)128, (byte)128, (byte)128, (byte)255)), 16, 16));
+    }
+
+    [Fact]
+    public void AuroraSpreadsOneColorIntoRelatedHues()
+    {
+        var aurora = ArtworkPalette.Aurora([(200, 40, 40)], 6);
+        Assert.Equal(6, aurora.Count);
+        Assert.True(aurora.Take(3).Distinct().Count() == 3); // The red plus a neighbor on each side.
+        Assert.Equal(ArtworkPalette.AuroraTone((200, 40, 40)), aurora[0]);
+        Assert.NotEqual(aurora[0], aurora[3]); // The second round drifts, so no two pools match exactly.
+        Assert.Empty(ArtworkPalette.Aurora([], 6));
+    }
+
+    [Fact]
+    public void AuroraTonesAreDeepAndSaturated()
+    {
+        foreach (var color in new (byte, byte, byte)[] { (240, 220, 180), (40, 30, 20), (120, 200, 120) })
+        {
+            var (r, g, b) = ArtworkPalette.AuroraTone(color);
+            int max = Math.Max(r, Math.Max(g, b)), min = Math.Min(r, Math.Min(g, b));
+            Assert.InRange((max + min) / 510.0, .29, .47); // Never pastel, never mud.
+            Assert.True(max - min > 90); // Clearly colored.
+        }
+    }
+
+    [Fact]
+    public void AuroraKeepsAGrayAccentGray()
+    {
+        foreach (var (r, g, b) in ArtworkPalette.Aurora([(150, 150, 156)], 4))
+            Assert.True(Math.Max(r, Math.Max(g, b)) - Math.Min(r, Math.Min(g, b)) < 20);
+    }
 }
 
 public sealed class OverlayPolicyTests
@@ -160,4 +241,59 @@ public sealed class OverlayPolicyTests
     [InlineData(60 * 95, "Playing for 1 h 35 min")]
     public void PlayTimeReadsNaturally(int seconds, string expected) =>
         Assert.Equal(expected, OverlayPolicy.PlayTime(TimeSpan.FromSeconds(seconds)));
+}
+
+public sealed class HdrSettingsTests
+{
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("", false)]
+    [InlineData("SwapEffectUpgradeEnable=1;", false)]
+    [InlineData("SwapEffectUpgradeEnable=1;AutoHDREnable=1;", true)]
+    [InlineData("AutoHDREnable=2097;VRROptimizeEnable=0;", true)]
+    [InlineData("AutoHDREnable=2096;", false)]
+    [InlineData(" autohdrenable = 1 ", true)]
+    [InlineData("AutoHDREnable=on;", false)]
+    public void ReadsTheAutoHdrSwitch(string? settings, bool expected) =>
+        Assert.Equal(expected, HdrSettings.AutoHdrEnabled(settings));
+
+    [Fact]
+    public void DescribesWhatTheDisplayAndWindowsAllow()
+    {
+        Assert.Contains("does not support HDR", HdrSettings.Describe(false, false, true, 0, true));
+        Assert.Contains("240 nits", HdrSettings.Describe(true, true, false, 240, false));
+        Assert.Contains("Turn it on", HdrSettings.Describe(true, true, false, 240, false));
+        Assert.Contains("while a game runs", HdrSettings.Describe(true, false, true, 0, switchForGames: true));
+        Assert.Contains("once HDR is on", HdrSettings.Describe(true, false, true, 0, switchForGames: false));
+    }
+
+    [Fact]
+    public void BlackLevelCorrectionFollowsGamma22WithinALevel()
+    {
+        for (int level = 0; level <= 255; level++)
+        {
+            double value = level / 255.0;
+            Assert.InRange(HdrSettings.CorrectBlackLevel(value) * 255, HdrSettings.Gamma22AsSrgb(value) * 255 - 1, HdrSettings.Gamma22AsSrgb(value) * 255 + 1);
+        }
+        Assert.Equal(0, Math.Round(HdrSettings.CorrectBlackLevel(0) * 255));
+        Assert.Equal(255, Math.Round(HdrSettings.CorrectBlackLevel(1) * 255));
+        // Helios's base color (13 of 255) goes to about 5, which Windows then shows as dark as a gamma 2.2 display would.
+        Assert.InRange(HdrSettings.CorrectBlackLevel(13 / 255.0) * 255, 4, 6);
+    }
+
+    [Fact]
+    public void BlackLevelCorrectionIsOnUntilTurnedOff()
+    {
+        Assert.True(UiPreferences.Default.HdrBlackLevel);
+        Assert.False(UiPreferences.FromJson((UiPreferences.Default with { HdrBlackLevel = false }).ToJson()).HdrBlackLevel);
+    }
+
+    [Fact]
+    public void SwitchingToHdrForGamesIsOffUntilChosenAndSurvivesSaving()
+    {
+        Assert.False(UiPreferences.Default.HdrForGames);
+        var chosen = UiPreferences.Default with { HdrForGames = true };
+        Assert.True(UiPreferences.FromJson(chosen.ToJson()).HdrForGames);
+        Assert.False(UiPreferences.FromJson("{\"sounds\":false}").HdrForGames);
+    }
 }
