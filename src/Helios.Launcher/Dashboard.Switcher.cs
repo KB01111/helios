@@ -174,19 +174,17 @@ public sealed partial class Dashboard
 
     private TileStyle AppTileStyle => new(AppTileWidth, AppTileHeight, TileMetrics.CornerRadius(_theme.Corners), TileShape.Landscape);
 
+    /// <summary>The desktop's icons, and the Apps shelf that the console home (Games first) shows below its games.</summary>
     private void ShowApps()
     {
-        var apps = WorkspaceApps();
+        ShowDesktop();
+        var apps = LibraryViews.Apps(_games);
         var style = AppTileStyle;
-        bool inWorkspace = _preferences.Home == HomeFocus.Work && ActiveWorkspace is not null;
-        AppsHint.Text = inWorkspace && apps.Count == 0
-            ? "None of this workspace's apps are installed. Right-click an app in Games → Apps to add it."
-            : AppsHintText();
-        if (AppsShelf.ItemsSource is Tile[] shown && shown.Length == apps.Count
-            && shown.Zip(apps).All(pair => pair.First.Game == pair.Second && pair.First.Style == style))
-            return; // Unchanged: keep realized tiles and their focus.
-        AppsShelf.ItemsSource = apps.Select(app => new Tile(app, style)).ToArray();
-        var visibility = Visible(apps.Count > 0 || inWorkspace);
+        AppsHint.Text = AppsHintText();
+        if (AppsShelf.ItemsSource is not Tile[] shown || shown.Length != apps.Count
+            || !shown.Zip(apps).All(pair => pair.First.Game == pair.Second && pair.First.Style == style))
+            AppsShelf.ItemsSource = apps.Select(app => new Tile(app, style)).ToArray(); // Unchanged keeps realized tiles and focus.
+        var visibility = Visible(!DesktopHome && apps.Count > 0);
         if (AppsRow.Visibility != visibility)
         {
             AppsRow.Visibility = visibility;

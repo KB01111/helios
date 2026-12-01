@@ -17,6 +17,7 @@
                     <SolidColorBrush x:Key="HeliosCard" Color="#B31A1E28" />
                     <SolidColorBrush x:Key="HeliosChip" Color="#24FFFFFF" />
                     <SolidColorBrush x:Key="HeliosHover" Color="#1AFFFFFF" />
+                    <SolidColorBrush x:Key="HeliosIslandFill" Color="#B80E1016" />
                     <SolidColorBrush x:Key="HeliosArtwork" Color="#232837" />
                     <SolidColorBrush x:Key="HeliosAccent" Color="#FFB86B" />
                     <SolidColorBrush x:Key="HeliosOnAccent" Color="#1E1208" />
@@ -30,6 +31,7 @@
                     <SolidColorBrush x:Key="HeliosCard" Color="#CCFFFFFF" />
                     <SolidColorBrush x:Key="HeliosChip" Color="#14000000" />
                     <SolidColorBrush x:Key="HeliosHover" Color="#0F000000" />
+                    <SolidColorBrush x:Key="HeliosIslandFill" Color="#D9FFFBF7" />
                     <SolidColorBrush x:Key="HeliosArtwork" Color="#E4D6C8" />
                     <SolidColorBrush x:Key="HeliosAccent" Color="#874714" />
                     <SolidColorBrush x:Key="HeliosOnAccent" Color="#FFFFFF" />
@@ -42,6 +44,7 @@
                     <SolidColorBrush x:Key="HeliosCard" Color="{ThemeResource SystemColorWindowColor}" />
                     <SolidColorBrush x:Key="HeliosChip" Color="{ThemeResource SystemColorButtonFaceColor}" />
                     <SolidColorBrush x:Key="HeliosHover" Color="{ThemeResource SystemColorHighlightColor}" />
+                    <SolidColorBrush x:Key="HeliosIslandFill" Color="{ThemeResource SystemColorWindowColor}" />
                     <SolidColorBrush x:Key="HeliosArtwork" Color="{ThemeResource SystemColorWindowColor}" />
                     <SolidColorBrush x:Key="HeliosAccent" Color="{ThemeResource SystemColorHighlightColor}" />
                     <SolidColorBrush x:Key="HeliosOnAccent" Color="{ThemeResource SystemColorHighlightTextColor}" />
@@ -106,6 +109,59 @@
                 <Setter Property="MinHeight" Value="50" />
                 <Setter Property="CornerRadius" Value="25" />
                 <Setter Property="FontSize" Value="17" />
+            </Style>
+            <!-- System bar islands: a dark, translucent capsule with a hairline edge, floating over the wallpaper. -->
+            <Style x:Key="HeliosIsland" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource HeliosIslandFill}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource HeliosChip}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="CornerRadius" Value="26" />
+                <Setter Property="Padding" Value="6" />
+            </Style>
+            <Style x:Key="HeliosIslandButton" TargetType="Button" BasedOn="{StaticResource HeliosPill}">
+                <Setter Property="Background" Value="{ThemeResource HeliosIslandFill}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource HeliosChip}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="CornerRadius" Value="26" />
+                <Setter Property="Padding" Value="18,0" />
+                <Setter Property="MinHeight" Value="54" />
+            </Style>
+            <!-- Desktop widgets: the island glass in a card, so they sit on the wallpaper like the bar does. -->
+            <Style x:Key="HeliosWidget" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource HeliosIslandFill}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource HeliosChip}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="CornerRadius" Value="22" />
+                <Setter Property="Padding" Value="18,16" />
+            </Style>
+            <!-- Control Center tiles: an icon disc, a name and a state; on wears the accent. -->
+            <Style x:Key="HeliosControlTile" TargetType="Button" BasedOn="{StaticResource HeliosPill}">
+                <Setter Property="Padding" Value="12,10" />
+                <Setter Property="MinHeight" Value="64" />
+                <Setter Property="CornerRadius" Value="18" />
+                <Setter Property="HorizontalAlignment" Value="Stretch" />
+                <Setter Property="HorizontalContentAlignment" Value="Left" />
+                <Setter Property="FontSize" Value="14" />
+            </Style>
+            <!-- Home desktop: an icon over its label, no plate until hovered or focused. -->
+            <Style x:Key="HeliosDesktopIcon" TargetType="Button" BasedOn="{StaticResource HeliosPill}">
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="Padding" Value="6,10,6,6" />
+                <Setter Property="MinHeight" Value="0" />
+                <Setter Property="CornerRadius" Value="14" />
+                <Setter Property="FontSize" Value="13" />
+                <Setter Property="FontWeight" Value="Normal" />
+                <Setter Property="VerticalContentAlignment" Value="Top" />
+                <Setter Property="FocusVisualMargin" Value="0" />
+            </Style>
+            <!-- Home dock: square, icon-only buttons; the selected workspace widens to show its name. -->
+            <Style x:Key="HeliosDockButton" TargetType="Button" BasedOn="{StaticResource HeliosPill}">
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="Padding" Value="11,0" />
+                <Setter Property="MinWidth" Value="48" />
+                <Setter Property="MinHeight" Value="48" />
+                <Setter Property="CornerRadius" Value="14" />
+                <Setter Property="FontSize" Value="14" />
             </Style>
             <Style x:Key="HeliosTab" TargetType="Button" BasedOn="{StaticResource HeliosPill}">
                 <Setter Property="Background" Value="Transparent" />

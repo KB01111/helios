@@ -85,6 +85,7 @@ public sealed partial class Dashboard
                 MediaPill.Visibility = Visibility.Collapsed;
             }
         }
+        RenderDesktopMedia(media);
         if (media is null)
         {
             IslandMedia.Visibility = Visibility.Collapsed;
@@ -116,7 +117,7 @@ public sealed partial class Dashboard
     {
         if (thumbnail is null)
         {
-            MediaArt.Source = IslandArt.Source = null;
+            MediaArt.Source = IslandArt.Source = DesktopMediaArt.Source = null;
             return;
         }
         try
@@ -126,13 +127,13 @@ public sealed partial class Dashboard
             await bitmap.SetSourceAsync(stream);
             if (!ReferenceEquals(thumbnail, _mediaArtSource))
                 return; // The track changed while this loaded.
-            MediaArt.Source = IslandArt.Source = bitmap;
+            MediaArt.Source = IslandArt.Source = DesktopMediaArt.Source = bitmap;
             if (AnimationsEnabled)
                 Motion.Fade(IslandArt, 1, 240);
         }
         catch (Exception error) when (error is System.Runtime.InteropServices.COMException or IOException or UnauthorizedAccessException)
         {
-            MediaArt.Source = IslandArt.Source = null;
+            MediaArt.Source = IslandArt.Source = DesktopMediaArt.Source = null;
         }
     }
 

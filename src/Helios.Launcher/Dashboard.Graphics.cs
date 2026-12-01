@@ -147,7 +147,11 @@ public sealed partial class Dashboard
     {
         if (!AnimationsEnabled)
             return;
-        if (screen == Screen.Home)
+        if (screen == Screen.Home && DesktopHome)
+        {
+            StaggerDesktop(startMs);
+        }
+        else if (screen == Screen.Home)
         {
             bool grid = _theme.Layout == HomeLayout.Grid;
             Motion.Stagger(Realized(Shelf), grid ? new Vector3(0, 26, 0) : new Vector3(40, 0, 0), stepMs: 36, startMs: startMs, fromScale: .94f);
@@ -210,7 +214,7 @@ public sealed partial class Dashboard
     /// instead of the selection wandering across the screen. Settings > Motion turns this off.
     /// </summary>
     private bool ShelfIsAnchored(FrameworkElement element) =>
-        _screen == Screen.Home && _preferences.AnchoredShelves && _theme.Layout != HomeLayout.Grid && element is Button { Tag: GameEntry };
+        _screen == Screen.Home && !DesktopHome && _preferences.AnchoredShelves && _theme.Layout != HomeLayout.Grid && element is Button { Tag: GameEntry };
 
     private void AnchorShelf(Button tile)
     {

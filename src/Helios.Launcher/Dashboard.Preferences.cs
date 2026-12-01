@@ -14,7 +14,7 @@ namespace Helios_Launcher;
 /// </summary>
 public sealed partial class Dashboard
 {
-    private enum SettingsPage { XboxMode, Apps, Tiling, Bluetooth, Windows, Appearance, Motion, Graphics, Sound, Overlay, Input, Plugins, Display, About }
+    private enum SettingsPage { XboxMode, Apps, Tiling, Bluetooth, Windows, Appearance, Desktop, Motion, Graphics, Sound, Overlay, Input, Plugins, Display, About }
 
     private UiPreferences _preferences = UiPreferences.Default;
     private readonly List<Action> _preferenceRenderers = [];
@@ -34,6 +34,7 @@ public sealed partial class Dashboard
         (SettingsPage.Bluetooth, "\uE702", "Bluetooth"),
         (SettingsPage.Windows, "\uE713", "Windows"),
         (SettingsPage.Appearance, "", "Appearance"),
+        (SettingsPage.Desktop, "\uE7F4", "Desktop"),
         (SettingsPage.Motion, "", "Motion"),
         (SettingsPage.Graphics, "", "Graphics"),
         (SettingsPage.Sound, "", "Sound"),
@@ -85,6 +86,12 @@ public sealed partial class Dashboard
             ApplyHomeFocus();
             ApplyWorkspaceGraphics();
         }
+        if (previous.Clock != preferences.Clock || previous.WidgetMedia != preferences.WidgetMedia
+            || previous.WidgetSystem != preferences.WidgetSystem || previous.WidgetCalendar != preferences.WidgetCalendar
+            || previous.WidgetGames != preferences.WidgetGames)
+            ApplyDesktopWidgets();
+        if (previous.MatchWallpaper != preferences.MatchWallpaper)
+            ApplyWallpaperAccent();
         ApplySound();
         UpdateClock();
         UpdateBattery();
@@ -164,6 +171,7 @@ public sealed partial class Dashboard
         SettingsPage.Bluetooth => BluetoothCard,
         SettingsPage.Windows => WindowsSettingsCard,
         SettingsPage.Appearance => AppearanceCard,
+        SettingsPage.Desktop => DesktopCard,
         SettingsPage.Motion => MotionCard,
         SettingsPage.Graphics => GraphicsCard,
         SettingsPage.Sound => SoundCard,
@@ -267,9 +275,9 @@ public sealed partial class Dashboard
             [(FocusZoom.Subtle, UiPreferences.Label(FocusZoom.Subtle)), (FocusZoom.Standard, UiPreferences.Label(FocusZoom.Standard)),
                 (FocusZoom.Large, UiPreferences.Label(FocusZoom.Large))],
             preferences => preferences.Zoom, (preferences, value) => preferences with { Zoom = value });
-        // What Home leads with: workspaces and apps (Work) or the featured game (Play).
+        // What Home is: the desktop (Work) or the console home with the featured game (Play).
         AddPreferenceRow(AppearanceRows, "Home",
-            [(HomeFocus.Work, "Workspaces first"), (HomeFocus.Play, "Games first")],
+            [(HomeFocus.Work, "Desktop"), (HomeFocus.Play, "Games first")],
             preferences => preferences.Home, (preferences, value) => preferences with { Home = value });
         AddPreferenceRow(SwitcherRows, "Switcher style",
             [(SwitcherStyle.Ring, "Ring of icons"), (SwitcherStyle.Frames, "Frames")],
@@ -283,6 +291,10 @@ public sealed partial class Dashboard
                 (TilingGaps.Medium, TilingPolicy.Label(TilingGaps.Medium)), (TilingGaps.Large, TilingPolicy.Label(TilingGaps.Large))],
             preferences => preferences.Gaps, (preferences, value) => preferences with { Gaps = value });
         TilingShortcuts.Text = TilingPolicy.Shortcuts;
+        AddPreferenceRow(DesktopRows, "Clock",
+            [(ClockFace.Grand, ShellWidgets.Label(ClockFace.Grand)), (ClockFace.Stacked, ShellWidgets.Label(ClockFace.Stacked)),
+                (ClockFace.Minimal, ShellWidgets.Label(ClockFace.Minimal))],
+            preferences => preferences.Clock, (preferences, value) => preferences with { Clock = value });
         // Tile labels belong with the other appearance choices.
         AddPreferenceRow(AppearanceRows, "Tile labels",
             [(TileLabels.Always, UiPreferences.Label(TileLabels.Always)), (TileLabels.Focused, UiPreferences.Label(TileLabels.Focused))],
@@ -331,6 +343,11 @@ public sealed partial class Dashboard
         TilingToggle.IsOn = preferences.Tiling;
         TilingDesktopToggle.IsOn = preferences.TilingOnDesktop;
         FocusBorderToggle.IsOn = preferences.FocusBorder;
+        WidgetMediaToggle.IsOn = preferences.WidgetMedia;
+        WidgetSystemToggle.IsOn = preferences.WidgetSystem;
+        WidgetCalendarToggle.IsOn = preferences.WidgetCalendar;
+        WidgetGamesToggle.IsOn = preferences.WidgetGames;
+        MatchWallpaperToggle.IsOn = preferences.MatchWallpaper;
         RenderTilingStatus();
         BrightnessSlider.Value = preferences.BackgroundBrightness;
         BrightnessText.Text = $"{preferences.BackgroundBrightness}%";
@@ -370,6 +387,11 @@ public sealed partial class Dashboard
             _ when ReferenceEquals(sender, TilingToggle) => p with { Tiling = TilingToggle.IsOn },
             _ when ReferenceEquals(sender, TilingDesktopToggle) => p with { TilingOnDesktop = TilingDesktopToggle.IsOn },
             _ when ReferenceEquals(sender, FocusBorderToggle) => p with { FocusBorder = FocusBorderToggle.IsOn },
+            _ when ReferenceEquals(sender, WidgetMediaToggle) => p with { WidgetMedia = WidgetMediaToggle.IsOn },
+            _ when ReferenceEquals(sender, WidgetSystemToggle) => p with { WidgetSystem = WidgetSystemToggle.IsOn },
+            _ when ReferenceEquals(sender, WidgetCalendarToggle) => p with { WidgetCalendar = WidgetCalendarToggle.IsOn },
+            _ when ReferenceEquals(sender, WidgetGamesToggle) => p with { WidgetGames = WidgetGamesToggle.IsOn },
+            _ when ReferenceEquals(sender, MatchWallpaperToggle) => p with { MatchWallpaper = MatchWallpaperToggle.IsOn },
             _ => p,
         };
         if (next != p)
