@@ -466,7 +466,7 @@ internal sealed class AppRing
     /// <summary>The selected icon gets the accent edge; layout-free, so it costs a brush swap.</summary>
     private void UpdateChips()
     {
-        var accent = Application.Current.Resources["HeliosAccent"] as SolidColorBrush;
+        var accent = AppResources.Find<SolidColorBrush>("HeliosAccent");
         int focused = Focused;
         for (int index = 0; index < _items.Count; index++)
         {

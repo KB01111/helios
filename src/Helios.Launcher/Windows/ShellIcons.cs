@@ -16,7 +16,7 @@ internal sealed record IconPixels(int Width, int Height, byte[] Bgra);
 /// thread does all the extraction; the UI thread never blocks on it. Recent icons stay in a small cache that is
 /// dropped whenever a game has the foreground.
 /// </summary>
-internal static class ShellIcons
+internal static partial class ShellIcons
 {
     private const int CacheLimit = 48;
     private static readonly BlockingCollection<(string Source, int Size, TaskCompletionSource<IconPixels?> Done)> Work = new();
@@ -139,16 +139,19 @@ internal static class ShellIcons
         }
     }
 
-    private static IconPixels? Extract(string source, int size)
+    private static unsafe IconPixels? Extract(string source, int size)
     {
-        var factoryId = typeof(IShellItemImageFactory).GUID;
-        if (SHCreateItemFromParsingName(source, 0, ref factoryId, out var factory) != 0 || factory is null)
+        var factoryId = ImageFactoryId;
+        if (SHCreateItemFromParsingName(source, 0, in factoryId, out nint factory) != 0 || factory == 0)
             return null;
         nint bitmap = 0;
         try
         {
+            // IShellItemImageFactory::GetImage is the first method after IUnknown (vtable slot 3). Calling through the
+            // vtable keeps this free of built-in COM marshalling, which trimming and Native AOT do not support.
+            var getImage = (delegate* unmanaged[Stdcall]<nint, NativeSize, int, nint*, int>)(*(nint**)factory)[3];
             // Icon only (never a document thumbnail); a larger size is fine, it is scaled down on the GPU.
-            if (factory.GetImage(new NativeSize(size, size), SiigbfIconOnly | SiigbfBiggerSizeOk, out bitmap) != 0 || bitmap == 0)
+            if (getImage(factory, new NativeSize(size, size), SiigbfIconOnly | SiigbfBiggerSizeOk, &bitmap) != 0 || bitmap == 0)
                 return null;
             return Pixels(bitmap);
         }
@@ -156,7 +159,7 @@ internal static class ShellIcons
         {
             if (bitmap != 0)
                 DeleteObject(bitmap);
-            Marshal.ReleaseComObject(factory);
+            Marshal.Release(factory);
         }
     }
 
@@ -230,16 +233,11 @@ internal static class ShellIcons
         public uint Mask0, Mask1, Mask2;
     }
 
-    [ComImport, Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IShellItemImageFactory
-    {
-        [PreserveSig]
-        int GetImage(NativeSize size, int flags, out nint bitmap);
-    }
+    /// <summary>IID_IShellItemImageFactory.</summary>
+    private static readonly Guid ImageFactoryId = new("bcc18b79-ba16-442f-80c4-8a59c30c463b");
 
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
-    private static extern int SHCreateItemFromParsingName(string path, nint bindContext, ref Guid id,
-        [MarshalAs(UnmanagedType.Interface)] out IShellItemImageFactory? item);
+    [LibraryImport("shell32.dll", StringMarshalling = StringMarshalling.Utf16)]
+    private static partial int SHCreateItemFromParsingName(string path, nint bindContext, in Guid id, out nint item);
 
     [DllImport("gdi32.dll")] private static extern int GetObject(nint handle, int size, out NativeBitmap bitmap);
     [DllImport("gdi32.dll")] private static extern int GetDIBits(nint dc, nint bitmap, uint start, uint lines, byte[] bits, ref BitmapInfoHeader info, uint usage);

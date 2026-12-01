@@ -8,7 +8,7 @@ namespace Helios_Launcher.Windows;
 /// Nothing is copied or decoded: DWM composes it into Helios's window on the GPU, so a moving picture costs about as
 /// much as a still one. The preview sits above Helios's content in the rectangle given, in physical pixels.
 /// </summary>
-internal sealed class DwmThumbnail : IDisposable
+internal sealed partial class DwmThumbnail : IDisposable
 {
     private const uint FlagRectDestination = 0x1, FlagOpacity = 0x4, FlagVisible = 0x8, FlagSourceClientAreaOnly = 0x10;
     private nint _thumbnail;

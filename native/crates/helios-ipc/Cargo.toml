@@ -1,0 +1,20 @@
+[package]
+name = "helios-ipc"
+description = "Versioned, length-prefixed JSON protocol between the Helios shell and Helios Core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros", "io-util"] }
+
+[lints]
+workspace = true

@@ -51,6 +51,15 @@ internal static class GameLaunch
         using var process = Start(target, workingDirectory);
     }
 
+    /// <summary>Starts a program with arguments through the shell, for example explorer.exe with a shell: path.</summary>
+    internal static void Open(string target, string? workingDirectory, string arguments)
+    {
+        var start = new ProcessStartInfo(target, arguments) { UseShellExecute = true };
+        if (workingDirectory is not null)
+            start.WorkingDirectory = workingDirectory;
+        using var process = Process.Start(start);
+    }
+
     private static Process? Start(string target, string? workingDirectory, bool maximize = false)
     {
         var start = new ProcessStartInfo(target) { UseShellExecute = true };

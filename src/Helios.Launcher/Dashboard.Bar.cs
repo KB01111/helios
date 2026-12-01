@@ -1,0 +1,327 @@
+using System.Numerics;
+using Helios.Library;
+using Helios.Plugin.Client;
+using Helios_Launcher.Graphics;
+using Helios_Launcher.Windows;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.Storage.Streams;
+
+namespace Helios_Launcher;
+
+/// <summary>
+/// The Dynamic Bar's live activities and the Dynamic Island they expand into. Media comes from Windows media
+/// sessions (events, no polling). Plugin widgets render only while Helios is in front and plugins are allowed, and
+/// refresh no faster than each widget asks; nothing here runs while a game has the foreground.
+/// </summary>
+public sealed partial class Dashboard
+{
+    private MediaSessions? _media;
+    private IRandomAccessStreamReference? _mediaArtSource;
+    private bool _mediaDirty;
+    private DispatcherQueueTimer? _pluginRefresh;
+    private bool _refreshingWidgets;
+    private readonly HashSet<string> _shownWidgets = [];
+
+    private bool IslandOpen => IslandLayer.Visibility == Visibility.Visible;
+
+    private void InitializeBar()
+    {
+        _pluginRefresh = DispatcherQueue.CreateTimer();
+        _pluginRefresh.IsRepeating = false;
+        _pluginRefresh.Tick += (_, _) => _ = RefreshPluginWidgetsAsync();
+        IslandCard.SizeChanged += (_, args) => IslandCard.CenterPoint = new Vector3((float)args.NewSize.Width - 40, 0, 0);
+        if (Inspection.Enabled)
+            return; // Headless inspection stays independent of whatever is playing on this PC.
+        _media = new MediaSessions();
+        _media.Changed += () => DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_windowActive)
+                RenderMedia();
+            else
+                _mediaDirty = true; // Catch up when Helios comes back, not while a game runs.
+        });
+        _ = _media.StartAsync();
+        _window.Closed += (_, _) =>
+        {
+            _pluginRefresh.Stop();
+            _media.Dispose();
+        };
+    }
+
+    /// <summary>Called when Helios comes back to the front.</summary>
+    private void ResumeBar()
+    {
+        if (_mediaDirty)
+        {
+            _mediaDirty = false;
+            RenderMedia();
+        }
+    }
+
+    // ---- Media ----
+
+    private void RenderMedia()
+    {
+        var media = _media?.Current;
+        bool show = media is not null;
+        if (show != (MediaPill.Visibility == Visibility.Visible))
+        {
+            if (show)
+            {
+                MediaPill.Visibility = Visibility.Visible;
+                if (AnimationsEnabled)
+                    Motion.Enter(MediaPill, new Vector3(12, 0, 0), 360, fromOpacity: 0, fromScale: .9f);
+            }
+            else if (AnimationsEnabled)
+            {
+                Motion.Exit(MediaPill, new Vector3(12, 0, 0), 200, () => MediaPill.Visibility = Visible(_media?.Current is not null));
+            }
+            else
+            {
+                MediaPill.Visibility = Visibility.Collapsed;
+            }
+        }
+        if (media is null)
+        {
+            IslandMedia.Visibility = Visibility.Collapsed;
+            return;
+        }
+        MediaTitle.Text = media.Title;
+        MediaArtist.Text = media.Artist;
+        MediaPillGlyph.Glyph = media.IsPlaying ? "" : "";
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(MediaPill,
+            $"{(media.IsPlaying ? "Playing" : "Paused")}: {media.Title}{(media.Artist.Length > 0 ? " by " + media.Artist : string.Empty)}. Open media controls");
+        IslandSource.Text = MediaSessions.DisplayName(media.SourceApp).ToUpperInvariant();
+        IslandTitle.Text = media.Title;
+        IslandArtist.Text = media.Artist;
+        IslandProgress.Visibility = Visible(media.Progress is not null);
+        IslandProgress.Value = media.Progress ?? 0;
+        MediaPlayGlyph.Glyph = media.IsPlaying ? "" : "";
+        MediaPlayPause.IsEnabled = media.CanPlayPause;
+        MediaNext.IsEnabled = media.CanNext;
+        MediaPrevious.IsEnabled = media.CanPrevious;
+        IslandMedia.Visibility = Visibility.Visible;
+        if (!ReferenceEquals(media.Thumbnail, _mediaArtSource))
+        {
+            _mediaArtSource = media.Thumbnail;
+            _ = LoadMediaArtAsync(media.Thumbnail);
+        }
+    }
+
+    private async Task LoadMediaArtAsync(IRandomAccessStreamReference? thumbnail)
+    {
+        if (thumbnail is null)
+        {
+            MediaArt.Source = IslandArt.Source = null;
+            return;
+        }
+        try
+        {
+            using var stream = await thumbnail.OpenReadAsync();
+            var bitmap = new BitmapImage { DecodePixelWidth = 144 };
+            await bitmap.SetSourceAsync(stream);
+            if (!ReferenceEquals(thumbnail, _mediaArtSource))
+                return; // The track changed while this loaded.
+            MediaArt.Source = IslandArt.Source = bitmap;
+            if (AnimationsEnabled)
+                Motion.Fade(IslandArt, 1, 240);
+        }
+        catch (Exception error) when (error is System.Runtime.InteropServices.COMException or IOException or UnauthorizedAccessException)
+        {
+            MediaArt.Source = IslandArt.Source = null;
+        }
+    }
+
+    private async Task MediaToggleAsync()
+    {
+        if (_media is { } media && !await media.TogglePlayPauseAsync())
+            Status.Text = "The player did not accept play or pause.";
+    }
+
+    private void MediaPillClicked(object sender, RoutedEventArgs args) => OpenIsland();
+
+    private async void MediaPlayPauseClicked(object sender, RoutedEventArgs args) => await MediaToggleAsync();
+
+    private async void MediaNextClicked(object sender, RoutedEventArgs args)
+    {
+        if (_media is { } media)
+            await media.NextAsync();
+    }
+
+    private async void MediaPreviousClicked(object sender, RoutedEventArgs args)
+    {
+        if (_media is { } media)
+            await media.PreviousAsync();
+    }
+
+    private void MediaOpenAppClicked(object sender, RoutedEventArgs args)
+    {
+        CloseIsland(animate: false);
+        if (_media?.Current is not { } media || !MediaSessions.OpenPlayer(media.SourceApp))
+            Status.Text = "Could not bring the player forward.";
+    }
+
+    // ---- Dynamic Island ----
+
+    private void OpenIsland()
+    {
+        if (IslandOpen)
+        {
+            CloseIsland(animate: true);
+            return;
+        }
+        RenderMedia();
+        IslandLayer.Visibility = Visibility.Visible;
+        PlayMenuSound(MenuCue.Open);
+        // The island grows out of the bar, from its top-right corner, on a spring.
+        if (AnimationsEnabled)
+        {
+            Motion.Enter(IslandCard, new Vector3(0, -18, 0), 360, fromOpacity: 0, fromScale: .86f);
+            Motion.Stagger(((Panel)IslandCard.Child).Children, new Vector3(0, 8, 0), stepMs: 30, durationMs: 320, startMs: 60, limit: 6);
+        }
+        (MediaPlayPause.IsEnabled ? MediaPlayPause : (Control)MediaOpenApp).Focus(FocusState.Programmatic);
+        _ = RenderIslandWidgetsAsync();
+    }
+
+    private void CloseIsland(bool animate)
+    {
+        if (!IslandOpen)
+            return;
+        if (animate && AnimationsEnabled)
+            Motion.Exit(IslandCard, new Vector3(0, -12, 0), 180, () => IslandLayer.Visibility = Visibility.Collapsed);
+        else
+            IslandLayer.Visibility = Visibility.Collapsed;
+        if (MediaPill.Visibility == Visibility.Visible)
+            MediaPill.Focus(FocusState.Programmatic);
+    }
+
+    private void IslandLayerTapped(object sender, TappedRoutedEventArgs args) => CloseIsland(animate: true);
+
+    private void IslandCardTapped(object sender, TappedRoutedEventArgs args) => args.Handled = true;
+
+    private async Task RenderIslandWidgetsAsync()
+    {
+        IslandWidgets.Children.Clear();
+        if (!CoreRunning || !_lifecycle.Policy.AllowPlugins || _core is not { } core)
+            return;
+        foreach (var plugin in await PluginsFor("island"))
+        {
+            try
+            {
+                if (await core.RenderAsync(plugin, "island") is { } widget && IslandOpen)
+                    IslandWidgets.Children.Add(WidgetView.Build(widget, compact: false, action => _ = InvokePluginAsync(plugin, action)));
+            }
+            catch (Exception error) when (error is CoreException or CoreUnavailableException)
+            {
+                System.Diagnostics.Debug.WriteLine(error.Message);
+            }
+        }
+    }
+
+    // ---- Plugin widgets in the bar and on the workspace ----
+
+    private IReadOnlyList<PluginInfo> _pluginList = [];
+
+    private async Task<IEnumerable<string>> PluginsFor(string surface)
+    {
+        if (_core is not { } core)
+            return [];
+        try
+        {
+            _pluginList = await core.ListPluginsAsync();
+        }
+        catch (Exception error) when (error is CoreException or CoreUnavailableException)
+        {
+            return [];
+        }
+        return _pluginList.Where(plugin => plugin.State is PluginState.Ready or PluginState.Running && plugin.Surfaces.Contains(surface))
+            .Select(plugin => plugin.Id);
+    }
+
+    /// <summary>
+    /// Renders plugin widgets for the bar and the workspace. Only runs while Helios Core is already running (or the
+    /// caller asks to start it), Helios is in front, and the session policy allows plugins.
+    /// </summary>
+    private async Task RefreshPluginWidgetsAsync(bool startCore = false)
+    {
+        _pluginRefresh?.Stop();
+        if (_refreshingWidgets || _core is not { } core || (!CoreRunning && !startCore) || !_windowActive || !_lifecycle.Policy.AllowPlugins)
+            return;
+        _refreshingWidgets = true;
+        try
+        {
+            uint? soonest = null;
+            var bar = new List<FrameworkElement>();
+            var workspace = new List<FrameworkElement>();
+            foreach (var plugin in await PluginsFor("dynamic_bar"))
+            {
+                if (await core.RenderAsync(plugin, "dynamic_bar") is not { } widget)
+                    continue;
+                var view = WidgetView.Build(widget, compact: true, action => _ = InvokePluginAsync(plugin, action));
+                view.Tag = plugin;
+                bar.Add(view);
+                soonest = Min(soonest, widget.RefreshAfterMs);
+            }
+            bool showWorkspace = _preferences.Home == HomeFocus.Work && _screen == Screen.Home && ActiveWorkspace is { } active
+                && active.Items.Any(item => PaletteIds.TryParsePlugin(item.Target, out _, out _));
+            if (showWorkspace)
+            {
+                var wanted = ActiveWorkspace!.Items.Select(item => PaletteIds.TryParsePlugin(item.Target, out string id, out _) ? id : null)
+                    .OfType<string>().ToHashSet();
+                foreach (var plugin in (await PluginsFor("workspace")).Where(wanted.Contains))
+                {
+                    if (await core.RenderAsync(plugin, "workspace") is not { } widget)
+                        continue;
+                    workspace.Add(WidgetView.Build(widget, compact: false, action => _ = InvokePluginAsync(plugin, action)));
+                    soonest = Min(soonest, widget.RefreshAfterMs);
+                }
+            }
+            Replace(PluginBar, bar);
+            Replace(WorkspaceWidgets, workspace);
+            WorkspaceWidgets.Visibility = Visible(workspace.Count > 0);
+            if (IslandOpen)
+                _ = RenderIslandWidgetsAsync();
+            // Ask again only as often as a visible widget wants, and never while Helios is hidden.
+            if (soonest is { } refresh && _pluginRefresh is { } timer)
+            {
+                timer.Interval = TimeSpan.FromMilliseconds(refresh);
+                timer.Start();
+            }
+        }
+        catch (Exception error) when (error is CoreException or CoreUnavailableException or OperationCanceledException)
+        {
+            Replace(PluginBar, []);
+            System.Diagnostics.Debug.WriteLine($"Plugin widgets unavailable: {error.Message}");
+        }
+        finally
+        {
+            _refreshingWidgets = false;
+        }
+
+        static uint? Min(uint? current, uint? next) => next is null ? current : current is null ? next : Math.Min(current.Value, next.Value);
+    }
+
+    /// <summary>Swaps widget views. New widgets spring in; widgets that were already showing update in place.</summary>
+    private void Replace(Panel host, IReadOnlyList<FrameworkElement> views)
+    {
+        host.Children.Clear();
+        foreach (var view in views)
+        {
+            host.Children.Add(view);
+            string key = $"{host.Name}:{view.Tag}";
+            if (_shownWidgets.Add(key) && AnimationsEnabled)
+                WidgetView.Reveal(view, firstTime: true);
+        }
+        var present = views.Select(view => $"{host.Name}:{view.Tag}").ToHashSet();
+        _shownWidgets.RemoveWhere(key => key.StartsWith(host.Name + ":", StringComparison.Ordinal) && !present.Contains(key));
+    }
+
+    private void StopPluginRefresh()
+    {
+        _pluginRefresh?.Stop();
+    }
+}

@@ -19,7 +19,7 @@ namespace Helios_Launcher.Graphics;
 /// With a living background, the whole picture also breathes: a very slow zoom whose anchor wanders across the
 /// frame, so the art pans gently like a console's dynamic theme. It stops whenever a game has the foreground.
 /// </summary>
-internal sealed class CinematicBackdrop
+internal sealed partial class CinematicBackdrop
 {
     private const float SettleScale = 1.07f;
     /// <summary>Art is decoded no larger than this on its long side; sharp layouts at 1440p still get native detail.</summary>
@@ -429,7 +429,7 @@ internal sealed class CinematicBackdrop
     }
 
     /// <summary>A decoded picture, kept so a blur or quality change can bake it again without reading the file.</summary>
-    private sealed class Art(CanvasBitmap bitmap) : IDisposable
+    private sealed partial class Art(CanvasBitmap bitmap) : IDisposable
     {
         internal CanvasBitmap Bitmap { get; } = bitmap;
         public void Dispose() => Bitmap.Dispose();

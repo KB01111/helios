@@ -1,0 +1,11 @@
+[plugin]
+id = "test.misbehaving"
+name = "Misbehaving"
+version = "0.1.0"
+api_version = "1"
+runtime = "wasm"
+entry = "plugin.wasm"
+
+[resources]
+max_memory_mb = 16
+execution_timeout_ms = 40

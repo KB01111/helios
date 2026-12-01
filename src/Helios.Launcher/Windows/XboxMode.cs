@@ -10,7 +10,7 @@ namespace Helios_Launcher.Windows;
 /// Wraps the Windows Xbox mode (gaming full screen experience) API set and the per-user home app configuration.
 /// Every call degrades to "unknown" on builds that do not implement api-ms-win-gaming-experience-l1-1-0.
 /// </summary>
-internal sealed class XboxMode : IDisposable
+internal sealed partial class XboxMode : IDisposable
 {
     private const string GamingApi = "api-ms-win-gaming-experience-l1-1-0.dll";
     private const string ConfigurationKey = @"Software\Microsoft\Windows\CurrentVersion\GamingConfiguration";

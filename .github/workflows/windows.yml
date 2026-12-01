@@ -18,8 +18,30 @@ jobs:
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           dotnet-version: 10.0.x
+
+      # Helios Core, the plugin host and the bundled plugins (Rust). native/rust-toolchain.toml pins the components.
+      - name: Rust toolchain
+        working-directory: native
+        run: rustup show active-toolchain
+      - name: Rust format, lints and tests
+        working-directory: native
+        run: |
+          cargo fmt --all --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo test --workspace --locked
+      - name: Build Helios Core and bundled plugins
+        shell: pwsh
+        run: ./scripts/Build-Native.ps1
+
+      # The shell. Helios Core and the plugin are packaged as optional content when present.
       - run: dotnet build src/Helios.Launcher/Helios.Launcher.csproj -c Release -p:Platform=x64
       - run: dotnet test tests/Helios.Library.Tests/Helios.Library.Tests.csproj -c Release -p:Platform=x64
+      - name: Cross-language tests (C# client against the Rust core)
+        shell: pwsh
+        env:
+          HELIOS_CORE_EXE: ${{ github.workspace }}\native\target\release\helios-core.exe
+          HELIOS_FOCUS_WASM: ${{ github.workspace }}\plugins\focus\plugin.wasm
+        run: dotnet test tests/Helios.Plugin.Tests/Helios.Plugin.Tests.csproj -c Release
       - run: powershell -NoProfile -File tests/Install-Helios.Tests.ps1
       - name: Build Game Bar widget package
         shell: pwsh
@@ -29,3 +51,47 @@ jobs:
           if (-not $msbuild) { throw 'Visual Studio MSBuild is required for the UWP widget.' }
           & $msbuild src/Helios.GameBarWidget/Helios.GameBarWidget.csproj /restore /m /p:Configuration=Release /p:Platform=x64 /p:GenerateAppxPackageOnBuild=true /p:UapAppxPackageBuildMode=SideloadOnly
           exit $LASTEXITCODE
+
+  rust-audit:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Dependency security audit (RustSec advisories, crate sources)
+        working-directory: native
+        run: |
+          cargo install cargo-deny --locked
+          cargo deny check advisories sources
+
+  # Native AOT is a validation target, not yet the shipping configuration: ReadyToRun stays the release build until
+  # the AOT package passes the acceptance checks on a physical Xbox mode PC (docs/architecture/native-aot.md).
+  native-aot:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: 10.0.x
+      - name: Trim and AOT analyzers on the libraries (warnings are errors)
+        run: |
+          dotnet build src/Helios.Library/Helios.Library.csproj -c Release
+          dotnet build src/Helios.Plugin.Client/Helios.Plugin.Client.csproj -c Release
+      - name: ReadyToRun publish (current release configuration)
+        run: dotnet publish src/Helios.Launcher/Helios.Launcher.csproj -c Release -r win-x64 -p:Platform=x64 -p:WindowsPackageType=None -p:SelfContained=true -p:WindowsAppSDKSelfContained=true -p:EnableWinAppRunSupport=false -p:ProjectPriFileName=resources.pri -o artifacts/r2r
+      - name: Native AOT publish with trim and AOT warnings reported
+        shell: pwsh
+        run: |
+          dotnet publish src/Helios.Launcher/Helios.Launcher.csproj -c Release -r win-x64 -p:Platform=x64 `
+            -p:WindowsPackageType=None -p:SelfContained=true -p:WindowsAppSDKSelfContained=true -p:EnableWinAppRunSupport=false `
+            -p:ProjectPriFileName=resources.pri -p:PublishAot=true -p:PublishReadyToRun=false -o artifacts/aot 2>&1 | Tee-Object aot.log
+          $publish = $LASTEXITCODE
+          $warnings = Select-String -Path aot.log -Pattern 'warning (IL\d{4})' -AllMatches | ForEach-Object { $_.Matches.Groups[1].Value }
+          "### Native AOT publish`n`nExit code: $publish`n" | Out-File $env:GITHUB_STEP_SUMMARY -Append
+          $warnings | Group-Object | Sort-Object Count -Descending | ForEach-Object { "- $($_.Name): $($_.Count)" } | Out-File $env:GITHUB_STEP_SUMMARY -Append
+          if (Test-Path artifacts/aot/Helios.Launcher.exe) {
+            "Executable: $((Get-Item artifacts/aot/Helios.Launcher.exe).Length) bytes; symbols kept: $(Test-Path artifacts/aot/Helios.Launcher.pdb)" | Out-File $env:GITHUB_STEP_SUMMARY -Append
+          }
+          exit $publish

@@ -27,7 +27,7 @@ Helios handles these Windows shell protocol activations when the selected home r
 | Entry point | Activation | Helios |
 | --- | --- | --- |
 | Game Bar **Home** | `windows.gaming:///home` | Comes to the front, full screen, on Home. |
-| Game Bar **Library** | `windows.gaming:///library` | Comes to the front, full screen, on Library. |
+| Game Bar **Library** | `windows.gaming:///library` | Comes to the front, full screen, on the Games tab (Gaming Center). |
 | Cold start from either one | Same URI | Opens on that page after the startup animation. |
 
 Windows owns the `windows.gaming` scheme and delivers these activations to the selected home. Helios records a known shell activation in `gaming-home.seen` as historical evidence. A missing selection displays **Unknown**. Overlapping warm activations use the latest requested destination and reuse the main window.
@@ -49,6 +49,10 @@ The optional **Helios Home for Game Bar** widget has its own package and uses th
 | Crash while Helios is the active Xbox home | Helios logs unexpected UI and fatal errors to `crash.log` and requests Windows Error Reporting restart for eligible crashes or hangs. A deliberate exit unregisters. |
 | Damaged `library.db` | Helios moves the file aside as `library.db.corrupt-<time>`, starts an empty library, rescans installed games, and says so in **Settings → About**. |
 | Entering or leaving Xbox mode from Helios | If Windows answers that the change applies after a restart (handhelds with **Enter Xbox mode on startup** do this to restore background-app limits), Helios says so instead of reporting a failure. |
+| Restart required | When Windows answers a mode change with "applies after restart", **Settings → Xbox mode** shows **Restart required** and a **Restart now** button. It always asks for confirmation first. |
+| Startup optimizations | Shown as *configured* only when Helios is the selected home and Xbox mode starts at sign-in, and always with the note that Helios cannot verify them: Windows has no API that reports which background limits it applied. Full-screen presentation is never reported as Xbox mode. |
+| After a crash | The next start runs once in safe mode: optional plugins stay off and only plugins that ship with Helios can load. **Settings → Plugins** says so. The following start is normal. |
+| Helios Core | Starts only when a plugin is first needed, never at startup. It exits with Helios, after two idle minutes, or on request. If it crashes it is restarted on the next use, with backoff; after five crashes in two minutes plugins stay off until **Settings → Plugins → Try again**. The shell keeps running either way. |
 | Sleep and resume | Controller polling stops during suspend and waits for neutral input on restart. Helios refreshes the clock and battery on wake and queues a library scan for the foreground after a manual wake. |
 | Alt+Tab in Xbox mode | A low-level keyboard hook, installed only in Xbox mode with **Settings → Apps and switching** on, shows the Helios app switcher. Only Tab and the switcher's keys are swallowed while Alt is held. Alt itself always reaches the app. If Helios has nothing to show, it replays Tab so the Windows switcher appears. Elevated windows keep the Windows switcher. |
 | Xbox button over a desktop app in Xbox mode | Opens the app switcher. Xbox mode shows apps full screen, so known work apps (T3 Code, editors, browsers, terminals) and apps on the Apps shelf are not mistaken for borderless games. |

@@ -18,7 +18,7 @@ namespace Helios_Launcher.Graphics;
 /// The aurora stands still on Performance, with Living background off, or with Windows animation effects off, and stops
 /// whenever a game has the foreground.
 /// </summary>
-internal sealed class AmbientLight
+internal sealed partial class AmbientLight
 {
     /// <summary>The clock's period in seconds. Each motion completes a whole number of cycles in it.</summary>
     private const float ClockPeriod = 3600;
@@ -355,7 +355,7 @@ internal sealed class AmbientLight
     /// One pool of light: a radial gradient whose alpha follows (1 - d²)^2.4, so it is full in the middle and eases to
     /// nothing at the edge without a visible rim. Retinting animates each stop's color and keeps its alpha.
     /// </summary>
-    private sealed class Pool : IDisposable
+    private sealed partial class Pool : IDisposable
     {
         private static readonly (float Offset, float Alpha)[] Falloff =
             [(0, 1), (.2f, .9f), (.4f, .66f), (.55f, .44f), (.7f, .2f), (.82f, .07f), (.92f, .015f), (1, 0)];
@@ -397,7 +397,7 @@ internal sealed class AmbientLight
         }
     }
 
-    private sealed class Ray(RaySpec spec, SpriteVisual visual) : IDisposable
+    private sealed partial class Ray(RaySpec spec, SpriteVisual visual) : IDisposable
     {
         internal RaySpec Spec { get; } = spec;
         internal SpriteVisual Visual { get; } = visual;

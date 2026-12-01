@@ -56,7 +56,7 @@ public sealed partial class Dashboard
             return;
         }
 
-        _introIn = (Storyboard)Resources["IntroIn"];
+        _introIn = AppResources.Get<Storyboard>(Resources, "IntroIn");
         _introIn.Completed += (_, _) =>
         {
             _introPlayed = true;
@@ -65,7 +65,7 @@ public sealed partial class Dashboard
                 FinishIntro();
                 return;
             }
-            _introWait = (Storyboard)Resources["IntroWait"];
+            _introWait = AppResources.Get<Storyboard>(Resources, "IntroWait");
             _introWait.Begin();
         };
         _introIn.Begin();
@@ -100,7 +100,7 @@ public sealed partial class Dashboard
             CompleteIntro(null);
             return;
         }
-        var outro = (Storyboard)Resources["IntroOut"];
+        var outro = AppResources.Get<Storyboard>(Resources, "IntroOut");
         outro.Completed += (_, _) => CompleteIntro(outro);
         outro.Begin();
         // The shelf settles in tile by tile as the dashboard arrives.

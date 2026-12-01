@@ -1,10 +1,18 @@
 using System.Text.Json;
-using System.Text.Json.Serialization;
 
 namespace Helios.Library;
 
 /// <summary>How fast every Helios animation plays.</summary>
 public enum AnimationSpeed { Relaxed, Standard, Snappy }
+
+/// <summary>What Home leads with.</summary>
+public enum HomeFocus
+{
+    /// <summary>Workspaces and apps first, then recent games. The default: Helios is a workspace first.</summary>
+    Work,
+    /// <summary>The original console home: the featured game's hero and game shelves first.</summary>
+    Play,
+}
 
 /// <summary>How a screen arrives when you change tabs or open a game.</summary>
 public enum TransitionStyle
@@ -58,7 +66,8 @@ public sealed record UiPreferences(
     bool ShowBattery = true,
     bool Clock24Hour = false,
     bool HdrForGames = false,
-    bool HdrBlackLevel = true)
+    bool HdrBlackLevel = true,
+    HomeFocus Home = HomeFocus.Work)
 {
     public const string SettingKey = "preferences";
     public const int MinBrightness = 40;
@@ -67,13 +76,7 @@ public sealed record UiPreferences(
 
     public static UiPreferences Default { get; } = new();
 
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase, allowIntegerValues: false) },
-    };
-
-    public string ToJson() => JsonSerializer.Serialize(this, JsonOptions);
+    public string ToJson() => JsonSerializer.Serialize(this, SettingsJson.Default.UiPreferences);
 
     /// <summary>Parses saved preferences. Missing fields keep their defaults; anything malformed gives the defaults.</summary>
     public static UiPreferences FromJson(string? json)
@@ -82,7 +85,7 @@ public sealed record UiPreferences(
             return Default;
         try
         {
-            return JsonSerializer.Deserialize<UiPreferences>(json, JsonOptions)?.Normalize() ?? Default;
+            return JsonSerializer.Deserialize(json, SettingsJson.Default.UiPreferences)?.Normalize() ?? Default;
         }
         catch (JsonException)
         {
@@ -98,6 +101,7 @@ public sealed record UiPreferences(
         Focus = Enum.IsDefined(Focus) ? Focus : Default.Focus,
         Zoom = Enum.IsDefined(Zoom) ? Zoom : Default.Zoom,
         Labels = Enum.IsDefined(Labels) ? Labels : Default.Labels,
+        Home = Enum.IsDefined(Home) ? Home : Default.Home,
         SoundVolume = Math.Clamp(SoundVolume, 0, 100),
         BackgroundBrightness = Math.Clamp(BackgroundBrightness, MinBrightness, MaxBrightness),
     };

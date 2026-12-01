@@ -10,7 +10,7 @@ namespace Helios_Launcher.Graphics;
 /// the player picked, so its window must be transparent where nothing is drawn: a system backdrop that is a fully
 /// transparent system-compositor brush does exactly that, with no blur pass and no extra GPU surface.
 /// </summary>
-internal sealed class TransparentBackdrop : SystemBackdrop
+internal sealed partial class TransparentBackdrop : SystemBackdrop
 {
     private static global::Windows.UI.Composition.Compositor? _compositor;
     private static nint _queueController;

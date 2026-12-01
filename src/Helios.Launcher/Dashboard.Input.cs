@@ -97,6 +97,17 @@ public sealed partial class Dashboard
             return;
         }
         SetInputSource(false);
+        if (PaletteOpen)
+        {
+            args.Handled = HandlePaletteKey(args.Key);
+            return;
+        }
+        if (IslandOpen && args.Key == VirtualKey.Escape)
+        {
+            CloseIsland(animate: true);
+            args.Handled = true;
+            return;
+        }
         if (IntroShowing)
         {
             // Nothing behind the intro should move; Enter, Space or Escape skips straight to the dashboard.
@@ -197,6 +208,22 @@ public sealed partial class Dashboard
         }
         if (!_windowActive)
             return; // Background mode only listens for the Xbox button.
+        if (PaletteOpen)
+        {
+            switch (action)
+            {
+                case ControllerAction.Back: HandlePaletteKey(VirtualKey.Escape); break;
+                case ControllerAction.Confirm: HandlePaletteKey(VirtualKey.Enter); break;
+                case ControllerAction.Up: HandlePaletteKey(VirtualKey.Up); break;
+                case ControllerAction.Down: HandlePaletteKey(VirtualKey.Down); break;
+            }
+            return;
+        }
+        if (IslandOpen && action == ControllerAction.Back)
+        {
+            CloseIsland(animate: true);
+            return;
+        }
         if (IntroShowing)
         {
             if (action is ControllerAction.Confirm or ControllerAction.Back or ControllerAction.Menu)
@@ -321,7 +348,7 @@ public sealed partial class Dashboard
         if (SearchKeyboard.ItemsSource is null)
         {
             string[] keys = [.."ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".Select(letter => letter.ToString()), "Space", "⌫", "Clear"];
-            var style = (Style)Application.Current.Resources["HeliosPill"];
+            var style = AppResources.Get<Style>("HeliosPill");
             SearchKeyboard.ItemsSource = keys.Select(key =>
             {
                 var button = new Button

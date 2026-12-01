@@ -1,0 +1,88 @@
+// Helios plugin API, version 1.
+//
+// A plugin provides commands and declarative UI state. The Helios shell owns rendering, layout, animation,
+// themes, accessibility, input and graphics resources: a plugin never draws and never runs its own frame loop.
+// Every call into a plugin runs under a fuel budget, an execution deadline and a memory limit set by its manifest.
+package helios:plugin@1.0.0;
+
+/// Services the host gives every plugin. Anything that touches the system beyond these is a permission.
+interface host {
+    enum log-level { trace, debug, info, warn, error }
+
+    /// Writes to the Helios diagnostics log under the plugin's id. Rate limited by the host.
+    log: func(level: log-level, message: string);
+
+    /// Reads a value from the plugin's own configuration (the [config] table of its manifest, then user overrides).
+    config-get: func(key: string) -> option<string>;
+}
+
+/// Declarative UI. A widget is a flat list of nodes; a node refers to its parent by index, and the first node is
+/// the root. The shell maps each kind to its own design-system component and animates changes itself.
+interface ui {
+    enum node-kind {
+        column,
+        row,
+        text,
+        icon,
+        button,
+        slider,
+        progress,
+        %list,
+        card,
+        expander,
+        notification,
+    }
+
+    enum emphasis { normal, muted, strong, accent }
+
+    record node {
+        kind: node-kind,
+        /// Index of the parent node, or none for the root.
+        parent: option<u32>,
+        /// Stable key so the shell can animate a node across renders.
+        key: string,
+        text: option<string>,
+        /// Segoe Fluent Icons glyph name or code point, for icon and button nodes.
+        icon: option<string>,
+        /// Slider and progress value, 0.0 to 1.0.
+        value: option<f64>,
+        /// Command the shell invokes when a button is pressed or a slider moves.
+        action: option<string>,
+        emphasis: emphasis,
+    }
+
+    record widget {
+        title: string,
+        nodes: list<node>,
+        /// The shell asks for a new render no sooner than this, and only while the widget is visible.
+        refresh-after-ms: option<u32>,
+    }
+}
+
+interface plugin {
+    use ui.{widget};
+
+    record command-info {
+        id: string,
+        title: string,
+        /// Extra words the command palette matches.
+        keywords: list<string>,
+    }
+
+    /// Called once after instantiation, before any other export.
+    init: func() -> result<_, string>;
+
+    /// Commands this plugin contributes to the command palette.
+    commands: func() -> list<command-info>;
+
+    /// Runs a command. `args` is a JSON value; the result is a short user-facing message.
+    invoke: func(command: string, args: string) -> result<string, string>;
+
+    /// Renders the widget for a surface: "dynamic_bar", "control_center", "workspace" or "island".
+    render: func(surface: string) -> option<widget>;
+}
+
+world helios-plugin {
+    import host;
+    export plugin;
+}

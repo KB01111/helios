@@ -16,7 +16,7 @@ internal sealed record TileStyle(double Width, double Height, double Corner, Til
     }
 }
 
-internal sealed class Tile(GameEntry game, TileStyle style)
+internal sealed partial class Tile(GameEntry game, TileStyle style)
 {
     public GameEntry Game { get; } = game;
     internal TileStyle Style { get; } = style;

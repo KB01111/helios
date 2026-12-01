@@ -1,0 +1,18 @@
+[package]
+name = "misbehaving"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Test fixture: a plugin that tries to escape or exhaust the sandbox. Built for wasm32-wasip2 by the tests.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = { version = "0.63", default-features = false, features = ["macros", "realloc"] }
+
+[profile.release]
+opt-level = 1
+panic = "abort"

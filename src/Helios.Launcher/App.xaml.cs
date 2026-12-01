@@ -32,8 +32,12 @@ public partial class App : Application
     {
         try
         {
-            DiagnosticsLog.Append(Path.Combine(MainWindow.GetDataDirectory(), "crash.log"),
+            string directory = MainWindow.GetDataDirectory();
+            DiagnosticsLog.Append(Path.Combine(directory, "crash.log"),
                 $"{DateTimeOffset.UtcNow:O} {kind} {error?.GetType().FullName}: {error?.Message} | {error?.StackTrace}", 128 * 1024);
+            // The next start loads no optional plugins (Settings → Plugins explains why), then returns to normal.
+            if (kind is "ui" or "fatal")
+                File.WriteAllText(Path.Combine(directory, Dashboard.RecoveryMarker), DateTimeOffset.UtcNow.ToString("O"));
         }
         catch (Exception logging) when (logging is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
         {

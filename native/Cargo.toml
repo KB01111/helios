@@ -1,0 +1,46 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/helios-ipc",
+    "crates/helios-permissions",
+    "crates/helios-plugin-host",
+    "crates/helios-core",
+    "crates/helios-cli",
+]
+
+[workspace.package]
+version = "0.5.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.90"
+publish = false
+
+[workspace.dependencies]
+anyhow = "1"
+clap = { version = "4.6", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal"] }
+toml = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+wasmtime = { version = "51", default-features = false, features = ["cranelift", "component-model", "runtime", "std", "parallel-compilation", "cache"] }
+wasmtime-wasi = { version = "51", default-features = false, features = ["p2"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading", "Win32_System_Pipes"] }
+helios-ipc = { path = "crates/helios-ipc" }
+helios-permissions = { path = "crates/helios-permissions" }
+helios-plugin-host = { path = "crates/helios-plugin-host" }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
+debug = "line-tables-only"
+panic = "unwind"

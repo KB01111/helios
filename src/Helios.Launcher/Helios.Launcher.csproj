@@ -12,6 +12,8 @@
     <EnableMsixTooling>true</EnableMsixTooling>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <!-- LibraryImport (source-generated P/Invoke) marshals through unsafe code. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
     <AppxPackageSigningEnabled>false</AppxPackageSigningEnabled>
   </PropertyGroup>
@@ -35,6 +37,23 @@
   </ItemGroup>
 
   <!--
+    Helios Core (Rust) and the bundled plugins, built by scripts/Build-Native.ps1. They are optional at build time:
+    without them the shell runs normally and Settings > Plugins reports that plugins are unavailable.
+  -->
+  <PropertyGroup>
+    <HeliosNativeOut>$(MSBuildThisFileDirectory)..\..\native\target\release\</HeliosNativeOut>
+    <HeliosPlugins>$(MSBuildThisFileDirectory)..\..\plugins\</HeliosPlugins>
+  </PropertyGroup>
+  <ItemGroup>
+    <Content Include="$(HeliosNativeOut)helios-core.exe" Link="HeliosCore\helios-core.exe" CopyToOutputDirectory="PreserveNewest"
+             Condition="Exists('$(HeliosNativeOut)helios-core.exe')" />
+    <Content Include="$(HeliosPlugins)focus\plugin.wasm" Link="Plugins\focus\plugin.wasm" CopyToOutputDirectory="PreserveNewest"
+             Condition="Exists('$(HeliosPlugins)focus\plugin.wasm')" />
+    <Content Include="$(HeliosPlugins)focus\helios-plugin.toml" Link="Plugins\focus\helios-plugin.toml" CopyToOutputDirectory="PreserveNewest"
+             Condition="Exists('$(HeliosPlugins)focus\plugin.wasm')" />
+  </ItemGroup>
+
+  <!--
     Defining the "Msix" ProjectCapability here allows the Single-project MSIX Packaging
     Tools extension to be activated for this project even if the Windows App SDK Nuget
     package has not yet been restored.
@@ -44,6 +63,7 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Helios.Library\Helios.Library.csproj" />
+    <ProjectReference Include="..\Helios.Plugin.Client\Helios.Plugin.Client.csproj" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.2957" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools.WinApp" Version="0.8.0" />
     <PackageReference Include="Microsoft.Graphics.Win2D" Version="1.4.0" />
@@ -72,6 +92,7 @@
   <PropertyGroup>
     <PublishReadyToRun Condition="'$(Configuration)' == 'Debug'">False</PublishReadyToRun>
     <PublishReadyToRun Condition="'$(Configuration)' != 'Debug'">True</PublishReadyToRun>
-    <PublishTrimmed>false</PublishTrimmed>
+    <!-- Trimming stays off for the ReadyToRun build; Native AOT implies it (docs/architecture/native-aot.md). -->
+    <PublishTrimmed Condition="'$(PublishAot)' != 'true'">false</PublishTrimmed>
   </PropertyGroup>
 </Project>

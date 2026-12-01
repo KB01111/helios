@@ -13,7 +13,7 @@ internal enum SwitcherKey { Open, OpenBackward, Next, Previous, Commit, Cancel, 
 /// (and any other injected input) pass straight through, which is how <see cref="ReleaseToWindows"/> hands an
 /// Alt+Tab back to the Windows switcher.
 /// </summary>
-internal sealed class AltTabHook : IDisposable
+internal sealed partial class AltTabHook : IDisposable
 {
     private const int WhKeyboardLl = 13;
     private const uint WmKeyDown = 0x100, WmSysKeyDown = 0x104, WmQuit = 0x12;

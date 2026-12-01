@@ -1,8 +1,34 @@
 <img src="src/Helios.Launcher/Assets/StoreLogo.png" width="50" height="50" alt="">
 
-# Helios Launcher
+# Helios
 
-Helios is a keyboard-and-mouse-first gaming launcher for Windows 11, with optional controller navigation. It brings installed Steam and Xbox or Microsoft Store games, local executables, and shortcuts into one full-screen library. Favorites and recent launches stay on your PC.
+Helios is a productivity-first workspace for Windows 11 that can also be your Xbox mode home. Home leads with your workspaces and apps; a command palette reaches everything from the keyboard; a dynamic bar shows what is playing and what your plugins are doing; and the Gaming Center keeps Steam, Xbox and Microsoft Store games, local executables and shortcuts in one full-screen library. It is designed for keyboard and mouse first, with full controller support. Everything runs locally.
+
+How it is built, and why: [architecture](docs/architecture/README.md). Writing plugins: [plugin SDK](docs/plugin-sdk/README.md). Measuring it: [performance](docs/performance/README.md).
+
+## Work in Helios
+
+### Workspaces
+
+Home opens on **Workspaces**: Development, Communication, Research, Business, Focus, Entertainment and Gaming to start with. Selecting one shows its apps on the shelf below and its folders, websites and commands as shortcuts. **All apps** shows every app. Opening a workspace (Enter, or **Open** in its menu) also starts the items you marked to launch with it; nothing else launches on its own.
+
+Right-click a workspace (or press Shift+F10) to rename, duplicate, reorder or delete it, add a folder or website, or export and import all workspaces as a `.helios-workspaces.json` file. The **+** pill creates one. To add an app, right-click its tile and choose **Workspaces**. A workspace can carry a graphics level, which applies while it is selected (Focus uses Performance).
+
+**Settings → Appearance → Home** switches between **Workspaces first** and **Games first**, the original console home with the featured game's hero.
+
+### Command palette
+
+Press **Ctrl+Space** or **Ctrl+P** anywhere in Helios. Type to find apps, games, workspaces, Helios commands, settings pages, themes, plugin commands and media controls. Type a path such as `C:\src\` or `~\Documents` to browse a folder, or arithmetic such as `2^10 / 4` to calculate (Enter copies the result). Up and Down move, Enter runs, Esc closes. Results you pick often and recently rise to the top. A controller works too: D-pad, A and B.
+
+### Dynamic Bar and Dynamic Island
+
+The top bar shows live activities next to the clock: what is playing in any app that reports to Windows media controls (Spotify, browsers, Media Player and others), and widgets from plugins, such as a running focus session. Selecting the media pill expands the **Dynamic Island**, with artwork, progress, previous, play or pause, next, and a button that brings the player forward. Activities only appear while they have something to show.
+
+### Plugins
+
+**Settings → Plugins** lists installed plugins, what each one may do, its state and its resource use, and turns them on or off. Plugins run sandboxed in **Helios Core**, a small background process that starts the first time a plugin is needed and stops when Helios closes or has been idle for two minutes. A plugin has no access to your files, the network, or other apps; permissions it asks for are shown before it runs, and nothing is granted until you choose **Allow**. If Helios recovers from a crash, it starts once in safe mode with only the plugins that ship with it.
+
+Helios Focus ships with Helios: run **Start a focus session** from the palette or the Focus workspace, and a countdown appears in the bar with pause, extend and end controls in the island.
 
 ## Install the Windows preview
 
@@ -35,7 +61,7 @@ Press `Win+G`, or the controller’s Xbox button when it opens Game Bar, and cho
 
 ## Work in Xbox mode
 
-Home has an **Apps** row next to your games. Helios finds work apps in the Start menu and a few Store packages: T3 Code, Visual Studio Code, Cursor, Visual Studio, Terminal, browsers, Obsidian, Notion, Office, Teams, Slack, Discord, Spotify and File Explorer. T3 Code comes first. To add anything else, open **Library → Apps** (or **Settings → Apps and switching → Manage apps**) and use **Add file** or **Installed app**. Apps open maximized in Xbox mode, show **Open** instead of **Play**, and never start a game session.
+Home has an **Apps** row next to your games. Helios finds work apps in the Start menu and a few Store packages: T3 Code, Visual Studio Code, Cursor, Visual Studio, Terminal, browsers, Obsidian, Notion, Office, Teams, Slack, Discord, Spotify and File Explorer. T3 Code comes first. To add anything else, open **Games → Apps** (or **Settings → Apps and switching → Manage apps**) and use **Add file** or **Installed app**. Apps open maximized in Xbox mode, show **Open** instead of **Play**, and never start a game session.
 
 ### App switcher
 
@@ -154,15 +180,18 @@ Steam games keep the Steam overlay. Helios recognizes anything Steam installed, 
 
 The mouse works everywhere: point at a tile to preview it, click to open its details.
 
-**Library → Add file** adds a game executable or shortcut. **Installed app** adds a registered Windows title. Turn on **Settings → Start Helios at Windows sign-in** to open Helios after a regular desktop sign-in. The package also registers `helios-launcher://home` and `helios-launcher://library` to start Helios or bring it to the front on that page.
+**Games → Add file** adds a game executable or shortcut. **Installed app** adds a registered Windows title. Turn on **Settings → Start Helios at Windows sign-in** to open Helios after a regular desktop sign-in. The package also registers `helios-launcher://home` and `helios-launcher://library` to start Helios or bring it to the front on that page.
 
 ## Build
 
-Use the .NET 10 SDK and Windows 11 x64. The project restores the Windows App SDK and build tools from NuGet.
+Use the .NET 10 SDK, the Rust stable toolchain (`rustup`, with the `wasm32-wasip2` target) and Windows 11 x64. The .NET projects restore the Windows App SDK and build tools from NuGet. Build Helios Core and the bundled plugins first; the launcher packages them when they exist, and without them Helios runs with plugins reported as unavailable.
 
 ~~~powershell
+rustup target add wasm32-wasip2
+.\scripts\Build-Native.ps1 -Check   # fmt, clippy, Rust tests, release build of Helios Core and plugins
 dotnet build Helios.slnx -c Release -p:Platform=x64
 dotnet test tests/Helios.Library.Tests/Helios.Library.Tests.csproj -c Release -p:Platform=x64
+dotnet test tests/Helios.Plugin.Tests/Helios.Plugin.Tests.csproj -c Release   # C# client against the real Rust core
 powershell -NoProfile -File tests/Install-Helios.Tests.ps1
 dotnet run --project src/Helios.Launcher/Helios.Launcher.csproj -c Debug -p:Platform=x64 -p:SelfContained=true
 ~~~
@@ -191,4 +220,4 @@ For headless UI checks during development, set `HELIOS_INSPECT` to an existing f
 
 Keep the PFX locally. Distribute the MSIX and, for private preview builds, its public CER.
 
-The UI framework choice, the Rust evaluation and the Xbox mode home design are in [docs/superpowers/plans/2026-11-27-xbox-home-and-launcher-ui.md](docs/superpowers/plans/2026-11-27-xbox-home-and-launcher-ui.md).
+The original UI framework choice and Xbox mode home design are in [docs/superpowers/plans/2026-11-27-xbox-home-and-launcher-ui.md](docs/superpowers/plans/2026-11-27-xbox-home-and-launcher-ui.md). The current architecture, decisions, platform constraints and continuation plan are in [docs/architecture/README.md](docs/architecture/README.md).

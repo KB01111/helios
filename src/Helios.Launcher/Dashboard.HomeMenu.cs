@@ -47,7 +47,7 @@ public sealed partial class Dashboard
             var button = new Button
             {
                 Content = label,
-                Style = (Style)Application.Current.Resources["HeliosPill"],
+                Style = AppResources.Get<Style>("HeliosPill"),
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Left,
             };

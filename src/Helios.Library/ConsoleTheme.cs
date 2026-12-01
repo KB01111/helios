@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 
 namespace Helios.Library;
 
@@ -52,14 +51,7 @@ public sealed record ConsoleTheme(
     public static IReadOnlyList<string> AccentSwatches { get; } =
         ["#FFB86B", "#FF7A9C", "#C79BFF", "#9DB0FF", "#6FD3C4", "#8BD873", "#F4E4C1", "#F5D25B"];
 
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        WriteIndented = true,
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase, allowIntegerValues: false) },
-    };
-
-    public string ToJson() => JsonSerializer.Serialize(this, JsonOptions);
+    public string ToJson() => JsonSerializer.Serialize(this, SharedFileJson.Default.ConsoleTheme);
 
     /// <summary>Parses and validates a theme. Returns null for anything malformed or unsafe.</summary>
     public static ConsoleTheme? FromJson(string? json)
@@ -68,7 +60,7 @@ public sealed record ConsoleTheme(
             return null;
         try
         {
-            var theme = JsonSerializer.Deserialize<ConsoleTheme>(json, JsonOptions);
+            var theme = JsonSerializer.Deserialize(json, SharedFileJson.Default.ConsoleTheme);
             return theme?.Normalize();
         }
         catch (JsonException)
