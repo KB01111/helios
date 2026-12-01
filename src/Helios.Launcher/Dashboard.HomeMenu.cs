@@ -62,7 +62,7 @@ public sealed partial class Dashboard
         AddAction("Helios Home", () => Navigate(Screen.Home, MenuCue.Switch));
         AddAction("Library", () => Navigate(Screen.Library, MenuCue.Switch));
         AddAction("File Explorer", OpenFileExplorer);
-        AddAction("Open coding app", () => _ = OpenCodingAppAsync());
+        AddAction(CodingApp is { } coding ? $"Open {coding.Title}" : "Open coding app", () => _ = OpenCodingAppAsync());
         AddAction("Bluetooth devices", () => OpenSettingsPage(SettingsPage.Bluetooth));
         AddAction("Switch apps", () =>
         {

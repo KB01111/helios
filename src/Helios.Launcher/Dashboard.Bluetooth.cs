@@ -23,6 +23,8 @@ public sealed partial class Dashboard
         var scan = _bluetoothScan;
         _bluetoothScan = null;
         scan?.Cancel();
+        if (scan is not null && !_bluetoothPairing)
+            BluetoothProgress.IsActive = false; // The cancelled scan no longer owns the ring.
     }
 
     private async Task RefreshBluetoothAsync(bool discover = false, string? pairingMessage = null)
@@ -128,6 +130,12 @@ public sealed partial class Dashboard
         return row;
     }
 
+    private string HandOffPairing(BluetoothDeviceRow device)
+    {
+        OpenSystemSurface("ms-settings:bluetooth", "Windows Bluetooth settings");
+        return $"{device.Name} needs Windows to finish pairing. Choose Add device in Windows Bluetooth settings.";
+    }
+
     private async Task PairBluetoothAsync(BluetoothDeviceRow device)
     {
         if (!BluetoothPageOpen || _bluetoothPairing || _bluetoothScan is not null)
@@ -143,6 +151,10 @@ public sealed partial class Dashboard
             {
                 DevicePairingResultStatus.Paired or DevicePairingResultStatus.AlreadyPaired => $"{device.Name} is paired.",
                 DevicePairingResultStatus.PairingCanceled => $"Pairing {device.Name} was canceled.",
+                // Devices that need a PIN or a passkey need Windows' own pairing prompt.
+                DevicePairingResultStatus.RequiredHandlerNotRegistered or DevicePairingResultStatus.AuthenticationNotAllowed
+                    or DevicePairingResultStatus.AuthenticationFailure =>
+                    HandOffPairing(device),
                 _ => $"Windows could not pair {device.Name}. Check pairing mode or use Windows Bluetooth settings.",
             };
         }

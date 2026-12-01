@@ -232,7 +232,7 @@ public sealed partial class Dashboard
 
     private global::Windows.Foundation.Rect TileFocusRect(Button tile)
     {
-        var insets = TileEffects.FocusInsets(tile.ActualWidth, tile.ActualHeight, _preferences.FocusScale);
+        var insets = TileEffects.FocusInsets(tile.ActualWidth, tile.ActualHeight, _preferences.FocusScale, _preferences.Focus == FocusStyle.Glow);
         return new global::Windows.Foundation.Rect(-insets.Left, -insets.Top,
             tile.ActualWidth + insets.Left + insets.Right, tile.ActualHeight + insets.Top + insets.Bottom);
     }

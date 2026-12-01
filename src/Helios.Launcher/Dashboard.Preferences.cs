@@ -77,7 +77,7 @@ public sealed partial class Dashboard
             switcher.BlackLevel.Enabled = preferences.HdrBlackLevel;
         if (previous.Focus != preferences.Focus || previous.Zoom != preferences.Zoom || previous.Labels != preferences.Labels)
             TileEffects.ApplyAll();
-        if (previous.Zoom != preferences.Zoom)
+        if (previous.Zoom != preferences.Zoom || previous.Focus != preferences.Focus)
             ApplyLayoutMetrics();
         if (previous.Home != preferences.Home)
         {

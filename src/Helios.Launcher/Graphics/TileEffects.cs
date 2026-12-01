@@ -108,12 +108,16 @@ internal sealed class TileEffects
 
     internal static TileEffects? For(Button button) => ByButton.TryGetValue(button, out var effects) ? effects : null;
 
-    /// <summary>Includes the extended glow and the ring's largest size as focus arrives.</summary>
-    internal static Thickness FocusInsets(double width, double height, float focusScale)
+    /// <summary>
+    /// Room a focused tile needs past its edges: the focus scale and lift, plus, for the glow style, the ring's outset
+    /// at its largest as focus arrives. The accent border is drawn inside the tile, so it needs no ring room.
+    /// </summary>
+    internal static Thickness FocusInsets(double width, double height, float focusScale, bool glow)
     {
-        double scale = focusScale * RingLandingScale;
-        double horizontal = Math.Ceiling((width / 2 + SurfaceFactory.RingOutset) * scale - width / 2);
-        double vertical = Math.Ceiling((height / 2 + SurfaceFactory.RingOutset) * scale - height / 2);
+        double outset = glow ? SurfaceFactory.RingOutset : 0;
+        double scale = focusScale * (glow ? RingLandingScale : 1);
+        double horizontal = Math.Ceiling((width / 2 + outset) * scale - width / 2);
+        double vertical = Math.Ceiling((height / 2 + outset) * scale - height / 2);
         return new Thickness(horizontal, vertical + FocusLift, horizontal, vertical);
     }
 

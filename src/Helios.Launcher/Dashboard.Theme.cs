@@ -121,7 +121,7 @@ public sealed partial class Dashboard
 
     private double LayoutHomeShelf(ScrollViewer scroll, ItemsRepeater shelf, TileStyle tile, double gutter)
     {
-        var insets = TileEffects.FocusInsets(tile.Width, tile.Height, _preferences.FocusScale);
+        var insets = TileEffects.FocusInsets(tile.Width, tile.Height, _preferences.FocusScale, _preferences.Focus == FocusStyle.Glow);
         double bleed = Math.Min(gutter, insets.Left);
         scroll.Margin = new Thickness(-bleed, 0, -bleed, 0);
         shelf.Margin = insets;
