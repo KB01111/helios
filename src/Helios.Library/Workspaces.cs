@@ -99,7 +99,7 @@ public sealed record Workspace(
     /// </summary>
     public static IReadOnlyList<Workspace> Defaults { get; } =
     [
-        new("development", "Development", "", Apps("t3code", "vscode", "cursor", "windsurf", "zed", "visualstudio", "terminal", "warp", "wezterm", "explorer")),
+        new("development", "Development", "", Apps([.. ProductivityApps.CodingAppKeys, "terminal", "warp", "wezterm", "explorer"])),
         new("communication", "Communication", "", Apps("outlook", "teams", "slack", "discord")),
         new("research", "Research", "", Apps("edge", "chrome", "firefox", "brave", "zen", "obsidian", "notion", "onenote")),
         new("business", "Business", "", Apps("word", "excel", "powerpoint", "outlook")),

@@ -164,9 +164,6 @@ public sealed partial class Dashboard
 
     private const double AppTileWidth = 148, AppTileHeight = 108;
 
-    /// <summary>The Apps row: label, spacing, tile margins and the focused tile's lift.</summary>
-    private const double AppsRowHeight = 27 + 6 + 20 + AppTileHeight * 1.06 + 10;
-
     private TileStyle AppTileStyle => new(AppTileWidth, AppTileHeight, TileMetrics.CornerRadius(_theme.Corners), TileShape.Landscape);
 
     private void ShowApps()

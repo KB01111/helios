@@ -221,15 +221,20 @@ public sealed partial class Dashboard
         {
             if (tile.XamlRoot is null || !tile.IsLoaded)
                 return;
-            double width = tile.ActualWidth, height = tile.ActualHeight;
-            // Leave room on the left for the focus ring and the lift.
             tile.StartBringIntoView(new BringIntoViewOptions
             {
                 AnimationDesired = AnimationsEnabled,
                 HorizontalAlignmentRatio = 0,
-                TargetRect = new global::Windows.Foundation.Rect(-20, 0, width + 20, height),
+                TargetRect = TileFocusRect(tile),
             });
         });
+    }
+
+    private global::Windows.Foundation.Rect TileFocusRect(Button tile)
+    {
+        var insets = TileEffects.FocusInsets(tile.ActualWidth, tile.ActualHeight, _preferences.FocusScale);
+        return new global::Windows.Foundation.Rect(-insets.Left, -insets.Top,
+            tile.ActualWidth + insets.Left + insets.Right, tile.ActualHeight + insets.Top + insets.Bottom);
     }
 
     private void UpdateRingColor()

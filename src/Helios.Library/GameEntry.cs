@@ -27,8 +27,7 @@ public sealed record GameEntry(
         GameSource.Steam => uint.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var id) && id > 0,
         GameSource.Windows => IsAppIdentity(value),
         GameSource.Manual => IsLocalProgram(value),
-        // Apps are either a local program or shortcut, or a packaged app's identity.
-        GameSource.App => IsLocalProgram(value) || IsAppIdentity(value),
+        GameSource.App => IsLocalProgram(value) || IsAppIdentity(value) || ProductivityApps.TerminalCommand(value) is not null,
         _ => false,
     };
 

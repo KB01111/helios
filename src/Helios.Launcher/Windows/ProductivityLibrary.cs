@@ -57,6 +57,13 @@ internal static class ProductivityLibrary
             complete = false;
         }
 
+        foreach (var (key, name, command) in ProductivityApps.TerminalTools)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            if (!found.ContainsKey(key) && TerminalToolLaunch.FindCommand(command) is not null)
+                found[key] = (name, ProductivityApps.TerminalTarget(command));
+        }
+
         // File Explorer has no shortcut file on most PCs, but every PC has it.
         string explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
         if (!found.ContainsKey("explorer") && File.Exists(explorer))
@@ -103,7 +110,9 @@ internal static class ProductivityLibrary
 
     /// <summary>What the shell draws an app's icon from.</summary>
     internal static string IconSource(string target) =>
-        GameEntry.IsPackagedTarget(target) ? @"shell:AppsFolder\" + target : target;
+        GameEntry.IsPackagedTarget(target) ? @"shell:AppsFolder\" + target
+        : ProductivityApps.TerminalCommand(target) is { } command ? TerminalToolLaunch.FindCommand(command) ?? target
+        : target;
 
     private static Task<string?> IconAsync(string target, string directory, CancellationToken cancellation) =>
         ShellIcons.CachePngAsync(IconSource(target), directory, IconSize, cancellation);
