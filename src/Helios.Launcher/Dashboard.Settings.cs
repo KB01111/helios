@@ -91,10 +91,98 @@ public sealed partial class Dashboard
             : home.HomeApp is null && home.ObservedAsHome
                 ? "Windows has opened Helios as home before. Open Windows Settings to check the current selection."
                 : "Open Windows Settings and choose Helios if the home app picker is available on this PC.";
+        RenderDesktopReplacement(home, active, supported);
         ModeSwitchButton.Content = active == true ? "Return to desktop" : "Enter Xbox mode";
         ModeSwitchButton.IsEnabled = !_switchingXboxMode && (active == true || canSet);
         RenderEnvironment();
         AboutText.Text = $"Helios {AppVersion()} · {XboxMode.AppUserModelId ?? "running without package identity"}";
+    }
+
+    // ---- Use Helios instead of the Windows desktop ----
+
+    private DesktopReplacement _replacement = DesktopReplacement.Off;
+    private bool _renderingReplacement;
+    private bool _changingReplacement;
+
+    private void LoadDesktopReplacement(IReadOnlyDictionary<string, string> settings)
+    {
+        _replacement = DesktopReplacement.FromJson(settings.GetValueOrDefault(DesktopReplacement.SettingKey));
+        RenderXboxMode();
+    }
+
+    private void RenderDesktopReplacement(GamingHomeState home, bool? active, bool? supported)
+    {
+        _renderingReplacement = true;
+        var status = _replacement.Status(home, active, supported);
+        ReplaceDesktopToggle.IsOn = _replacement.Enabled;
+        ReplaceDesktopToggle.IsEnabled = !_changingReplacement && XboxMode.AppUserModelId is not null && _store is not null;
+        ReplaceDesktopMessage.Text = XboxMode.AppUserModelId is null
+            ? "Install the MSIX package to let Helios replace the Windows desktop."
+            : DesktopReplacement.Describe(status);
+        _renderingReplacement = false;
+    }
+
+    private async void ReplaceDesktopChanged(object sender, RoutedEventArgs args)
+    {
+        if (_renderingReplacement || _changingReplacement)
+            return;
+        bool enable = ReplaceDesktopToggle.IsOn;
+        if (XboxMode.AppUserModelId is not { } appId || _store is not { } store)
+        {
+            RenderXboxMode();
+            return;
+        }
+        _changingReplacement = true;
+        ReplaceDesktopToggle.IsEnabled = false;
+        try
+        {
+            StartupTask? task = null;
+            try
+            {
+                task = await StartupTask.GetAsync(StartupId);
+            }
+            catch (Exception error) when (IsLocalError(error))
+            {
+                // Without the task Helios still becomes the Xbox mode home; only the desktop fallback is missing.
+            }
+            bool taskOn = task?.State is StartupTaskState.Enabled or StartupTaskState.EnabledByPolicy;
+            var home = XboxMode.ReadHome();
+            var change = enable
+                ? DesktopReplacement.Enable(home, appId, XboxMode.IsSupported(), taskOn)
+                : _replacement.Disable(home);
+            if (!await Task.Run(() => XboxMode.WriteHome(change.HomeApp, change.StartupToHome, change.ClearStartup)))
+            {
+                Status.Text = "Windows did not accept the change. Choose the home app in Windows Xbox mode settings instead.";
+                return;
+            }
+            if (task is not null && change.SignInTask is { } wantTask)
+            {
+                if (wantTask)
+                    await task.RequestEnableAsync();
+                else if (task.State == StartupTaskState.Enabled)
+                    task.Disable();
+            }
+            _replacement = change.Saved;
+            await SaveSettingAsync(store, DesktopReplacement.SettingKey, _replacement.ToJson(), "the desktop replacement setting");
+            var status = _replacement.Status(XboxMode.ReadHome(), XboxMode.IsActive(), XboxMode.IsSupported());
+            if (!_closed)
+                Status.Text = enable ? DesktopReplacement.Describe(status)
+                    : "Windows will show its own desktop at the next sign-in. Helios stays installed.";
+        }
+        catch (Exception error) when (IsLocalError(error))
+        {
+            if (!_closed)
+                Status.Text = $"Could not change the desktop setting. {error.Message}";
+        }
+        finally
+        {
+            _changingReplacement = false;
+            if (!_closed)
+            {
+                RenderXboxMode();
+                _ = RefreshStartupAsync();
+            }
+        }
     }
 
     private static string AppVersion()

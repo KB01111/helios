@@ -27,6 +27,26 @@ public enum TransitionStyle
     Fade,
 }
 
+/// <summary>
+/// The easing curve every arrival uses (the WinUI Gallery's EasingFunction set, folded into named personalities).
+/// Exits always ease in plainly: only things arriving get character.
+/// </summary>
+public enum MotionCurve
+{
+    /// <summary>Fast start, long soft landing: Fluent's decelerate curve. The default.</summary>
+    Fluent,
+    /// <summary>A sine ease: calm and even, for people who find motion distracting.</summary>
+    Gentle,
+    /// <summary>A back ease: lands a little past the target and settles.</summary>
+    Expressive,
+    /// <summary>An elastic ease: one soft wobble on arrival.</summary>
+    Springy,
+    /// <summary>A bounce ease: drops in and bounces twice.</summary>
+    Bouncy,
+    /// <summary>An exponential ease: almost all of the travel happens at once.</summary>
+    Crisp,
+}
+
 /// <summary>How the focused tile is marked.</summary>
 public enum FocusStyle
 {
@@ -81,7 +101,10 @@ public sealed record UiPreferences(
     bool WidgetSystem = true,
     bool WidgetCalendar = true,
     bool WidgetGames = true,
-    bool MatchWallpaper = false)
+    bool MatchWallpaper = false,
+    MotionCurve Curve = MotionCurve.Fluent,
+    bool Parallax = true,
+    bool LayoutMotion = true)
 {
     public const string SettingKey = "preferences";
     public const int MinBrightness = 40;
@@ -120,6 +143,7 @@ public sealed record UiPreferences(
         Layout = Enum.IsDefined(Layout) ? Layout : Default.Layout,
         Gaps = Enum.IsDefined(Gaps) ? Gaps : Default.Gaps,
         Clock = Enum.IsDefined(Clock) ? Clock : Default.Clock,
+        Curve = Enum.IsDefined(Curve) ? Curve : Default.Curve,
         SoundVolume = Math.Clamp(SoundVolume, 0, 100),
         BackgroundBrightness = Math.Clamp(BackgroundBrightness, MinBrightness, MaxBrightness),
     };
@@ -164,6 +188,16 @@ public sealed record UiPreferences(
         FocusZoom.Subtle => "Subtle",
         FocusZoom.Large => "Large",
         _ => "Standard",
+    };
+
+    public static string Label(MotionCurve curve) => curve switch
+    {
+        MotionCurve.Gentle => "Gentle",
+        MotionCurve.Expressive => "Expressive",
+        MotionCurve.Springy => "Springy",
+        MotionCurve.Bouncy => "Bouncy",
+        MotionCurve.Crisp => "Crisp",
+        _ => "Fluent",
     };
 
     public static string Label(TileLabels labels) => labels == TileLabels.Focused ? "Focused tile only" : "Always";

@@ -64,7 +64,11 @@ internal sealed class GraphicsEngine
             return;
         Preferences = preferences;
         Motion.DurationScale = preferences.DurationScale;
+        Motion.Curve = preferences.Curve;
+        ShellTransitions.LayoutMotion = preferences.LayoutMotion;
+        ShellTransitions.ParallaxScrolling = preferences.Parallax;
         Refresh();
+        ShellTransitions.Refresh();
     }
 
     internal void SetSuspended(bool suspended)
@@ -82,6 +86,7 @@ internal sealed class GraphicsEngine
             return;
         Profile = next;
         Motion.Enabled = next.Motion;
+        ShellTransitions.Refresh();
         ProfileChanged?.Invoke();
     }
 

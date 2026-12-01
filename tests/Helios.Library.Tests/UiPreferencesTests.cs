@@ -80,4 +80,15 @@ public sealed class UiPreferencesTests
         Assert.True(balanced.Particles > 0);
         Assert.True(ultra.Particles > balanced.Particles);
     }
+
+    [Fact]
+    public void MotionCurveRoundTripsAndUnknownCurvesFallBack()
+    {
+        var preferences = UiPreferences.Default with { Curve = MotionCurve.Bouncy, Parallax = false, LayoutMotion = false };
+        Assert.Contains("\"curve\":\"bouncy\"", preferences.ToJson());
+        Assert.Equal(preferences, UiPreferences.FromJson(preferences.ToJson()));
+        Assert.Equal(MotionCurve.Fluent, (UiPreferences.Default with { Curve = (MotionCurve)42 }).Normalize().Curve);
+        Assert.Equal(UiPreferences.Default, UiPreferences.FromJson("""{"curve":"wobbly"}"""));
+        Assert.All(Enum.GetValues<MotionCurve>(), curve => Assert.False(string.IsNullOrWhiteSpace(UiPreferences.Label(curve))));
+    }
 }

@@ -50,6 +50,7 @@ public sealed partial class Dashboard
             LoadInputSettings(saved.Settings);
             LoadGraphicsQuality(saved.Settings);
             LoadPreferences(saved.Settings);
+            LoadDesktopReplacement(saved.Settings);
             LoadOverlaySetting(saved.Settings);
             LoadSwitcherSetting(saved.Settings);
             _games = saved.Games;

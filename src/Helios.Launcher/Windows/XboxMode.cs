@@ -137,6 +137,36 @@ internal sealed partial class XboxMode : IDisposable
         }
     }
 
+    /// <summary>
+    /// Writes the per-user home configuration, as Windows Settings > Gaming > Xbox mode does. The package opts out of
+    /// registry write virtualization (Package.appxmanifest), so these values reach the real HKCU hive Windows reads at
+    /// sign-in instead of a private copy only Helios would see. Returns false when the write was refused.
+    /// </summary>
+    /// <param name="homeApp">GamingHomeApp to write, or null to leave it.</param>
+    /// <param name="startupToHome">StartupToGamingHome to write, or null to leave it (or delete it with <paramref name="clearStartup"/>).</param>
+    /// <param name="clearStartup">Delete StartupToGamingHome.</param>
+    internal static bool WriteHome(string? homeApp, bool? startupToHome, bool clearStartup)
+    {
+        if (homeApp is null && startupToHome is null && !clearStartup)
+            return true;
+        try
+        {
+            using var key = Registry.CurrentUser.CreateSubKey(ConfigurationKey, writable: true);
+            if (homeApp is not null)
+                key.SetValue("GamingHomeApp", homeApp, RegistryValueKind.String);
+            if (startupToHome is { } startup)
+                key.SetValue("StartupToGamingHome", startup ? 1 : 0, RegistryValueKind.DWord);
+            else if (clearStartup)
+                key.DeleteValue("StartupToGamingHome", throwOnMissingValue: false);
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            Debug.WriteLine($"GamingConfiguration write failed: {error.Message}");
+            return false;
+        }
+    }
+
     internal static void WriteActivation(string dataDirectory, string activation, long? elapsedMilliseconds = null, bool? foreground = null)
     {
         string state = IsActive() is { } active ? (active ? "active" : "inactive") : "unknown";

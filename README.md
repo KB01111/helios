@@ -74,7 +74,9 @@ The script trusts the supplied preview certificate and temporarily enables Devel
 
 ## Use Helios as the Xbox mode home
 
-Open **Settings → Gaming → Xbox mode → Choose home app** and select **Helios Launcher** on builds with a home picker. **Enter Xbox mode on startup** is optional. The built-in Game Bar **Home** and **Library** commands target the selected home on supported builds. `Win+F11` switches between Xbox mode and the desktop. Helios shows its registration, selected home, mode and startup state under **Settings → Xbox mode**. Its **Desktop** button is available while Xbox mode is active. The power menu exposes Sleep or Turn off display according to the PC's sleep model, plus restart, shut down and sign out.
+The quickest way is **Settings → Xbox mode → Use Helios instead of the Windows desktop** inside Helios. That one switch selects Helios as the Xbox mode home, makes Windows start in Xbox mode at sign-in, and turns on the Helios sign-in task as a backstop. If a sign-in still lands on the Windows desktop (a restart that skipped Xbox mode, for example), Helios asks Windows for Xbox mode once. On PCs without Xbox mode, Helios opens full screen at sign-in instead. Turning the switch off puts back the home app and startup values you had before, unless you changed them in Windows Settings since; then those are left alone.
+
+You can also open **Settings → Gaming → Xbox mode → Choose home app** and select **Helios Launcher** on builds with a home picker. **Enter Xbox mode on startup** is optional. The built-in Game Bar **Home** and **Library** commands target the selected home on supported builds. `Win+F11` switches between Xbox mode and the desktop. Helios shows its registration, selected home, mode and startup state under **Settings → Xbox mode**. Its **Desktop** button is available while Xbox mode is active. The power menu exposes Sleep or Turn off display according to the PC's sleep model, plus restart, shut down and sign out.
 
 To go back to the Xbox app, run `.\scripts\Install-Helios.ps1 -RestoreXboxApp` or choose Xbox in Windows Settings. Helios stays installed. See the [compatibility notes](docs/xbox-mode-compatibility.md) for details and rollback.
 
@@ -205,6 +207,11 @@ Windows shows SDR apps in HDR through the piecewise sRGB curve, which lifts dark
 | Light sweep | A band of light crosses the tile as it is selected |
 | Anchored shelves | The selected game stays at the start of the row and the shelf slides beneath it |
 | Feature the game under the pointer | Resting the pointer on a tile features it in the hero |
+| Motion curve | How things arrive: **Fluent** (fast start, soft landing), **Gentle** (sine), **Expressive** (back ease, a small overshoot), **Springy** (elastic), **Bouncy** (bounce) or **Crisp** (exponential). The preview under the choices plays the curve; select it to replay. Fades, exits and the background keep their own calm curves. |
+| Animate layout changes | Apps that open or close slide in and out of the dock, workspace pills make room for the selected name, widgets close gaps, desktop icons glide when they reflow, and the desktop dims and steps back behind the Control Center and the command palette. |
+| Parallax scrolling | The background trails long pages (Games, Settings) as they scroll, and a game's art drifts inside its frame on its Details page. |
+
+All of these follow **Animation effects** in Windows: with it off, nothing animates. How they are built: [motion architecture](docs/architecture/motion.md).
 
 **Reset motion, sound and display options** restores the defaults. **Settings → Sound** controls the volume of the original Helios menu sounds for navigation, scrolling and actions in the launcher and overlay. Turn off **Menu sounds** to mute them. These preferences are saved on this PC and are not part of exported themes.
 

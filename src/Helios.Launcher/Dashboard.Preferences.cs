@@ -92,6 +92,8 @@ public sealed partial class Dashboard
             ApplyDesktopWidgets();
         if (previous.MatchWallpaper != preferences.MatchWallpaper)
             ApplyWallpaperAccent();
+        if (previous.Curve != preferences.Curve && persist)
+            DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, PlayCurvePreview);
         ApplySound();
         UpdateClock();
         UpdateBattery();
@@ -264,6 +266,9 @@ public sealed partial class Dashboard
         AddPreferenceRow(MotionRows, "Animation speed",
             [(AnimationSpeed.Relaxed, "Relaxed"), (AnimationSpeed.Standard, "Standard"), (AnimationSpeed.Snappy, "Snappy")],
             preferences => preferences.Speed, (preferences, value) => preferences with { Speed = value });
+        AddPreferenceRow(MotionRows, "Motion curve",
+            Enum.GetValues<MotionCurve>().Select(curve => (curve, UiPreferences.Label(curve))).ToArray(),
+            preferences => preferences.Curve, (preferences, value) => preferences with { Curve = value });
         AddPreferenceRow(MotionRows, "Screen transitions",
             [(TransitionStyle.Zoom, UiPreferences.Label(TransitionStyle.Zoom)), (TransitionStyle.Slide, UiPreferences.Label(TransitionStyle.Slide)),
                 (TransitionStyle.Fade, UiPreferences.Label(TransitionStyle.Fade))],
@@ -304,10 +309,14 @@ public sealed partial class Dashboard
     private void AddPreferenceRow<T>(Panel target, string label, IReadOnlyList<(T Value, string Text)> options,
         Func<UiPreferences, T> read, Func<UiPreferences, T, UiPreferences> write)
     {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        // Long option sets (the six motion curves) wrap into lines of three so they fit a narrow page.
+        var group = new StackPanel { Spacing = 8 };
+        StackPanel row = null!;
         var buttons = new List<(T Value, Button Button)>();
         foreach (var (value, text) in options)
         {
+            if (buttons.Count % (options.Count > 4 ? 3 : options.Count) == 0)
+                group.Children.Add(row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 });
             var button = new Button { Content = text, Style = AppResources.Get<Style>("HeliosPill") };
             button.Click += (_, _) =>
             {
@@ -321,7 +330,13 @@ public sealed partial class Dashboard
             row.Children.Add(button);
         }
         _preferenceRenderers.Add(() => RenderOptions(label, buttons, read(_preferences)));
-        target.Children.Add(OptionGroup(label, row));
+        target.Children.Add(OptionGroup(label, group.Children.Count == 1 ? Detach(group, row) : group));
+
+        static UIElement Detach(Panel parent, UIElement child)
+        {
+            parent.Children.Remove(child);
+            return child;
+        }
     }
 
     private void RenderPreferences()
@@ -348,6 +363,8 @@ public sealed partial class Dashboard
         WidgetCalendarToggle.IsOn = preferences.WidgetCalendar;
         WidgetGamesToggle.IsOn = preferences.WidgetGames;
         MatchWallpaperToggle.IsOn = preferences.MatchWallpaper;
+        LayoutMotionToggle.IsOn = preferences.LayoutMotion;
+        ParallaxToggle.IsOn = preferences.Parallax;
         RenderTilingStatus();
         BrightnessSlider.Value = preferences.BackgroundBrightness;
         BrightnessText.Text = $"{preferences.BackgroundBrightness}%";
@@ -392,6 +409,8 @@ public sealed partial class Dashboard
             _ when ReferenceEquals(sender, WidgetCalendarToggle) => p with { WidgetCalendar = WidgetCalendarToggle.IsOn },
             _ when ReferenceEquals(sender, WidgetGamesToggle) => p with { WidgetGames = WidgetGamesToggle.IsOn },
             _ when ReferenceEquals(sender, MatchWallpaperToggle) => p with { MatchWallpaper = MatchWallpaperToggle.IsOn },
+            _ when ReferenceEquals(sender, LayoutMotionToggle) => p with { LayoutMotion = LayoutMotionToggle.IsOn },
+            _ when ReferenceEquals(sender, ParallaxToggle) => p with { Parallax = ParallaxToggle.IsOn },
             _ => p,
         };
         if (next != p)

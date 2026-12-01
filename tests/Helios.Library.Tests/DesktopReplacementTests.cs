@@ -1,0 +1,105 @@
+using Helios.Library;
+
+namespace Helios.Library.Tests;
+
+public sealed class DesktopReplacementTests
+{
+    private const string Helios = "KB01111.HeliosLauncher_abc!App";
+    private const string Steam = "Valve.Steam_123!App";
+
+    private static GamingHomeState Home(string? app, bool? startup) => GamingHomeState.From(app, startup, Helios);
+
+    [Fact]
+    public void EnableSelectsHeliosStartsInXboxModeAndRemembersWhatWasThere()
+    {
+        var change = DesktopReplacement.Enable(Home(Steam, false), Helios, xboxModeSupported: true, signInTaskOn: false);
+        Assert.Equal(Helios, change.HomeApp);
+        Assert.True(change.StartupToHome);
+        Assert.True(change.SignInTask);
+        Assert.Equal(new DesktopReplacement(true, Steam, false, EnabledSignInTask: true), change.Saved);
+    }
+
+    [Fact]
+    public void EnableWithoutXboxModeLeavesTheStartupValueAndUsesTheSignInTask()
+    {
+        var change = DesktopReplacement.Enable(Home(null, null), Helios, xboxModeSupported: false, signInTaskOn: true);
+        Assert.Null(change.StartupToHome);
+        Assert.Null(change.SignInTask); // Already on: not ours to turn off later.
+        Assert.False(change.Saved.EnabledSignInTask);
+    }
+
+    [Fact]
+    public void ReEnablingOverHeliosNeverRemembersHeliosAsThePreviousHome()
+    {
+        var change = DesktopReplacement.Enable(Home(Helios, true), Helios, true, true);
+        Assert.Null(change.Saved.PreviousHome);
+        // Turning it off then falls back to the Xbox app rather than Helios itself.
+        Assert.Equal(GamingHomeState.XboxAppId, change.Saved.Disable(Home(Helios, true)).HomeApp);
+    }
+
+    [Fact]
+    public void DisableRestoresExactlyThePreviousValues()
+    {
+        var saved = new DesktopReplacement(true, Steam, PreviousStartup: null, EnabledSignInTask: true);
+        var change = saved.Disable(Home(Helios, true));
+        Assert.Equal(Steam, change.HomeApp);
+        Assert.Null(change.StartupToHome);
+        Assert.True(change.ClearStartup);
+        Assert.False(change.SignInTask);
+        Assert.Equal(DesktopReplacement.Off, change.Saved);
+    }
+
+    [Fact]
+    public void DisableLeavesChoicesMadeInWindowsSettingsAlone()
+    {
+        var saved = new DesktopReplacement(true, Steam, false, EnabledSignInTask: false);
+        var change = saved.Disable(Home(GamingHomeState.XboxAppId, true));
+        Assert.Null(change.HomeApp);
+        Assert.Null(change.StartupToHome);
+        Assert.False(change.ClearStartup);
+        Assert.Null(change.SignInTask);
+    }
+
+    [Theory]
+    [InlineData(false, Helios, true, true, true, ReplacementStatus.Off)]
+    [InlineData(true, Helios, true, true, true, ReplacementStatus.Active)]
+    [InlineData(true, Helios, true, false, true, ReplacementStatus.NextSignIn)]
+    [InlineData(true, Helios, true, null, null, ReplacementStatus.NextSignIn)]
+    [InlineData(true, Steam, true, true, true, ReplacementStatus.Overridden)]
+    [InlineData(true, Helios, false, false, true, ReplacementStatus.Overridden)]
+    [InlineData(true, Helios, null, false, false, ReplacementStatus.SignInTaskOnly)]
+    public void StatusReadsTheSwitchAgainstWindows(bool enabled, string home, bool? startup, bool? active, bool? supported, ReplacementStatus expected)
+    {
+        var saved = enabled ? new DesktopReplacement(true) : DesktopReplacement.Off;
+        var status = saved.Status(Home(home, startup), active, supported);
+        Assert.Equal(expected, status);
+        Assert.False(string.IsNullOrWhiteSpace(DesktopReplacement.Describe(status)));
+    }
+
+    [Fact]
+    public void OnlyASignInThatLandedOnTheDesktopAsksForXboxMode()
+    {
+        var on = new DesktopReplacement(true);
+        var signIn = LaunchRequest.Parse("StartupTask", null);
+        Assert.True(on.ShouldEnterXboxMode(signIn, xboxModeActive: false, canSetXboxMode: true));
+        Assert.False(on.ShouldEnterXboxMode(LaunchRequest.Default, false, true));
+        Assert.False(on.ShouldEnterXboxMode(signIn, true, true));
+        Assert.False(on.ShouldEnterXboxMode(signIn, null, true));
+        Assert.False(on.ShouldEnterXboxMode(signIn, false, false));
+        Assert.False(DesktopReplacement.Off.ShouldEnterXboxMode(signIn, false, true));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("[]")]
+    [InlineData("{\"enabled\":\"yes\"}")]
+    public void MalformedSettingsMeanOff(string? json) => Assert.Equal(DesktopReplacement.Off, DesktopReplacement.FromJson(json));
+
+    [Fact]
+    public void RoundTripsThroughJson()
+    {
+        var saved = new DesktopReplacement(true, Steam, false, true);
+        Assert.Equal(saved, DesktopReplacement.FromJson(saved.ToJson()));
+    }
+}

@@ -273,7 +273,7 @@ internal sealed partial class CinematicBackdrop
         {
             visual.Scale = new Vector3(SettleScale, SettleScale, 1);
             var settle = _graphics.Compositor.CreateVector3KeyFrameAnimation();
-            settle.InsertKeyFrame(1, Vector3.One, Motion.EaseOut);
+            settle.InsertKeyFrame(1, Vector3.One, Motion.Decelerate);
             settle.Duration = Motion.Ms(1400);
             visual.StartAnimation("Scale", settle);
         }

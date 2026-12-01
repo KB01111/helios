@@ -59,6 +59,7 @@ public sealed partial class Dashboard
         Status.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => Motion.Enter(Status, new Vector3(0, 6, 0), 300, fromOpacity: .25f));
         BuildQualityRow();
         ApplyGlass();
+        InitializeTransitions();
     }
 
     private void GraphicsProfileChanged()

@@ -1,4 +1,5 @@
 using System.Numerics;
+using Helios.Library;
 using Microsoft.UI.Composition;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
@@ -14,7 +15,8 @@ namespace Helios_Launcher.Graphics;
 internal static class Motion
 {
     private static Compositor? _compositor;
-    private static CompositionEasingFunction? _out, _in, _inOut, _overshoot, _expo;
+    private static CompositionEasingFunction? _out, _in, _inOut, _overshoot, _expo, _decelerate;
+    private static MotionCurve _curve = MotionCurve.Fluent;
 
     // Animations are templates: StartAnimation copies them, so one object per spring shape serves every element.
     // Tiles retarget springs on every hover and focus change; reusing the templates avoids a pair of composition
@@ -39,8 +41,46 @@ internal static class Motion
 
     internal static Compositor Compositor => _compositor ??= CompositionTarget.GetCompositorForCurrentThread();
 
-    /// <summary>Fast start, long soft landing: the default for anything arriving on screen.</summary>
-    internal static CompositionEasingFunction EaseOut => _out ??= Compositor.CreateCubicBezierEasingFunction(new(.16f, 1f), new(.3f, 1f));
+    /// <summary>
+    /// Settings > Motion > Motion curve: the easing every arrival uses. Exits, fades and ambient layers keep their own
+    /// curves, so a bouncy setting never makes the background wobble or text flicker.
+    /// </summary>
+    internal static MotionCurve Curve
+    {
+        get => _curve;
+        set
+        {
+            if (_curve == value)
+                return;
+            _curve = value;
+            _out = null;
+        }
+    }
+
+    /// <summary>The arrival curve chosen in Settings: Fluent's decelerate curve unless the person picked another.</summary>
+    internal static CompositionEasingFunction EaseOut => _out ??= CurveFunction(_curve);
+
+    /// <summary>Fast start, long soft landing, whatever the Motion curve setting: for fades and ambient layers.</summary>
+    internal static CompositionEasingFunction Decelerate => _decelerate ??= Compositor.CreateCubicBezierEasingFunction(new(.16f, 1f), new(.3f, 1f));
+
+    /// <summary>
+    /// The WinUI Gallery's easing functions (Back, Bounce, Circle, Elastic, Exponential, Sine) as composition curves.
+    /// All of them ease out: things arrive with character and never start with a jolt.
+    /// </summary>
+    internal static CompositionEasingFunction CurveFunction(MotionCurve curve)
+    {
+        var compositor = Compositor;
+        const CompositionEasingFunctionMode mode = CompositionEasingFunctionMode.Out;
+        return curve switch
+        {
+            MotionCurve.Gentle => CompositionEasingFunction.CreateSineEasingFunction(compositor, mode),
+            MotionCurve.Expressive => CompositionEasingFunction.CreateBackEasingFunction(compositor, mode, .45f),
+            MotionCurve.Springy => CompositionEasingFunction.CreateElasticEasingFunction(compositor, mode, 1, 5),
+            MotionCurve.Bouncy => CompositionEasingFunction.CreateBounceEasingFunction(compositor, mode, 2, 3),
+            MotionCurve.Crisp => CompositionEasingFunction.CreateExponentialEasingFunction(compositor, mode, 8),
+            _ => Decelerate,
+        };
+    }
     internal static CompositionEasingFunction EaseIn => _in ??= Compositor.CreateCubicBezierEasingFunction(new(.5f, 0f), new(.75f, 0f));
     internal static CompositionEasingFunction EaseInOut => _inOut ??= Compositor.CreateCubicBezierEasingFunction(new(.65f, 0f), new(.35f, 1f));
 
@@ -65,7 +105,7 @@ internal static class Motion
         var opacity = compositor.CreateScalarKeyFrameAnimation();
         opacity.Target = "Opacity";
         opacity.InsertKeyFrame(0, fromOpacity);
-        opacity.InsertKeyFrame(1, 1, EaseOut);
+        opacity.InsertKeyFrame(1, 1, Decelerate);
         opacity.Duration = Ms(durationMs * .75);
         Delay(opacity, delayMs);
         element.StartAnimation(opacity);
@@ -161,7 +201,7 @@ internal static class Motion
         }
         var opacity = Compositor.CreateScalarKeyFrameAnimation();
         opacity.Target = "Opacity";
-        opacity.InsertKeyFrame(1, to, EaseOut);
+        opacity.InsertKeyFrame(1, to, Decelerate);
         opacity.Duration = Ms(durationMs);
         element.StartAnimation(opacity);
     }
