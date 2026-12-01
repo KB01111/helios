@@ -30,6 +30,7 @@ public sealed partial class Dashboard
             PlayMenuSound(MenuCue.Confirm);
         _theme = theme;
         ApplyAccent(theme.Accent);
+        ApplyTiling(); // The focused window's border wears the accent.
         UpdateTabColors();
         UpdateRingColor();
         ApplyLayout();
@@ -76,7 +77,7 @@ public sealed partial class Dashboard
             ? new UniformGridLayout { MinItemWidth = home.Width, MinItemHeight = home.Height, MinColumnSpacing = 20, MinRowSpacing = 24 }
             : new StackLayout { Orientation = Orientation.Horizontal, Spacing = _theme.Layout == HomeLayout.Shelves ? 20 : 16 };
         GameGrid.Layout = new UniformGridLayout { MinItemWidth = grid.Width, MinItemHeight = grid.Height, MinColumnSpacing = 20, MinRowSpacing = 24 };
-        HeroArea.Visibility = Visible(!wrap);
+        UpdateHeroVisibility();
         HeroDescription.Visibility = Visible(_theme.Layout != HomeLayout.Cinema);
         ScrimSide.Opacity = _theme.Layout == HomeLayout.Cinema ? .55 : 1;
         _backdropOpacity = _theme.Layout switch
@@ -89,6 +90,13 @@ public sealed partial class Dashboard
         ApplyBackdropBrightness();
         UpdateBlur();
     }
+
+    /// <summary>
+    /// The featured-game hero shows only in the Play focus and never in the Grid layout. Both the theme and the Home
+    /// focus decide it, so they share this one rule: either applying alone used to undo the other.
+    /// </summary>
+    private void UpdateHeroVisibility() =>
+        HeroArea.Visibility = Visible(_theme.Layout != HomeLayout.Grid && _preferences.Home != HomeFocus.Work);
 
     /// <summary>Size- and theme-dependent metrics, re-run on every resize.</summary>
     private void ApplyLayoutMetrics()

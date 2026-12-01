@@ -54,7 +54,7 @@ public sealed partial class Dashboard
     {
         bool work = _preferences.Home == HomeFocus.Work;
         WorkspacesRow.Visibility = Visible(work && _workspaces.Count > 0);
-        HeroArea.Visibility = Visible(!work);
+        UpdateHeroVisibility();
         UIElement[] order = work
             ? [WorkspacesRow, AppsRow, HeroArea, ShelfRow, FavoritesRow]
             : [WorkspacesRow, HeroArea, ShelfRow, AppsRow, FavoritesRow];
