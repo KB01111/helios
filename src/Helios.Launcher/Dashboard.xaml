@@ -492,9 +492,29 @@
                                     <TextBlock Text="Apps and switching" FontSize="22" FontWeight="SemiBold" />
                                     <ToggleSwitch x:Name="SwitcherToggle" Header="Use the Helios app switcher for Alt+Tab in Xbox mode" Toggled="SwitcherChanged" />
                                     <TextBlock x:Name="SwitcherMessage" TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
+                                    <!-- Ring of icons or a row of live window frames (Graphics/AppRing, Graphics/WindowFrames). -->
+                                    <StackPanel x:Name="SwitcherRows" Spacing="14" />
                                     <StackPanel Orientation="Horizontal" Spacing="8">
                                         <Button Content="Open the app switcher" Style="{StaticResource HeliosPill}" Click="OpenSwitcherClicked" />
                                         <Button Content="Manage apps" Style="{StaticResource HeliosPill}" Click="ManageAppsClicked" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+
+                            <Border x:Name="TilingCard" Style="{StaticResource HeliosCardStyle}" Visibility="Collapsed">
+                                <StackPanel Spacing="12">
+                                    <TextBlock Text="Window tiling" FontSize="22" FontWeight="SemiBold" />
+                                    <TextBlock TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}"
+                                               Text="App windows snap into tiles as they open, so nothing overlaps and every app is one shortcut away. Games, dialogs and Helios itself float, and nothing moves while a game is in front." />
+                                    <ToggleSwitch x:Name="TilingToggle" Header="Tile app windows in Xbox mode" Toggled="PreferenceToggled" />
+                                    <ToggleSwitch x:Name="TilingDesktopToggle" Header="Tile on the desktop too" Toggled="PreferenceToggled" />
+                                    <StackPanel x:Name="TilingRows" Spacing="14" />
+                                    <TextBlock x:Name="TilingMessage" TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
+                                    <ToggleSwitch x:Name="FocusBorderToggle" Header="Outline the focused window in the accent color" Toggled="PreferenceToggled" />
+                                    <TextBlock Text="Shortcuts" FontSize="17" FontWeight="SemiBold" Margin="0,6,0,0" />
+                                    <TextBlock x:Name="TilingShortcuts" TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <Button x:Name="RetileButton" Content="Tile open windows again" Style="{StaticResource HeliosPill}" Click="RetileClicked" />
                                     </StackPanel>
                                 </StackPanel>
                             </Border>

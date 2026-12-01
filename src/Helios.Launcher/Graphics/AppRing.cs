@@ -18,10 +18,11 @@ namespace Helios_Launcher.Graphics;
 /// press during a turn simply retargets it. Opening, closing and switching are short one-shot animations; nothing
 /// runs once the ring settles.
 /// </summary>
-internal sealed class AppRing
+internal sealed class AppRing : ISwitcherView
 {
     private const float Radians = MathF.PI / 180f;
     private readonly GraphicsEngine _graphics;
+    private readonly FrameworkElement _decorHost;
     private readonly Canvas _icons;
     private readonly CompositionPropertySet _ring;
     private readonly ContainerVisual _decor;
@@ -50,6 +51,7 @@ internal sealed class AppRing
     internal AppRing(GraphicsEngine graphics, FrameworkElement decorHost, Canvas icons)
     {
         _graphics = graphics;
+        _decorHost = decorHost;
         _icons = icons;
         var compositor = graphics.Compositor;
         _ring = compositor.CreatePropertySet();
@@ -80,14 +82,17 @@ internal sealed class AppRing
         ElementCompositionPreview.SetElementChildVisual(decorHost, _decor);
     }
 
-    internal int Count => _items.Count;
-    internal int Selected => _selected;
+    /// <summary>Puts the ring's track and halo under the icons (the frames view shares the host).</summary>
+    public void Attach() => ElementCompositionPreview.SetElementChildVisual(_decorHost, _decor);
+
+    public int Count => _items.Count;
+    public int Selected => _selected;
 
     /// <summary>The icon under the pointer, or -1. The pointer highlights in place; only keys, buttons and the wheel turn the ring.</summary>
-    internal int Hovered => _hovered;
+    public int Hovered => _hovered;
 
     /// <summary>What the caption, preview and a commit refer to: the hovered icon, else the one at the top.</summary>
-    internal int Focused => _hovered >= 0 && _hovered < _items.Count ? _hovered : _selected;
+    public int Focused => _hovered >= 0 && _hovered < _items.Count ? _hovered : _selected;
 
     /// <summary>Lays the ring out for a screen and a number of apps.</summary>
     internal void Measure(Vector2 center, RingMetrics metrics)
@@ -106,14 +111,14 @@ internal sealed class AppRing
             Place(item);
     }
 
-    internal void SetAccent(WinColor accent)
+    public void SetAccent(WinColor accent)
     {
         _haloInner.Color = WinColor.FromArgb(0x90, accent.R, accent.G, accent.B);
         _trackShape.StrokeBrush = _graphics.Compositor.CreateColorBrush(WinColor.FromArgb(0x48, accent.R, accent.G, accent.B));
     }
 
     /// <summary>Builds the icons for a new set of windows. Icons arrive asynchronously and fade in as they decode.</summary>
-    internal void Populate(IReadOnlyList<TaskWindow> windows, int selected, double rasterScale)
+    public void Populate(IReadOnlyList<TaskWindow> windows, int selected, double rasterScale)
     {
         Clear();
         float step = RingLayout.Step(windows.Count);
@@ -135,7 +140,7 @@ internal sealed class AppRing
     }
 
     /// <summary>Removes every icon and releases its bitmap.</summary>
-    internal void Clear()
+    public void Clear()
     {
         // Leaving the tree ends each icon's expressions; the property sets are released with them.
         foreach (var item in _items)
@@ -147,7 +152,7 @@ internal sealed class AppRing
     // ---- Motion ----
 
     /// <summary>The ring winds in: icons burst out from the middle to their places and pop up one after another.</summary>
-    internal void AnimateOpen()
+    public void AnimateOpen()
     {
         var profile = _graphics.Profile;
         _halo.IsVisible = profile.RingGlow;
@@ -193,7 +198,7 @@ internal sealed class AppRing
     /// Moves the selection one step; the ring springs round to bring it to the top. A pointer highlight hands over:
     /// the step starts from the icon the pointer was on.
     /// </summary>
-    internal void Move(int direction)
+    public void Move(int direction)
     {
         if (_items.Count < 2)
             return;
@@ -210,7 +215,7 @@ internal sealed class AppRing
     /// Highlights the icon under the pointer without turning the ring. Turning would slide a different icon under a
     /// still pointer, which would then claim the highlight, and so on: the ring would chase the mouse.
     /// </summary>
-    internal void SetHover(int index)
+    public void SetHover(int index)
     {
         if (index >= _items.Count)
             index = -1;
@@ -230,7 +235,7 @@ internal sealed class AppRing
 
     /// <summary>Turns the ring the short way to bring an icon to the top, with the selection pulse.</summary>
     /// <returns>True when the ring turned; false when the icon was already at the top.</returns>
-    internal bool TurnTo(int index)
+    public bool TurnTo(int index)
     {
         if (index < 0 || index >= _items.Count)
             return false;
@@ -251,7 +256,7 @@ internal sealed class AppRing
     }
 
     /// <summary>Zooms through the chosen app: it swells toward the viewer while the rest of the ring scatters outward.</summary>
-    internal void AnimateCommit(int chosen)
+    public void AnimateCommit(int chosen)
     {
         if (!Motion.Enabled || _items.Count == 0)
             return;
@@ -262,7 +267,7 @@ internal sealed class AppRing
     }
 
     /// <summary>The ring folds back into the middle.</summary>
-    internal void AnimateCancel()
+    public void AnimateCancel()
     {
         if (!Motion.Enabled)
             return;
@@ -272,7 +277,7 @@ internal sealed class AppRing
     }
 
     /// <summary>Shrinks an icon away and closes the gap around the ring.</summary>
-    internal void RemoveAt(int target, Action removed)
+    public void RemoveAt(int target, Action removed)
     {
         if (target < 0 || target >= _items.Count)
             return;
@@ -392,7 +397,7 @@ internal sealed class AppRing
         return new Item(chip, properties, chip);
     }
 
-    private static async Task LoadIconAsync(string? source, Image image, TextBlock fallback, int pixels)
+    internal static async Task LoadIconAsync(string? source, Image image, TextBlock fallback, int pixels)
     {
         var icon = await ShellIcons.GetAsync(source, Math.Clamp(pixels, 32, 256));
         if (icon is null || image.XamlRoot is null)
@@ -483,7 +488,7 @@ internal sealed class AppRing
     /// The icon under a point in the stage, or -1. Uses where each icon is going rather than the in-flight frame, so a
     /// click during a turn lands on what the player aimed at.
     /// </summary>
-    internal int ItemAt(Vector2 point)
+    public int ItemAt(Vector2 point)
     {
         float best = float.MaxValue;
         int found = -1;

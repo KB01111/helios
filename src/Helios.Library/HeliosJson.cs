@@ -42,6 +42,9 @@ internal sealed partial class SharedFileJson : JsonSerializerContext;
         typeof(CamelCaseEnumConverter<FocusZoom>),
         typeof(CamelCaseEnumConverter<TileLabels>),
         typeof(CamelCaseEnumConverter<HomeFocus>),
+        typeof(CamelCaseEnumConverter<SwitcherStyle>),
+        typeof(CamelCaseEnumConverter<TilingLayout>),
+        typeof(CamelCaseEnumConverter<TilingGaps>),
     ])]
 [JsonSerializable(typeof(UiPreferences))]
 internal sealed partial class SettingsJson : JsonSerializerContext;

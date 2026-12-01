@@ -67,7 +67,13 @@ public sealed record UiPreferences(
     bool Clock24Hour = false,
     bool HdrForGames = false,
     bool HdrBlackLevel = true,
-    HomeFocus Home = HomeFocus.Work)
+    HomeFocus Home = HomeFocus.Work,
+    SwitcherStyle Switcher = SwitcherStyle.Ring,
+    bool Tiling = true,
+    bool TilingOnDesktop = false,
+    TilingLayout Layout = TilingLayout.Dwindle,
+    TilingGaps Gaps = TilingGaps.Small,
+    bool FocusBorder = true)
 {
     public const string SettingKey = "preferences";
     public const int MinBrightness = 40;
@@ -102,6 +108,9 @@ public sealed record UiPreferences(
         Zoom = Enum.IsDefined(Zoom) ? Zoom : Default.Zoom,
         Labels = Enum.IsDefined(Labels) ? Labels : Default.Labels,
         Home = Enum.IsDefined(Home) ? Home : Default.Home,
+        Switcher = Enum.IsDefined(Switcher) ? Switcher : Default.Switcher,
+        Layout = Enum.IsDefined(Layout) ? Layout : Default.Layout,
+        Gaps = Enum.IsDefined(Gaps) ? Gaps : Default.Gaps,
         SoundVolume = Math.Clamp(SoundVolume, 0, 100),
         BackgroundBrightness = Math.Clamp(BackgroundBrightness, MinBrightness, MaxBrightness),
     };

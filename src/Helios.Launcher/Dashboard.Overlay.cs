@@ -136,6 +136,7 @@ public sealed partial class Dashboard
         CheckGameHdr();
 
         var (_, route) = RouteForeground(window);
+        PauseTilingFor(route);
         // The hotkey is only taken while a non-Steam game is in front, so desktop apps keep Ctrl+Shift+H.
         _hooks?.SetHotKey(_overlayEnabled && route == OverlayRoute.Game);
         ClassifyForeground(route);

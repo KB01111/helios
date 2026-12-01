@@ -75,6 +75,30 @@ The app switcher is a ring of your open apps' icons over a dimmed screen, with a
 
 Pointing at an icon highlights it, and resting on it turns the ring to it. The ring springs round on every move, the selected app swells and the halo pulses. A controller also gives a light click in the right motor. Choosing an app zooms through its icon while the app comes forward. Coming back to Helios settles the dashboard into place. **Settings → Apps and switching** turns the Alt+Tab takeover off. The Xbox-button paths stay available. Games keep the in-game overlay on a single press of the Xbox button.
 
+**Switcher style** on the same page chooses between the **Ring** and **Frames**. Frames shows your open windows as a row of live previews, like columns on a scrolling desktop: a focus ring in the accent color springs from frame to frame, and the row scrolls when it runs past the screen, with the next frame peeking in. The keys, buttons and pointer work the same in both. At Performance quality, frames show app icons instead of live previews.
+
+### Window tiling
+
+In Xbox mode, app windows snap into tiles as they open, so nothing overlaps. Closing, minimizing or floating a window gives its space back. **Settings → Window tiling** chooses the layout:
+
+| Layout | How it arranges windows |
+| --- | --- |
+| **Dwindle** (default) | Each new app splits the focused one in half across its longer side, so tiles spiral inward |
+| **Master and stack** | The main app takes the left of the screen; the others stack on the right |
+| **Scrolling columns** | Each app is a column on an endless row that scrolls to keep the focused one in view. Opening an app adds a column and never squeezes the others |
+
+| Keys | Action |
+| --- | --- |
+| Win+Arrow | Focus the next window that way |
+| Win+Shift+Arrow | Move the window that way (swap places) |
+| Win+Ctrl+Arrow | Resize: move the split, or widen and narrow a column |
+| Win+F | Fill the screen with the window, until you toggle it back or focus another one |
+| Win+Shift+F | Float the window (or tile it again) |
+| Win+Q | Close the window |
+| Win+Tab | Open the app switcher |
+
+Drag a window onto another one to swap them, or onto another monitor to move it there. Gaps can be None, Small, Medium or Large, and the focused window's border takes the accent color (you can turn that off). Games, dialogs, windows pinned on top and Helios itself always float. Nothing moves while a game is in front: tiles catch up when it leaves. **Tile on the desktop too** extends tiling beyond Xbox mode. Turning tiling off, leaving Xbox mode or closing Helios hands every window back: windows that opened maximized are maximized again, and scrolled-away columns come back on screen. The palette has **Turn on/off window tiling**, **Tile open windows again**, one command per layout, and **Switcher style: Ring** and **Frames**.
+
 ## Console themes
 
 **Settings → Appearance** restyles Helios live, and the theme is saved on this PC.

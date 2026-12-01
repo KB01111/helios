@@ -6,7 +6,8 @@ namespace Helios_Launcher.Windows;
 internal enum SwitcherKey { Open, OpenBackward, Next, Previous, Commit, Cancel, CloseSelected }
 
 /// <summary>
-/// Takes over Alt+Tab while Windows is in Xbox mode, so Helios can show its own switcher. A low-level keyboard hook
+/// Takes over Alt+Tab while Windows is in Xbox mode, so Helios can show its own switcher, and the Win-key tiling
+/// shortcuts while tiling is on (<see cref="TilingKeys"/>). One hook serves both. A low-level keyboard hook
 /// runs on its own thread with its own message loop: its callback only flips a flag and posts to the UI thread, so a
 /// busy UI never delays typing (Windows drops hooks that answer slowly). Only Tab and the switcher's own keys are
 /// swallowed, and only while Alt is held after an Alt+Tab; Alt itself always reaches the app. Keys Helios injects
@@ -16,10 +17,11 @@ internal enum SwitcherKey { Open, OpenBackward, Next, Previous, Commit, Cancel, 
 internal sealed partial class AltTabHook : IDisposable
 {
     private const int WhKeyboardLl = 13;
-    private const uint WmKeyDown = 0x100, WmSysKeyDown = 0x104, WmQuit = 0x12;
+    private const uint WmKeyDown = 0x100, WmSysKeyDown = 0x104, WmQuit = 0x12, WmMaskWin = 0x8001;
     private const uint LlkhfInjected = 0x10, LlkhfAltDown = 0x20;
     private const int VkTab = 0x09, VkReturn = 0x0D, VkShift = 0x10, VkControl = 0x11, VkMenu = 0x12, VkEscape = 0x1B,
-        VkLeft = 0x25, VkUp = 0x26, VkRight = 0x27, VkDown = 0x28, VkDelete = 0x2E, VkLMenu = 0xA4, VkRMenu = 0xA5;
+        VkLeft = 0x25, VkUp = 0x26, VkRight = 0x27, VkDown = 0x28, VkDelete = 0x2E, VkLMenu = 0xA4, VkRMenu = 0xA5,
+        VkLWin = 0x5B, VkRWin = 0x5C, VkF = 0x46, VkQ = 0x51;
 
     private readonly DispatcherQueue _queue;
     private readonly HookProc _proc;
@@ -35,6 +37,18 @@ internal sealed partial class AltTabHook : IDisposable
 
     /// <summary>Raised on the UI thread.</summary>
     internal event Action<SwitcherKey>? KeyPressed;
+
+    /// <summary>A tiling shortcut, raised on the UI thread. Key repeat repeats it, so holding a resize keeps resizing.</summary>
+    internal event Action<TilingAction>? TilingKeyPressed;
+
+    /// <summary>Alt+Tab opens the Helios switcher (Xbox mode with the setting on).</summary>
+    internal bool AltTab { get => _altTabKeys; set => _altTabKeys = value; }
+
+    /// <summary>The Win-key tiling shortcuts are Helios's (tiling is on).</summary>
+    internal bool TilingKeys { get => _tilingKeys; set => _tilingKeys = value; }
+
+    // Read on the hook thread.
+    private volatile bool _altTabKeys = true, _tilingKeys;
 
     internal bool IsRunning => _thread is not null;
 
@@ -82,6 +96,13 @@ internal sealed partial class AltTabHook : IDisposable
             {
                 while (GetMessage(out var message, 0, 0, 0) > 0)
                 {
+                    if (message.Message == WmMaskWin && message.Window == 0)
+                    {
+                        // Sent from here, after the hook returned: a key between Win's press and release keeps the
+                        // Start menu from opening when Win goes up.
+                        Send([Key(0xFF, up: false), Key(0xFF, up: true)]);
+                        continue;
+                    }
                     TranslateMessage(ref message);
                     DispatchMessage(ref message);
                 }
@@ -115,8 +136,20 @@ internal sealed partial class AltTabHook : IDisposable
         bool down = message == WmKeyDown || message == WmSysKeyDown;
         int vk = (int)key.VirtualKey;
 
+        if (!_session && TilingKeys && IsWinDown() && !IsDown(VkMenu) && Tiling(vk) is { } tiling)
+        {
+            if (down)
+            {
+                Post(tiling);
+                PostThreadMessage(_threadId, WmMaskWin, 0, 0);
+            }
+            return 1; // Swallow the press and its release, so Windows does not snap or open Task View too.
+        }
+
         if (!_session)
         {
+            if (!AltTab)
+                return CallNextHookEx(0, code, message, data);
             if (down && vk == VkTab && (key.Flags & LlkhfAltDown) != 0 && !IsDown(VkControl))
             {
                 _session = true;
@@ -157,6 +190,28 @@ internal sealed partial class AltTabHook : IDisposable
     }
 
     private void Post(SwitcherKey key) => _queue.TryEnqueue(() => KeyPressed?.Invoke(key));
+
+    private void Post(TilingAction action) => _queue.TryEnqueue(() => TilingKeyPressed?.Invoke(action));
+
+    /// <summary>Win+Arrow focuses, with Shift moves, with Ctrl resizes; Win+F, Win+Shift+F, Win+Q and Win+Tab.</summary>
+    private static TilingAction? Tiling(int vk)
+    {
+        bool shift = IsDown(VkShift), control = IsDown(VkControl);
+        int arrow = vk switch { VkLeft => 0, VkRight => 1, VkUp => 2, VkDown => 3, _ => -1 };
+        if (arrow >= 0)
+            return (TilingAction)((control ? 8 : shift ? 4 : 0) + arrow);
+        if (control)
+            return null;
+        return vk switch
+        {
+            VkF => shift ? TilingAction.Float : TilingAction.Fullscreen,
+            VkQ when !shift => TilingAction.Close,
+            VkTab when !shift => TilingAction.Switcher,
+            _ => null,
+        };
+    }
+
+    private static bool IsWinDown() => IsDown(VkLWin) || IsDown(VkRWin);
 
     private static bool IsDown(int vk) => (GetAsyncKeyState(vk) & 0x8000) != 0;
 
