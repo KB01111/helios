@@ -14,7 +14,7 @@ namespace Helios_Launcher;
 /// </summary>
 public sealed partial class Dashboard
 {
-    private enum SettingsPage { XboxMode, Apps, Appearance, Motion, Graphics, Sound, Overlay, Input, Display, About }
+    private enum SettingsPage { XboxMode, Apps, Appearance, Motion, Graphics, Sound, Overlay, Input, Display, Plugins, About }
 
     private UiPreferences _preferences = UiPreferences.Default;
     private readonly List<Action> _preferenceRenderers = [];
@@ -36,6 +36,7 @@ public sealed partial class Dashboard
         (SettingsPage.Sound, "", "Sound"),
         (SettingsPage.Overlay, "", "In-game overlay"),
         (SettingsPage.Input, "", "Input"),
+        (SettingsPage.Plugins, "\uEA86", "Plugins"),
         (SettingsPage.Display, "", "Display and startup"),
         (SettingsPage.About, "", "About"),
     ];
@@ -74,6 +75,11 @@ public sealed partial class Dashboard
             switcher.BlackLevel.Enabled = preferences.HdrBlackLevel;
         if (previous.Focus != preferences.Focus || previous.Zoom != preferences.Zoom || previous.Labels != preferences.Labels)
             TileEffects.ApplyAll();
+        if (previous.Home != preferences.Home)
+        {
+            ApplyHomeFocus();
+            ApplyWorkspaceGraphics();
+        }
         ApplySound();
         UpdateClock();
         UpdateBattery();
@@ -101,7 +107,7 @@ public sealed partial class Dashboard
 
     private void BuildSettingsNav()
     {
-        var style = (Style)Application.Current.Resources["HeliosTab"];
+        var style = AppResources.Get<Style>("HeliosTab");
         foreach (var (page, glyph, label) in SettingsCategories)
         {
             var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14 };
@@ -155,6 +161,7 @@ public sealed partial class Dashboard
         SettingsPage.Overlay => OverlayCard,
         SettingsPage.Input => InputCard,
         SettingsPage.Display => DisplayCard,
+        SettingsPage.Plugins => PluginsCard,
         SettingsPage.About => AboutCard,
         _ => XboxModeCard,
     };
@@ -179,6 +186,8 @@ public sealed partial class Dashboard
             Motion.Stagger(panel.Children, new Vector3(0, 10, 0), stepMs: 22, durationMs: 380, startMs: 40, limit: 10);
         if (page is SettingsPage.XboxMode or SettingsPage.Display)
             _ = RefreshStartupAsync();
+        if (page == SettingsPage.Plugins)
+            _ = RenderPluginsAsync();
     }
 
     private void MoveSettingsIndicator()
@@ -236,6 +245,10 @@ public sealed partial class Dashboard
             [(FocusZoom.Subtle, UiPreferences.Label(FocusZoom.Subtle)), (FocusZoom.Standard, UiPreferences.Label(FocusZoom.Standard)),
                 (FocusZoom.Large, UiPreferences.Label(FocusZoom.Large))],
             preferences => preferences.Zoom, (preferences, value) => preferences with { Zoom = value });
+        // What Home leads with: workspaces and apps (Work) or the featured game (Play).
+        AddPreferenceRow(AppearanceRows, "Home",
+            [(HomeFocus.Work, "Workspaces first"), (HomeFocus.Play, "Games first")],
+            preferences => preferences.Home, (preferences, value) => preferences with { Home = value });
         // Tile labels belong with the other appearance choices.
         AddPreferenceRow(AppearanceRows, "Tile labels",
             [(TileLabels.Always, UiPreferences.Label(TileLabels.Always)), (TileLabels.Focused, UiPreferences.Label(TileLabels.Focused))],
@@ -249,7 +262,7 @@ public sealed partial class Dashboard
         var buttons = new List<(T Value, Button Button)>();
         foreach (var (value, text) in options)
         {
-            var button = new Button { Content = text, Style = (Style)Application.Current.Resources["HeliosPill"] };
+            var button = new Button { Content = text, Style = AppResources.Get<Style>("HeliosPill") };
             button.Click += (_, _) =>
             {
                 var next = write(_preferences, value);

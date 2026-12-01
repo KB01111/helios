@@ -121,6 +121,7 @@ public sealed partial class Dashboard
         }
         // The hotkey is only taken while a non-Steam game is in front, so desktop apps keep Ctrl+Shift+H.
         _hooks?.SetHotKey(_overlayEnabled && route == OverlayRoute.Game);
+        ClassifyForeground(route);
     }
 
     /// <summary>True when a process is one of the apps on the Apps shelf (an executable added by hand, say).</summary>

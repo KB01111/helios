@@ -86,6 +86,7 @@ public sealed partial class Dashboard
             {
                 // Forget held buttons: the press that put the PC to sleep must not act on wake.
                 _suspended = true;
+                _lifecycle.SetSystemSuspended(true);
                 UpdateControllerPolling();
                 _scanCancellation?.Cancel();
                 _backdropDelay.Stop();
@@ -94,6 +95,7 @@ public sealed partial class Dashboard
             if (status is not (SystemSuspendStatus.AutoResume or SystemSuspendStatus.ManualResume))
                 return;
             _suspended = false;
+            _lifecycle.SetSystemSuspended(false);
             UpdateClock();
             UpdateBattery();
             UpdateXboxChrome();
@@ -162,8 +164,8 @@ public sealed partial class Dashboard
         PowerMessage.Text = message ?? string.Empty;
         PowerMessage.Visibility = Visible(message is not null);
         PowerChoices.Children.Clear();
-        var pill = (Style)Application.Current.Resources["HeliosPill"];
-        var accent = (Style)Application.Current.Resources["HeliosAccentPill"];
+        var pill = AppResources.Get<Style>("HeliosPill");
+        var accent = AppResources.Get<Style>("HeliosAccentPill");
         foreach (var choice in choices)
         {
             var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };

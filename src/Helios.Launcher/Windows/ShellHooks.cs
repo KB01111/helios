@@ -6,7 +6,7 @@ namespace Helios_Launcher.Windows;
 /// System-wide signals for the in-game overlay: a foreground-change hook, and the Ctrl+Shift+H hotkey. Helios
 /// registers the hotkey only while a game is in front, so desktop apps keep the shortcut.
 /// </summary>
-internal sealed class ShellHooks : IDisposable
+internal sealed partial class ShellHooks : IDisposable
 {
     private const int HotKeyId = 0x4845; // "HE"
     private const uint WmHotKey = 0x0312;

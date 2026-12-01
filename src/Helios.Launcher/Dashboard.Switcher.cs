@@ -171,13 +171,17 @@ public sealed partial class Dashboard
 
     private void ShowApps()
     {
-        var apps = LibraryViews.Apps(_games);
+        var apps = WorkspaceApps();
         var style = AppTileStyle;
+        bool inWorkspace = _preferences.Home == HomeFocus.Work && ActiveWorkspace is not null;
+        AppsHint.Text = inWorkspace && apps.Count == 0
+            ? "None of this workspace's apps are installed. Right-click an app in Games → Apps to add it."
+            : AppsHintText();
         if (AppsShelf.ItemsSource is Tile[] shown && shown.Length == apps.Count
             && shown.Zip(apps).All(pair => pair.First.Game == pair.Second && pair.First.Style == style))
             return; // Unchanged: keep realized tiles and their focus.
         AppsShelf.ItemsSource = apps.Select(app => new Tile(app, style)).ToArray();
-        var visibility = Visible(apps.Count > 0);
+        var visibility = Visible(apps.Count > 0 || inWorkspace);
         if (AppsRow.Visibility != visibility)
         {
             AppsRow.Visibility = visibility;
@@ -185,7 +189,9 @@ public sealed partial class Dashboard
         }
     }
 
-    private void UpdateAppsHint() => AppsHint.Text = XboxMode.IsActive() == true
+    private void UpdateAppsHint() => AppsHint.Text = AppsHintText();
+
+    private string AppsHintText() => XboxMode.IsActive() == true
         ? (_altTabEnabled ? "Alt+Tab or double-press the Xbox button to switch" : "Double-press the Xbox button to switch")
         : "Double-press the Xbox button to switch apps";
 

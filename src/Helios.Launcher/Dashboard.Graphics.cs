@@ -403,7 +403,7 @@ public sealed partial class Dashboard
 
     private void BuildQualityRow()
     {
-        var style = (Style)Application.Current.Resources["HeliosPill"];
+        var style = AppResources.Get<Style>("HeliosPill");
         foreach (var quality in GraphicsProfile.Levels)
         {
             var button = new Button { Content = GraphicsProfile.Label(quality), Style = style };

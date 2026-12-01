@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.Data.Sqlite;
 
 namespace Helios.Library;
@@ -6,23 +7,64 @@ public sealed class LibraryStore
 {
     private readonly string _connectionString;
 
+    /// <summary>The schema this build writes. Each entry in <see cref="Migrations"/> moves the database up one version.</summary>
+    public const int SchemaVersion = 2;
+
+    private static readonly string[] Migrations =
+    [
+        // 1: the original library. IF NOT EXISTS keeps databases from before versioning (user_version 0) intact.
+        """
+        CREATE TABLE IF NOT EXISTS games (
+            id TEXT PRIMARY KEY, title TEXT NOT NULL, source INTEGER NOT NULL,
+            target TEXT NOT NULL, artwork TEXT, available INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS preferences (
+            id TEXT PRIMARY KEY, favorite INTEGER NOT NULL DEFAULT 0, last_launch INTEGER, pinned INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        """,
+        // 2: workspaces and command palette history.
+        """
+        CREATE TABLE IF NOT EXISTS workspaces (id TEXT PRIMARY KEY, position INTEGER NOT NULL, json TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS command_history (id TEXT PRIMARY KEY, uses INTEGER NOT NULL, last_used INTEGER NOT NULL);
+        """,
+    ];
+
     public LibraryStore(string path)
     {
         _connectionString = new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString();
         using var connection = Open();
-        using var command = connection.CreateCommand();
-        command.CommandText = """
-            PRAGMA journal_mode = WAL;
-            CREATE TABLE IF NOT EXISTS games (
-                id TEXT PRIMARY KEY, title TEXT NOT NULL, source INTEGER NOT NULL,
-                target TEXT NOT NULL, artwork TEXT, available INTEGER NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS preferences (
-                id TEXT PRIMARY KEY, favorite INTEGER NOT NULL DEFAULT 0, last_launch INTEGER, pinned INTEGER NOT NULL DEFAULT 0
-            );
-            CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-            """;
-        command.ExecuteNonQuery();
+        using (var wal = connection.CreateCommand())
+        {
+            wal.CommandText = "PRAGMA journal_mode = WAL;";
+            wal.ExecuteNonQuery();
+        }
+        Version = Migrate(connection);
+    }
+
+    /// <summary>The schema version of the database after opening it.</summary>
+    public int Version { get; }
+
+    /// <summary>
+    /// Applies each pending migration in its own transaction, so a failure leaves the database at the last good
+    /// version. A database from a newer Helios is left as it is: this build reads the tables it knows.
+    /// </summary>
+    private static int Migrate(SqliteConnection connection)
+    {
+        using var read = connection.CreateCommand();
+        read.CommandText = "PRAGMA user_version;";
+        int version = Convert.ToInt32(read.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture);
+        for (int next = version + 1; next <= Migrations.Length; next++)
+        {
+            using var transaction = connection.BeginTransaction();
+            using var migrate = connection.CreateCommand();
+            migrate.Transaction = transaction;
+            migrate.CommandText = Migrations[next - 1] + $"\nPRAGMA user_version = {next};";
+            migrate.ExecuteNonQuery();
+            transaction.Commit();
+            version = next;
+        }
+        return version;
     }
 
     /// <summary>
@@ -256,6 +298,112 @@ public sealed class LibraryStore
         INSERT INTO settings (key, value) VALUES ($key, $value)
         ON CONFLICT(key) DO UPDATE SET value = excluded.value
         """, key, value);
+
+    // ---- Workspaces ----
+
+    private const string WorkspacesSeeded = "workspacesSeeded";
+
+    /// <summary>Saved workspaces in their order. Rows that no longer parse are skipped, not fatal.</summary>
+    public IReadOnlyList<Workspace> ReadWorkspaces()
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT json FROM workspaces ORDER BY position, id";
+        using var reader = command.ExecuteReader();
+        var workspaces = new List<Workspace>();
+        while (reader.Read())
+        {
+            try
+            {
+                if (JsonSerializer.Deserialize(reader.GetString(0), SharedFileJson.Default.Workspace)?.Normalize() is { } workspace)
+                    workspaces.Add(workspace);
+            }
+            catch (JsonException)
+            {
+                // A damaged row loses one workspace, never the list.
+            }
+        }
+        return workspaces;
+    }
+
+    /// <summary>Replaces every workspace in one transaction, so create, rename, reorder and delete are atomic.</summary>
+    public void SaveWorkspaces(IReadOnlyList<Workspace> workspaces)
+    {
+        using var connection = Open();
+        using var transaction = connection.BeginTransaction();
+        using (var clear = connection.CreateCommand())
+        {
+            clear.Transaction = transaction;
+            clear.CommandText = "DELETE FROM workspaces";
+            clear.ExecuteNonQuery();
+        }
+        using var insert = connection.CreateCommand();
+        insert.Transaction = transaction;
+        insert.CommandText = "INSERT INTO workspaces (id, position, json) VALUES ($id, $position, $json)";
+        insert.Parameters.Add("$id", SqliteType.Text);
+        insert.Parameters.Add("$position", SqliteType.Integer);
+        insert.Parameters.Add("$json", SqliteType.Text);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (int i = 0; i < workspaces.Count; i++)
+        {
+            if (workspaces[i].Normalize() is not { } workspace || !seen.Add(workspace.Id))
+                throw new ArgumentException($"Workspace {i} is invalid or has a duplicate id.", nameof(workspaces));
+            insert.Parameters["$id"].Value = workspace.Id;
+            insert.Parameters["$position"].Value = i;
+            insert.Parameters["$json"].Value = JsonSerializer.Serialize(workspace, SharedFileJson.Default.Workspace);
+            insert.ExecuteNonQuery();
+        }
+        using (var seeded = connection.CreateCommand())
+        {
+            seeded.Transaction = transaction;
+            seeded.CommandText = "INSERT INTO settings (key, value) VALUES ($key, '1') ON CONFLICT(key) DO UPDATE SET value = '1'";
+            seeded.Parameters.AddWithValue("$key", WorkspacesSeeded);
+            seeded.ExecuteNonQuery();
+        }
+        transaction.Commit();
+    }
+
+    /// <summary>The saved workspaces, or the defaults on first run. Deleting every workspace is respected later.</summary>
+    public IReadOnlyList<Workspace> ReadOrSeedWorkspaces()
+    {
+        if (GetSetting(WorkspacesSeeded) is not null)
+            return ReadWorkspaces();
+        SaveWorkspaces(Workspace.Defaults);
+        return ReadWorkspaces();
+    }
+
+    // ---- Command palette history ----
+
+    private const int MaxHistory = 500;
+
+    public void RecordCommand(string id, DateTimeOffset when)
+    {
+        using var connection = Open();
+        using var transaction = connection.BeginTransaction();
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = $"""
+            INSERT INTO command_history (id, uses, last_used) VALUES ($id, 1, $when)
+            ON CONFLICT(id) DO UPDATE SET uses = uses + 1, last_used = excluded.last_used;
+            DELETE FROM command_history WHERE id NOT IN (SELECT id FROM command_history ORDER BY last_used DESC LIMIT {MaxHistory});
+            """;
+        command.Parameters.AddWithValue("$id", id);
+        command.Parameters.AddWithValue("$when", when.ToUnixTimeMilliseconds());
+        command.ExecuteNonQuery();
+        transaction.Commit();
+    }
+
+    public IReadOnlyDictionary<string, CommandUse> ReadCommandHistory()
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT id, uses, last_used FROM command_history";
+        using var reader = command.ExecuteReader();
+        var history = new Dictionary<string, CommandUse>(StringComparer.Ordinal);
+        while (reader.Read())
+            history[reader.GetString(0)] = new CommandUse(reader.GetInt32(1), DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(2)));
+        return history;
+    }
 
     private SqliteConnection Open()
     {

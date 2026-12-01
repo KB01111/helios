@@ -47,6 +47,9 @@ public sealed partial class Dashboard
         try
         {
             bool? registered = await XboxMode.IsRegisteredAsync();
+            _registered = registered;
+            if (!_closed)
+                RenderEnvironment();
             if (!_closed)
                 RegistrationState.Text = registered switch
                 {
@@ -89,7 +92,8 @@ public sealed partial class Dashboard
                 : "Open Windows Settings and choose Helios if the home app picker is available on this PC.";
         ModeSwitchButton.Content = active == true ? "Return to desktop" : "Enter Xbox mode";
         ModeSwitchButton.IsEnabled = !_switchingXboxMode && (active == true || canSet);
-        AboutText.Text = $"Helios Launcher {AppVersion()} · {XboxMode.AppUserModelId ?? "running without package identity"}";
+        RenderEnvironment();
+        AboutText.Text = $"Helios {AppVersion()} · {XboxMode.AppUserModelId ?? "running without package identity"}";
     }
 
     private static string AppVersion()
@@ -121,12 +125,14 @@ public sealed partial class Dashboard
             if (await Task.WhenAny(change, Task.Delay(TimeSpan.FromSeconds(5))) != change && !_closed)
                 Status.Text = "Windows is still responding. You can also switch modes with Win+F11 or Game Bar.";
             var result = await change;
+            if (result == XboxMode.SetResult.AppliesAfterRestart)
+                _restartRequired = true;
             if (!_closed)
                 Status.Text = result switch
                 {
                     XboxMode.SetResult.AppliesAfterRestart => enter
-                        ? "Windows will start Xbox mode after a restart."
-                        : "Windows will return to the desktop after a restart.",
+                        ? "Windows will start Xbox mode after a restart. Use Restart now in Settings → Xbox mode when you're ready."
+                        : "Windows will return to the desktop after a restart. Use Restart now in Settings → Xbox mode when you're ready.",
                     XboxMode.SetResult.Declined => "Windows did not switch modes. Use Game Bar, Task View or Win+F11.",
                     _ => enter ? "Xbox mode requested." : "Windows desktop requested.",
                 };

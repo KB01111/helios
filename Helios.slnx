@@ -5,8 +5,10 @@
   <Folder Name="/src/">
     <Project Path="src/Helios.Launcher/Helios.Launcher.csproj" />
     <Project Path="src/Helios.Library/Helios.Library.csproj" />
+    <Project Path="src/Helios.Plugin.Client/Helios.Plugin.Client.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Helios.Library.Tests/Helios.Library.Tests.csproj" />
+    <Project Path="tests/Helios.Plugin.Tests/Helios.Plugin.Tests.csproj" />
   </Folder>
 </Solution>

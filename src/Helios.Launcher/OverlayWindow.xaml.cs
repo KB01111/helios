@@ -237,8 +237,8 @@ public sealed partial class OverlayWindow : Window
         CardMessage.Text = message ?? string.Empty;
         CardMessage.Visibility = message is null ? Visibility.Collapsed : Visibility.Visible;
         Choices.Children.Clear();
-        var pill = (Style)Application.Current.Resources["HeliosPill"];
-        var accent = (Style)Application.Current.Resources["HeliosAccentPill"];
+        var pill = AppResources.Get<Style>("HeliosPill");
+        var accent = AppResources.Get<Style>("HeliosAccentPill");
         foreach (var choice in choices)
         {
             var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14 };

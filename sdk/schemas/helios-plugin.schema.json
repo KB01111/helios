@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/KB01111/helios-xbox/sdk/schemas/helios-plugin.schema.json",
+  "title": "Helios plugin manifest (helios-plugin.toml), API version 1",
+  "description": "Editor support for helios-plugin.toml. native/crates/helios-plugin-host/src/manifest.rs is the authority; `helios validate <folder>` runs the same checks Helios Core does.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["plugin"],
+  "properties": {
+    "plugin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "version", "api_version", "runtime"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Dotted, lowercase, unique: publisher.name.",
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "maxLength": 64
+        },
+        "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "version": {
+          "type": "string",
+          "description": "Semantic version.",
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)([-+].*)?$"
+        },
+        "description": { "type": "string", "maxLength": 512 },
+        "api_version": { "const": "1" },
+        "runtime": {
+          "enum": ["wasm", "native"],
+          "description": "wasm: a WebAssembly component run in the sandbox. native: a supervised process (reserved; not run by this build)."
+        },
+        "entry": {
+          "type": "string",
+          "default": "plugin.wasm",
+          "description": "The module, relative to the manifest's folder. It cannot leave the folder."
+        }
+      }
+    },
+    "permissions": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Every permission is off unless set to true, and the user must grant it before the plugin runs.",
+      "properties": {
+        "notifications": { "type": "boolean", "description": "Show notification nodes in the Dynamic Island." },
+        "media_read": { "type": "boolean", "description": "Reserved: not available to sandboxed plugins in API version 1." },
+        "media_control": { "type": "boolean", "description": "Reserved: not available to sandboxed plugins in API version 1." },
+        "filesystem": { "type": "boolean", "description": "Reserved: not available to sandboxed plugins in API version 1." },
+        "network": { "type": "boolean", "description": "Reserved: not available to sandboxed plugins in API version 1." },
+        "clipboard": { "type": "boolean", "description": "Reserved: not available to sandboxed plugins in API version 1." }
+      }
+    },
+    "ui": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "surfaces": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "enum": ["dynamic_bar", "control_center", "workspace", "island"] }
+        }
+      }
+    },
+    "lifecycle": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "start": { "const": "on_demand", "default": "on_demand" },
+        "suspend_during_gaming": {
+          "type": "boolean",
+          "default": true,
+          "description": "Refuse calls and free the instance while a game has the foreground."
+        }
+      }
+    },
+    "resources": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_memory_mb": { "type": "integer", "minimum": 1, "maximum": 256, "default": 32 },
+        "execution_timeout_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5000,
+          "default": 100,
+          "description": "Each call (instantiation included) is interrupted after this long, and also has a fuel budget derived from it."
+        }
+      }
+    },
+    "integrity": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$", "description": "Expected SHA-256 of the module." }
+      }
+    },
+    "config": {
+      "type": "object",
+      "maxProperties": 64,
+      "additionalProperties": { "type": "string", "maxLength": 1024 },
+      "description": "Values the plugin reads with host.config-get."
+    }
+  }
+}

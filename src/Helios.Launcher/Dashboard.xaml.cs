@@ -42,6 +42,7 @@ public sealed partial class Dashboard : Page
         DesktopFullScreenPreference = desktopFullScreen;
         CreateGraphics();
         InitializeComponent();
+        InitializeLifecycle();
         Root.AddHandler(PointerPressedEvent, new PointerEventHandler(RootPointerPressed), handledEventsToo: true);
         InitializeGraphics();
         PrepareIntro();
@@ -78,6 +79,9 @@ public sealed partial class Dashboard : Page
         InitializeShell();
         InitializeOverlay();
         InitializeSwitcher();
+        InitializeWorkspaces();
+        InitializeBar();
+        InitializePalette();
         UpdateClock();
         _clock.Start();
         UpdateXboxChrome();
@@ -94,6 +98,9 @@ public sealed partial class Dashboard : Page
         UpdateControllerPolling();
         if (!active)
         {
+            ClosePalette(animate: false);
+            CloseIsland(animate: false);
+            StopPluginRefresh();
             _scanCancellation?.Cancel();
             _backdropDelay.Stop();
             // The game took over: the splash has done its job.
@@ -104,15 +111,19 @@ public sealed partial class Dashboard : Page
             return;
         }
         _backgroundDelay.Stop();
+        _lifecycle.SetOverlay(false);
+        _lifecycle.SetForeground(ForegroundKind.Helios);
         _graphics.SetSuspended(false);
         CheckGameHdr();
         if (returning)
             AnimateReturn();
         if (ProcessMode.IsBackground)
         {
-            ProcessMode.SetBackground(false);
+            ApplyProcessMode(false);
             _clock.Start();
         }
+        ResumeBar();
+        _ = RefreshPluginWidgetsAsync();
         UpdateClock();
         UpdateBattery();
         UpdateXboxChrome();
@@ -127,12 +138,16 @@ public sealed partial class Dashboard : Page
     private void EnterBackground()
     {
         if (_picking || _overlay?.IsOpen == true || _switcher?.IsOpen == true)
+        {
+            _lifecycle.SetOverlay(_overlay?.IsOpen == true || _switcher?.IsOpen == true);
             return; // A file picker, the overlay or the switcher owns the foreground; Helios is still in use.
+        }
+        ClassifyForeground(ReadForeground().Route);
         _clock.Stop();
         _graphics.SetSuspended(true); // Stops ambient drift and frees the backdrop's GPU surfaces.
         Tile.TrimCache();
         ShellIcons.Trim();
-        ProcessMode.SetBackground(true);
+        ApplyProcessMode(true);
     }
 
     private void XboxModeChanged()
@@ -228,7 +243,7 @@ public sealed partial class Dashboard : Page
         tab.Foreground = selected ? ThemeBrush("TextFillColorPrimaryBrush") : ThemeBrush("HeliosMuted");
 
     // The app is pinned to the dark theme (App.xaml), so app-level lookups return the active theme brush.
-    private static Brush ThemeBrush(string key) => (Brush)Application.Current.Resources[key];
+    private static Brush ThemeBrush(string key) => AppResources.Get<Brush>(key);
 
     private void RestoreFocus()
     {
@@ -250,6 +265,9 @@ public sealed partial class Dashboard : Page
 
         Control control = _screen switch
         {
+            Screen.Home when _preferences.Home == HomeFocus.Work => TileButton(AppsShelf.TryGetElement(0)) is { } workApp ? workApp
+                : WorkspacePills.Children.OfType<Button>().FirstOrDefault() is { } pill ? pill
+                : TileButton(Shelf.TryGetElement(0)) ?? (Control)HomeTab,
             Screen.Home => _games.Count > 0 && TileButton(Shelf.TryGetElement(0)) is { } first ? first
                 : TileButton(AppsShelf.TryGetElement(0)) is { } app ? app : HeroAction,
             Screen.Library => _games.Count == 0 ? AddButton : TileButton(GameGrid.TryGetElement(0)) ?? _chips[_filter],
@@ -384,7 +402,7 @@ public sealed partial class Dashboard : Page
             var chip = new Button
             {
                 Content = LibraryViews.Label(filter),
-                Style = (Style)Application.Current.Resources["HeliosPill"],
+                Style = AppResources.Get<Style>("HeliosPill"),
                 Tag = filter,
             };
             chip.Click += (_, _) => SetFilter(filter, fromInput: true);
@@ -456,6 +474,19 @@ public sealed partial class Dashboard : Page
         var details = new MenuFlyoutItem { Text = "Details" };
         details.Click += (_, _) => OpenDetails(game);
         menu.Items.Add(details);
+        if (_workspaces.Count > 0)
+        {
+            var workspaces = new MenuFlyoutSubItem { Text = "Workspaces" };
+            foreach (var workspace in _workspaces)
+            {
+                bool member = workspace.Items.Any(item => item.Kind == WorkspaceItemKind.App && item.Target == game.Id);
+                var toggle = new ToggleMenuFlyoutItem { Text = workspace.Name, IsChecked = member };
+                string id = workspace.Id;
+                toggle.Click += (_, _) => ToggleWorkspaceApp(id, game);
+                workspaces.Items.Add(toggle);
+            }
+            menu.Items.Add(workspaces);
+        }
         if (args.TryGetPosition(tile, out var position))
             menu.ShowAt(tile, position);
         else

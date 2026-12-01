@@ -141,7 +141,7 @@ public sealed partial class Dashboard
         var buttons = new List<(T Value, Button Button)>();
         foreach (var (value, text) in options)
         {
-            var button = new Button { Content = text, Style = (Style)Application.Current.Resources["HeliosPill"] };
+            var button = new Button { Content = text, Style = AppResources.Get<Style>("HeliosPill") };
             button.Click += (_, _) =>
             {
                 var next = write(_theme, value);
@@ -198,7 +198,7 @@ public sealed partial class Dashboard
         ConsoleTheme.TryParseColor(hex, out var rgb);
         return new Button
         {
-            Style = (Style)Application.Current.Resources["HeliosPill"],
+            Style = AppResources.Get<Style>("HeliosPill"),
             Width = 44,
             Height = 44,
             MinHeight = 44,
@@ -212,7 +212,7 @@ public sealed partial class Dashboard
     private void AddBackgroundRow()
     {
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        var style = (Style)Application.Current.Resources["HeliosPill"];
+        var style = AppResources.Get<Style>("HeliosPill");
         var art = new Button { Content = "Game art", Style = style };
         var solid = new Button { Content = "Solid", Style = style };
         var picture = new Button { Content = "Your picture…", Style = style };

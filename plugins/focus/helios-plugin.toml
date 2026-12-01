@@ -1,0 +1,27 @@
+[plugin]
+id = "helios.focus"
+name = "Helios Focus"
+version = "1.0.0"
+description = "Timed focus sessions in the Dynamic Bar and the command palette."
+api_version = "1"
+runtime = "wasm"
+entry = "plugin.wasm"
+
+# Needs nothing beyond computing and rendering.
+[permissions]
+
+[ui]
+surfaces = ["dynamic_bar", "island", "workspace"]
+
+[lifecycle]
+start = "on_demand"
+# A running session keeps counting through a game; it costs nothing because the shell only asks for renders
+# while a surface is visible.
+suspend_during_gaming = false
+
+[resources]
+max_memory_mb = 8
+execution_timeout_ms = 50
+
+[config]
+default_minutes = "25"
