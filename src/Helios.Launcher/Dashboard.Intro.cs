@@ -151,6 +151,8 @@ public sealed partial class Dashboard
         _homeMenu?.Hide();
         ClosePowerMenu();
         KeyboardPane.Visibility = Visibility.Collapsed;
+        if (target == LaunchTarget.Library)
+            ShowAllGames();
         Navigate(target == LaunchTarget.Library ? Screen.Library : Screen.Home);
     }
 }

@@ -63,6 +63,20 @@ public sealed class LibraryTests : IDisposable
         Assert.Equal("42", Assert.Single(scan.Games).Target);
     }
 
+    [Fact]
+    public void SteamWindowMustBeInsideTheInstallForTheTrackedAppId()
+    {
+        var library = Directory.CreateDirectory(Path.Combine(_root, "steamapps"));
+        File.WriteAllText(Path.Combine(library.FullName, "appmanifest_42.acf"),
+            """ "AppState" { "appid" "42" "installdir" "Orbital Station" } """);
+        Assert.True(SteamLibrary.MatchesInstalledGame(
+            Path.Combine(library.FullName, "common", "Orbital Station", "bin", "game.exe"), "42"));
+        Assert.False(SteamLibrary.MatchesInstalledGame(
+            Path.Combine(library.FullName, "common", "Different Game", "game.exe"), "42"));
+        Assert.False(SteamLibrary.MatchesInstalledGame(
+            Path.Combine(library.FullName, "common", "Orbital Station", "game.exe"), "43"));
+    }
+
     [Theory]
     [InlineData(GameSource.Steam, "123", true)]
     [InlineData(GameSource.Steam, "123/../../other", false)]

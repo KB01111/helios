@@ -268,6 +268,23 @@ public sealed partial class Dashboard
 
     private void CycleTab(int step)
     {
+        if (_xboxHomeActive)
+        {
+            int currentXbox = _screen switch
+            {
+                Screen.Home => XboxPlayHome ? 1 : 0,
+                Screen.Settings => 3,
+                _ => 2,
+            };
+            switch ((currentXbox + step + 4) % 4)
+            {
+                case 0: ShowXboxHome(HomeFocus.Work); break;
+                case 1: ShowXboxHome(HomeFocus.Play); break;
+                case 2: ShowGameLibrary(); break;
+                case 3: Navigate(Screen.Settings, MenuCue.Switch); break;
+            }
+            return;
+        }
         Screen[] tabs = [Screen.Home, Screen.Library, Screen.Settings];
         int current = _screen switch { Screen.Home => 0, Screen.Settings => 2, _ => 1 };
         Navigate(tabs[(current + step + tabs.Length) % tabs.Length], MenuCue.Switch);

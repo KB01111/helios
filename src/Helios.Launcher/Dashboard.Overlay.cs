@@ -16,7 +16,7 @@ namespace Helios_Launcher;
 /// </summary>
 public sealed partial class Dashboard
 {
-    private sealed record GameSession(GameEntry Game, DateTimeOffset Started, long LaunchTick);
+    private sealed record GameSession(GameEntry Game, DateTimeOffset Started, long LaunchTick, bool HasManualProcess);
 
     private OverlayWindow? _overlay;
     private ShellHooks? _hooks;
@@ -117,6 +117,8 @@ public sealed partial class Dashboard
     {
         if (_closed)
             return;
+        var previousSession = _session;
+        uint? previousSessionPid = _sessionPid;
         var window = Helios_Launcher.Windows.Foreground.Read();
         if (_manualSession is { } manual)
         {
@@ -144,6 +146,9 @@ public sealed partial class Dashboard
         // The hotkey is only taken while a non-Steam game is in front, so desktop apps keep Ctrl+Shift+H.
         _hooks?.SetHotKey(_overlayEnabled && route == OverlayRoute.Game);
         ClassifyForeground(route);
+        if (_windowActive && XboxPlayHome && _screen == Screen.Home
+            && (!ReferenceEquals(previousSession, _session) || previousSessionPid != _sessionPid))
+            _ = RefreshPlayHeroAsync();
     }
 
     private void TryBindForeground(GameSession current, ForegroundWindow window)
@@ -186,7 +191,7 @@ public sealed partial class Dashboard
     private void StartSession(GameEntry game, Process? manualProcess)
     {
         EndSession();
-        _session = new GameSession(game, DateTimeOffset.UtcNow, Environment.TickCount64);
+        _session = new GameSession(game, DateTimeOffset.UtcNow, Environment.TickCount64, manualProcess is not null);
         if (manualProcess is not null)
             _manualSession = new ManualGameProcess(manualProcess);
         _gameCheck?.Start();
@@ -310,6 +315,8 @@ public sealed partial class Dashboard
         ClosePowerMenu();
         HideLaunch(animate: false);
         KeyboardPane.Visibility = Visibility.Collapsed;
+        if (screen == Screen.Library)
+            ShowAllGames();
         Navigate(screen);
     }
 

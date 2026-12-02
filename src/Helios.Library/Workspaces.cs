@@ -30,7 +30,8 @@ public sealed record Workspace(
     string Icon,
     IReadOnlyList<WorkspaceItem> Items,
     string? Accent = null,
-    GraphicsQuality? Graphics = null)
+    GraphicsQuality? Graphics = null,
+    string? ProjectRoot = null)
 {
     public const int MaxNameLength = 48;
     public const int MaxItems = 64;
@@ -54,7 +55,33 @@ public sealed record Workspace(
         string icon = Icons.Contains(Icon) ? Icon : Icons[0];
         string? accent = Accent is not null && ConsoleTheme.TryParseColor(Accent, out _) ? Accent : null;
         var graphics = Graphics is { } quality && Enum.IsDefined(quality) ? quality : (GraphicsQuality?)null;
-        return this with { Name = name, Icon = icon, Items = items, Accent = accent, Graphics = graphics };
+        return this with
+        {
+            Name = name,
+            Icon = icon,
+            Items = items,
+            Accent = accent,
+            Graphics = graphics,
+            ProjectRoot = NormalizeProjectRoot(ProjectRoot),
+        };
+    }
+
+    public static string? NormalizeProjectRoot(string? path)
+    {
+        if (path is not { Length: >= 3 and <= 1024 } || !char.IsAsciiLetter(path[0]) || path[1] != ':'
+            || path[2] is not ('\\' or '/') || path.AsSpan(2).IndexOfAny("\"<>|:*?".AsSpan()) >= 0
+            || path.Any(char.IsControl))
+            return null;
+
+        try
+        {
+            var fullPath = Path.GetFullPath(path);
+            return fullPath.Length <= 1024 ? Path.TrimEndingDirectorySeparator(fullPath) : null;
+        }
+        catch (Exception error) when (error is ArgumentException or IOException or NotSupportedException)
+        {
+            return null;
+        }
     }
 
     public static bool IsValidId(string? id) =>

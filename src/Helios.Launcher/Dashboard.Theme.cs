@@ -1,11 +1,13 @@
 using Helios.Library;
 using Helios_Launcher.Graphics;
+using System.Runtime.InteropServices;
 using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Windows.Storage;
 using Windows.Storage.Pickers;
+using Windows.UI.ViewManagement;
 using WinRT.Interop;
 
 namespace Helios_Launcher;
@@ -15,6 +17,12 @@ public sealed partial class Dashboard
 {
     private const string ThemeSetting = "theme";
     private const long MaxPictureBytes = 25 * 1024 * 1024;
+    private static readonly string WorkWallpaper = Path.Combine(AppContext.BaseDirectory, "Assets", "WorkWallpaper.jpg");
+    private readonly AccessibilitySettings _accessibility = new();
+    private CancellationTokenSource? _wallpaperAccentLoad;
+    private string? _wallpaperAccentPath;
+    private string? _appliedAccent;
+    private bool _highContrast;
 
     private ConsoleTheme _theme = ConsoleTheme.Default;
     private double _backdropOpacity = .55;
@@ -24,20 +32,54 @@ public sealed partial class Dashboard
 
     private TileStyle HomeTileStyle => TileStyle.For(_theme, _theme.Layout);
     private TileStyle GridTileStyle => TileStyle.For(_theme, HomeLayout.Grid);
+    private bool WorkWallpaperVisible => XboxWorkHome && _screen == Screen.Home;
+    private bool HideXboxArtwork => _xboxHomeActive && _highContrast;
+
+    private void ObserveContrastSettings()
+    {
+        try
+        {
+            _accessibility.HighContrastChanged += ContrastSettingsChanged;
+        }
+        catch (Exception error) when (error is COMException or InvalidCastException)
+        {
+            // Some WinRT environments refuse this event. Activation and navigation still read the current setting.
+            System.Diagnostics.Debug.WriteLine(error);
+        }
+    }
+
+    private void ContrastSettingsChanged(AccessibilitySettings sender, object args) => DispatcherQueue.TryEnqueue(() =>
+    {
+        if (!_closed)
+            ApplyBackdrop(_pendingBackdrop);
+    });
+
+    private void ReadContrastSettings()
+    {
+        try
+        {
+            _highContrast = _accessibility.HighContrast;
+        }
+        catch (Exception error) when (error is COMException or InvalidCastException)
+        {
+            // WinUI continues to resolve its own system brushes if the optional query is unavailable.
+            System.Diagnostics.Debug.WriteLine(error);
+        }
+    }
 
     private void ApplyTheme(ConsoleTheme theme, bool persist)
     {
         if (persist && theme != _theme)
             PlayMenuSound(MenuCue.Confirm);
         _theme = theme;
-        ApplyAccent(theme.Accent);
+        CancelWallpaperAccentLoad();
+        _wallpaperAccentPath = null;
+        ApplyShellAccent(theme.Accent);
         ApplyTiling(); // The focused window's border wears the accent.
-        UpdateTabColors();
-        UpdateRingColor();
         ApplyLayout();
         ApplyLayoutMetrics();
         _backdropPath = "\0"; // Force the backdrop to re-evaluate for the new mode.
-        ApplyBackdrop(_screen == Screen.Details ? _selected : _featured);
+        ApplyBackdrop(_screen == Screen.Details ? _selected : XboxPlayHome && _screen == Screen.Home ? _playGame : _featured);
         if (_ready)
         {
             ShowHome();
@@ -46,6 +88,88 @@ public sealed partial class Dashboard
         RenderAppearance();
         if (persist && _store is { } store)
             _ = SaveSettingAsync(store, ThemeSetting, theme.ToJson(), "theme");
+    }
+
+    private void ApplyShellAccent(string accent)
+    {
+        if (_appliedAccent == accent)
+            return;
+        _appliedAccent = accent;
+        ApplyAccent(accent);
+        UpdateTabColors();
+        UpdateRingColor();
+    }
+
+    private void CancelWallpaperAccentLoad()
+    {
+        if (_wallpaperAccentLoad is not { } pending)
+            return;
+        _wallpaperAccentLoad = null;
+        _wallpaperAccentPath = null;
+        pending.Cancel();
+    }
+
+    private async void UpdateWallpaperAccent(string? path)
+    {
+        if (!_xboxHomeActive || !_preferences.WallpaperAccent || path is null || HideXboxArtwork)
+        {
+            CancelWallpaperAccentLoad();
+            _wallpaperAccentPath = null;
+            ApplyShellAccent(_theme.Accent);
+            return;
+        }
+        if (!_windowActive || !_lifecycle.Policy.KeepGpuSurfaces || _wallpaperAccentPath == path)
+            return;
+
+        CancelWallpaperAccentLoad();
+        _wallpaperAccentPath = path;
+        ApplyShellAccent(_theme.Accent);
+        using var request = new CancellationTokenSource();
+        _wallpaperAccentLoad = request;
+        try
+        {
+            var colors = await ArtworkColors.PaletteAsync(path, request.Token);
+            if (_closed || !_windowActive || request.IsCancellationRequested || !ReferenceEquals(_wallpaperAccentLoad, request))
+                return;
+            foreach (var color in colors)
+            {
+                var ink = ConsoleTheme.PrefersDarkText(color) ? ((byte)20, (byte)16, (byte)12) : ((byte)255, (byte)255, (byte)255);
+                if (Contrast(color, (17, 23, 32)) < 4.5 || Contrast(color, ink) < 4.5)
+                    continue;
+                ApplyShellAccent($"#{color.R:X2}{color.G:X2}{color.B:X2}");
+                break;
+            }
+        }
+        catch (OperationCanceledException) when (request.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            if (ReferenceEquals(_wallpaperAccentLoad, request))
+                _wallpaperAccentLoad = null;
+        }
+
+        static double Contrast((byte R, byte G, byte B) first, (byte R, byte G, byte B) second)
+        {
+            static double Linear(byte value)
+            {
+                double component = value / 255.0;
+                return component <= .04045 ? component / 12.92 : Math.Pow((component + .055) / 1.055, 2.4);
+            }
+            static double Lightness((byte R, byte G, byte B) color) => .2126 * Linear(color.R) + .7152 * Linear(color.G) + .0722 * Linear(color.B);
+            double a = Lightness(first), b = Lightness(second);
+            return (Math.Max(a, b) + .05) / (Math.Min(a, b) + .05);
+        }
+    }
+
+    private void RenderArtworkVisibility()
+    {
+        var visibility = Visible(!HideXboxArtwork);
+        BackdropHost.Visibility = visibility;
+        ScrimSide.Visibility = visibility;
+        ScrimVertical.Visibility = visibility;
+        AmbientHost.Visibility = visibility;
+        ParticleHost.Visibility = visibility;
     }
 
     private static void ApplyAccent(string accent)
@@ -98,7 +222,7 @@ public sealed partial class Dashboard
         double width = _size.Width, height = _size.Height;
         bool narrow = width < 900;
         Hints.Visibility = Visible(_theme.ShowHints && width >= 760);
-        Clock.Visibility = Visible(_theme.ShowClock && width >= 700);
+        RenderXboxShellLayout();
 
         double gutter = narrow ? 16 : 40;
         double gamesHeight = LayoutHomeShelf(ShelfScroll, Shelf, HomeTileStyle, gutter);
@@ -107,7 +231,8 @@ public sealed partial class Dashboard
 
         // Header, footer, shelf label and page padding take about 221 px.
         double room = height - 221 - gamesHeight - (AppsRow.Visibility == Visibility.Visible ? 34 + appsHeight : 0);
-        HeroArea.Height = _theme.Layout == HomeLayout.Shelves ? Math.Clamp(room, 180, 460) : Math.Max(180, room);
+        HeroArea.Height = XboxPlayHome ? Math.Clamp(room - 64, 230, 450)
+            : _theme.Layout == HomeLayout.Shelves ? Math.Clamp(room, 180, 460) : Math.Max(180, room);
         double title = _theme.Layout switch
         {
             HomeLayout.Spotlight => 76,
@@ -130,7 +255,7 @@ public sealed partial class Dashboard
     }
 
     private void ApplyHeroVisibility() =>
-        HeroArea.Visibility = Visible(_preferences.Home == HomeFocus.Play && _theme.Layout != HomeLayout.Grid);
+        HeroArea.Visibility = Visible(EffectiveHome == HomeFocus.Play && (XboxPlayHome || _theme.Layout != HomeLayout.Grid));
 
     // ---- Settings: Appearance card ----
 

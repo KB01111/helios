@@ -10,7 +10,7 @@ How it is built, and why: [architecture](docs/architecture/README.md). Writing p
 
 ### Workspaces
 
-Home opens on **Workspaces**: Development, Communication, Research, Business, Focus, Entertainment and Gaming to start with. Selecting one shows its apps on the shelf below and its folders, websites and commands as shortcuts. **All apps** shows every app. Opening a workspace (Enter, or **Open** in its menu) also starts the items you marked to launch with it; nothing else launches on its own.
+The desktop Home and Xbox mode's **Work** view include workspaces such as Development, Research, Focus, and Gaming. Selecting one shows its apps on the shelf below and its folders, websites and commands as shortcuts. **All apps** shows every app. Opening a workspace with **Open** in its menu also starts the items you marked to launch with it.
 
 Right-click a workspace (or press Shift+F10) to rename, duplicate, reorder or delete it, add a folder or website, or export and import all workspaces as a `.helios-workspaces.json` file. The **+** pill creates one. To add an app, right-click its tile and choose **Workspaces**. A workspace can carry a graphics level, which applies while it is selected (Focus uses Performance).
 
@@ -61,9 +61,17 @@ Press `Win+G`, or the controller’s Xbox button when it opens Game Bar, and cho
 
 ## Work in Xbox mode
 
-Home has an **Apps** row next to your games. Helios finds work apps through the Start menu and Windows packages, including T3 Code, Claude, Cursor, OpenCode, Antigravity and VS Code. It also checks your PATH for supported coding tools such as Codex CLI, Claude Code and Gemini CLI. To add another app, open **Games → Apps** and use **Add file** or **Installed app**. Apps open maximized in Xbox mode, show **Open** instead of **Play**, and never start a game session.
+Use **Work** or **Play** in the top bar. Home returns to the view you last used in the running session. **Settings → Appearance → Home** chooses the default at startup.
 
-The coding shortcut on Home, in the Home menu, and in the command palette opens T3 Code by default. Change it in **Settings → Apps and switching → Default coding app**. The Home menu (**Ctrl+Shift+H**) also opens File Explorer and Bluetooth devices from any launcher screen.
+- **Work** starts with pinned projects. Choose **Pin project** and pick a drive-letter folder. Select a project to open its folder, start a terminal there, or run an installed coding tool from its root. **Change project folder** is in the project's context menu. The dock opens search, your coding app, File Explorer, or the window switcher.
+- **Play** offers **Resume** when Helios identifies the live window for its tracked game. **Play again** starts the most recently played available game. **Browse games** opens the full library. Use **Switch apps** to return to a game when Windows prevents the direct foreground handoff.
+- **Quick controls** opens audio output, media controls when available, Bluetooth, display and HDR, and power. **Desktop** returns to the Windows desktop.
+
+Helios finds work apps through the Start menu and Windows packages, including T3 Code, Claude, Cursor, OpenCode, Antigravity and VS Code. It checks PATH for supported coding tools such as Codex CLI, Claude Code and Gemini CLI. To add another app, open **Games → Apps** and use **Add file** or **Installed app**. Apps open maximized in Xbox mode and use the standard app launch path.
+
+The coding shortcut opens T3 Code by default when installed. Change it in **Settings → Apps and switching → Default coding app**. The shortcut opens or activates that app. Use **Terminal here** or **Coding tools here** for commands that need the pinned working directory. Find projects by name in the command palette with **Ctrl+Space**. **Ctrl+Shift+H** opens the Home menu, which also includes File Explorer and Bluetooth.
+
+Work uses an original Helios wallpaper with the default backdrop. Picture and Solid follow the saved theme. Turn on **Settings → Appearance → Xbox Home accent → From wallpaper** to sample an accent when suitable colors are available.
 
 Use **Settings → Bluetooth** to see paired devices and scan for nearby ones. Choose **Pair** and follow Windows prompts. For reconnection and Bluetooth radio controls, open **Windows Bluetooth settings**. **Settings → Windows** links directly to system pages such as Network, Display, Sound, and Windows Update.
 

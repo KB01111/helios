@@ -87,7 +87,7 @@ public sealed partial class Dashboard
     {
         if (tile.Tag is not GameEntry game || IntroShowing || PowerMenuOpen)
             return;
-        if (_screen == Screen.Home && _featured?.Id != game.Id)
+        if (_screen == Screen.Home && !_xboxHomeActive && _featured?.Id != game.Id)
         {
             _featured = game;
             UpdateHero(game);
@@ -172,9 +172,9 @@ public sealed partial class Dashboard
     {
         var target = _screen switch
         {
-            Screen.Home => HomeTab,
+            Screen.Home => SelectedHomeTab,
             Screen.Settings => SettingsTab,
-            Screen.Details => _returnScreen == Screen.Home ? HomeTab : LibraryTab,
+            Screen.Details => _returnScreen == Screen.Home ? SelectedHomeTab : LibraryTab,
             _ => LibraryTab,
         };
         if (target.ActualWidth <= 0)
@@ -252,7 +252,8 @@ public sealed partial class Dashboard
     // ---- Backdrop and ambient light ----
 
     private void UpdateBlur() =>
-        _backdrop.SetBlur(_graphics.Profile.BlurFor(_screen == Screen.Home ? _theme.Layout : HomeLayout.Grid, _screen == Screen.Details));
+        _backdrop.SetBlur(WorkWallpaperVisible ? 0
+            : _graphics.Profile.BlurFor(_screen == Screen.Home ? _theme.Layout : HomeLayout.Grid, _screen == Screen.Details));
 
     /// <summary>
     /// Washes the aurora in the game's own colors, or in colors around the accent for neutral art and solid themes.

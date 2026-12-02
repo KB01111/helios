@@ -31,6 +31,14 @@ public sealed class UiPreferencesTests
     }
 
     [Fact]
+    public void WallpaperAccentIsOptInAndRoundTrips()
+    {
+        Assert.False(UiPreferences.FromJson("""{"home":"play"}""").WallpaperAccent);
+        var enabled = UiPreferences.Default with { WallpaperAccent = true };
+        Assert.True(UiPreferences.FromJson(enabled.ToJson()).WallpaperAccent);
+    }
+
+    [Fact]
     public void NumbersAreClamped()
     {
         var preferences = UiPreferences.FromJson("""{"soundVolume":400,"backgroundBrightness":5}""");

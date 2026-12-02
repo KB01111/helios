@@ -84,7 +84,12 @@ public sealed partial class Dashboard
         {
             ApplyHomeFocus();
             ApplyWorkspaceGraphics();
+            RenderHomeTabs();
+            if (_screen == Screen.Home)
+                RefreshHomeHero();
         }
+        if (previous.WallpaperAccent != preferences.WallpaperAccent)
+            UpdateWallpaperAccent(_backdropPath);
         ApplySound();
         UpdateClock();
         UpdateBattery();
@@ -107,7 +112,7 @@ public sealed partial class Dashboard
     }
 
     private void ApplyBackdropBrightness() =>
-        _backdrop.SetOpacity((float)Math.Clamp(_backdropOpacity * _preferences.BrightnessFactor, 0, 1));
+        _backdrop.SetOpacity((float)Math.Clamp((WorkWallpaperVisible ? .94 : _backdropOpacity) * _preferences.BrightnessFactor, 0, 1));
 
     // ---- Settings sidebar ----
 
@@ -271,6 +276,9 @@ public sealed partial class Dashboard
         AddPreferenceRow(AppearanceRows, "Home",
             [(HomeFocus.Work, "Workspaces first"), (HomeFocus.Play, "Games first")],
             preferences => preferences.Home, (preferences, value) => preferences with { Home = value });
+        AddPreferenceRow(AppearanceRows, "Xbox Home accent",
+            [(false, "Theme color"), (true, "From wallpaper")],
+            preferences => preferences.WallpaperAccent, (preferences, value) => preferences with { WallpaperAccent = value });
         AddPreferenceRow(SwitcherRows, "Switcher style",
             [(SwitcherStyle.Ring, "Ring of icons"), (SwitcherStyle.Frames, "Frames")],
             preferences => preferences.Switcher, (preferences, value) => preferences with { Switcher = value });

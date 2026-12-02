@@ -73,7 +73,8 @@ public sealed record UiPreferences(
     bool TilingOnDesktop = false,
     TilingLayout Layout = TilingLayout.Dwindle,
     TilingGaps Gaps = TilingGaps.Small,
-    bool FocusBorder = true)
+    bool FocusBorder = true,
+    bool WallpaperAccent = false)
 {
     public const string SettingKey = "preferences";
     public const int MinBrightness = 40;

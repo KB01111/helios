@@ -266,7 +266,7 @@ public sealed partial class Dashboard
                 bar.Add(view);
                 soonest = Min(soonest, widget.RefreshAfterMs);
             }
-            bool showWorkspace = _preferences.Home == HomeFocus.Work && _screen == Screen.Home && ActiveWorkspace is { } active
+            bool showWorkspace = EffectiveHome == HomeFocus.Work && _screen == Screen.Home && ActiveWorkspace is { } active
                 && active.Items.Any(item => PaletteIds.TryParsePlugin(item.Target, out _, out _));
             if (showWorkspace)
             {

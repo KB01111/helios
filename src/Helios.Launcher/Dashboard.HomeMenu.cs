@@ -19,7 +19,9 @@ public sealed partial class Dashboard
         await OpenHomeMenuAsync();
     }
 
-    private async Task OpenHomeMenuAsync()
+    private async void QuickControlsClicked(object sender, RoutedEventArgs args) => await OpenHomeMenuAsync(quickControls: true);
+
+    private async Task OpenHomeMenuAsync(bool quickControls = false)
     {
         if (_homeMenu is not null || PowerMenuOpen || IntroShowing || _closed || XamlRoot is null)
             return;
@@ -30,7 +32,7 @@ public sealed partial class Dashboard
         {
             XamlRoot = XamlRoot,
             RequestedTheme = ActualTheme,
-            Title = "Home menu",
+            Title = quickControls ? "Quick controls" : "Home menu",
             Content = items,
             CloseButtonText = "Close",
         };
@@ -47,39 +49,55 @@ public sealed partial class Dashboard
             var button = new Button
             {
                 Content = label,
-                Style = AppResources.Get<Style>("HeliosPill"),
+                Style = AppResources.Get<Style>(quickControls ? "HeliosShellAction" : "HeliosPill"),
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Left,
             };
             button.Click += (_, _) =>
             {
+                if (destination is not null)
+                    return;
                 destination = action;
                 dialog.Hide();
             };
             items.Children.Add(button);
         }
 
-        AddAction("Helios Home", () => Navigate(Screen.Home, MenuCue.Switch));
-        AddAction("Library", () => Navigate(Screen.Library, MenuCue.Switch));
-        AddAction("File Explorer", OpenFileExplorer);
-        AddAction(CodingApp is { } coding ? $"Open {coding.Title}" : "Open coding app", () => _ = OpenCodingAppAsync());
-        AddAction("Bluetooth devices", () => OpenSettingsPage(SettingsPage.Bluetooth));
-        AddAction("Switch apps", () =>
+        if (quickControls)
         {
-            PlayMenuSound(MenuCue.Open);
-            OpenSwitcher(controller: _controllerInput);
-        });
-        AddAction("Apps", () =>
+            AddAction("Audio output", () => OpenSystemSurface("ms-settings:sound", "Windows Sound settings"));
+            if (_media?.Current is not null)
+                AddAction("Media controls", OpenIsland);
+            AddAction("Bluetooth", () => OpenSettingsPage(SettingsPage.Bluetooth));
+            AddAction("Display and HDR", () => OpenSettingsPage(SettingsPage.Display));
+            AddAction("Power", () => OpenPowerMenu(fromClose: false));
+        }
+        else
         {
-            PlayMenuSound(MenuCue.Switch);
-            ManageAppsClicked(this, new RoutedEventArgs());
-        });
-        AddAction("Open Game Bar", () =>
-        {
-            PlayMenuSound(MenuCue.Confirm);
-            OpenSystemSurface("ms-gamebar:", "Game Bar");
-        });
-        AddAction("Power options", () => OpenPowerMenu(fromClose: false));
+            AddAction("Helios Home", () => Navigate(Screen.Home, MenuCue.Switch));
+            AddAction("Library", ShowGameLibrary);
+            AddAction("File Explorer", OpenFileExplorer);
+            AddAction(CodingApp is { } coding ? $"Open {coding.Title}" : "Open coding app", () => _ = OpenCodingAppAsync());
+            AddAction("Bluetooth devices", () => OpenSettingsPage(SettingsPage.Bluetooth));
+            AddAction("Switch apps", () =>
+            {
+                PlayMenuSound(MenuCue.Open);
+                OpenSwitcher(controller: _controllerInput);
+            });
+            AddAction("Apps", () =>
+            {
+                PlayMenuSound(MenuCue.Switch);
+                ManageAppsClicked(this, new RoutedEventArgs());
+            });
+            AddAction("Open Game Bar", () =>
+            {
+                PlayMenuSound(MenuCue.Confirm);
+                OpenSystemSurface("ms-gamebar:", "Game Bar");
+            });
+            AddAction("Power options", () => OpenPowerMenu(fromClose: false));
+        }
+
+        dialog.Opened += (_, _) => items.Children.OfType<Button>().FirstOrDefault()?.Focus(FocusState.Programmatic);
 
         _homeMenu = dialog;
         UpdateControllerPolling();
@@ -90,7 +108,7 @@ public sealed partial class Dashboard
         }
         catch (Exception error) when (IsLocalError(error))
         {
-            Status.Text = $"Could not open the Home menu. {error.Message}";
+            Status.Text = $"Could not open {dialog.Title}. {error.Message}";
         }
         finally
         {
@@ -98,7 +116,7 @@ public sealed partial class Dashboard
             if (!_closed)
             {
                 UpdateControllerPolling();
-                (previous ?? HomeMenuButton).Focus(FocusState.Programmatic);
+                (previous ?? (quickControls ? QuickControlsButton : HomeMenuButton)).Focus(FocusState.Programmatic);
             }
         }
         if (!_closed)

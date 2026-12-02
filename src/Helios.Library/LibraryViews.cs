@@ -15,6 +15,12 @@ public static class LibraryViews
 {
     public static IReadOnlyList<LibraryFilter> Filters { get; } = Enum.GetValues<LibraryFilter>();
 
+    public static GameEntry? RecentGame(IEnumerable<GameEntry> entries) => entries
+        .Where(game => !game.IsApp && game.IsAvailable && game.LastLaunch is not null)
+        .OrderByDescending(game => game.LastLaunch)
+        .ThenBy(game => game.Id, StringComparer.Ordinal)
+        .FirstOrDefault();
+
     public static string Label(LibraryFilter filter) => filter switch
     {
         LibraryFilter.Steam => "Steam",

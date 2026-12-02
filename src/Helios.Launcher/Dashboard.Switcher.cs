@@ -178,20 +178,20 @@ public sealed partial class Dashboard
     {
         var apps = WorkspaceApps();
         var style = AppTileStyle;
-        bool inWorkspace = _preferences.Home == HomeFocus.Work && ActiveWorkspace is not null;
+        bool inWorkspace = EffectiveHome == HomeFocus.Work && ActiveWorkspace is not null;
         AppsHint.Text = inWorkspace && apps.Count == 0
             ? "None of this workspace's apps are installed. Right-click an app in Games → Apps to add it."
             : AppsHintText();
+        var visibility = Visible(!XboxPlayHome && (apps.Count > 0 || inWorkspace));
+        if (AppsRow.Visibility != visibility)
+        {
+            AppsRow.Visibility = visibility;
+            ApplyLayoutMetrics();
+        }
         if (AppsShelf.ItemsSource is Tile[] shown && shown.Length == apps.Count
             && shown.Zip(apps).All(pair => pair.First.Game == pair.Second && pair.First.Style == style))
             return; // Unchanged: keep realized tiles and their focus.
         AppsShelf.ItemsSource = apps.Select(app => new Tile(app, style)).ToArray();
-        var visibility = Visible(apps.Count > 0 || inWorkspace);
-        if (AppsRow.Visibility != visibility)
-        {
-            AppsRow.Visibility = visibility;
-            ApplyLayoutMetrics(); // The hero gives up room so Home still fits the screen.
-        }
     }
 
     private void UpdateAppsHint() => AppsHint.Text = AppsHintText();

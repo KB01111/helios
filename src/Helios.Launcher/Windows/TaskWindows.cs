@@ -24,7 +24,8 @@ internal static class TaskWindows
     private const uint ProcessQueryLimitedInformation = 0x1000;
 
     /// <summary>Open windows in Z order (most recently used first), skipping Helios's own surfaces.</summary>
-    internal static List<TaskWindow> List(IReadOnlySet<nint> exclude, int limit = SwitcherPolicy.MaxItems)
+    internal static List<TaskWindow> List(IReadOnlySet<nint> exclude, int limit = SwitcherPolicy.MaxItems,
+        Func<TaskWindow, bool>? match = null)
     {
         var windows = new List<TaskWindow>();
         var title = new StringBuilder(512);
@@ -42,7 +43,9 @@ internal static class TaskWindows
             string? path = Foreground.ProcessPath(process);
             string? aumid = AppUserModelId(process);
             string? icon = aumid is not null ? @"shell:AppsFolder\" + aumid : path;
-            windows.Add(new TaskWindow(window, facts.Title!, icon, process, IsIconic(window), path));
+            var candidate = new TaskWindow(window, facts.Title!, icon, process, IsIconic(window), path);
+            if (match is null || match(candidate))
+                windows.Add(candidate);
             return true;
         }, 0);
         return windows;
@@ -93,6 +96,19 @@ internal static class TaskWindows
 
     /// <summary>The window still exists and is on screen (not closed, hidden to the tray, or cloaked).</summary>
     internal static bool IsShowing(nint window) => IsWindow(window) && IsWindowVisible(window) && !IsCloaked(window);
+
+    internal static bool IsSameWindow(TaskWindow expected)
+    {
+        if (!IsShowing(expected.Handle))
+            return false;
+        var className = new StringBuilder(256);
+        GetClassName(expected.Handle, className, className.Capacity);
+        uint process = AppProcess(expected.Handle, className.ToString());
+        const string appFolder = @"shell:AppsFolder\";
+        return process == expected.ProcessId
+            && (expected.IconSource?.StartsWith(appFolder, StringComparison.OrdinalIgnoreCase) != true
+                || string.Equals(expected.IconSource[appFolder.Length..], AppUserModelId(process), StringComparison.OrdinalIgnoreCase));
+    }
 
     // Raymond Chen's Alt+Tab rule: from the root owner, follow hidden last-active popups; the window that has no
     // hidden popup to follow (or whose popup is visible) owns the slot. Dialogs are listed through their owner.

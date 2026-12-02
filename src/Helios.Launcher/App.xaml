@@ -14,6 +14,8 @@
                 <ResourceDictionary x:Key="Dark">
                     <SolidColorBrush x:Key="HeliosBase" Color="#0D0F15" />
                     <SolidColorBrush x:Key="HeliosPanel" Color="#E6151820" />
+                    <SolidColorBrush x:Key="HeliosShellPanel" Color="#F2111720" />
+                    <SolidColorBrush x:Key="HeliosShellOutline" Color="#C2A0B1C2" />
                     <SolidColorBrush x:Key="HeliosCard" Color="#B31A1E28" />
                     <SolidColorBrush x:Key="HeliosChip" Color="#24FFFFFF" />
                     <SolidColorBrush x:Key="HeliosHover" Color="#1AFFFFFF" />
@@ -27,6 +29,8 @@
                 <ResourceDictionary x:Key="Light">
                     <SolidColorBrush x:Key="HeliosBase" Color="#F3EFEA" />
                     <SolidColorBrush x:Key="HeliosPanel" Color="#EEFFFBF7" />
+                    <SolidColorBrush x:Key="HeliosShellPanel" Color="#F8FFFBF7" />
+                    <SolidColorBrush x:Key="HeliosShellOutline" Color="#756E64" />
                     <SolidColorBrush x:Key="HeliosCard" Color="#CCFFFFFF" />
                     <SolidColorBrush x:Key="HeliosChip" Color="#14000000" />
                     <SolidColorBrush x:Key="HeliosHover" Color="#0F000000" />
@@ -39,6 +43,8 @@
                 <ResourceDictionary x:Key="HighContrast">
                     <SolidColorBrush x:Key="HeliosBase" Color="{ThemeResource SystemColorWindowColor}" />
                     <SolidColorBrush x:Key="HeliosPanel" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="HeliosShellPanel" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="HeliosShellOutline" Color="{ThemeResource SystemColorWindowTextColor}" />
                     <SolidColorBrush x:Key="HeliosCard" Color="{ThemeResource SystemColorWindowColor}" />
                     <SolidColorBrush x:Key="HeliosChip" Color="{ThemeResource SystemColorButtonFaceColor}" />
                     <SolidColorBrush x:Key="HeliosHover" Color="{ThemeResource SystemColorHighlightColor}" />
@@ -98,6 +104,11 @@
                         </ControlTemplate>
                     </Setter.Value>
                 </Setter>
+            </Style>
+            <Style x:Key="HeliosShellAction" TargetType="Button" BasedOn="{StaticResource HeliosPill}">
+                <Setter Property="BorderBrush" Value="{ThemeResource HeliosShellOutline}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="CornerRadius" Value="13" />
             </Style>
             <Style x:Key="HeliosAccentPill" TargetType="Button" BasedOn="{StaticResource HeliosPill}">
                 <Setter Property="Background" Value="{ThemeResource HeliosAccent}" />

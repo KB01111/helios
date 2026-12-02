@@ -137,7 +137,7 @@
                 </LinearGradientBrush>
             </Rectangle.Fill>
         </Rectangle>
-        <Rectangle IsHitTestVisible="False">
+        <Rectangle x:Name="ScrimVertical" IsHitTestVisible="False">
             <Rectangle.Fill>
                 <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
                     <GradientStop Color="#990D0F15" Offset="0" />
@@ -161,7 +161,7 @@
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                <StackPanel x:Name="BrandMark" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
                     <Border Width="32" Height="32" CornerRadius="16" Background="{ThemeResource HeliosAccent}">
                         <TextBlock Text="✦" FontSize="18" FontWeight="Bold" Foreground="{ThemeResource HeliosOnAccent}"
                                    HorizontalAlignment="Center" VerticalAlignment="Center" />
@@ -173,11 +173,14 @@
                     <Border x:Name="TabIndicatorHost" IsHitTestVisible="False" />
                     <StackPanel x:Name="TabsPanel" Orientation="Horizontal" Spacing="4">
                         <Button x:Name="HomeTab" Content="Home" Style="{StaticResource HeliosTab}" Click="HomeClicked" />
+                        <Button x:Name="XboxPlayTab" Content="Play" Style="{StaticResource HeliosTab}" Click="XboxPlayClicked" Visibility="Collapsed" />
                         <Button x:Name="LibraryTab" Content="Games" Style="{StaticResource HeliosTab}" Click="LibraryClicked" />
                         <Button x:Name="SettingsTab" Content="Settings" Style="{StaticResource HeliosTab}" Click="SettingsClicked" />
                     </StackPanel>
                 </Grid>
                 <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="14" VerticalAlignment="Center">
+                    <TextBlock x:Name="ActiveWorkspaceStatus" Visibility="Collapsed" MaxWidth="135" TextTrimming="CharacterEllipsis"
+                               Foreground="{ThemeResource HeliosMuted}" FontSize="13" VerticalAlignment="Center" />
                     <!-- Dynamic Bar: live activities (media, plugin widgets) that only appear while they have something to show. -->
                     <StackPanel x:Name="BarActivities" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
                         <Button x:Name="MediaPill" Style="{StaticResource HeliosPill}" Padding="5,4,14,4" MinHeight="40" CornerRadius="20"
@@ -208,6 +211,10 @@
                         <TextBlock x:Name="BatteryText" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" />
                     </StackPanel>
                     <TextBlock x:Name="Clock" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center" />
+                    <Button x:Name="QuickControlsButton" Style="{StaticResource HeliosShellAction}" Padding="12,8" MinHeight="40"
+                            Visibility="Collapsed" Click="QuickControlsClicked" AutomationProperties.Name="Quick controls" ToolTipService.ToolTip="Quick controls">
+                        <FontIcon Glyph="&#xE713;" FontSize="14" />
+                    </Button>
                     <Button x:Name="HomeMenuButton" Style="{StaticResource HeliosPill}" Padding="12,8" MinHeight="40" CornerRadius="20"
                             Click="HomeMenuClicked" AutomationProperties.Name="Home menu" ToolTipService.ToolTip="Home menu (Ctrl+Shift+H)">
                         <FontIcon Glyph="&#xE80F;" FontSize="14" />
@@ -232,6 +239,40 @@
                     <StackPanel x:Name="HomePane" Spacing="10">
                         <!-- Workspaces lead Home in the Work focus (Settings > Appearance > Home). -->
                         <StackPanel x:Name="WorkspacesRow" Spacing="10" Visibility="Collapsed" Margin="0,6,0,4">
+                            <Border x:Name="ProjectsPanel" Visibility="Collapsed" Background="{ThemeResource HeliosShellPanel}"
+                                    BorderBrush="{ThemeResource HeliosShellOutline}" BorderThickness="1" CornerRadius="20"
+                                    MaxWidth="720" HorizontalAlignment="Left" Padding="24,18" Margin="0,14,0,12">
+                                <StackPanel Spacing="10">
+                                    <Grid ColumnSpacing="16">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                        <TextBlock Text="Projects" FontSize="32" FontWeight="SemiBold" VerticalAlignment="Center"
+                                                   AutomationProperties.HeadingLevel="Level1" />
+                                        <Button x:Name="PinProjectButton" Grid.Column="1" Content="Pin project" Style="{StaticResource HeliosShellAction}"
+                                                Click="PinProjectClicked" IsEnabled="False" />
+                                    </Grid>
+                                    <TextBlock x:Name="ProjectEmpty" Text="Pin a folder to open it in Explorer, a terminal, or your coding tools."
+                                               Foreground="{ThemeResource HeliosMuted}" TextWrapping="Wrap" />
+                                    <ScrollViewer x:Name="ProjectsScroll" Loaded="MenuScrollLoaded" HorizontalScrollMode="Enabled"
+                                                  HorizontalScrollBarVisibility="Hidden" VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
+                                        <StackPanel x:Name="ProjectPills" Orientation="Horizontal" Spacing="8" Padding="2,4" />
+                                    </ScrollViewer>
+                                    <StackPanel x:Name="ProjectSelection" Spacing="8" Visibility="Collapsed">
+                                        <TextBlock x:Name="ProjectName" FontSize="22" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock x:Name="ProjectPath" FontFamily="Cascadia Mono" FontSize="13"
+                                                   Foreground="{ThemeResource HeliosMuted}" TextWrapping="Wrap" />
+                                        <StackPanel x:Name="ProjectActions" Orientation="Horizontal" Spacing="8">
+                                            <Button x:Name="ProjectCoding" Content="Coding app" Style="{StaticResource HeliosShellAction}" Click="OpenCodingAppClicked" />
+                                            <Button Content="Terminal here" Style="{StaticResource HeliosShellAction}" Click="ProjectTerminalClicked" />
+                                            <Button x:Name="ProjectTools" Content="Coding tools here" Style="{StaticResource HeliosShellAction}" />
+                                            <Button Content="Open folder" Style="{StaticResource HeliosShellAction}" Click="ProjectFolderClicked" />
+                                        </StackPanel>
+                                        <StackPanel x:Name="ProjectIssue" Visibility="Collapsed" Spacing="5">
+                                            <TextBlock Text="Project folder is unavailable." TextWrapping="Wrap" />
+                                            <Button Content="Change project folder" Style="{StaticResource HeliosShellAction}" Click="ChangeProjectFolderClicked" />
+                                        </StackPanel>
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
                             <StackPanel Orientation="Horizontal" Spacing="14">
                                 <TextBlock x:Name="WorkspaceTitle" Text="Workspaces" FontSize="34" FontWeight="Bold" VerticalAlignment="Bottom" />
                                 <TextBlock x:Name="WorkspaceHint" Text="Ctrl+Space to search everything" FontSize="13"
@@ -261,6 +302,8 @@
                                     </Button>
                                     <Button x:Name="HeroDetails" Content="Details" Style="{StaticResource HeliosPill}" MinHeight="50"
                                             CornerRadius="25" Padding="24,11" Click="HeroDetailsClicked" />
+                                    <Button x:Name="HeroBrowse" Content="Browse games" Style="{StaticResource HeliosShellAction}" MinHeight="50"
+                                            Visibility="Collapsed" Click="HeroBrowseClicked" />
                                 </StackPanel>
                             </StackPanel>
                         </Grid>
@@ -678,9 +721,23 @@
             <!-- Footer -->
             <Grid x:Name="Footer" Grid.Row="2" Padding="40,10,40,16" ColumnSpacing="16">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                <TextBlock x:Name="Status" Text="Loading library…" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                <Border x:Name="XboxDock" Grid.ColumnSpan="2" HorizontalAlignment="Center" Visibility="Collapsed"
+                        Background="{ThemeResource HeliosShellPanel}" BorderBrush="{ThemeResource HeliosShellOutline}"
+                        BorderThickness="1" CornerRadius="18" Padding="5" Margin="0,0,0,8">
+                    <StackPanel Orientation="Horizontal" Spacing="4">
+                        <Button Content="Search" Style="{StaticResource HeliosShellAction}" Padding="12,6" Click="DockSearchClicked"
+                                ToolTipService.ToolTip="Command palette (Ctrl+Space)" />
+                        <Button Content="Coding" Style="{StaticResource HeliosShellAction}" Padding="12,6" Click="OpenCodingAppClicked"
+                                AutomationProperties.Name="Open coding app" />
+                        <Button Content="Explorer" Style="{StaticResource HeliosShellAction}" Padding="12,6" Click="DockExplorerClicked"
+                                AutomationProperties.Name="File Explorer" />
+                        <Button Content="Switch apps" Style="{StaticResource HeliosShellAction}" Padding="12,6" Click="OpenSwitcherClicked" />
+                    </StackPanel>
+                </Border>
+                <TextBlock x:Name="Status" Grid.Row="1" Text="Loading library…" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
                            AutomationProperties.LiveSetting="Polite" Foreground="{ThemeResource HeliosMuted}" />
-                <StackPanel x:Name="Hints" Grid.Column="1" Orientation="Horizontal" Spacing="18" VerticalAlignment="Center" />
+                <StackPanel x:Name="Hints" Grid.Row="1" Grid.Column="1" Orientation="Horizontal" Spacing="18" VerticalAlignment="Center" />
             </Grid>
         </Grid>
 
