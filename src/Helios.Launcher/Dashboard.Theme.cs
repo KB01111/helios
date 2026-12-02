@@ -30,10 +30,8 @@ public sealed partial class Dashboard
         if (persist && theme != _theme)
             PlayMenuSound(MenuCue.Confirm);
         _theme = theme;
-        ApplyAccent(theme.Accent);
-        ApplyTiling(); // The focused window's border wears the accent.
-        UpdateTabColors();
-        UpdateRingColor();
+        _wallpaperAccentPath = null; // A wallpaper-matched accent is taken again from the new backdrop.
+        ApplyAccentColor(theme.Accent);
         ApplyLayout();
         ApplyLayoutMetrics();
         _backdropPath = "\0"; // Force the backdrop to re-evaluate for the new mode.
@@ -46,6 +44,15 @@ public sealed partial class Dashboard
         RenderAppearance();
         if (persist && _store is { } store)
             _ = SaveSettingAsync(store, ThemeSetting, theme.ToJson(), "theme");
+    }
+
+    /// <summary>Restyles everything that wears the accent: brushes, the tab pill, the switcher ring, the tiling border.</summary>
+    private void ApplyAccentColor(string accent)
+    {
+        ApplyAccent(accent);
+        ApplyTiling(); // The focused window's border wears the accent.
+        UpdateTabColors();
+        UpdateRingColor();
     }
 
     private static void ApplyAccent(string accent)
@@ -98,7 +105,7 @@ public sealed partial class Dashboard
         double width = _size.Width, height = _size.Height;
         bool narrow = width < 900;
         Hints.Visibility = Visible(_theme.ShowHints && width >= 760);
-        Clock.Visibility = Visible(_theme.ShowClock && width >= 700);
+        UpdateClockVisibility();
 
         double gutter = narrow ? 16 : 40;
         double gamesHeight = LayoutHomeShelf(ShelfScroll, Shelf, HomeTileStyle, gutter);
@@ -118,6 +125,7 @@ public sealed partial class Dashboard
         title = Math.Min(title, Math.Max(34, HeroArea.Height / 4.2));
         HeroTitle.FontSize = narrow ? Math.Min(title, 38) : title;
         HeroTitle.LineHeight = HeroTitle.FontSize * 1.1;
+        SizeDesktop();
     }
 
     private double LayoutHomeShelf(ScrollViewer scroll, ItemsRepeater shelf, TileStyle tile, double gutter)

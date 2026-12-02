@@ -233,7 +233,7 @@ public sealed partial class Dashboard
             Command("helios.workspace.new", "New workspace", "", "create", "workspace"),
             Command("helios.workspaces.export", "Export workspaces…", "", "backup", "workspace"),
             Command("helios.workspaces.import", "Import workspaces…", "", "restore", "workspace"),
-            Command("helios.home.work", "Home: lead with workspaces", "", "productivity", "focus"),
+            Command("helios.home.work", "Home: desktop", "", "productivity", "workspaces", "dock"),
             Command("helios.home.play", "Home: lead with games", "", "console", "hero"),
             Command("helios.framerate", "Show or hide the frame rate", "", "fps", "performance"),
             Command("helios.core.restart", "Restart Helios Core", "", "plugins", "backend"),

@@ -8,7 +8,9 @@ public enum AnimationSpeed { Relaxed, Standard, Snappy }
 /// <summary>What Home leads with.</summary>
 public enum HomeFocus
 {
-    /// <summary>Workspaces and apps first, then recent games. The default: Helios is a workspace first.</summary>
+    /// <summary>
+    /// A desktop: the selected workspace's icons, widgets and a dock. The default: Helios is a workspace first.
+    /// </summary>
     Work,
     /// <summary>The original console home: the featured game's hero and game shelves first.</summary>
     Play,
@@ -73,7 +75,13 @@ public sealed record UiPreferences(
     bool TilingOnDesktop = false,
     TilingLayout Layout = TilingLayout.Dwindle,
     TilingGaps Gaps = TilingGaps.Small,
-    bool FocusBorder = true)
+    bool FocusBorder = true,
+    ClockFace Clock = ClockFace.Grand,
+    bool WidgetMedia = true,
+    bool WidgetSystem = true,
+    bool WidgetCalendar = true,
+    bool WidgetGames = true,
+    bool MatchWallpaper = false)
 {
     public const string SettingKey = "preferences";
     public const int MinBrightness = 40;
@@ -111,6 +119,7 @@ public sealed record UiPreferences(
         Switcher = Enum.IsDefined(Switcher) ? Switcher : Default.Switcher,
         Layout = Enum.IsDefined(Layout) ? Layout : Default.Layout,
         Gaps = Enum.IsDefined(Gaps) ? Gaps : Default.Gaps,
+        Clock = Enum.IsDefined(Clock) ? Clock : Default.Clock,
         SoundVolume = Math.Clamp(SoundVolume, 0, 100),
         BackgroundBrightness = Math.Clamp(BackgroundBrightness, MinBrightness, MaxBrightness),
     };

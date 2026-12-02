@@ -81,8 +81,10 @@ public sealed partial class Dashboard : Page
         InitializeOverlay();
         InitializeSwitcher();
         InitializeTiling();
+        InitializeDesktop();
         InitializeWorkspaces();
         InitializeBar();
+        InitializeControlCenter();
         InitializePalette();
         UpdateClock();
         _clock.Start();
@@ -102,7 +104,9 @@ public sealed partial class Dashboard : Page
         {
             ClosePalette(animate: false);
             CloseIsland(animate: false);
+            CloseControlCenter(animate: false);
             StopPluginRefresh();
+            UpdateDock(); // Stops reading windows while something else is in front.
             _scanCancellation?.Cancel();
             _backdropDelay.Stop();
             // The game took over: the splash has done its job.
@@ -125,6 +129,8 @@ public sealed partial class Dashboard : Page
             _clock.Start();
         }
         ResumeBar();
+        UpdateDock();
+        UpdateVolumeStatus(); // The volume may have changed in a game or an app.
         _ = RefreshPluginWidgetsAsync();
         UpdateClock();
         UpdateBattery();
@@ -177,7 +183,12 @@ public sealed partial class Dashboard : Page
         AboutExitButton.Content = XboxMode.IsManagedHome() ? "Close Helios" : "Exit Helios";
     }
 
-    private void UpdateClock() => Clock.Text = DateTime.Now.ToString(_preferences.Clock24Hour ? "HH:mm" : "t");
+    private void UpdateClock()
+    {
+        var now = DateTime.Now;
+        Clock.Text = now.ToString(_preferences.Clock24Hour ? "HH:mm" : "t");
+        RenderDesktopClock(now);
+    }
 
     private void RootResized(object sender, SizeChangedEventArgs args)
     {
@@ -211,7 +222,7 @@ public sealed partial class Dashboard : Page
             StopBluetoothScan();
         else if (changed && BluetoothPageOpen)
             _ = RefreshBluetoothAsync();
-        HomePane.Visibility = Visible(screen == Screen.Home);
+        ApplyHomeSurface();
         LibraryPane.Visibility = Visible(screen == Screen.Library);
         SettingsPane.Visibility = Visible(screen == Screen.Settings);
         DetailsPane.Visibility = Visible(screen == Screen.Details);
@@ -219,8 +230,6 @@ public sealed partial class Dashboard : Page
         if (screen != Screen.Library)
             KeyboardPane.Visibility = Visibility.Collapsed;
         ContentScroll.ChangeView(null, 0, null, disableAnimation: true);
-        // Home is a console screen sized to fit; a scrollbar there is noise. Focus and the wheel still scroll it.
-        ContentScroll.VerticalScrollBarVisibility = screen == Screen.Home ? ScrollBarVisibility.Hidden : ScrollBarVisibility.Auto;
         bool homeTab = screen == Screen.Home || (screen == Screen.Details && _returnScreen == Screen.Home);
         SetTab(HomeTab, homeTab);
         SetTab(LibraryTab, !homeTab && screen is Screen.Library or Screen.Picker or Screen.Details);
@@ -230,7 +239,7 @@ public sealed partial class Dashboard : Page
         if (changed)
             AnimateIn(screen switch
             {
-                Screen.Home => HomePane,
+                Screen.Home => DesktopHome ? DesktopArea : HomePane,
                 Screen.Library => LibraryPane,
                 Screen.Settings => SettingsPane,
                 Screen.Details => DetailsPane,
@@ -263,8 +272,8 @@ public sealed partial class Dashboard : Page
         if (_returnFocusId is not null && _screen is Screen.Home or Screen.Library)
         {
             UpdateLayout();
-            bool focused = _screen == Screen.Library
-                ? FocusTile(GameGrid, _returnFocusId)
+            bool focused = _screen == Screen.Library ? FocusTile(GameGrid, _returnFocusId)
+                : DesktopHome ? FocusDesktopIcon(_returnFocusId) || FocusTile(DesktopRecent, _returnFocusId)
                 : FocusTile(Shelf, _returnFocusId) || FocusTile(AppsShelf, _returnFocusId) || FocusTile(Favorites, _returnFocusId);
             _returnFocusId = null;
             if (focused)
@@ -273,9 +282,8 @@ public sealed partial class Dashboard : Page
 
         Control control = _screen switch
         {
-            Screen.Home when _preferences.Home == HomeFocus.Work => TileButton(AppsShelf.TryGetElement(0)) is { } workApp ? workApp
-                : WorkspacePills.Children.OfType<Button>().FirstOrDefault() is { } pill ? pill
-                : TileButton(Shelf.TryGetElement(0)) ?? (Control)HomeTab,
+            Screen.Home when DesktopHome => DesktopIcons.TryGetElement(0) as Control
+                ?? TileButton(DesktopRecent.TryGetElement(0)) ?? DockStart,
             Screen.Home => _games.Count > 0 && TileButton(Shelf.TryGetElement(0)) is { } first ? first
                 : TileButton(AppsShelf.TryGetElement(0)) is { } app ? app : HeroAction,
             Screen.Library => _games.Count == 0 ? AddButton : TileButton(GameGrid.TryGetElement(0)) ?? _chips[_filter],
@@ -290,7 +298,7 @@ public sealed partial class Dashboard : Page
     /// <summary>The on-screen Home tile for a game, if one is realized.</summary>
     private Button? RealizedTile(string id)
     {
-        foreach (var repeater in new[] { Shelf, Favorites })
+        foreach (var repeater in new[] { Shelf, Favorites, DesktopRecent })
         {
             if (repeater.ItemsSource is not Tile[] tiles)
                 continue;
@@ -316,6 +324,7 @@ public sealed partial class Dashboard : Page
 
     private void ShowHome()
     {
+        bool desktop = DesktopHome;
         bool grid = _theme.Layout == HomeLayout.Grid;
         var shelf = LibraryViews.HomeShelf(_games, grid ? int.MaxValue : 24);
         var favorites = _theme.Layout == HomeLayout.Shelves ? LibraryViews.Favorites(_games) : [];
@@ -329,8 +338,8 @@ public sealed partial class Dashboard : Page
         Shelf.ItemsSource = shelf.Select(game => new Tile(game, style)).ToArray();
         ShowApps();
         Favorites.ItemsSource = favorites.Select(game => new Tile(game, style)).ToArray();
-        ShelfRow.Visibility = Visible(shelf.Count > 0);
-        FavoritesRow.Visibility = Visible(favorites.Count > 0);
+        ShelfRow.Visibility = Visible(!desktop && shelf.Count > 0);
+        FavoritesRow.Visibility = Visible(!desktop && favorites.Count > 0);
         UpdateHero(_featured);
     }
 
@@ -369,6 +378,8 @@ public sealed partial class Dashboard : Page
             _ => game is { Source: not (GameSource.Windows or GameSource.App) } ? game.Artwork : null,
         };
         UpdateAmbient(game);
+        if (_preferences.MatchWallpaper && _screen == Screen.Home)
+            _ = MatchWallpaperAccentAsync(path);
         if (path == _backdropPath)
             return;
         _backdropPath = path;
@@ -472,8 +483,15 @@ public sealed partial class Dashboard : Page
     {
         if (sender is not Button { Tag: GameEntry game } tile || PowerMenuOpen || IntroShowing)
             return;
+        ShowMenu(GameMenu(game, tile), tile, args);
+        args.Handled = true;
+    }
+
+    /// <summary>Play or open, favorite, details and workspace membership for a game or app.</summary>
+    private MenuFlyout GameMenu(GameEntry game, FrameworkElement tile)
+    {
         var menu = new MenuFlyout();
-        var play = new MenuFlyoutItem { Text = "Play", IsEnabled = game.IsAvailable };
+        var play = new MenuFlyoutItem { Text = game.IsApp ? "Open" : "Play", IsEnabled = game.IsAvailable };
         play.Click += async (_, _) => await LaunchAsync(game, tile);
         menu.Items.Add(play);
         var favorite = new MenuFlyoutItem { Text = game.IsFavorite ? "Remove from favorites" : "Add to favorites" };
@@ -495,12 +513,7 @@ public sealed partial class Dashboard : Page
             }
             menu.Items.Add(workspaces);
         }
-        if (args.TryGetPosition(tile, out var position))
-            menu.ShowAt(tile, position);
-        else
-            menu.ShowAt(tile);
-        PlayMenuSound(MenuCue.Open);
-        args.Handled = true;
+        return menu;
     }
 
     private void OpenDetails(GameEntry game)
@@ -589,10 +602,10 @@ public sealed partial class Dashboard : Page
         var search = InputHints.Of("Search", "Ctrl+K", "X");
         var favorite = InputHints.Of("Favorite", "Ctrl+D", "Y");
         var tabs = InputHints.Of("Tabs", "Ctrl+Tab", "LB RB");
-        InputHints.Hint[] hints = PowerMenuOpen ? [select, InputHints.Of("Close", "Esc", "B")] : _screen switch
+        InputHints.Hint[] hints = PowerMenuOpen || ControlCenterOpen ? [select, InputHints.Of("Close", "Esc", "B")] : _screen switch
         {
             Screen.Home => [InputHints.Of("Select", string.Empty, "A"), search, InputHints.Of("Favorite", string.Empty, "Y"), tabs,
-                InputHints.Of("Home menu", "Ctrl+Shift+H", string.Empty), InputHints.Of("Power", string.Empty, "View")],
+                InputHints.Of("Home menu", "Ctrl+Shift+H", string.Empty), InputHints.Of("Control Center", "Ctrl+Shift+A", "View")],
             Screen.Library => [InputHints.Of("Select", string.Empty, "A"), search, back, favorite,
                 InputHints.Of("Actions", "Right-click", string.Empty), InputHints.Of("Filter", string.Empty, "LT RT")],
             Screen.Details => [select, back, favorite],

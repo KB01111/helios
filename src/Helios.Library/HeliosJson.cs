@@ -45,6 +45,7 @@ internal sealed partial class SharedFileJson : JsonSerializerContext;
         typeof(CamelCaseEnumConverter<SwitcherStyle>),
         typeof(CamelCaseEnumConverter<TilingLayout>),
         typeof(CamelCaseEnumConverter<TilingGaps>),
+        typeof(CamelCaseEnumConverter<ClockFace>),
     ])]
 [JsonSerializable(typeof(UiPreferences))]
 internal sealed partial class SettingsJson : JsonSerializerContext;
