@@ -28,6 +28,7 @@ public sealed partial class Dashboard
     private bool _renderingControl;
     private RadioSnapshot? _radios;
     private int _radiosRequest;
+    private int _radioWrites;
     private IReadOnlyList<Radio> _observedRadios = [];
     private DispatcherQueueTimer? _volumeApply;
     private double _pendingVolume = -1;
@@ -197,8 +198,8 @@ public sealed partial class Dashboard
     {
         int request = ++_radiosRequest;
         var radios = await SessionControls.ReadRadiosAsync();
-        if (request != _radiosRequest)
-            return; // A newer read (or a switch in flight) won.
+        if (request != _radiosRequest || _radioWrites > 0)
+            return; // A newer read won, or a switch is still in flight and its requested state stays on the tile.
         _radios = radios;
         if (ControlCenterOpen)
             RenderControlTiles();
@@ -302,8 +303,19 @@ public sealed partial class Dashboard
                 _ => new RadioSnapshot(radios.WiFi is null ? null : target, radios.Bluetooth is null ? null : target,
                     radios.MobileBroadband is null ? null : target),
             };
-        if (!await SessionControls.SetRadiosAsync(kind, on, ObserveRadios))
+        _radioWrites++;
+        bool switched;
+        try
+        {
+            switched = await SessionControls.SetRadiosAsync(kind, on, ObserveRadios);
+        }
+        finally
+        {
+            _radioWrites--;
+        }
+        if (!switched)
             ShowControlMessage("Windows did not allow Helios to switch that radio. Use Windows settings for this one.");
+        // Only the last write to finish commits Windows' state; an earlier one's read would undo a newer request.
         await RefreshControlTilesAsync();
     }
 
