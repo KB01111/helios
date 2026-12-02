@@ -54,8 +54,15 @@ internal static partial class SessionControls
         {
             if (kind is { } only && radio.Kind != only)
                 continue;
-            var result = await radio.SetStateAsync(on ? RadioState.On : RadioState.Off);
-            all &= result == RadioAccessStatus.Allowed;
+            try
+            {
+                var result = await radio.SetStateAsync(on ? RadioState.On : RadioState.Off);
+                all &= result == RadioAccessStatus.Allowed;
+            }
+            catch (Exception error) when (error is COMException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                all = false; // ERROR_BUSY when another app is switching the same radio; the caller re-reads the state.
+            }
         }
         return all;
     }

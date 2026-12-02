@@ -27,6 +27,7 @@ public sealed partial class Dashboard
     private bool _keepAwake;
     private bool _renderingControl;
     private RadioSnapshot? _radios;
+    private int _radiosRequest;
     private IReadOnlyList<Radio> _observedRadios = [];
     private DispatcherQueueTimer? _volumeApply;
     private double _pendingVolume = -1;
@@ -134,6 +135,7 @@ public sealed partial class Dashboard
         RenderControlVolume();
         RenderPowerMode();
         RenderControlMedia(_media?.Current);
+        RenderHdr(); // HDR may have changed outside Settings (a game, Windows); the tile reads the switch.
         RenderControlTiles();
         _ = RefreshControlTilesAsync();
         ControlScroll.ChangeView(null, 0, null, disableAnimation: true);
@@ -191,7 +193,11 @@ public sealed partial class Dashboard
 
     private async Task RefreshControlTilesAsync()
     {
-        _radios = await SessionControls.ReadRadiosAsync();
+        int request = ++_radiosRequest;
+        var radios = await SessionControls.ReadRadiosAsync();
+        if (request != _radiosRequest)
+            return; // A newer read (or a switch in flight) won.
+        _radios = radios;
         if (ControlCenterOpen)
             RenderControlTiles();
     }
@@ -282,6 +288,18 @@ public sealed partial class Dashboard
     private async void SwitchRadio(RadioKind? kind, bool on)
     {
         ShowControlMessage(null);
+        // Show the requested state at once, so a second press reverses this one instead of repeating it. Reads that
+        // started before this request are dropped; the refresh below shows what Windows actually did.
+        _radiosRequest++;
+        var target = on ? RadioState.On : RadioState.Off;
+        if (_radios is { } radios)
+            _radios = kind switch
+            {
+                RadioKind.WiFi => radios with { WiFi = radios.WiFi is null ? null : target },
+                RadioKind.Bluetooth => radios with { Bluetooth = radios.Bluetooth is null ? null : target },
+                _ => new RadioSnapshot(radios.WiFi is null ? null : target, radios.Bluetooth is null ? null : target,
+                    radios.MobileBroadband is null ? null : target),
+            };
         if (!await SessionControls.SetRadiosAsync(kind, on, ObserveRadios))
             ShowControlMessage("Windows did not allow Helios to switch that radio. Use Windows settings for this one.");
         await RefreshControlTilesAsync();
@@ -355,15 +373,24 @@ public sealed partial class Dashboard
     {
         if (_pendingVolume < 0)
             return;
-        AudioVolume.SetLevel((float)_pendingVolume);
+        bool applied = AudioVolume.SetLevel((float)_pendingVolume);
         _pendingVolume = -1;
+        if (!applied)
+        {
+            RenderControlVolume(); // Show the endpoint's real level (or none) rather than the rejected one.
+            return;
+        }
         var volume = AudioVolume.Read();
         ControlMuteGlyph.Glyph = ShellWidgets.VolumeGlyph(volume?.Level ?? 0, volume?.Muted ?? false);
+        AutomationPropertiesHelper.SetName(ControlMute, volume?.Muted == true ? "Unmute" : "Mute");
         UpdateVolumeStatus();
     }
 
     private void ControlMuteClicked(object sender, RoutedEventArgs args)
     {
+        // A slider move still waiting for its 60 ms tick would unmute after this; apply it first.
+        _volumeApply?.Stop();
+        ApplyPendingVolume();
         if (AudioVolume.Read() is { } volume)
             AudioVolume.SetMuted(!volume.Muted);
         PlayMenuSound(MenuCue.Confirm);

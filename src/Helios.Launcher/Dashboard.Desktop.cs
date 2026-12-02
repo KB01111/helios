@@ -84,6 +84,7 @@ public sealed partial class Dashboard
         DesktopWidgetColumn.Width = new GridLength(narrow ? 0 : _size.Width >= 1700 ? 420 : 380);
         DesktopWidgetScroll.Visibility = Visible(!narrow);
         DesktopArea.ColumnSpacing = narrow ? 0 : 32;
+        ControlCard.Width = Math.Max(0, Math.Min(430, _size.Width - 32)); // Its 16 px margins stay on screen.
         // Short screens (handhelds) keep the icons: the clock steps down a size.
         bool compact = _size.Height < 760;
         DesktopTime.FontSize = _preferences.Clock == ClockFace.Minimal ? (compact ? 52 : 64) : compact ? 76 : 112;
@@ -109,6 +110,7 @@ public sealed partial class Dashboard
         SizeDesktop();
         DesktopSystemCard.Visibility = Visible(_preferences.WidgetSystem);
         DesktopCalendarCard.Visibility = Visible(_preferences.WidgetCalendar);
+        _calendarDay = default; // Rebuild the month with the current brushes.
         RenderDesktopMedia(_media?.Current);
         RenderClockNow();
         if (_ready)
@@ -148,6 +150,10 @@ public sealed partial class Dashboard
         try
         {
             reading = await Task.Run(_systemReadings.Sample);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            return; // A transient counter failure must not take the shell down; the next tick retries.
         }
         finally
         {
@@ -282,6 +288,8 @@ public sealed partial class Dashboard
         if (request != _wallpaperAccentRequest || !_preferences.MatchWallpaper)
             return;
         ApplyAccentColor(colors.Count > 0 ? ShellWidgets.AccentFrom(colors[0]) : _theme.Accent);
+        _calendarDay = default; // Today's pill takes the new accent.
+        RenderClockNow();
     }
 
     // ---- Icons and widgets ----
@@ -490,28 +498,40 @@ public sealed partial class Dashboard
     }
 
     /// <summary>Lists the apps with open windows, one icon each, without rebuilding when nothing changed.</summary>
-    private void RefreshDock()
+    private bool _dockReading;
+
+    private async void RefreshDock()
     {
         if (!DesktopShowing || !_windowActive || _closed)
         {
             _dockRefresh?.Stop();
             return;
         }
+        if (_dockReading)
+            return;
         var exclude = new HashSet<nint> { WindowNative.GetWindowHandle(_window) };
         if (_switcher is not null)
             exclude.Add(_switcher.Handle);
         if (_overlay is not null)
             exclude.Add(WindowNative.GetWindowHandle(_overlay));
         List<TaskWindow> windows;
+        _dockReading = true;
         try
         {
-            windows = TaskWindows.List(exclude, limit: 64);
+            // Each window costs a process open and an AUMID query; keep that off the UI thread.
+            windows = await Task.Run(() => TaskWindows.List(exclude, limit: 64));
         }
         catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
             return;
         }
-        var groups = DesktopLayout.GroupWindows(windows, window => window.ProcessPath ?? window.IconSource);
+        finally
+        {
+            _dockReading = false;
+        }
+        if (!DesktopShowing || !_windowActive || _closed)
+            return;
+        var groups = DesktopLayout.GroupWindows(windows, window => window.ProcessPath ?? window.IconSource ?? $"\0window:{window.Handle}");
         var signature = groups.SelectMany(group => group.Windows.Select(window => (group.Key, window))).ToArray();
         if (_dockSignature is not null && _dockSignature.SequenceEqual(signature))
             return;

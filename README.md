@@ -22,7 +22,7 @@ In Xbox mode Helios is the shell: there is no taskbar and no Windows quick setti
 
 **Match the accent color to the wallpaper** (Settings → Desktop) retints the bar, the dock, focus and every highlight from the wallpaper's own color, kept readable on dark surfaces.
 
-The system monitor reads Windows' own counters every two seconds, only while the desktop is on screen and Helios is in front. The widgets, the dock and the Control Center read nothing while a game runs.
+The system monitor reads Windows' own counters every two seconds, only while the desktop is on screen and Helios is in front. The widgets and the dock read nothing while a game or another app is in front, or while Home is not showing; a game left running behind Helios does not stop them.
 
 ### Control Center
 
