@@ -105,9 +105,13 @@ internal static class TaskWindows
         GetClassName(expected.Handle, className, className.Capacity);
         uint process = AppProcess(expected.Handle, className.ToString());
         const string appFolder = @"shell:AppsFolder\";
-        return process == expected.ProcessId
-            && (expected.IconSource?.StartsWith(appFolder, StringComparison.OrdinalIgnoreCase) != true
-                || string.Equals(expected.IconSource[appFolder.Length..], AppUserModelId(process), StringComparison.OrdinalIgnoreCase));
+        if (process != expected.ProcessId)
+            return false;
+        if (expected.IconSource?.StartsWith(appFolder, StringComparison.OrdinalIgnoreCase) == true)
+            return string.Equals(expected.IconSource[appFolder.Length..], AppUserModelId(process), StringComparison.OrdinalIgnoreCase);
+        // A recycled handle and PID would also need the same executable to pass.
+        return expected.ProcessPath is null
+            || string.Equals(Foreground.ProcessPath(process), expected.ProcessPath, StringComparison.OrdinalIgnoreCase);
     }
 
     // Raymond Chen's Alt+Tab rule: from the root owner, follow hidden last-active popups; the window that has no

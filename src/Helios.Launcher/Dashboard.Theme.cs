@@ -50,8 +50,12 @@ public sealed partial class Dashboard
 
     private void ContrastSettingsChanged(AccessibilitySettings sender, object args) => DispatcherQueue.TryEnqueue(() =>
     {
-        if (!_closed)
-            ApplyBackdrop(_pendingBackdrop);
+        if (_closed)
+            return;
+        // These copy theme brushes when they are drawn, so they are redrawn for the new contrast theme.
+        UpdateTabColors();
+        RenderShellLayout();
+        ApplyBackdrop(_pendingBackdrop);
     });
 
     private void ReadContrastSettings()

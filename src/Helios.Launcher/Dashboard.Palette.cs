@@ -254,12 +254,16 @@ public sealed partial class Dashboard
         foreach (var style in Enum.GetValues<SwitcherStyle>())
             commands.Add(Command($"helios.switcher.{style.ToString().ToLowerInvariant()}", $"Switcher style: {TilingPolicy.Label(style)}", "",
                 "alt tab", "switcher", "ring", "frames", "overview"));
+        if (_shellHome)
+        {
+            // The shared shell (Xbox mode, or Helios full screen on the desktop) has both.
+            commands.Add(Command("helios.quick-controls", "Quick controls", "", "audio", "bluetooth", "display", "power"));
+            if (_store is not null)
+                commands.Add(Command("helios.project.pin", "Pin project", "", "folder", "project", "workspace"));
+        }
         if (xbox)
         {
             commands.Add(Command("helios.desktop", "Return to the Windows desktop", "", "exit", "leave", "xbox mode"));
-            commands.Add(Command("helios.quick-controls", "Quick controls", "\uE713", "audio", "bluetooth", "display", "power"));
-            if (_store is not null)
-                commands.Add(Command("helios.project.pin", "Pin project", "\uE840", "folder", "project", "workspace"));
         }
         else if (XboxMode.CanSet())
             commands.Add(Command("helios.xbox", "Enter Xbox mode", "", "full screen experience", "console"));

@@ -270,7 +270,9 @@ public sealed partial class Dashboard
     {
         if (_shellHome)
         {
-            int currentXbox = _screen switch
+            // Details belongs to the tab it was opened from.
+            var tab = _screen == Screen.Details ? _returnScreen : _screen;
+            int currentXbox = tab switch
             {
                 Screen.Home => ShellPlayHome ? 1 : 0,
                 Screen.Settings => 3,

@@ -12,6 +12,7 @@ internal sealed class ManualGameProcess : IDisposable
     private readonly Dictionary<int, Process> _children = [];
     private long? _handoffStarted;
     private bool _rebound;
+    private int? _lastGame;
 
     internal ManualGameProcess(Process root)
     {
@@ -31,9 +32,14 @@ internal sealed class ManualGameProcess : IDisposable
 
         DiscoverChildren();
         var foreground = _children.Values.FirstOrDefault(process => (uint)process.Id == foregroundPid && IsRunning(process));
+        if (foreground is not null)
+            _lastGame = foreground.Id;
         if (IsRunning(_root))
         {
-            sessionPid = (uint)(foreground ?? _root).Id;
+            // When Helios (or another app) takes the foreground, the child last seen in front is still the game; only
+            // a direct executable launch, which has no such child, falls back to the root process.
+            var live = foreground ?? (_lastGame is { } last && _children.TryGetValue(last, out var child) && IsRunning(child) ? child : null);
+            sessionPid = (uint)(live ?? _root).Id;
             return true;
         }
 

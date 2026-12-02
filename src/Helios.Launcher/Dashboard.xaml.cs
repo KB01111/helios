@@ -316,7 +316,9 @@ public sealed partial class Dashboard : Page
         {
             Screen.Home when ShellWorkHome => ProjectPills.Children.OfType<Button>()
                 .FirstOrDefault(button => (string?)button.Tag == _activeWorkspaceId) ?? PinProjectButton,
-            Screen.Home when ShellPlayHome => HeroAction,
+            // While a Steam window is being verified, Resume is disabled and cannot take focus.
+            Screen.Home when ShellPlayHome => HeroAction.IsEnabled ? HeroAction
+                : HeroBrowse.Visibility == Visibility.Visible ? HeroBrowse : XboxPlayTab,
             Screen.Home when EffectiveHome == HomeFocus.Work => TileButton(AppsShelf.TryGetElement(0)) is { } workApp ? workApp
                 : WorkspacePills.Children.OfType<Button>().FirstOrDefault() is { } pill ? pill
                 : TileButton(Shelf.TryGetElement(0)) ?? (Control)HomeTab,
