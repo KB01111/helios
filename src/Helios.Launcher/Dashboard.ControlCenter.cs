@@ -131,6 +131,7 @@ public sealed partial class Dashboard
         _controlClosing = false;
         ControlLayer.IsHitTestVisible = true;
         ControlLayer.Visibility = Visibility.Visible;
+        RecedeDesktop(true);
         PlayMenuSound(MenuCue.Open);
         RenderClockNow();
         RenderControlVolume();
@@ -163,6 +164,7 @@ public sealed partial class Dashboard
         _controlClosing = true;
         StopObservingRadios();
         ControlLayer.IsHitTestVisible = false;
+        RecedeDesktop(PaletteOpen);
         void Hide()
         {
             if (!_controlClosing)

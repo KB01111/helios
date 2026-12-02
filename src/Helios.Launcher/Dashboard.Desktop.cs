@@ -324,8 +324,16 @@ public sealed partial class Dashboard
         if (DesktopIcons.ItemsSource is not DesktopIcon[] icons)
             return false;
         int index = Array.FindIndex(icons, icon => icon.App?.Id == gameId);
-        return index >= 0 && DesktopIcons.GetOrCreateElement(index) is Control control && control.Focus(FocusState.Programmatic);
+        return index >= 0 && DesktopIconButton(DesktopIcons.GetOrCreateElement(index)) is { } control && control.Focus(FocusState.Programmatic);
     }
+
+    /// <summary>The icon's button inside its layout slot (see DesktopIconTemplate).</summary>
+    private static Control? DesktopIconButton(UIElement? slot) => slot switch
+    {
+        Panel { Children: [Control button] } => button,
+        Control button => button,
+        _ => null,
+    };
 
     private void RenderDesktopClock(DateTime now)
     {
@@ -538,15 +546,61 @@ public sealed partial class Dashboard
         _dockSignature = signature;
         int generation = ++_dockGeneration;
         var focused = FocusManager.GetFocusedElement(XamlRoot) is Button { Tag: DockGroup<TaskWindow> current } ? current.Key : null;
-        DockApps.Children.Clear();
+        // Keyed by app, so the dock's theme transitions see real arrivals and departures: an app that opens fades in
+        // and its neighbors slide aside, one that closes fades out and the gap closes, and the rest stay put.
+        var next = new List<Button>(groups.Count);
         foreach (var group in groups)
         {
-            var button = DockAppButton(group, generation);
-            DockApps.Children.Add(button);
-            if (group.Key == focused)
-                button.Focus(FocusState.Programmatic);
+            string handles = string.Join(',', group.Windows.Select(window => window.Handle));
+            var existing = DockApps.Children.OfType<Button>().FirstOrDefault(button => button.Tag is DockGroup<TaskWindow> shown && shown.Key == group.Key);
+            if (existing is { Tag: DockGroup<TaskWindow> same } && string.Join(',', same.Windows.Select(window => window.Handle)) == handles)
+            {
+                // Same windows, but a title or minimized state may have changed: refresh the labels and the menu's data.
+                existing.Tag = group;
+                UpdateDockButton(existing, group);
+                next.Add(existing);
+                continue;
+            }
+            if (existing is not null)
+            {
+                // Same app, different windows: keep the button (and its place) and only grow or shrink the dot.
+                existing.Tag = group;
+                UpdateDockButton(existing, group);
+                next.Add(existing);
+                continue;
+            }
+            next.Add(DockAppButton(group, generation));
         }
+        for (int index = DockApps.Children.Count - 1; index >= 0; index--)
+            if (!next.Contains(DockApps.Children[index]))
+                DockApps.Children.RemoveAt(index);
+        for (int index = 0; index < next.Count; index++)
+        {
+            int at = DockApps.Children.IndexOf(next[index]);
+            if (at == index)
+                continue;
+            if (at >= 0)
+                DockApps.Children.RemoveAt(at);
+            DockApps.Children.Insert(index, next[index]);
+        }
+        if (focused is not null && next.FirstOrDefault(button => button.Tag is DockGroup<TaskWindow> group && group.Key == focused) is { } refocus
+            && FocusManager.GetFocusedElement(XamlRoot) is not Button { Tag: DockGroup<TaskWindow> })
+            refocus.Focus(FocusState.Programmatic);
         DockAppsDivider.Visibility = Visible(groups.Count > 0);
+    }
+
+    /// <summary>The running-app dot: a short dash for one window, a wider one for several. Its scale animates.</summary>
+    private const float DockDotWidth = 14;
+
+    private static float DockDotScale(int windows) => windows > 1 ? 1 : 6 / DockDotWidth;
+
+    private void UpdateDockButton(Button button, DockGroup<TaskWindow> group)
+    {
+        if (button.Content is Grid { Children: [_, _, Border dot] })
+            dot.Scale = new Vector3(DockDotScale(group.Windows.Count), 1, 1);
+        string title = group.Front.Title;
+        AutomationPropertiesHelper.SetName(button, $"{(group.Windows.Count > 1 ? $"{title} and {group.Windows.Count - 1} more" : title)}, open window");
+        ToolTipService.SetToolTip(button, group.Windows.Count > 1 ? string.Join('\n', group.Windows.Select(w => w.Title)) : title);
     }
 
     private Button DockAppButton(DockGroup<TaskWindow> group, int generation)
@@ -555,11 +609,15 @@ public sealed partial class Dashboard
         var glyph = new FontIcon { Glyph = "", FontSize = 18 };
         var dot = new Border
         {
-            Width = group.Windows.Count > 1 ? 14 : 6, Height = 4, CornerRadius = new CornerRadius(2),
+            Width = DockDotWidth, Height = 4, CornerRadius = new CornerRadius(2),
             Background = ThemeBrush("HeliosAccent"),
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom,
             Margin = new Thickness(0, 0, 0, -6),
+            CenterPoint = new Vector3(DockDotWidth / 2, 2, 0),
+            Scale = new Vector3(DockDotScale(group.Windows.Count), 1, 1),
         };
+        // ImplicitTransition: a second window opening widens the dot instead of swapping it.
+        ShellTransitions.SmoothProperties(dot, ShellTransitions.Smooth.Scale, 260);
         var content = new Grid { Width = DesktopIconSize - 18, Height = DesktopIconSize - 18 };
         content.Children.Add(glyph);
         content.Children.Add(icon);
@@ -575,22 +633,29 @@ public sealed partial class Dashboard
         };
         AutomationPropertiesHelper.SetName(button, $"{name}, open window");
         ToolTipService.SetToolTip(button, group.Windows.Count > 1 ? string.Join('\n', group.Windows.Select(w => w.Title)) : title);
-        button.Click += (_, _) => ActivateDockWindow(group.Front);
+        // ImplicitTransition: the icon lifts under the pointer by assigning Scale; XAML animates it.
+        ShellTransitions.SmoothProperties(button, ShellTransitions.Smooth.Scale, 180);
+        button.SizeChanged += (_, args) => button.CenterPoint = new Vector3((float)args.NewSize.Width / 2, (float)args.NewSize.Height, 0);
+        button.PointerEntered += (_, _) => button.Scale = new Vector3(1.14f, 1.14f, 1);
+        button.PointerExited += (_, _) => button.Scale = Vector3.One;
+        button.PointerCanceled += (_, _) => button.Scale = Vector3.One;
+        button.Click += (_, _) => ActivateDockWindow(((DockGroup<TaskWindow>)button.Tag).Front);
         button.ContextRequested += (sender, args) =>
         {
             args.Handled = true;
             var menu = new MenuFlyout();
-            foreach (var window in group.Windows)
+            var current = (DockGroup<TaskWindow>)button.Tag;
+            foreach (var window in current.Windows)
             {
                 var item = new MenuFlyoutItem { Text = window.Title, Icon = new FontIcon { Glyph = window.Minimized ? "" : "" } };
                 item.Click += (_, _) => ActivateDockWindow(window);
                 menu.Items.Add(item);
             }
             menu.Items.Add(new MenuFlyoutSeparator());
-            var close = new MenuFlyoutItem { Text = group.Windows.Count > 1 ? "Close all windows" : "Close window" };
+            var close = new MenuFlyoutItem { Text = current.Windows.Count > 1 ? "Close all windows" : "Close window" };
             close.Click += (_, _) =>
             {
-                foreach (var window in group.Windows)
+                foreach (var window in current.Windows)
                     TaskWindows.Close(window.Handle);
                 DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => { _dockSignature = null; RefreshDock(); });
             };
@@ -605,7 +670,8 @@ public sealed partial class Dashboard
     {
         int size = (int)Math.Ceiling((DesktopIconSize - 18) * Math.Max(1, XamlRoot?.RasterizationScale ?? 1));
         var pixels = await ShellIcons.GetAsync(source, size);
-        if (pixels is null || generation != _dockGeneration)
+        // A button whose app closed before its icon arrived is gone from the dock; it keeps the icon harmlessly.
+        if (pixels is null || generation > _dockGeneration)
             return;
         var bitmap = new WriteableBitmap(pixels.Width, pixels.Height);
         using (var stream = System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.AsStream(bitmap.PixelBuffer))
@@ -637,7 +703,7 @@ public sealed partial class Dashboard
     /// <summary>The desktop arrives: icons drift down into place column by column, widgets and dock follow.</summary>
     private void StaggerDesktop(double startMs, bool iconsOnly = false)
     {
-        Motion.Stagger(Realized(DesktopIcons), new Vector3(0, 18, 0), stepMs: 22, startMs: startMs, limit: 24, fromScale: .92f);
+        Motion.Stagger(Realized(DesktopIcons).Select(slot => (UIElement?)DesktopIconButton(slot) ?? slot), new Vector3(0, 18, 0), stepMs: 22, startMs: startMs, limit: 24, fromScale: .92f);
         if (iconsOnly)
             return;
         Motion.Stagger(DesktopWidgets.Children, new Vector3(24, 0, 0), stepMs: 50, startMs: startMs + 60, durationMs: 480, limit: 6);

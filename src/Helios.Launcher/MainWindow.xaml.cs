@@ -42,7 +42,7 @@ public sealed partial class MainWindow : Window
             XboxMode.RecordObservedHome(DataDirectory);
 
         // Read the display mode and theme before the first frame, so Helios opens full screen in its own colors.
-        var early = LibraryStore.PeekSettings(Path.Combine(DataDirectory, "library.db"), "fullScreen", "theme");
+        var early = LibraryStore.PeekSettings(Path.Combine(DataDirectory, "library.db"), "fullScreen", "theme", DesktopReplacement.SettingKey);
         bool desktopFullScreen = early.GetValueOrDefault("fullScreen") != "false"; // Full screen unless turned off.
         var dashboard = new Dashboard(this, launch, ConsoleTheme.FromJson(early.GetValueOrDefault("theme")), desktopFullScreen);
         Content = dashboard;
@@ -77,6 +77,27 @@ public sealed partial class MainWindow : Window
             _xboxMode.Dispose();
         };
         dashboard.Loaded += (_, _) => XboxMode.WriteActivation(DataDirectory, launch.Describe(), StartupElapsedMilliseconds);
+        TakeOverDesktop(launch, DesktopReplacement.FromJson(early.GetValueOrDefault(DesktopReplacement.SettingKey)));
+    }
+
+    /// <summary>
+    /// With "Use Helios instead of the Windows desktop" on, a sign-in that still landed on the Windows desktop (a
+    /// restart that skipped Xbox mode, a build that ignored the startup value) asks Windows for Xbox mode once, so
+    /// Helios ends up as the shell rather than a window over Explorer.
+    /// </summary>
+    private void TakeOverDesktop(LaunchRequest launch, DesktopReplacement replacement)
+    {
+        if (Inspection.Enabled || !replacement.Enabled || !launch.FromStartupTask)
+            return;
+        string directory = DataDirectory;
+        _ = Task.Run(() =>
+        {
+            if (!replacement.ShouldEnterXboxMode(launch, XboxMode.ReadHome(), XboxMode.IsActive(), XboxMode.CanSet()))
+                return;
+            var result = XboxMode.Set(true);
+            DiagnosticsLog.Append(Path.Combine(directory, "activation.log"),
+                $"{DateTimeOffset.UtcNow:O} activation=StartupTask replacement=enterXboxMode result={result}");
+        });
     }
 
     /// <summary>Closes Helios even in Xbox mode. Only call after the player confirmed it.</summary>

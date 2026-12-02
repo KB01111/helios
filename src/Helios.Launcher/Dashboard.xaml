@@ -41,7 +41,10 @@
         </DataTemplate>
 
         <!-- Home desktop icon: an app's own icon (or a glyph for folders, sites and commands) over a two-line label. -->
+        <!-- The Grid is the icon's slot: its composition visual follows layout (DesktopIconSlot), while the Button
+             inside keeps the XAML Scale and Translation facades free for the arrival stagger and focus motion. -->
         <DataTemplate x:Key="DesktopIconTemplate" x:DataType="local:DesktopIcon">
+            <Grid>
             <Button Width="112" Height="118" Style="{StaticResource HeliosDesktopIcon}" Tag="{x:Bind App}"
                     Click="DesktopIconClicked" ContextRequested="DesktopIconContextRequested"
                     AutomationProperties.Name="{x:Bind AccessibleName}" ToolTipService.ToolTip="{x:Bind Tooltip}">
@@ -56,6 +59,7 @@
                                TextTrimming="CharacterEllipsis" LineHeight="17" />
                 </StackPanel>
             </Button>
+            </Grid>
         </DataTemplate>
 
         <!-- Startup: the sun mark blooms, two light rings ripple out and the wordmark rises. About 1.4 s. -->
@@ -576,7 +580,10 @@
                         </Button>
                         <Border x:Name="DetailsArtFrame" Height="240" Width="520" HorizontalAlignment="Left" CornerRadius="16"
                                 Background="{ThemeResource HeliosArtwork}" Margin="0,10,0,4">
-                            <Image x:Name="DetailsImage" Stretch="UniformToFill" />
+                            <!-- ParallaxView: the art drifts inside its frame as the page scrolls (Source is set to ContentScroll in code). -->
+                            <ParallaxView x:Name="DetailsParallax" VerticalShift="72">
+                                <Image x:Name="DetailsImage" Stretch="UniformToFill" Height="384" VerticalAlignment="Top" />
+                            </ParallaxView>
                         </Border>
                         <TextBlock x:Name="DetailsSource" FontSize="13" FontWeight="SemiBold" CharacterSpacing="160"
                                    Foreground="{ThemeResource HeliosAccent}" />
@@ -624,6 +631,9 @@
                             <Border x:Name="XboxModeCard" Style="{StaticResource HeliosCardStyle}">
                                 <StackPanel Spacing="12">
                                     <TextBlock Text="Xbox mode" FontSize="22" FontWeight="SemiBold" />
+                                    <!-- The one switch that makes Helios the shell: home app, Xbox mode at sign-in and the sign-in task. -->
+                                    <ToggleSwitch x:Name="ReplaceDesktopToggle" Header="Use Helios instead of the Windows desktop" Toggled="ReplaceDesktopChanged" />
+                                    <TextBlock x:Name="ReplaceDesktopMessage" TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
                                     <Grid ColumnSpacing="24" RowSpacing="8">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
                                         <Grid.RowDefinitions><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /></Grid.RowDefinitions>
@@ -698,6 +708,22 @@
                                     <TextBlock Text="How screens arrive and how the selected game is lit. Every animation runs on the Windows compositor, off the UI thread."
                                                TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
                                     <StackPanel x:Name="MotionRows" Spacing="14" />
+                                    <!-- The chosen Motion curve, played on a track: select it to replay. -->
+                                    <Button x:Name="CurvePreview" Click="CurvePreviewClicked" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                            Style="{StaticResource HeliosPill}" CornerRadius="16" Padding="12,10"
+                                            AutomationProperties.Name="Play the motion curve preview">
+                                        <StackPanel Spacing="8">
+                                            <Grid x:Name="CurvePreviewTrack" Height="30">
+                                                <Rectangle Height="2" Fill="{ThemeResource HeliosChip}" VerticalAlignment="Center" RadiusX="1" RadiusY="1" />
+                                                <Border x:Name="CurvePreviewDot" Width="26" Height="26" CornerRadius="13" HorizontalAlignment="Left"
+                                                        Background="{ThemeResource HeliosAccent}" />
+                                            </Grid>
+                                            <TextBlock x:Name="CurvePreviewLabel" FontSize="12" Foreground="{ThemeResource HeliosMuted}"
+                                                       Text="Select to play the motion curve" />
+                                        </StackPanel>
+                                    </Button>
+                                    <ToggleSwitch x:Name="LayoutMotionToggle" Header="Animate layout changes (dock, widgets, desktop icons)" Toggled="PreferenceToggled" />
+                                    <ToggleSwitch x:Name="ParallaxToggle" Header="Parallax scrolling" Toggled="PreferenceToggled" />
                                     <ToggleSwitch x:Name="SweepToggle" Header="Sweep light across the selected tile" Toggled="PreferenceToggled" />
                                     <ToggleSwitch x:Name="AnchorToggle" Header="Keep the selected game in place and slide the shelf" Toggled="PreferenceToggled" />
                                     <ToggleSwitch x:Name="HoverToggle" Header="Feature the game under the pointer" Toggled="PreferenceToggled" />

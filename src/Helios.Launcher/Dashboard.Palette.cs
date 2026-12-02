@@ -62,6 +62,7 @@ public sealed partial class Dashboard
         _paletteClosing = false;
         _paletteOpenedAt = Stopwatch.GetTimestamp();
         PaletteLayer.Visibility = Visibility.Visible;
+        RecedeDesktop(true);
         PaletteQuery.Text = string.Empty;
         PlayMenuSound(MenuCue.Open);
         if (AnimationsEnabled)
@@ -77,6 +78,7 @@ public sealed partial class Dashboard
         if (PaletteLayer.Visibility != Visibility.Visible || _paletteClosing)
             return;
         _paletteQuery?.Cancel();
+        RecedeDesktop(ControlCenterOpen);
         void Done()
         {
             _paletteClosing = false;

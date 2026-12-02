@@ -282,7 +282,7 @@ public sealed partial class Dashboard : Page
 
         Control control = _screen switch
         {
-            Screen.Home when DesktopHome => DesktopIcons.TryGetElement(0) as Control
+            Screen.Home when DesktopHome => DesktopIconButton(DesktopIcons.TryGetElement(0))
                 ?? TileButton(DesktopRecent.TryGetElement(0)) ?? DockStart,
             Screen.Home => _games.Count > 0 && TileButton(Shelf.TryGetElement(0)) is { } first ? first
                 : TileButton(AppsShelf.TryGetElement(0)) is { } app ? app : HeroAction,
