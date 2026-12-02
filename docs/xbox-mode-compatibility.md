@@ -26,8 +26,8 @@ Helios handles these Windows shell protocol activations when the selected home r
 
 | Entry point | Activation | Helios |
 | --- | --- | --- |
-| Game Bar **Home** | `windows.gaming:///home` | Comes to the front, full screen, on Home. |
-| Game Bar **Library** | `windows.gaming:///library` | Comes to the front, full screen, on the Games tab (Gaming Center). |
+| Game Bar **Home** | `windows.gaming:///home` | Comes to the front, full screen. Xbox mode shows the session's Work or Play Home view, with the configured default used at cold start. |
+| Game Bar **Library** | `windows.gaming:///library` | Comes to the front, full screen, on the unfiltered Games library. |
 | Cold start from either one | Same URI | Opens on that page after the startup animation. |
 
 Windows owns the `windows.gaming` scheme and delivers these activations to the selected home. Helios records a known shell activation in `gaming-home.seen` as historical evidence. A missing selection displays **Unknown**. Overlapping warm activations use the latest requested destination and reuse the main window.

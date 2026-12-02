@@ -115,9 +115,14 @@ public sealed partial class MainWindow : Window
         else if (XboxMode.IsActive() == true)
             fullScreen = true;
         var kind = fullScreen ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Default;
-        if (AppWindow.Presenter.Kind != kind)
-            AppWindow.SetPresenter(kind);
+        if (AppWindow.Presenter.Kind == kind)
+            return;
+        AppWindow.SetPresenter(kind);
+        FullScreenChanged?.Invoke();
     }
+
+    /// <summary>Raised on the UI thread after Helios enters or leaves full screen.</summary>
+    internal event Action? FullScreenChanged;
 
     /// <summary>Handles a second activation: Game Bar Home or Library, the Start menu, or helios-launcher://.</summary>
     internal void BringToFront(LaunchRequest launch)

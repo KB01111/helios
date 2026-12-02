@@ -34,8 +34,11 @@ public sealed partial class Dashboard
     private string? _wallpaperAccentPath;
     private int _wallpaperAccentRequest;
 
-    /// <summary>Home is the desktop rather than the console shelves.</summary>
-    private bool DesktopHome => _preferences.Home == HomeFocus.Work;
+    /// <summary>
+    /// Home is the desktop rather than the console shelves. Only windowed: when Helios fills the screen, Home is the
+    /// Work/Play shell (Dashboard.ShellHome.cs).
+    /// </summary>
+    private bool DesktopHome => !_shellHome && _preferences.Home == HomeFocus.Work;
 
     private bool DesktopShowing => DesktopHome && _screen == Screen.Home;
 
@@ -75,7 +78,7 @@ public sealed partial class Dashboard
     private void UpdateClockVisibility()
     {
         WallClock.Visibility = Visible(_theme.ShowClock);
-        Clock.Visibility = Visible(_theme.ShowClock && _size.Width >= 700 && !DesktopShowing);
+        Clock.Visibility = Visible(_theme.ShowClock && _size.Width >= (_shellHome ? 940 : 700) && !DesktopShowing);
     }
 
     private void SizeDesktop()

@@ -1,6 +1,8 @@
 using Helios.Library;
+using Helios_Launcher.Windows;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using WinRT.Interop;
 
 namespace Helios_Launcher;
 
@@ -43,6 +45,7 @@ public sealed partial class Dashboard
         CodingHomeButton.Visibility = Visible(app is not null);
         OpenCodingButton.IsEnabled = app is not null;
         CodingAppHint.Text = app is null ? "No coding apps found. Refresh the library after installing one." : $"Opens {app.Title} from Home and the command palette.";
+        RenderProjectSelection();
     }
 
     private void CodingAppChanged(object sender, SelectionChangedEventArgs args)
@@ -57,7 +60,19 @@ public sealed partial class Dashboard
     private Task OpenCodingAppAsync()
     {
         if (CodingApp is { } app)
+        {
+            bool packaged = GameEntry.IsValidTarget(GameSource.Windows, app.Target);
+            bool executable = Path.IsPathFullyQualified(app.Target) && app.Target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
+            if (packaged || executable)
+            {
+                var match = TaskWindows.List(new HashSet<nint> { WindowNative.GetWindowHandle(_window) }).FirstOrDefault(window =>
+                    packaged ? string.Equals(window.IconSource, @"shell:AppsFolder\" + app.Target, StringComparison.OrdinalIgnoreCase)
+                        : string.Equals(window.ProcessPath, app.Target, StringComparison.OrdinalIgnoreCase));
+                if (match is not null && TaskWindows.IsSameWindow(match) && TaskWindows.Activate(match.Handle))
+                    return Task.CompletedTask;
+            }
             return LaunchAsync(app);
+        }
         Status.Text = "No coding apps found. Refresh the library after installing one.";
         OpenSettingsPage(SettingsPage.Apps);
         return Task.CompletedTask;

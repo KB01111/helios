@@ -14,6 +14,17 @@ public sealed class LibraryViewsTests
         LastLaunch: DateTimeOffset.Parse("2026-11-27T10:00:00Z"));
 
     [Fact]
+    public void RecentGameRequiresAnAvailablePreviouslyLaunchedGame()
+    {
+        var app = new GameEntry("app:editor", "Editor", GameSource.App, @"C:\Tools\editor.exe",
+            LastLaunch: Gone.LastLaunch);
+        Assert.Null(LibraryViews.RecentGame([]));
+        Assert.Null(LibraryViews.RecentGame([app, Alpha, Beta, Gone]));
+        Assert.Equal(Delta, LibraryViews.RecentGame([app, Alpha, Gamma, Delta, Gone]));
+        Assert.Equal(Gamma, LibraryViews.RecentGame([Delta with { LastLaunch = Gamma.LastLaunch, Id = "steam:4" }, Gamma]));
+    }
+
+    [Fact]
     public void HomeShelf_OrdersRecentThenFavoritesThenTitleWithUnavailableLast()
     {
         var shelf = LibraryViews.HomeShelf([Alpha, Beta, Gamma, Delta, Gone]);

@@ -36,7 +36,9 @@ public sealed partial class Dashboard
                 new ListProvider("Helios", HeliosCommands),
                 new ListProvider("Library", LibraryItems),
                 new ListProvider("Workspaces", () => _workspaces.Select(workspace => new PaletteItem(
-                    "workspace:" + workspace.Id, workspace.Name, "Workspace", PaletteCategory.Workspace, workspace.Icon, ["workspace"], Rank: 5)).ToArray()),
+                    "workspace:" + workspace.Id, workspace.Name, workspace.ProjectRoot is null ? "Workspace" : "Project",
+                    PaletteCategory.Workspace, workspace.Icon, workspace.ProjectRoot is { } root
+                        ? ["workspace", "project", Path.GetFileName(root)] : ["workspace"], Rank: 5)).ToArray()),
                 new ListProvider("Plugins", () => _pluginCommands),
                 new CalculatorProvider(),
                 new PathProvider(),
@@ -188,7 +190,11 @@ public sealed partial class Dashboard
             switch (item.Id)
             {
                 case var id when id.StartsWith("workspace:", StringComparison.Ordinal):
-                    await OpenWorkspaceAsync(id["workspace:".Length..]);
+                    string workspaceId = id["workspace:".Length..];
+                    if (_workspaces.Any(workspace => workspace.Id == workspaceId && workspace.ProjectRoot is not null))
+                        SelectWorkspaceHome(workspaceId);
+                    else
+                        await OpenWorkspaceAsync(workspaceId);
                     break;
                 case var id when id.StartsWith("calc:", StringComparison.Ordinal):
                     var package = new DataPackage();
@@ -235,8 +241,9 @@ public sealed partial class Dashboard
             Command("helios.workspace.new", "New workspace", "", "create", "workspace"),
             Command("helios.workspaces.export", "Export workspaces…", "", "backup", "workspace"),
             Command("helios.workspaces.import", "Import workspaces…", "", "restore", "workspace"),
-            Command("helios.home.work", "Home: desktop", "", "productivity", "workspaces", "dock"),
-            Command("helios.home.play", "Home: lead with games", "", "console", "hero"),
+            Command("helios.home.work", _shellHome ? "Go to Work" : "Home: desktop", "", "productivity", "focus", "projects"),
+            Command("helios.home.play", _shellHome ? "Go to Play" : "Home: lead with games", "", "console", "hero"),
+            Command("helios.explorer", "Open File Explorer", "\uE8B7", "files", "folders"),
             Command("helios.framerate", "Show or hide the frame rate", "", "fps", "performance"),
             Command("helios.core.restart", "Restart Helios Core", "", "plugins", "backend"),
         };
@@ -249,8 +256,14 @@ public sealed partial class Dashboard
         foreach (var style in Enum.GetValues<SwitcherStyle>())
             commands.Add(Command($"helios.switcher.{style.ToString().ToLowerInvariant()}", $"Switcher style: {TilingPolicy.Label(style)}", "",
                 "alt tab", "switcher", "ring", "frames", "overview"));
+        commands.Add(Command("helios.quick-controls", "Control Center", "", "quick settings", "audio", "volume", "wi-fi", "bluetooth", "display", "power"));
+        // Pinned projects live on the full-screen shell's Work view (Xbox mode, or Helios full screen on the desktop).
+        if (_shellHome && _store is not null)
+            commands.Add(Command("helios.project.pin", "Pin project", "", "folder", "project", "workspace"));
         if (xbox)
+        {
             commands.Add(Command("helios.desktop", "Return to the Windows desktop", "", "exit", "leave", "xbox mode"));
+        }
         else if (XboxMode.CanSet())
             commands.Add(Command("helios.xbox", "Enter Xbox mode", "", "full screen experience", "console"));
         if (!xbox)
@@ -316,8 +329,14 @@ public sealed partial class Dashboard
             case "helios.workspace.new": Navigate(Screen.Home, MenuCue.Switch); NewWorkspace(); break;
             case "helios.workspaces.export": await ExportWorkspacesAsync(); break;
             case "helios.workspaces.import": await ImportWorkspacesAsync(); break;
-            case "helios.home.work": ApplyPreferences(_preferences with { Home = HomeFocus.Work }, persist: true); break;
-            case "helios.home.play": ApplyPreferences(_preferences with { Home = HomeFocus.Play }, persist: true); break;
+            case "helios.home.work": ApplyHomeCommand(HomeFocus.Work); break;
+            case "helios.home.play": ApplyHomeCommand(HomeFocus.Play); break;
+            case "helios.explorer": OpenFileExplorer(); break;
+            case "helios.quick-controls": OpenControlCenter(); break;
+            case "helios.project.pin" when _shellHome:
+                ShowShellHome(HomeFocus.Work);
+                await SetProjectFolderAsync();
+                break;
             case "helios.core.restart": await RestartCoreAsync(); break;
             case "helios.tiling.toggle": ApplyPreferences(_preferences with { Tiling = !_preferences.Tiling }, persist: true); break;
             case "helios.tiling.retile": Retile(); break;

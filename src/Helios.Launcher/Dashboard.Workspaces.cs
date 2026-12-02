@@ -51,12 +51,26 @@ public sealed partial class Dashboard
     // ---- Home focus ----
 
     /// <summary>
-    /// Work is the desktop: icons, widgets and the dock. Play is the original console home with the game hero and
-    /// shelves.
+    /// Windowed, Work is the desktop (icons, widgets and the dock) and Play is the console home with the game hero and
+    /// shelves. Full screen (Xbox mode or F11), Work is the shell's projects and workspaces and Play its game hero.
     /// </summary>
     private void ApplyHomeFocus()
     {
+        ProjectsPanel.Visibility = Visible(ShellWorkHome);
+        WorkspacesRow.Visibility = Visible(ShellWorkHome);
         ApplyHeroVisibility();
+        UIElement[] order = ShellWorkHome
+            ? [WorkspacesRow, AppsRow, HeroArea, ShelfRow, FavoritesRow]
+            : [WorkspacesRow, HeroArea, ShelfRow, AppsRow, FavoritesRow];
+        for (int i = 0; i < order.Length; i++)
+        {
+            int current = HomePane.Children.IndexOf(order[i]);
+            if (current >= 0 && current != i)
+            {
+                HomePane.Children.RemoveAt(current);
+                HomePane.Children.Insert(i, order[i]);
+            }
+        }
         if (_ready)
             ShowHome();
         else
@@ -68,12 +82,17 @@ public sealed partial class Dashboard
     // ---- Pills ----
 
     /// <summary>The workspaces as desktops in the dock: icons, with the selected one wide enough to show its name.</summary>
+    private Panel WorkspacePillHost => _shellHome ? ShellWorkspacePills : WorkspacePills;
+
     private void RenderWorkspaces()
     {
+        // Windowed, the pills are desktops in the dock; full screen, they sit under Projects on Work.
+        var pills = WorkspacePillHost;
         WorkspacePills.Children.Clear();
-        WorkspacePills.Children.Add(WorkspacePill(null, "", "All apps"));
-        foreach (var workspace in _workspaces)
-            WorkspacePills.Children.Add(WorkspacePill(workspace.Id, workspace.Icon, workspace.Name));
+        ShellWorkspacePills.Children.Clear();
+        pills.Children.Add(WorkspacePill(null, "", "All apps"));
+        foreach (var workspace in _workspaces.Where(workspace => !_shellHome || workspace.ProjectRoot is null))
+            pills.Children.Add(WorkspacePill(workspace.Id, workspace.Icon, workspace.Name));
         var add = new Button
         {
             Content = new FontIcon { Glyph = "", FontSize = 14 },
@@ -83,9 +102,14 @@ public sealed partial class Dashboard
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(add, "New workspace");
         ToolTipService.SetToolTip(add, "New workspace");
         add.Click += (_, _) => NewWorkspace();
-        WorkspacePills.Children.Add(add);
-        if (AnimationsEnabled && DesktopShowing)
-            Motion.Stagger(WorkspacePills.Children, new Vector3(0, 8, 0), stepMs: 26, durationMs: 360, limit: 12);
+        pills.Children.Add(add);
+        WorkspacesRow.Visibility = Visible(ShellWorkHome);
+        PinProjectButton.IsEnabled = _store is not null;
+        RenderProjects();
+        RenderWorkspaceShortcuts();
+        RenderActiveWorkspaceStatus();
+        if (AnimationsEnabled && (DesktopShowing || ShellWorkHome && _screen == Screen.Home))
+            Motion.Stagger(pills.Children, new Vector3(0, 8, 0), stepMs: 26, durationMs: 360, limit: 12);
     }
 
     private Button WorkspacePill(string? id, string glyph, string name)
@@ -126,7 +150,7 @@ public sealed partial class Dashboard
         _activeWorkspaceId = id;
         if (fromInput)
             PlayMenuSound(MenuCue.Switch);
-        foreach (var pill in WorkspacePills.Children.OfType<Button>())
+        foreach (var pill in WorkspacePillHost.Children.OfType<Button>().Concat(ProjectPills.Children.OfType<Button>()))
         {
             if (pill.Content is StackPanel { Children: [_, TextBlock label] })
             {
@@ -136,6 +160,9 @@ public sealed partial class Dashboard
                     Motion.Enter(label, new Vector3(-6, 0, 0), 260);
             }
         }
+        RenderProjectSelection();
+        RenderWorkspaceShortcuts();
+        RenderActiveWorkspaceStatus();
         ShowApps();
         ApplyWorkspaceGraphics();
         if (AnimationsEnabled && DesktopShowing)
@@ -149,13 +176,67 @@ public sealed partial class Dashboard
     /// <summary>Selects a workspace and starts the items marked to launch with it.</summary>
     private async Task OpenWorkspaceAsync(string id)
     {
-        if (_screen != Screen.Home)
-            Navigate(Screen.Home, MenuCue.Switch);
-        SelectWorkspace(id, fromInput: true);
-        if (ActiveWorkspace is not { } workspace)
+        SelectWorkspaceHome(id);
+        if (ActiveWorkspace is not { } workspace || workspace.Id != id)
             return;
         foreach (var item in workspace.LaunchItems)
             await RunWorkspaceItemAsync(item);
+    }
+
+    private void SelectWorkspaceHome(string id)
+    {
+        if (!_workspaces.Any(workspace => workspace.Id == id))
+            return;
+        if (_shellHome && (_screen != Screen.Home || !ShellWorkHome))
+            ShowShellHome(HomeFocus.Work);
+        else if (_screen != Screen.Home)
+            Navigate(Screen.Home, MenuCue.Switch);
+        SelectWorkspace(id, fromInput: true);
+    }
+
+    /// <summary>The Apps shelf content: every app, or the active workspace's installed apps in its order.</summary>
+    private IReadOnlyList<GameEntry> WorkspaceApps()
+    {
+        if (EffectiveHome != HomeFocus.Work || ActiveWorkspace is not { } workspace)
+            return LibraryViews.Apps(_games);
+        var byId = _games.Where(game => game.IsAvailable).ToDictionary(game => game.Id, StringComparer.Ordinal);
+        return workspace.Items
+            .Where(item => item.Kind == WorkspaceItemKind.App)
+            .Select(item => byId.GetValueOrDefault(item.Target))
+            .OfType<GameEntry>()
+            .ToArray();
+    }
+
+    private void RenderWorkspaceShortcuts()
+    {
+        WorkspaceShortcuts.Children.Clear();
+        var workspace = ActiveWorkspace;
+        foreach (var item in workspace?.Items.Where(item => item.Kind != WorkspaceItemKind.App) ?? [])
+        {
+            var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            content.Children.Add(new FontIcon { Glyph = item.Kind switch
+            {
+                WorkspaceItemKind.Folder => "",
+                WorkspaceItemKind.Website => "",
+                _ => "",
+            }, FontSize = 13 });
+            content.Children.Add(new TextBlock { Text = item.Title });
+            var button = new Button { Content = content, Style = AppResources.Get<Style>("HeliosPill"), Tag = item };
+            ToolTipService.SetToolTip(button, item.Target);
+            button.Click += async (_, _) => await RunWorkspaceItemAsync(item);
+            button.ContextRequested += (sender, args) =>
+            {
+                var menu = new MenuFlyout();
+                var remove = new MenuFlyoutItem { Text = $"Remove from {workspace!.Name}" };
+                remove.Click += (_, _) => UpdateWorkspace(workspace.Id, current => current with { Items = current.Items.Where(other => other != item).ToArray() });
+                menu.Items.Add(remove);
+                menu.ShowAt((FrameworkElement)sender);
+                args.Handled = true;
+            };
+            WorkspaceShortcuts.Children.Add(button);
+        }
+        WorkspaceShortcuts.Visibility = Visible(WorkspaceShortcuts.Children.Count > 0);
+        AppsTitle.Text = workspace?.Name ?? "Apps";
     }
 
     private async Task RunWorkspaceItemAsync(WorkspaceItem item)
@@ -191,7 +272,7 @@ public sealed partial class Dashboard
     private void ApplyWorkspaceGraphics()
     {
         _userQuality ??= _graphics.Quality;
-        var target = (_preferences.Home == HomeFocus.Work ? ActiveWorkspace?.Graphics : null) ?? _userQuality.Value;
+        var target = (EffectiveHome == HomeFocus.Work ? ActiveWorkspace?.Graphics : null) ?? _userQuality.Value;
         if (_graphics.Quality == target)
             return;
         _graphics.SetQuality(target);
@@ -214,6 +295,8 @@ public sealed partial class Dashboard
             menu.Items.Add(item);
         }
         Add("Open", () => _ = OpenWorkspaceAsync(id));
+        if (workspace.ProjectRoot is not null)
+            Add("Change project folder…", () => _ = SetProjectFolderAsync(id));
         Add("Rename", () => RenameWorkspace(pill, workspace));
         Add("Duplicate", () => SaveWorkspaces([.. _workspaces.Take(index + 1),
             workspace with { Id = Workspace.NewId(workspace.Name, _workspaces.Select(w => w.Id)), Name = $"{workspace.Name} copy" },
@@ -247,7 +330,7 @@ public sealed partial class Dashboard
         SaveWorkspaces([.. _workspaces, workspace]);
         _activeWorkspaceId = null;
         SelectWorkspace(workspace.Id, fromInput: true);
-        if (WorkspacePills.Children.OfType<Button>().FirstOrDefault(pill => (string?)pill.Tag == workspace.Id) is { } pill)
+        if (WorkspacePillHost.Children.OfType<Button>().FirstOrDefault(pill => (string?)pill.Tag == workspace.Id) is { } pill)
             DispatcherQueue.TryEnqueue(() => RenameWorkspace(pill, workspace));
     }
 
@@ -270,22 +353,11 @@ public sealed partial class Dashboard
 
     private async Task AddFolderAsync(string id)
     {
-        var picker = new FolderPicker();
-        picker.FileTypeFilter.Add("*");
-        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(_window));
-        _picking = true;
-        try
-        {
-            if (await picker.PickSingleFolderAsync() is { } folder)
-                UpdateWorkspace(id, current => current with
-                {
-                    Items = [.. current.Items, new WorkspaceItem(WorkspaceItemKind.Folder, folder.Name, folder.Path)],
-                });
-        }
-        finally
-        {
-            _picking = false;
-        }
+        if (await PickWorkspaceFolderAsync() is { } folder && !_closed)
+            UpdateWorkspace(id, current => current with
+            {
+                Items = [.. current.Items, new WorkspaceItem(WorkspaceItemKind.Folder, folder.Name, folder.Path)],
+            });
     }
 
     /// <summary>Adds or removes a library app on a workspace (from a tile's context menu).</summary>
@@ -301,15 +373,36 @@ public sealed partial class Dashboard
     {
         var valid = workspaces.Select(workspace => workspace.Normalize()).OfType<Workspace>().ToArray();
         _workspaces = valid;
-        if (_activeWorkspaceId is not null && valid.All(workspace => workspace.Id != _activeWorkspaceId))
+        bool removedActive = _activeWorkspaceId is not null && valid.All(workspace => workspace.Id != _activeWorkspaceId);
+        if (removedActive)
             _activeWorkspaceId = null;
         RenderWorkspaces();
         ShowApps();
         ApplyWorkspaceGraphics();
         if (_store is { } store)
-            _ = Task.Run(() => store.SaveWorkspaces(valid)).ContinueWith(task =>
-                DispatcherQueue.TryEnqueue(() => Status.Text = $"Could not save workspaces. {task.Exception?.InnerException?.Message}"),
-                TaskContinuationOptions.OnlyOnFaulted);
+        {
+            _ = SaveWorkspaceSnapshotAsync(store, valid);
+            if (removedActive)
+                _ = SaveSettingAsync(store, ActiveWorkspaceSetting, string.Empty, "workspace selection");
+        }
+    }
+
+    private async Task SaveWorkspaceSnapshotAsync(LibraryStore store, IReadOnlyList<Workspace> workspaces)
+    {
+        await _libraryWrites.WaitAsync();
+        try
+        {
+            await Task.Run(() => store.SaveWorkspaces(workspaces));
+        }
+        catch (Exception error) when (IsLocalError(error))
+        {
+            if (!_closed)
+                Status.Text = $"Could not save workspaces. {error.Message}";
+        }
+        finally
+        {
+            _libraryWrites.Release();
+        }
     }
 
     private async Task ExportWorkspacesAsync()

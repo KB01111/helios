@@ -67,7 +67,7 @@ public sealed partial class Dashboard
             BatteryGlyph.Foreground = brush;
             BatteryText.Foreground = brush;
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(Battery, BatteryDisplay.Label(percent, charging));
-            Battery.Visibility = Visible(_size.Width >= 700 && _preferences.ShowBattery);
+            Battery.Visibility = Visible(_size.Width >= (_shellHome ? 1110 : 700) && _preferences.ShowBattery);
         }
         catch (Exception error) when (error is System.Runtime.InteropServices.COMException or InvalidOperationException)
         {

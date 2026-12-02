@@ -301,6 +301,25 @@ public sealed partial class Dashboard
 
     private void CycleTab(int step)
     {
+        if (_shellHome)
+        {
+            // Details belongs to the tab it was opened from.
+            var tab = _screen == Screen.Details ? _returnScreen : _screen;
+            int currentXbox = tab switch
+            {
+                Screen.Home => ShellPlayHome ? 1 : 0,
+                Screen.Settings => 3,
+                _ => 2,
+            };
+            switch ((currentXbox + step + 4) % 4)
+            {
+                case 0: ShowShellHome(HomeFocus.Work); break;
+                case 1: ShowShellHome(HomeFocus.Play); break;
+                case 2: ShowGameLibrary(); break;
+                case 3: Navigate(Screen.Settings, MenuCue.Switch); break;
+            }
+            return;
+        }
         Screen[] tabs = [Screen.Home, Screen.Library, Screen.Settings];
         int current = _screen switch { Screen.Home => 0, Screen.Settings => 2, _ => 1 };
         Navigate(tabs[(current + step + tabs.Length) % tabs.Length], MenuCue.Switch);

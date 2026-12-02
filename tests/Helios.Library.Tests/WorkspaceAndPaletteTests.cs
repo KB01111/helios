@@ -18,6 +18,30 @@ public sealed class WorkspaceTests : IDisposable
     private string Db => Path.Combine(_directory, "library.db");
 
     [Fact]
+    public void ProjectRootSurvivesStoreAndExport()
+    {
+        var workspace = Workspace.Defaults[0] with { ProjectRoot = @"C:\src\hello world" };
+        var store = new LibraryStore(Db);
+        store.SaveWorkspaces([workspace]);
+        var stored = Assert.Single(store.ReadWorkspaces());
+        var imported = Assert.Single(WorkspaceDocument.Import(WorkspaceDocument.Export([stored]), [])!);
+        Assert.Equal(workspace.ProjectRoot, imported.ProjectRoot);
+        Assert.Empty(imported.LaunchItems);
+    }
+
+    [Theory]
+    [InlineData(@"C:\src\..\résumé\", @"C:\résumé")]
+    [InlineData(@"src\project", null)]
+    [InlineData(@"C:project", null)]
+    [InlineData(@"\\server\share\project", null)]
+    [InlineData(@"C:\src\bad|name", null)]
+    public void ProjectRootNormalizesWithoutRemovingTheWorkspace(string input, string? expected)
+    {
+        var workspace = Workspace.Defaults[0] with { ProjectRoot = input };
+        Assert.Equal(expected, workspace.Normalize()!.ProjectRoot);
+    }
+
+    [Fact]
     public void DefaultsAreValidAndNeverAutoLaunch()
     {
         Assert.All(Workspace.Defaults, workspace =>
@@ -68,6 +92,7 @@ public sealed class WorkspaceTests : IDisposable
         Assert.Equal("development-2", imported[0].Id);
         Assert.Equal("communication", imported[1].Id);
         Assert.Equal(Workspace.Defaults[0].Items, imported[0].Items);
+        Assert.Null(imported[0].ProjectRoot);
     }
 
     [Theory]

@@ -270,7 +270,7 @@ public sealed partial class Dashboard
                 bar.Add(view);
                 soonest = Min(soonest, widget.RefreshAfterMs);
             }
-            bool showWorkspace = _preferences.Home == HomeFocus.Work && _screen == Screen.Home && ActiveWorkspace is { } active
+            bool showWorkspace = EffectiveHome == HomeFocus.Work && _screen == Screen.Home && ActiveWorkspace is { } active
                 && active.Items.Any(item => PaletteIds.TryParsePlugin(item.Target, out _, out _));
             if (showWorkspace)
             {
@@ -285,8 +285,12 @@ public sealed partial class Dashboard
                 }
             }
             Replace(PluginBar, bar);
-            Replace(WorkspaceWidgets, workspace);
-            WorkspaceWidgets.Visibility = Visible(workspace.Count > 0);
+            // The desktop's widget column holds them windowed; the full-screen shell shows them under Workspaces.
+            Panel host = _shellHome ? ShellWorkspaceWidgets : WorkspaceWidgets, other = _shellHome ? WorkspaceWidgets : ShellWorkspaceWidgets;
+            Replace(other, []);
+            other.Visibility = Visibility.Collapsed;
+            Replace(host, workspace);
+            host.Visibility = Visible(workspace.Count > 0);
             if (IslandOpen)
                 _ = RenderIslandWidgetsAsync();
             // Ask again only as often as a visible widget wants, and never while Helios is hidden.

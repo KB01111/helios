@@ -53,6 +53,8 @@ public sealed partial class Dashboard
             };
             button.Click += (_, _) =>
             {
+                if (destination is not null)
+                    return;
                 destination = action;
                 dialog.Hide();
             };
@@ -60,7 +62,7 @@ public sealed partial class Dashboard
         }
 
         AddAction("Helios Home", () => Navigate(Screen.Home, MenuCue.Switch));
-        AddAction("Library", () => Navigate(Screen.Library, MenuCue.Switch));
+        AddAction("Library", ShowGameLibrary);
         AddAction("File Explorer", OpenFileExplorer);
         AddAction(CodingApp is { } coding ? $"Open {coding.Title}" : "Open coding app", () => _ = OpenCodingAppAsync());
         AddAction("Bluetooth devices", () => OpenSettingsPage(SettingsPage.Bluetooth));
@@ -81,6 +83,8 @@ public sealed partial class Dashboard
         });
         AddAction("Power options", () => OpenPowerMenu(fromClose: false));
 
+        dialog.Opened += (_, _) => items.Children.OfType<Button>().FirstOrDefault()?.Focus(FocusState.Programmatic);
+
         _homeMenu = dialog;
         UpdateControllerPolling();
         try
@@ -90,7 +94,7 @@ public sealed partial class Dashboard
         }
         catch (Exception error) when (IsLocalError(error))
         {
-            Status.Text = $"Could not open the Home menu. {error.Message}";
+            Status.Text = $"Could not open {dialog.Title}. {error.Message}";
         }
         finally
         {

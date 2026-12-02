@@ -1,0 +1,171 @@
+using Helios.Library;
+using Helios_Launcher.Windows;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Windows.Storage;
+using Windows.Storage.Pickers;
+using WinRT.Interop;
+
+namespace Helios_Launcher;
+
+public sealed partial class Dashboard
+{
+    private bool _openingProject;
+
+    private void RenderProjects()
+    {
+        ProjectPills.Children.Clear();
+        foreach (var project in _workspaces.Where(workspace => workspace.ProjectRoot is not null))
+        {
+            var button = WorkspacePill(project.Id, project.Icon, project.Name);
+            button.Style = AppResources.Get<Style>("HeliosShellAction");
+            ToolTipService.SetToolTip(button, project.ProjectRoot);
+            ProjectPills.Children.Add(button);
+        }
+        ProjectsScroll.Visibility = Visible(ProjectPills.Children.Count > 0);
+        RenderProjectSelection();
+    }
+
+    private void RenderProjectSelection()
+    {
+        var project = ActiveWorkspace;
+        var root = project?.ProjectRoot;
+        ProjectSelection.Visibility = Visible(root is not null);
+        ProjectEmpty.Visibility = Visible(ProjectPills.Children.Count == 0);
+        ProjectName.Text = root is null ? string.Empty : project!.Name;
+        ProjectPath.Text = root is null ? string.Empty : DisplayPath(root);
+        ToolTipService.SetToolTip(ProjectPath, root);
+        ProjectIssue.Visibility = Visibility.Collapsed;
+        ProjectCodingText.Text = CodingApp is { } coding ? $"Open {coding.Title}" : "Coding app";
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(ProjectCoding, ProjectCodingText.Text);
+        var tools = new MenuFlyout();
+        foreach (var app in _games.Where(game => game.IsApp && game.IsAvailable))
+        {
+            if (ProductivityApps.TerminalCommand(app.Target) is not { } command)
+                continue;
+            var item = new MenuFlyoutItem { Text = app.Title };
+            item.Click += async (_, _) => await RunProjectActionAsync(path => TerminalToolLaunch.Open(command, path));
+            tools.Items.Add(item);
+        }
+        ProjectTools.Visibility = Visible(tools.Items.Count > 0);
+        ProjectTools.Flyout = tools;
+    }
+
+    /// <summary>Shortens the user's profile folder to <c>~</c> so the project's own folders stay visible on one line.</summary>
+    private static string DisplayPath(string root)
+    {
+        string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile).TrimEnd('\\');
+        return profile.Length > 0 && root.StartsWith(profile + '\\', StringComparison.OrdinalIgnoreCase)
+            ? "~" + root[profile.Length..]
+            : root;
+    }
+
+    private async Task<StorageFolder?> PickWorkspaceFolderAsync()
+    {
+        if (_picking)
+            return null;
+        _picking = true;
+        try
+        {
+            var picker = new FolderPicker();
+            picker.FileTypeFilter.Add("*");
+            InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(_window));
+            return await picker.PickSingleFolderAsync();
+        }
+        catch (Exception error) when (IsLocalError(error))
+        {
+            Status.Text = $"Could not open the folder picker. {error.Message}";
+            return null;
+        }
+        finally
+        {
+            _picking = false;
+        }
+    }
+
+    private async Task SetProjectFolderAsync(string? workspaceId = null)
+    {
+        if (_store is null || await PickWorkspaceFolderAsync() is not { } folder || _closed)
+            return;
+
+        if (Workspace.NormalizeProjectRoot(folder.Path) is not { } root)
+        {
+            Status.Text = "Choose a project folder on a Windows drive.";
+            return;
+        }
+
+        var existing = _workspaces.FirstOrDefault(project =>
+            string.Equals(project.ProjectRoot, root, StringComparison.OrdinalIgnoreCase));
+        if (existing is not null)
+        {
+            if (workspaceId is not null && workspaceId != existing.Id)
+            {
+                Status.Text = $"That folder is already pinned as {existing.Name}.";
+                return;
+            }
+            SelectWorkspace(existing.Id, fromInput: true);
+            FocusProjectPill(existing.Id);
+            return;
+        }
+        if (workspaceId is not null)
+        {
+            UpdateWorkspace(workspaceId, project => project with { ProjectRoot = root });
+            FocusProjectPill(workspaceId);
+            return;
+        }
+
+        string name = string.IsNullOrWhiteSpace(folder.DisplayName) ? root : folder.DisplayName;
+        string id = Workspace.NewId(name, _workspaces.Select(workspace => workspace.Id));
+        SaveWorkspaces([.. _workspaces, new Workspace(id, name, Workspace.Icons[0], [], ProjectRoot: root)]);
+        SelectWorkspace(id, fromInput: true);
+        FocusProjectPill(id);
+    }
+
+    private void FocusProjectPill(string id)
+    {
+        if (_screen == Screen.Home && ShellWorkHome
+            && ProjectPills.Children.OfType<Button>().FirstOrDefault(button => (string?)button.Tag == id) is { } pill)
+            pill.Focus(FocusState.Programmatic);
+    }
+
+    private async Task RunProjectActionAsync(Action<string> open)
+    {
+        if (_openingProject || ActiveWorkspace is not { ProjectRoot: { } path } project)
+            return;
+        _openingProject = true;
+        try
+        {
+            await Task.Run(() =>
+            {
+                if (!Directory.Exists(path))
+                    throw new DirectoryNotFoundException("Choose the current location of this project.");
+                open(path);
+            });
+        }
+        catch (DirectoryNotFoundException)
+        {
+            if (!_closed && ActiveWorkspace == project)
+                ProjectIssue.Visibility = Visibility.Visible;
+            Status.Text = "Project folder is unavailable.";
+        }
+        catch (Exception error) when (IsLocalError(error))
+        {
+            Status.Text = $"Could not open the project action. {error.Message}";
+        }
+        finally
+        {
+            _openingProject = false;
+        }
+    }
+
+    private async void PinProjectClicked(object sender, RoutedEventArgs args) => await SetProjectFolderAsync();
+    private async void ChangeProjectFolderClicked(object sender, RoutedEventArgs args)
+    {
+        if (ActiveWorkspace is { } project)
+            await SetProjectFolderAsync(project.Id);
+    }
+    private async void ProjectFolderClicked(object sender, RoutedEventArgs args) =>
+        await RunProjectActionAsync(path => GameLaunch.Open(path));
+    private async void ProjectTerminalClicked(object sender, RoutedEventArgs args) =>
+        await RunProjectActionAsync(TerminalToolLaunch.OpenShell);
+}

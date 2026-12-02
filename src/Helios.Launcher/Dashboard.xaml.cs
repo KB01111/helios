@@ -39,6 +39,9 @@ public sealed partial class Dashboard : Page
     {
         _window = window;
         _launch = launch;
+        // Matches the window mode MainWindow applies next; FullScreenChanged corrects it if that differs.
+        _shellHome = XboxMode.IsActive() == true
+            || (!Inspection.Enabled && (desktopFullScreen || launch.FromStartupTask || launch.FromGamingShell));
         DesktopFullScreenPreference = desktopFullScreen;
         CreateGraphics();
         InitializeComponent();
@@ -67,6 +70,7 @@ public sealed partial class Dashboard : Page
         Loaded += LoadLibrary;
         _window.Activated += WindowActivated;
         _window.XboxModeChanged += XboxModeChanged;
+        _window.FullScreenChanged += () => RefreshShellPresentation(force: false);
         _window.Closed += (_, _) =>
         {
             _closed = true;
@@ -76,7 +80,9 @@ public sealed partial class Dashboard : Page
             _clock.Stop();
             _backgroundDelay.Stop();
             _backdropDelay.Stop();
+            CancelWallpaperAccentLoad();
         };
+        ObserveContrastSettings();
         InitializeShell();
         InitializeOverlay();
         InitializeSwitcher();
@@ -102,6 +108,7 @@ public sealed partial class Dashboard : Page
         UpdateControllerPolling();
         if (!active)
         {
+            CancelWallpaperAccentLoad();
             ClosePalette(animate: false);
             CloseIsland(animate: false);
             CloseControlCenter(animate: false);
@@ -124,10 +131,8 @@ public sealed partial class Dashboard : Page
         if (returning)
             AnimateReturn();
         if (ProcessMode.IsBackground)
-        {
             ApplyProcessMode(false);
-            _clock.Start();
-        }
+        _clock.Start();
         ResumeBar();
         UpdateDock();
         UpdateVolumeStatus(); // The volume may have changed in a game or an app.
@@ -135,6 +140,8 @@ public sealed partial class Dashboard : Page
         UpdateClock();
         UpdateBattery();
         UpdateXboxChrome();
+        if (ShellPlayHome && _screen == Screen.Home)
+            _ = RefreshPlayHeroAsync();
         ApplyBackdrop(_pendingBackdrop);
         if (_refreshPending)
             _ = RefreshLibraryAsync();
@@ -162,23 +169,50 @@ public sealed partial class Dashboard : Page
 
     private void XboxModeChanged()
     {
+        _window.SetFullScreen(XboxMode.IsActive() == true || DesktopFullScreenPreference);
+        RefreshShellPresentation(force: true);
         UpdateXboxChrome();
         UpdateControllerPolling(); // Alt+Tab belongs to the Helios switcher only in Xbox mode.
         UpdateAppsHint();
-        _window.SetFullScreen(XboxMode.IsActive() == true || DesktopFullScreenPreference);
         if (XboxMode.IsActive() != true && PowerMenuOpen)
             ClosePowerMenu(); // "Return to desktop" choices no longer apply.
         if (_screen == Screen.Settings)
             _ = RefreshStartupAsync();
     }
 
+    /// <summary>
+    /// Helios presents as the shell (Work and Play, dock, wallpaper, quick controls) whenever it fills the screen:
+    /// as the Xbox mode home, and full screen on the regular desktop, where it stands in for the Windows desktop.
+    /// A window on the desktop keeps the classic Home.
+    /// </summary>
+    private void RefreshShellPresentation(bool force)
+    {
+        bool shell = XboxMode.IsActive() == true || _window.IsFullScreen;
+        if (shell == _shellHome && !force)
+            return;
+        _shellHome = shell;
+        if (!IsLoaded || _closed)
+            return; // The first render reads the flag.
+        ApplyHomeFocus();
+        ApplyWorkspaceGraphics();
+        RenderWorkspaces();
+        RenderHomeTabs();
+        if (_screen == Screen.Home)
+        {
+            RefreshHomeHero();
+            DispatcherQueue.TryEnqueue(RestoreFocus);
+        }
+        UpdateBlur();
+        ApplyBackdropBrightness();
+        ApplyBackdrop(_pendingBackdrop);
+        UpdateHints();
+    }
+
     private void UpdateXboxChrome()
     {
         bool active = XboxMode.IsActive() == true;
-        XboxBadge.Visibility = Visible(active);
         // As the Xbox mode home, closing Helios would leave an empty session, so offer the desktop instead.
         ExitGlyph.Glyph = active ? "\uE7F4" : "\uE8BB";
-        ExitLabel.Visibility = Visible(active);
         AutomationPropertiesHelper.SetName(ExitButton, active ? "Return to the Windows desktop" : "Exit Helios");
         AboutExitButton.Content = XboxMode.IsManagedHome() ? "Close Helios" : "Exit Helios";
     }
@@ -188,16 +222,20 @@ public sealed partial class Dashboard : Page
         var now = DateTime.Now;
         Clock.Text = now.ToString(_preferences.Clock24Hour ? "HH:mm" : "t");
         RenderDesktopClock(now);
+        if (DesktopClock.Visibility == Visibility.Visible)
+        {
+            DesktopClockTime.Text = Clock.Text;
+            DesktopClockDate.Text = now.ToString("dddd, MMMM d");
+        }
     }
 
     private void RootResized(object sender, SizeChangedEventArgs args)
     {
         bool narrow = args.NewSize.Width < 900;
         double gutter = narrow ? 16 : 40;
-        Header.Padding = new Thickness(gutter, narrow ? 10 : 18, gutter, 6);
         Body.Padding = new Thickness(gutter, 8, gutter, 24);
+        ProjectActions.Orientation = args.NewSize.Width < 620 ? Orientation.Vertical : Orientation.Horizontal;
         Footer.Padding = new Thickness(gutter, 8, gutter, narrow ? 10 : 16);
-        Brand.Visibility = Visible(!narrow);
         LayoutSettings(narrow);
         PowerCard.Width = Math.Min(420, Math.Max(280, args.NewSize.Width - 32));
         BackdropHost.CenterPoint = new Vector3((float)args.NewSize.Width / 2, (float)args.NewSize.Height / 2, 0);
@@ -230,12 +268,9 @@ public sealed partial class Dashboard : Page
         if (screen != Screen.Library)
             KeyboardPane.Visibility = Visibility.Collapsed;
         ContentScroll.ChangeView(null, 0, null, disableAnimation: true);
-        bool homeTab = screen == Screen.Home || (screen == Screen.Details && _returnScreen == Screen.Home);
-        SetTab(HomeTab, homeTab);
-        SetTab(LibraryTab, !homeTab && screen is Screen.Library or Screen.Picker or Screen.Details);
-        SetTab(SettingsTab, screen == Screen.Settings);
-        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, MoveTabIndicator);
+        RenderHomeTabs();
         UpdateBlur();
+        ApplyBackdropBrightness();
         if (changed)
             AnimateIn(screen switch
             {
@@ -248,9 +283,11 @@ public sealed partial class Dashboard : Page
         if (screen == Screen.Settings)
             _ = RefreshStartupAsync();
         if (screen == Screen.Home)
-            QueueBackdrop(_featured);
+            RefreshHomeHero();
         else if (screen == Screen.Details)
             QueueBackdrop(_selected);
+        else if (_shellHome)
+            QueueBackdrop(_featured);
         UpdateHints();
         DispatcherQueue.TryEnqueue(RestoreFocus);
     }
@@ -282,6 +319,11 @@ public sealed partial class Dashboard : Page
 
         Control control = _screen switch
         {
+            Screen.Home when ShellWorkHome => ProjectPills.Children.OfType<Button>()
+                .FirstOrDefault(button => (string?)button.Tag == _activeWorkspaceId) ?? PinProjectButton,
+            // While a Steam window is being verified, Resume is disabled and cannot take focus.
+            Screen.Home when ShellPlayHome => HeroAction.IsEnabled ? HeroAction
+                : HeroBrowse.Visibility == Visibility.Visible ? HeroBrowse : XboxPlayTab,
             Screen.Home when DesktopHome => DesktopIconButton(DesktopIcons.TryGetElement(0))
                 ?? TileButton(DesktopRecent.TryGetElement(0)) ?? DockStart,
             Screen.Home => _games.Count > 0 && TileButton(Shelf.TryGetElement(0)) is { } first ? first
@@ -338,9 +380,21 @@ public sealed partial class Dashboard : Page
         Shelf.ItemsSource = shelf.Select(game => new Tile(game, style)).ToArray();
         ShowApps();
         Favorites.ItemsSource = favorites.Select(game => new Tile(game, style)).ToArray();
-        ShelfRow.Visibility = Visible(!desktop && shelf.Count > 0);
-        FavoritesRow.Visibility = Visible(!desktop && favorites.Count > 0);
-        UpdateHero(_featured);
+        ShelfRow.Visibility = Visible(!desktop && !ShellWorkHome && shelf.Count > 0);
+        FavoritesRow.Visibility = Visible(!desktop && !ShellWorkHome && favorites.Count > 0);
+        if (_screen == Screen.Home)
+            RefreshHomeHero();
+    }
+
+    private void RefreshHomeHero()
+    {
+        if (ShellPlayHome)
+            _ = RefreshPlayHeroAsync();
+        else
+        {
+            HeroBrowse.Visibility = Visibility.Collapsed;
+            UpdateHero(_featured);
+        }
     }
 
     private void UpdateHero(GameEntry? game)
@@ -371,15 +425,22 @@ public sealed partial class Dashboard : Page
     // Store logos are icons, not scenery, so only real artwork becomes the ambient backdrop.
     private void ApplyBackdrop(GameEntry? game)
     {
-        string? path = _theme.Backdrop switch
+        if (_shellHome)
+            ReadContrastSettings();
+        string? path = HideXboxArtwork ? null : _theme.Backdrop switch
         {
             BackdropStyle.Picture => _theme.Picture,
             BackdropStyle.Solid => null,
+            _ when WorkWallpaperVisible => WorkWallpaper,
             _ => game is { Source: not (GameSource.Windows or GameSource.App) } ? game.Artwork : null,
         };
-        UpdateAmbient(game);
+        RenderArtworkVisibility();
+        // One wallpaper-accent setting for both homes; with artwork hidden (high contrast) the path is null and the
+        // theme accent comes back.
         if (_preferences.MatchWallpaper && _screen == Screen.Home)
             _ = MatchWallpaperAccentAsync(path);
+        if (!_graphics.Suspended && !HideXboxArtwork)
+            UpdateAmbient(WorkWallpaperVisible ? null : game);
         if (path == _backdropPath)
             return;
         _backdropPath = path;
@@ -542,8 +603,11 @@ public sealed partial class Dashboard : Page
             });
         if (_screen == Screen.Home)
         {
-            _featured = game;
-            UpdateHero(game);
+            if (!_shellHome)
+            {
+                _featured = game;
+                UpdateHero(game);
+            }
             AnchorShelf(tile);
         }
         else if (_screen == Screen.Library)
@@ -612,20 +676,27 @@ public sealed partial class Dashboard : Page
             _ => [InputHints.Of("Move", "Tab", string.Empty), select, back, InputHints.Of("Tabs", string.Empty, "LB RB")],
         };
         InputHints.Render(Hints, hints, controllerHints);
+        FitShellFooter();
         if (AnimationsEnabled)
             Motion.Enter(Hints, new Vector3(0, 4, 0), 260, fromOpacity: .4f);
     }
 
     private static Visibility Visible(bool show) => show ? Visibility.Visible : Visibility.Collapsed;
 
-    private void HomeClicked(object sender, RoutedEventArgs args) => Navigate(Screen.Home, MenuCue.Switch);
+    private void HomeClicked(object sender, RoutedEventArgs args)
+    {
+        if (_shellHome)
+            ShowShellHome(HomeFocus.Work);
+        else
+            Navigate(Screen.Home, MenuCue.Switch);
+    }
     private void LibraryClicked(object sender, RoutedEventArgs args) => Navigate(Screen.Library, MenuCue.Switch);
     private void SettingsClicked(object sender, RoutedEventArgs args) => Navigate(Screen.Settings, MenuCue.Switch);
     private void BackClicked(object sender, RoutedEventArgs args) => Back();
     private void SearchChanged(object sender, TextChangedEventArgs args) => ShowLibrary();
     private void HeroDetailsClicked(object sender, RoutedEventArgs args)
     {
-        if (_featured is { } game)
+        if ((ShellPlayHome ? _playGame : _featured) is { } game)
             OpenDetails(game);
     }
 

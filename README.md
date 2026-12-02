@@ -42,7 +42,7 @@ Right-click an icon for Open, Favorite, Details and Workspaces. Inside a workspa
 
 ### Workspaces
 
-Development, Communication, Research, Business, Focus, Entertainment and Gaming come built in. Selecting one in the dock puts its items on the desktop. Opening a workspace (**Open** in its menu, or **Open** from the desktop's menu) also starts the items you marked **Start when it opens**. Nothing else launches on its own.
+Development, Communication, Research, Business, Focus, Entertainment and Gaming come built in. On the windowed desktop, selecting one in the dock puts its items on the desktop. In the full-screen **Work** view, selecting one shows its apps on the shelf and its folders, websites and commands as shortcuts. Opening a workspace (**Open** in its menu, or **Open** from the desktop's menu) also starts the items you marked **Start when it opens**. Nothing else launches on its own.
 
 Right-click a workspace in the dock (or press Shift+F10) to rename, duplicate, reorder or delete it, add a folder or website, or export and import all workspaces as a `.helios-workspaces.json` file. The **+** button creates one. To add an app, right-click its icon or tile and choose **Workspaces**. A workspace can carry a graphics level, which applies while it is selected (Focus uses Performance).
 
@@ -93,11 +93,19 @@ Add-AppxPackage -Path .\artifacts\Helios-Home-0.4.0-x64.msix -DependencyPath $de
 
 Press `Win+G`, or the controller’s Xbox button when it opens Game Bar, and choose **Helios Home** in the widget menu. Favorite it for quick access. **Helios Home** and **Library** open the matching launcher page. **Back to game** closes the widget. Use `Win+G` again if Game Bar remains open. Inside the launcher, the **Home menu** button or `Ctrl+Shift+H` opens a quick menu for Home, Library, Game Bar and power options. Overlay availability depends on Game Bar and the game’s display mode. [Game Bar fullscreen limits](https://learn.microsoft.com/en-us/xbox/game-bar/known-issues)
 
-## Work in Xbox mode
+## Work and Play: the full-screen shell
 
-Home has an **Apps** row next to your games. Helios finds work apps through the Start menu and Windows packages, including T3 Code, Claude, Cursor, OpenCode, Antigravity and VS Code. It also checks your PATH for supported coding tools such as Codex CLI, Claude Code and Gemini CLI. To add another app, open **Games → Apps** and use **Add file** or **Installed app**. Apps open maximized in Xbox mode, show **Open** instead of **Play**, and never start a game session.
+Whenever Helios fills the screen, as the Xbox mode home or full screen on the regular desktop (F11, or **Full screen on the desktop** under **Display and startup** in Settings), it presents as the shell: the island top bar, the Work and Play views and a dock over an original wallpaper, with a large clock on Work when the screen has room. A window on the desktop keeps the desktop Home described above. Use **Work** or **Play** in the top bar. Home returns to the view you last used in the running session. **Settings → Appearance → Home** chooses the default at startup.
 
-The coding shortcut on Home, in the Home menu, and in the command palette opens T3 Code by default. Change it in **Settings → Apps and switching → Default coding app**. The Home menu (**Ctrl+Shift+H**) also opens File Explorer and Bluetooth devices from any launcher screen.
+- **Work** starts with pinned projects. Choose **Pin project** and pick a drive-letter folder. Select a project to open its folder, start a terminal there, or run an installed coding tool from its root. **Change project folder** is in the project's context menu. The dock opens search, your coding app, File Explorer, or the window switcher.
+- **Play** offers **Resume** when Helios identifies the live window for its tracked game. **Play again** starts the most recently played available game. **Browse games** opens the full library. Use **Switch apps** to return to a game when Windows prevents the direct foreground handoff.
+- The status island opens the **Control Center** in both presentations, with sound, radios, HDR, the power mode, media and links to Windows' audio output and display settings. **Desktop** returns to the Windows desktop in Xbox mode; outside it the same button closes Helios.
+
+Helios finds work apps through the Start menu and Windows packages, including T3 Code, Claude, Cursor, OpenCode, Antigravity and VS Code. It checks PATH for supported coding tools such as Codex CLI, Claude Code and Gemini CLI. To add another app, open **Games → Apps** and use **Add file** or **Installed app**. In Xbox mode, desktop apps started from a file path are asked to open maximized; packaged apps and PATH coding tools open however they choose.
+
+The coding shortcut opens T3 Code by default when installed. Change it in **Settings → Apps and switching → Default coding app**. The shortcut opens or activates that app. Use **Terminal here** or **Coding tools here** for commands that need the pinned working directory. Find projects by name in the command palette with **Ctrl+Space**. **Ctrl+Shift+H** opens the Home menu, which also includes File Explorer and Bluetooth.
+
+Work uses an original Helios wallpaper with the default backdrop. Picture and Solid follow the saved theme. Turn on **Settings → Appearance → Xbox Home accent → From wallpaper** to sample an accent when suitable colors are available.
 
 Use **Settings → Bluetooth** to see paired devices and scan for nearby ones. Choose **Pair** and follow Windows prompts. For reconnection and Bluetooth radio controls, open **Windows Bluetooth settings**. **Settings → Windows** links directly to system pages such as Network, Display, Sound, and Windows Update.
 

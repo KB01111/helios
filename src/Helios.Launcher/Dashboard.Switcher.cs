@@ -178,18 +178,24 @@ public sealed partial class Dashboard
     private void ShowApps()
     {
         ShowDesktop();
-        var apps = LibraryViews.Apps(_games);
+        var apps = _shellHome ? WorkspaceApps() : LibraryViews.Apps(_games);
         var style = AppTileStyle;
-        AppsHint.Text = AppsHintText();
-        if (AppsShelf.ItemsSource is not Tile[] shown || shown.Length != apps.Count
-            || !shown.Zip(apps).All(pair => pair.First.Game == pair.Second && pair.First.Style == style))
-            AppsShelf.ItemsSource = apps.Select(app => new Tile(app, style)).ToArray(); // Unchanged keeps realized tiles and focus.
-        var visibility = Visible(!DesktopHome && apps.Count > 0);
+        bool inWorkspace = ShellWorkHome && ActiveWorkspace is not null;
+        AppsHint.Text = inWorkspace && apps.Count == 0
+            ? "None of this workspace's apps are installed. Right-click an app in Games → Apps to add it."
+            : AppsHintText();
+        // A pinned project with no apps of its own is fully represented by the Projects card on Work.
+        bool projectOnly = ShellWorkHome && ActiveWorkspace is { ProjectRoot: not null } && apps.Count == 0;
+        var visibility = Visible(!DesktopHome && !ShellPlayHome && !projectOnly && (apps.Count > 0 || inWorkspace));
         if (AppsRow.Visibility != visibility)
         {
             AppsRow.Visibility = visibility;
             ApplyLayoutMetrics(); // The hero gives up room so Home still fits the screen.
         }
+        if (AppsShelf.ItemsSource is Tile[] shown && shown.Length == apps.Count
+            && shown.Zip(apps).All(pair => pair.First.Game == pair.Second && pair.First.Style == style))
+            return; // Unchanged: keep realized tiles and their focus.
+        AppsShelf.ItemsSource = apps.Select(app => new Tile(app, style)).ToArray();
     }
 
     private void UpdateAppsHint() => AppsHint.Text = AppsHintText();

@@ -5,6 +5,33 @@ namespace Helios.Library;
 
 public static partial class SteamLibrary
 {
+    /// <summary>Confirms a Steam executable against the app's local install manifest.</summary>
+    public static bool MatchesInstalledGame(string? executable, string appId)
+    {
+        if (executable is null || !Path.IsPathFullyQualified(executable)
+            || executable.StartsWith(@"\\", StringComparison.Ordinal) || !GameEntry.IsValidTarget(GameSource.Steam, appId))
+            return false;
+        try
+        {
+            for (var folder = new FileInfo(executable).Directory; folder?.Parent?.Parent is { } apps; folder = folder.Parent)
+            {
+                if (!folder.Parent.Name.Equals("common", StringComparison.OrdinalIgnoreCase)
+                    || !apps.Name.Equals("steamapps", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                var manifest = ReadVdf(Path.Combine(apps.FullName, $"appmanifest_{appId}.acf"));
+                return manifest.GetValueOrDefault("AppState") is Dictionary<string, object> fields
+                    && fields.GetValueOrDefault("appid") as string == appId
+                    && string.Equals(fields.GetValueOrDefault("installdir") as string, folder.Name, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or FormatException or ArgumentException)
+        {
+            // A missing or unreadable manifest leaves the title unverified.
+        }
+        return false;
+    }
+
     public static GameScan Scan(string? root, CancellationToken cancellation = default)
     {
         cancellation.ThrowIfCancellationRequested();

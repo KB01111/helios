@@ -485,6 +485,12 @@ public sealed partial class Dashboard
         OpenPowerMenu(fromClose: false);
     }
 
+    private void ControlDisplayClicked(object sender, RoutedEventArgs args)
+    {
+        CloseControlCenter(animate: false);
+        OpenSettingsPage(SettingsPage.Display);
+    }
+
     private void ControlSettingsClicked(object sender, RoutedEventArgs args)
     {
         CloseControlCenter(animate: false);

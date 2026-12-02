@@ -454,7 +454,9 @@ public sealed partial class Dashboard
         await LaunchAsync(_selected, DetailsArtFrame.Visibility == Visibility.Visible ? DetailsArtFrame : null);
     private async void HeroClicked(object sender, RoutedEventArgs args)
     {
-        if (_featured is { } game)
+        if (ShellPlayHome)
+            await RunPlayActionAsync();
+        else if (_featured is { } game)
             await LaunchAsync(game, RealizedTile(game.Id));
         else
             Navigate(Screen.Library, MenuCue.Switch);

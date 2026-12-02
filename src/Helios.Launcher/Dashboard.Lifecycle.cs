@@ -73,6 +73,12 @@ public sealed partial class Dashboard
     private void SessionStateChanged(SessionState previous, SessionState next)
     {
         var policy = _lifecycle.Policy;
+        if (_shellHome && next == SessionState.Game)
+        {
+            CancelWallpaperAccentLoad();
+            _graphics.SetSuspended(true);
+            _clock.Stop();
+        }
         if (!policy.AllowPlugins)
             StopPluginRefresh();
         else if (next == SessionState.Foreground && previous != SessionState.Startup)
