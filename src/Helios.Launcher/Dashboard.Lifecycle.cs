@@ -73,7 +73,7 @@ public sealed partial class Dashboard
     private void SessionStateChanged(SessionState previous, SessionState next)
     {
         var policy = _lifecycle.Policy;
-        if (_xboxHomeActive && next == SessionState.Game)
+        if (_shellHome && next == SessionState.Game)
         {
             CancelWallpaperAccentLoad();
             _graphics.SetSuspended(true);

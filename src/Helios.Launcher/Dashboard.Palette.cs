@@ -329,9 +329,9 @@ public sealed partial class Dashboard
             case "helios.home.work": ApplyHomeCommand(HomeFocus.Work); break;
             case "helios.home.play": ApplyHomeCommand(HomeFocus.Play); break;
             case "helios.explorer": OpenFileExplorer(); break;
-            case "helios.quick-controls" when _xboxHomeActive: await OpenHomeMenuAsync(quickControls: true); break;
-            case "helios.project.pin" when _xboxHomeActive:
-                ShowXboxHome(HomeFocus.Work);
+            case "helios.quick-controls" when _shellHome: await OpenHomeMenuAsync(quickControls: true); break;
+            case "helios.project.pin" when _shellHome:
+                ShowShellHome(HomeFocus.Work);
                 await SetProjectFolderAsync();
                 break;
             case "helios.core.restart": await RestartCoreAsync(); break;

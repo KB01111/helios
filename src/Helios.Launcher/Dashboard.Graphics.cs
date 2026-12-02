@@ -87,7 +87,7 @@ public sealed partial class Dashboard
     {
         if (tile.Tag is not GameEntry game || IntroShowing || PowerMenuOpen)
             return;
-        if (_screen == Screen.Home && !_xboxHomeActive && _featured?.Id != game.Id)
+        if (_screen == Screen.Home && !_shellHome && _featured?.Id != game.Id)
         {
             _featured = game;
             UpdateHero(game);

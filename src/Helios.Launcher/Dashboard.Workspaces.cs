@@ -53,8 +53,8 @@ public sealed partial class Dashboard
     private void ApplyHomeFocus()
     {
         bool work = EffectiveHome == HomeFocus.Work;
-        ProjectsPanel.Visibility = Visible(XboxWorkHome);
-        WorkspacesRow.Visibility = Visible(work && (XboxWorkHome || _workspaces.Count > 0));
+        ProjectsPanel.Visibility = Visible(ShellWorkHome);
+        WorkspacesRow.Visibility = Visible(work && (ShellWorkHome || _workspaces.Count > 0));
         ApplyHeroVisibility();
         UIElement[] order = work
             ? [WorkspacesRow, AppsRow, HeroArea, ShelfRow, FavoritesRow]
@@ -69,8 +69,8 @@ public sealed partial class Dashboard
             }
         }
         ShowApps();
-        ShelfRow.Visibility = Visible(!XboxWorkHome && Shelf.ItemsSource is Tile[] { Length: > 0 });
-        FavoritesRow.Visibility = Visible(!XboxWorkHome && Favorites.ItemsSource is Tile[] { Length: > 0 });
+        ShelfRow.Visibility = Visible(!ShellWorkHome && Shelf.ItemsSource is Tile[] { Length: > 0 });
+        FavoritesRow.Visibility = Visible(!ShellWorkHome && Favorites.ItemsSource is Tile[] { Length: > 0 });
         ApplyLayoutMetrics();
     }
 
@@ -80,7 +80,7 @@ public sealed partial class Dashboard
     {
         WorkspacePills.Children.Clear();
         WorkspacePills.Children.Add(WorkspacePill(null, "", "All apps"));
-        foreach (var workspace in _workspaces.Where(workspace => !_xboxHomeActive || workspace.ProjectRoot is null))
+        foreach (var workspace in _workspaces.Where(workspace => !_shellHome || workspace.ProjectRoot is null))
             WorkspacePills.Children.Add(WorkspacePill(workspace.Id, workspace.Icon, workspace.Name));
         var add = new Button
         {
@@ -166,8 +166,8 @@ public sealed partial class Dashboard
     {
         if (!_workspaces.Any(workspace => workspace.Id == id))
             return;
-        if (_xboxHomeActive && (_screen != Screen.Home || !XboxWorkHome))
-            ShowXboxHome(HomeFocus.Work);
+        if (_shellHome && (_screen != Screen.Home || !ShellWorkHome))
+            ShowShellHome(HomeFocus.Work);
         else if (_screen != Screen.Home)
             Navigate(Screen.Home, MenuCue.Switch);
         SelectWorkspace(id, fromInput: true);

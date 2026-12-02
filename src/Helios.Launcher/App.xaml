@@ -14,8 +14,10 @@
                 <ResourceDictionary x:Key="Dark">
                     <SolidColorBrush x:Key="HeliosBase" Color="#0D0F15" />
                     <SolidColorBrush x:Key="HeliosPanel" Color="#E6151820" />
-                    <SolidColorBrush x:Key="HeliosShellPanel" Color="#F2111720" />
+                    <!-- In-app acrylic over the wallpaper. Windows swaps in the fallback colour when transparency effects are off. -->
+                    <AcrylicBrush x:Key="HeliosShellPanel" TintColor="#111720" TintOpacity=".78" TintLuminosityOpacity=".9" FallbackColor="#F2111720" />
                     <SolidColorBrush x:Key="HeliosShellOutline" Color="#C2A0B1C2" />
+                    <SolidColorBrush x:Key="HeliosShellEdge" Color="#38FFFFFF" />
                     <SolidColorBrush x:Key="HeliosCard" Color="#B31A1E28" />
                     <SolidColorBrush x:Key="HeliosChip" Color="#24FFFFFF" />
                     <SolidColorBrush x:Key="HeliosHover" Color="#1AFFFFFF" />
@@ -29,8 +31,9 @@
                 <ResourceDictionary x:Key="Light">
                     <SolidColorBrush x:Key="HeliosBase" Color="#F3EFEA" />
                     <SolidColorBrush x:Key="HeliosPanel" Color="#EEFFFBF7" />
-                    <SolidColorBrush x:Key="HeliosShellPanel" Color="#F8FFFBF7" />
+                    <AcrylicBrush x:Key="HeliosShellPanel" TintColor="#FFFBF7" TintOpacity=".82" TintLuminosityOpacity=".92" FallbackColor="#F8FFFBF7" />
                     <SolidColorBrush x:Key="HeliosShellOutline" Color="#756E64" />
+                    <SolidColorBrush x:Key="HeliosShellEdge" Color="#26000000" />
                     <SolidColorBrush x:Key="HeliosCard" Color="#CCFFFFFF" />
                     <SolidColorBrush x:Key="HeliosChip" Color="#14000000" />
                     <SolidColorBrush x:Key="HeliosHover" Color="#0F000000" />
@@ -45,6 +48,7 @@
                     <SolidColorBrush x:Key="HeliosPanel" Color="{ThemeResource SystemColorWindowColor}" />
                     <SolidColorBrush x:Key="HeliosShellPanel" Color="{ThemeResource SystemColorWindowColor}" />
                     <SolidColorBrush x:Key="HeliosShellOutline" Color="{ThemeResource SystemColorWindowTextColor}" />
+                    <SolidColorBrush x:Key="HeliosShellEdge" Color="{ThemeResource SystemColorWindowTextColor}" />
                     <SolidColorBrush x:Key="HeliosCard" Color="{ThemeResource SystemColorWindowColor}" />
                     <SolidColorBrush x:Key="HeliosChip" Color="{ThemeResource SystemColorButtonFaceColor}" />
                     <SolidColorBrush x:Key="HeliosHover" Color="{ThemeResource SystemColorHighlightColor}" />
@@ -109,6 +113,14 @@
                 <Setter Property="BorderBrush" Value="{ThemeResource HeliosShellOutline}" />
                 <Setter Property="BorderThickness" Value="1" />
                 <Setter Property="CornerRadius" Value="13" />
+            </Style>
+            <!-- Borderless dock entry: icon and label on the shared shell panel. -->
+            <Style x:Key="HeliosDockAction" TargetType="Button" BasedOn="{StaticResource HeliosPill}">
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="Padding" Value="16,8" />
+                <Setter Property="MinHeight" Value="42" />
+                <Setter Property="CornerRadius" Value="14" />
+                <Setter Property="FontSize" Value="14" />
             </Style>
             <Style x:Key="HeliosAccentPill" TargetType="Button" BasedOn="{StaticResource HeliosPill}">
                 <Setter Property="Background" Value="{ThemeResource HeliosAccent}" />

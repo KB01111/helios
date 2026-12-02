@@ -16,7 +16,7 @@ public sealed partial class Dashboard
     private async Task RefreshPlayHeroAsync()
     {
         int check = ++_playCheck;
-        if (_closed || _screen != Screen.Home || !XboxPlayHome)
+        if (_closed || _screen != Screen.Home || !ShellPlayHome)
             return;
 
         if (!_windowActive || _session is not { } session)
@@ -46,7 +46,7 @@ public sealed partial class Dashboard
                 HeroActionText.Text = "Checking game…";
                 HeroAction.IsEnabled = false;
                 bool verified = await Task.Run(() => SteamLibrary.MatchesInstalledGame(target.ProcessPath, game.Target));
-                if (_closed || check != _playCheck || !XboxPlayHome || _screen != Screen.Home || !_windowActive)
+                if (_closed || check != _playCheck || !ShellPlayHome || _screen != Screen.Home || !_windowActive)
                     return;
                 if (!verified || !ReferenceEquals(_session, session) || _sessionPid != target.ProcessId || !TaskWindows.IsSameWindow(target))
                     target = null;

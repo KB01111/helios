@@ -33,9 +33,11 @@ public sealed partial class Dashboard
         ProjectSelection.Visibility = Visible(root is not null);
         ProjectEmpty.Visibility = Visible(ProjectPills.Children.Count == 0);
         ProjectName.Text = root is null ? string.Empty : project!.Name;
-        ProjectPath.Text = root ?? string.Empty;
+        ProjectPath.Text = root is null ? string.Empty : DisplayPath(root);
+        ToolTipService.SetToolTip(ProjectPath, root);
         ProjectIssue.Visibility = Visibility.Collapsed;
-        ProjectCoding.Content = CodingApp is { } coding ? $"Open {coding.Title}" : "Coding app";
+        ProjectCodingText.Text = CodingApp is { } coding ? $"Open {coding.Title}" : "Coding app";
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(ProjectCoding, ProjectCodingText.Text);
         var tools = new MenuFlyout();
         foreach (var app in _games.Where(game => game.IsApp && game.IsAvailable))
         {
@@ -47,6 +49,15 @@ public sealed partial class Dashboard
         }
         ProjectTools.Visibility = Visible(tools.Items.Count > 0);
         ProjectTools.Flyout = tools;
+    }
+
+    /// <summary>Shortens the user's profile folder to <c>~</c> so the project's own folders stay visible on one line.</summary>
+    private static string DisplayPath(string root)
+    {
+        string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile).TrimEnd('\\');
+        return profile.Length > 0 && root.StartsWith(profile + '\\', StringComparison.OrdinalIgnoreCase)
+            ? "~" + root[profile.Length..]
+            : root;
     }
 
     private async Task<StorageFolder?> PickWorkspaceFolderAsync()
@@ -112,7 +123,7 @@ public sealed partial class Dashboard
 
     private void FocusProjectPill(string id)
     {
-        if (_screen == Screen.Home && XboxWorkHome
+        if (_screen == Screen.Home && ShellWorkHome
             && ProjectPills.Children.OfType<Button>().FirstOrDefault(button => (string?)button.Tag == id) is { } pill)
             pill.Focus(FocusState.Programmatic);
     }

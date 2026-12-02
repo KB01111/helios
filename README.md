@@ -59,13 +59,13 @@ Add-AppxPackage -Path .\artifacts\Helios-Home-0.4.0-x64.msix -DependencyPath $de
 
 Press `Win+G`, or the controller’s Xbox button when it opens Game Bar, and choose **Helios Home** in the widget menu. Favorite it for quick access. **Helios Home** and **Library** open the matching launcher page. **Back to game** closes the widget. Use `Win+G` again if Game Bar remains open. Inside the launcher, the **Home menu** button or `Ctrl+Shift+H` opens a quick menu for Home, Library, Game Bar and power options. Overlay availability depends on Game Bar and the game’s display mode. [Game Bar fullscreen limits](https://learn.microsoft.com/en-us/xbox/game-bar/known-issues)
 
-## Work in Xbox mode
+## Work and Play: the full-screen shell
 
-Use **Work** or **Play** in the top bar. Home returns to the view you last used in the running session. **Settings → Appearance → Home** chooses the default at startup.
+Whenever Helios fills the screen, as the Xbox mode home or full screen on the regular desktop (F11, or **Full screen on the desktop** under **Display and startup** in Settings), it presents as the shell: a glass top bar, the Work and Play views, a dock and **Quick controls** over an original wallpaper, with a large clock on Work when the screen has room. A window on the desktop keeps the classic Home. Use **Work** or **Play** in the top bar. Home returns to the view you last used in the running session. **Settings → Appearance → Home** chooses the default at startup.
 
 - **Work** starts with pinned projects. Choose **Pin project** and pick a drive-letter folder. Select a project to open its folder, start a terminal there, or run an installed coding tool from its root. **Change project folder** is in the project's context menu. The dock opens search, your coding app, File Explorer, or the window switcher.
 - **Play** offers **Resume** when Helios identifies the live window for its tracked game. **Play again** starts the most recently played available game. **Browse games** opens the full library. Use **Switch apps** to return to a game when Windows prevents the direct foreground handoff.
-- **Quick controls** opens audio output, media controls when available, Bluetooth, display and HDR, and power. **Desktop** returns to the Windows desktop.
+- **Quick controls** opens audio output, media controls when available, Bluetooth, display and HDR, and power. **Desktop** returns to the Windows desktop in Xbox mode; outside it the same button closes Helios.
 
 Helios finds work apps through the Start menu and Windows packages, including T3 Code, Claude, Cursor, OpenCode, Antigravity and VS Code. It checks PATH for supported coding tools such as Codex CLI, Claude Code and Gemini CLI. To add another app, open **Games → Apps** and use **Add file** or **Installed app**. Apps open maximized in Xbox mode and use the standard app launch path.
 

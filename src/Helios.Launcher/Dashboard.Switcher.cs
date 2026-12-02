@@ -182,7 +182,9 @@ public sealed partial class Dashboard
         AppsHint.Text = inWorkspace && apps.Count == 0
             ? "None of this workspace's apps are installed. Right-click an app in Games → Apps to add it."
             : AppsHintText();
-        var visibility = Visible(!XboxPlayHome && (apps.Count > 0 || inWorkspace));
+        // A pinned project with no apps of its own is fully represented by the Projects card on Xbox Work.
+        bool projectOnly = ShellWorkHome && ActiveWorkspace is { ProjectRoot: not null } && apps.Count == 0;
+        var visibility = Visible(!ShellPlayHome && !projectOnly && (apps.Count > 0 || inWorkspace));
         if (AppsRow.Visibility != visibility)
         {
             AppsRow.Visibility = visibility;

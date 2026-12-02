@@ -32,8 +32,8 @@ public sealed partial class Dashboard
 
     private TileStyle HomeTileStyle => TileStyle.For(_theme, _theme.Layout);
     private TileStyle GridTileStyle => TileStyle.For(_theme, HomeLayout.Grid);
-    private bool WorkWallpaperVisible => XboxWorkHome && _screen == Screen.Home;
-    private bool HideXboxArtwork => _xboxHomeActive && _highContrast;
+    private bool WorkWallpaperVisible => ShellWorkHome && _screen == Screen.Home;
+    private bool HideXboxArtwork => _shellHome && _highContrast;
 
     private void ObserveContrastSettings()
     {
@@ -79,7 +79,7 @@ public sealed partial class Dashboard
         ApplyLayout();
         ApplyLayoutMetrics();
         _backdropPath = "\0"; // Force the backdrop to re-evaluate for the new mode.
-        ApplyBackdrop(_screen == Screen.Details ? _selected : XboxPlayHome && _screen == Screen.Home ? _playGame : _featured);
+        ApplyBackdrop(_screen == Screen.Details ? _selected : ShellPlayHome && _screen == Screen.Home ? _playGame : _featured);
         if (_ready)
         {
             ShowHome();
@@ -111,7 +111,7 @@ public sealed partial class Dashboard
 
     private async void UpdateWallpaperAccent(string? path)
     {
-        if (!_xboxHomeActive || !_preferences.WallpaperAccent || path is null || HideXboxArtwork)
+        if (!_shellHome || !_preferences.WallpaperAccent || path is null || HideXboxArtwork)
         {
             CancelWallpaperAccentLoad();
             _wallpaperAccentPath = null;
@@ -222,7 +222,7 @@ public sealed partial class Dashboard
         double width = _size.Width, height = _size.Height;
         bool narrow = width < 900;
         Hints.Visibility = Visible(_theme.ShowHints && width >= 760);
-        RenderXboxShellLayout();
+        RenderShellLayout();
 
         double gutter = narrow ? 16 : 40;
         double gamesHeight = LayoutHomeShelf(ShelfScroll, Shelf, HomeTileStyle, gutter);
@@ -231,7 +231,8 @@ public sealed partial class Dashboard
 
         // Header, footer, shelf label and page padding take about 221 px.
         double room = height - 221 - gamesHeight - (AppsRow.Visibility == Visibility.Visible ? 34 + appsHeight : 0);
-        HeroArea.Height = XboxPlayHome ? Math.Clamp(room - 64, 230, 450)
+        // Xbox Play keeps the "Jump back in" shelf above the dock on handhelds, so its hero may get shorter.
+        HeroArea.Height = ShellPlayHome ? Math.Clamp(room - 64, 200, 450)
             : _theme.Layout == HomeLayout.Shelves ? Math.Clamp(room, 180, 460) : Math.Max(180, room);
         double title = _theme.Layout switch
         {
@@ -255,7 +256,7 @@ public sealed partial class Dashboard
     }
 
     private void ApplyHeroVisibility() =>
-        HeroArea.Visibility = Visible(EffectiveHome == HomeFocus.Play && (XboxPlayHome || _theme.Layout != HomeLayout.Grid));
+        HeroArea.Visibility = Visible(EffectiveHome == HomeFocus.Play && (ShellPlayHome || _theme.Layout != HomeLayout.Grid));
 
     // ---- Settings: Appearance card ----
 

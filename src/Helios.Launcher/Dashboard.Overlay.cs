@@ -146,7 +146,7 @@ public sealed partial class Dashboard
         // The hotkey is only taken while a non-Steam game is in front, so desktop apps keep Ctrl+Shift+H.
         _hooks?.SetHotKey(_overlayEnabled && route == OverlayRoute.Game);
         ClassifyForeground(route);
-        if (_windowActive && XboxPlayHome && _screen == Screen.Home
+        if (_windowActive && ShellPlayHome && _screen == Screen.Home
             && (!ReferenceEquals(previousSession, _session) || previousSessionPid != _sessionPid))
             _ = RefreshPlayHeroAsync();
     }
