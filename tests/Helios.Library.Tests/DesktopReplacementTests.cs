@@ -112,12 +112,16 @@ public sealed class DesktopReplacementTests
     {
         var on = new DesktopReplacement(true);
         var signIn = LaunchRequest.Parse("StartupTask", null);
-        Assert.True(on.ShouldEnterXboxMode(signIn, xboxModeActive: false, canSetXboxMode: true));
-        Assert.False(on.ShouldEnterXboxMode(LaunchRequest.Default, false, true));
-        Assert.False(on.ShouldEnterXboxMode(signIn, true, true));
-        Assert.False(on.ShouldEnterXboxMode(signIn, null, true));
-        Assert.False(on.ShouldEnterXboxMode(signIn, false, false));
-        Assert.False(DesktopReplacement.Off.ShouldEnterXboxMode(signIn, false, true));
+        var taken = Home(Helios, true);
+        Assert.True(on.ShouldEnterXboxMode(signIn, taken, xboxModeActive: false, canSetXboxMode: true));
+        Assert.False(on.ShouldEnterXboxMode(LaunchRequest.Default, taken, false, true));
+        Assert.False(on.ShouldEnterXboxMode(signIn, taken, true, true));
+        Assert.False(on.ShouldEnterXboxMode(signIn, taken, null, true));
+        Assert.False(on.ShouldEnterXboxMode(signIn, taken, false, false));
+        Assert.False(DesktopReplacement.Off.ShouldEnterXboxMode(signIn, taken, false, true));
+        // A home or startup value changed in Windows Settings since is respected.
+        Assert.False(on.ShouldEnterXboxMode(signIn, Home(Steam, true), false, true));
+        Assert.False(on.ShouldEnterXboxMode(signIn, Home(Helios, false), false, true));
     }
 
     [Theory]
