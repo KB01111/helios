@@ -64,6 +64,7 @@ public sealed partial class Dashboard
         _paletteClosing = false;
         _paletteOpenedAt = Stopwatch.GetTimestamp();
         PaletteLayer.Visibility = Visibility.Visible;
+        RecedeDesktop(true);
         PaletteQuery.Text = string.Empty;
         PlayMenuSound(MenuCue.Open);
         if (AnimationsEnabled)
@@ -79,6 +80,7 @@ public sealed partial class Dashboard
         if (PaletteLayer.Visibility != Visibility.Visible || _paletteClosing)
             return;
         _paletteQuery?.Cancel();
+        RecedeDesktop(ControlCenterOpen);
         void Done()
         {
             _paletteClosing = false;
@@ -239,8 +241,8 @@ public sealed partial class Dashboard
             Command("helios.workspace.new", "New workspace", "", "create", "workspace"),
             Command("helios.workspaces.export", "Export workspaces…", "", "backup", "workspace"),
             Command("helios.workspaces.import", "Import workspaces…", "", "restore", "workspace"),
-            Command("helios.home.work", xbox ? "Go to Work" : "Home: lead with workspaces", "", "productivity", "focus", "projects"),
-            Command("helios.home.play", xbox ? "Go to Play" : "Home: lead with games", "", "console", "hero"),
+            Command("helios.home.work", _shellHome ? "Go to Work" : "Home: desktop", "", "productivity", "focus", "projects"),
+            Command("helios.home.play", _shellHome ? "Go to Play" : "Home: lead with games", "", "console", "hero"),
             Command("helios.explorer", "Open File Explorer", "\uE8B7", "files", "folders"),
             Command("helios.framerate", "Show or hide the frame rate", "", "fps", "performance"),
             Command("helios.core.restart", "Restart Helios Core", "", "plugins", "backend"),
@@ -254,13 +256,10 @@ public sealed partial class Dashboard
         foreach (var style in Enum.GetValues<SwitcherStyle>())
             commands.Add(Command($"helios.switcher.{style.ToString().ToLowerInvariant()}", $"Switcher style: {TilingPolicy.Label(style)}", "",
                 "alt tab", "switcher", "ring", "frames", "overview"));
-        if (_shellHome)
-        {
-            // The shared shell (Xbox mode, or Helios full screen on the desktop) has both.
-            commands.Add(Command("helios.quick-controls", "Quick controls", "", "audio", "bluetooth", "display", "power"));
-            if (_store is not null)
-                commands.Add(Command("helios.project.pin", "Pin project", "", "folder", "project", "workspace"));
-        }
+        commands.Add(Command("helios.quick-controls", "Control Center", "", "quick settings", "audio", "volume", "wi-fi", "bluetooth", "display", "power"));
+        // Pinned projects live on the full-screen shell's Work view (Xbox mode, or Helios full screen on the desktop).
+        if (_shellHome && _store is not null)
+            commands.Add(Command("helios.project.pin", "Pin project", "", "folder", "project", "workspace"));
         if (xbox)
         {
             commands.Add(Command("helios.desktop", "Return to the Windows desktop", "", "exit", "leave", "xbox mode"));
@@ -333,7 +332,7 @@ public sealed partial class Dashboard
             case "helios.home.work": ApplyHomeCommand(HomeFocus.Work); break;
             case "helios.home.play": ApplyHomeCommand(HomeFocus.Play); break;
             case "helios.explorer": OpenFileExplorer(); break;
-            case "helios.quick-controls" when _shellHome: await OpenHomeMenuAsync(quickControls: true); break;
+            case "helios.quick-controls": OpenControlCenter(); break;
             case "helios.project.pin" when _shellHome:
                 ShowShellHome(HomeFocus.Work);
                 await SetProjectFolderAsync();

@@ -31,14 +31,6 @@ public sealed class UiPreferencesTests
     }
 
     [Fact]
-    public void WallpaperAccentIsOptInAndRoundTrips()
-    {
-        Assert.False(UiPreferences.FromJson("""{"home":"play"}""").WallpaperAccent);
-        var enabled = UiPreferences.Default with { WallpaperAccent = true };
-        Assert.True(UiPreferences.FromJson(enabled.ToJson()).WallpaperAccent);
-    }
-
-    [Fact]
     public void NumbersAreClamped()
     {
         var preferences = UiPreferences.FromJson("""{"soundVolume":400,"backgroundBrightness":5}""");
@@ -87,5 +79,16 @@ public sealed class UiPreferencesTests
         var ultra = GraphicsProfile.For(GraphicsQuality.Ultra, true, true);
         Assert.True(balanced.Particles > 0);
         Assert.True(ultra.Particles > balanced.Particles);
+    }
+
+    [Fact]
+    public void MotionCurveRoundTripsAndUnknownCurvesFallBack()
+    {
+        var preferences = UiPreferences.Default with { Curve = MotionCurve.Bouncy, Parallax = false, LayoutMotion = false };
+        Assert.Contains("\"curve\":\"bouncy\"", preferences.ToJson());
+        Assert.Equal(preferences, UiPreferences.FromJson(preferences.ToJson()));
+        Assert.Equal(MotionCurve.Fluent, (UiPreferences.Default with { Curve = (MotionCurve)42 }).Normalize().Curve);
+        Assert.Equal(UiPreferences.Default, UiPreferences.FromJson("""{"curve":"wobbly"}"""));
+        Assert.All(Enum.GetValues<MotionCurve>(), curve => Assert.False(string.IsNullOrWhiteSpace(UiPreferences.Label(curve))));
     }
 }

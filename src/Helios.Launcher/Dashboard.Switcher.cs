@@ -174,21 +174,23 @@ public sealed partial class Dashboard
 
     private TileStyle AppTileStyle => new(AppTileWidth, AppTileHeight, TileMetrics.CornerRadius(_theme.Corners), TileShape.Landscape);
 
+    /// <summary>The desktop's icons, and the Apps shelf that the console home (Games first) shows below its games.</summary>
     private void ShowApps()
     {
-        var apps = WorkspaceApps();
+        ShowDesktop();
+        var apps = _shellHome ? WorkspaceApps() : LibraryViews.Apps(_games);
         var style = AppTileStyle;
-        bool inWorkspace = EffectiveHome == HomeFocus.Work && ActiveWorkspace is not null;
+        bool inWorkspace = ShellWorkHome && ActiveWorkspace is not null;
         AppsHint.Text = inWorkspace && apps.Count == 0
             ? "None of this workspace's apps are installed. Right-click an app in Games → Apps to add it."
             : AppsHintText();
-        // A pinned project with no apps of its own is fully represented by the Projects card on Xbox Work.
+        // A pinned project with no apps of its own is fully represented by the Projects card on Work.
         bool projectOnly = ShellWorkHome && ActiveWorkspace is { ProjectRoot: not null } && apps.Count == 0;
-        var visibility = Visible(!ShellPlayHome && !projectOnly && (apps.Count > 0 || inWorkspace));
+        var visibility = Visible(!DesktopHome && !ShellPlayHome && !projectOnly && (apps.Count > 0 || inWorkspace));
         if (AppsRow.Visibility != visibility)
         {
             AppsRow.Visibility = visibility;
-            ApplyLayoutMetrics();
+            ApplyLayoutMetrics(); // The hero gives up room so Home still fits the screen.
         }
         if (AppsShelf.ItemsSource is Tile[] shown && shown.Length == apps.Count
             && shown.Zip(apps).All(pair => pair.First.Game == pair.Second && pair.First.Style == style))

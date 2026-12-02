@@ -12,9 +12,9 @@ using WinRT.Interop;
 namespace Helios_Launcher;
 
 /// <summary>
-/// Workspaces: named groups of apps, folders, sites and commands. Selecting one filters the Apps shelf to its apps
-/// and shows its shortcuts; opening one also starts the items marked to launch (never everything). In Xbox mode a
-/// workspace is a logical group of full-screen apps, not a window layout.
+/// Workspaces: named groups of apps, folders, sites and commands. On the desktop Home they are the desktops in the
+/// dock: selecting one puts its items on the desktop as icons; opening one also starts the items marked to launch
+/// (never everything). In Xbox mode a workspace is a logical group of full-screen apps, not a window layout.
 /// </summary>
 public sealed partial class Dashboard
 {
@@ -45,81 +45,102 @@ public sealed partial class Dashboard
         RenderWorkspaces();
         ShowApps();
         ApplyWorkspaceGraphics();
+        UpdateDock();
     }
 
     // ---- Home focus ----
 
-    /// <summary>Work leads with workspaces and apps; Play is the original console home with the game hero.</summary>
+    /// <summary>
+    /// Windowed, Work is the desktop (icons, widgets and the dock) and Play is the console home with the game hero and
+    /// shelves. Full screen (Xbox mode or F11), Work is the shell's projects and workspaces and Play its game hero.
+    /// </summary>
     private void ApplyHomeFocus()
     {
-        bool work = EffectiveHome == HomeFocus.Work;
         ProjectsPanel.Visibility = Visible(ShellWorkHome);
-        WorkspacesRow.Visibility = Visible(work && (ShellWorkHome || _workspaces.Count > 0));
+        WorkspacesRow.Visibility = Visible(ShellWorkHome);
         ApplyHeroVisibility();
-        UIElement[] order = work
+        UIElement[] order = ShellWorkHome
             ? [WorkspacesRow, AppsRow, HeroArea, ShelfRow, FavoritesRow]
             : [WorkspacesRow, HeroArea, ShelfRow, AppsRow, FavoritesRow];
         for (int i = 0; i < order.Length; i++)
         {
             int current = HomePane.Children.IndexOf(order[i]);
-            if (current != i)
+            if (current >= 0 && current != i)
             {
                 HomePane.Children.RemoveAt(current);
                 HomePane.Children.Insert(i, order[i]);
             }
         }
-        ShowApps();
-        ShelfRow.Visibility = Visible(!ShellWorkHome && Shelf.ItemsSource is Tile[] { Length: > 0 });
-        FavoritesRow.Visibility = Visible(!ShellWorkHome && Favorites.ItemsSource is Tile[] { Length: > 0 });
+        if (_ready)
+            ShowHome();
+        else
+            ShowApps();
         ApplyLayoutMetrics();
+        ApplyHomeSurface();
     }
 
     // ---- Pills ----
 
+    /// <summary>The workspaces as desktops in the dock: icons, with the selected one wide enough to show its name.</summary>
+    private Panel WorkspacePillHost => _shellHome ? ShellWorkspacePills : WorkspacePills;
+
     private void RenderWorkspaces()
     {
+        // Windowed, the pills are desktops in the dock; full screen, they sit under Projects on Work.
+        var pills = WorkspacePillHost;
         WorkspacePills.Children.Clear();
-        WorkspacePills.Children.Add(WorkspacePill(null, "", "All apps"));
+        ShellWorkspacePills.Children.Clear();
+        pills.Children.Add(WorkspacePill(null, "", "All apps"));
         foreach (var workspace in _workspaces.Where(workspace => !_shellHome || workspace.ProjectRoot is null))
-            WorkspacePills.Children.Add(WorkspacePill(workspace.Id, workspace.Icon, workspace.Name));
+            pills.Children.Add(WorkspacePill(workspace.Id, workspace.Icon, workspace.Name));
         var add = new Button
         {
-            Content = new FontIcon { Glyph = "", FontSize = 13 },
-            Style = AppResources.Get<Style>("HeliosPill"),
-            Padding = new Thickness(14, 9, 14, 9),
+            Content = new FontIcon { Glyph = "", FontSize = 14 },
+            Style = AppResources.Get<Style>("HeliosDockButton"),
+            Foreground = ThemeBrush("HeliosMuted"),
         };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(add, "New workspace");
         ToolTipService.SetToolTip(add, "New workspace");
         add.Click += (_, _) => NewWorkspace();
-        WorkspacePills.Children.Add(add);
-        WorkspacesRow.Visibility = Visible(EffectiveHome == HomeFocus.Work);
+        pills.Children.Add(add);
+        WorkspacesRow.Visibility = Visible(ShellWorkHome);
         PinProjectButton.IsEnabled = _store is not null;
         RenderProjects();
         RenderWorkspaceShortcuts();
         RenderActiveWorkspaceStatus();
-        if (AnimationsEnabled && _screen == Screen.Home)
-            Motion.Stagger(WorkspacePills.Children, new Vector3(0, 8, 0), stepMs: 26, durationMs: 360, limit: 12);
+        if (AnimationsEnabled && (DesktopShowing || ShellWorkHome && _screen == Screen.Home))
+            Motion.Stagger(pills.Children, new Vector3(0, 8, 0), stepMs: 26, durationMs: 360, limit: 12);
     }
 
     private Button WorkspacePill(string? id, string glyph, string name)
     {
         var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        content.Children.Add(new FontIcon { Glyph = glyph, FontSize = 14 });
-        content.Children.Add(new TextBlock { Text = name });
+        content.Children.Add(new FontIcon { Glyph = glyph, FontSize = 17 });
+        content.Children.Add(new TextBlock { Text = name, VerticalAlignment = VerticalAlignment.Center, MaxWidth = 180, TextTrimming = TextTrimming.CharacterEllipsis });
         var pill = new Button
         {
             Content = content,
-            Style = AppResources.Get<Style>("HeliosPill"),
-            Padding = new Thickness(16, 9, 16, 9),
+            Style = AppResources.Get<Style>("HeliosDockButton"),
             Tag = id,
         };
-        bool selected = id == _activeWorkspaceId;
-        StyleChip(pill, selected);
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(pill, selected ? $"{name} workspace, selected" : $"{name} workspace");
+        ToolTipService.SetToolTip(pill, id is null ? "All apps" : $"{name} (right-click for more)");
+        StyleWorkspacePill(pill, id == _activeWorkspaceId, name);
         pill.Click += (_, _) => SelectWorkspace(id, fromInput: true);
         if (id is not null)
             pill.ContextRequested += WorkspaceContextRequested;
         return pill;
+    }
+
+    /// <summary>The selected desktop wears the accent and shows its name; the others are icons.</summary>
+    private static void StyleWorkspacePill(Button pill, bool selected, string name)
+    {
+        StyleChip(pill, selected);
+        if (!selected)
+            pill.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        pill.Padding = new Thickness(selected ? 16 : 11, 0, selected ? 16 : 11, 0);
+        if (pill.Content is StackPanel { Children: [_, TextBlock label] })
+            label.Visibility = Visible(selected);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(pill, selected ? $"{name} workspace, selected" : $"{name} workspace");
     }
 
     private void SelectWorkspace(string? id, bool fromInput)
@@ -129,14 +150,14 @@ public sealed partial class Dashboard
         _activeWorkspaceId = id;
         if (fromInput)
             PlayMenuSound(MenuCue.Switch);
-        foreach (var pill in WorkspacePills.Children.OfType<Button>().Concat(ProjectPills.Children.OfType<Button>()))
+        foreach (var pill in WorkspacePillHost.Children.OfType<Button>().Concat(ProjectPills.Children.OfType<Button>()))
         {
             if (pill.Content is StackPanel { Children: [_, TextBlock label] })
             {
                 bool selected = (string?)pill.Tag == id;
-                StyleChip(pill, selected);
-                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(pill,
-                    selected ? $"{label.Text} workspace, selected" : $"{label.Text} workspace");
+                StyleWorkspacePill(pill, selected, label.Text);
+                if (selected && AnimationsEnabled)
+                    Motion.Enter(label, new Vector3(-6, 0, 0), 260);
             }
         }
         RenderProjectSelection();
@@ -144,8 +165,8 @@ public sealed partial class Dashboard
         RenderActiveWorkspaceStatus();
         ShowApps();
         ApplyWorkspaceGraphics();
-        if (AnimationsEnabled)
-            StaggerTiles(Screen.Home, 0);
+        if (AnimationsEnabled && DesktopShowing)
+            StaggerDesktop(0, iconsOnly: true);
         if (_store is { } store)
             _ = SaveSettingAsync(store, ActiveWorkspaceSetting, id ?? string.Empty, "workspace");
         if (ActiveWorkspace?.Items.Any(item => item.Kind == WorkspaceItemKind.Command && item.Target.StartsWith(PaletteIds.PluginPrefix, StringComparison.Ordinal)) == true)
@@ -309,7 +330,7 @@ public sealed partial class Dashboard
         SaveWorkspaces([.. _workspaces, workspace]);
         _activeWorkspaceId = null;
         SelectWorkspace(workspace.Id, fromInput: true);
-        if (WorkspacePills.Children.OfType<Button>().FirstOrDefault(pill => (string?)pill.Tag == workspace.Id) is { } pill)
+        if (WorkspacePillHost.Children.OfType<Button>().FirstOrDefault(pill => (string?)pill.Tag == workspace.Id) is { } pill)
             DispatcherQueue.TryEnqueue(() => RenameWorkspace(pill, workspace));
     }
 

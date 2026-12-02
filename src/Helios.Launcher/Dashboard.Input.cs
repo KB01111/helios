@@ -108,6 +108,12 @@ public sealed partial class Dashboard
             args.Handled = true;
             return;
         }
+        if (ControlCenterOpen && args.Key == VirtualKey.Escape)
+        {
+            CloseControlCenter(animate: true, playSound: true);
+            args.Handled = true;
+            return;
+        }
         if (IntroShowing)
         {
             // Nothing behind the intro should move; Enter, Space or Escape skips straight to the dashboard.
@@ -126,14 +132,15 @@ public sealed partial class Dashboard
             if (args.Handled)
                 return;
         }
-        if (!PowerMenuOpen && _homeMenu is null && Shortcut(args.Key))
+        if (!PowerMenuOpen && !ControlCenterOpen && _homeMenu is null && Shortcut(args.Key))
         {
             args.Handled = true;
             return;
         }
-        if (PowerMenuOpen && args.Key is VirtualKey.Up or VirtualKey.Down or VirtualKey.Left or VirtualKey.Right)
+        if ((PowerMenuOpen || ControlCenterOpen) && args.Key is VirtualKey.Up or VirtualKey.Down or VirtualKey.Left or VirtualKey.Right
+            && !(ControlCenterOpen && FocusManager.GetFocusedElement(XamlRoot) is Slider && args.Key is VirtualKey.Left or VirtualKey.Right))
         {
-            // Keep arrow keys inside the modal power menu.
+            // Keep arrow keys inside the modal power menu and the Control Center (a slider keeps Left and Right).
             MoveFocus(args.Key switch
             {
                 VirtualKey.Up => FocusNavigationDirection.Up,
@@ -224,6 +231,31 @@ public sealed partial class Dashboard
             CloseIsland(animate: true);
             return;
         }
+        if (ControlCenterOpen)
+        {
+            switch (action)
+            {
+                case ControllerAction.Back or ControllerAction.View:
+                    CloseControlCenter(animate: true, playSound: true);
+                    break;
+                case ControllerAction.Confirm:
+                    ConfirmFocused();
+                    break;
+                case ControllerAction.Up:
+                    MoveFocus(FocusNavigationDirection.Up);
+                    break;
+                case ControllerAction.Down:
+                    MoveFocus(FocusNavigationDirection.Down);
+                    break;
+                case ControllerAction.Left:
+                    MoveOrAdjust(FocusNavigationDirection.Left);
+                    break;
+                case ControllerAction.Right:
+                    MoveOrAdjust(FocusNavigationDirection.Right);
+                    break;
+            }
+            return;
+        }
         if (IntroShowing)
         {
             if (action is ControllerAction.Confirm or ControllerAction.Back or ControllerAction.Menu)
@@ -246,12 +278,13 @@ public sealed partial class Dashboard
             ControllerAction.PreviousTab => () => CycleTab(-1),
             ControllerAction.NextTab => () => CycleTab(1),
             ControllerAction.Menu => () => Navigate(Screen.Settings, MenuCue.Switch),
+            // View is the system button: the Control Center, which holds power and session too.
             ControllerAction.View => () =>
             {
                 if (PowerMenuOpen)
                     ClosePowerMenu(playSound: true);
                 else
-                    OpenPowerMenu(fromClose: false);
+                    OpenControlCenter();
             },
             ControllerAction.Search => OpenSearch,
             ControllerAction.Favorite => ToggleFavoriteFromFocus,
@@ -349,7 +382,7 @@ public sealed partial class Dashboard
 
     private void MoveFocus(FocusNavigationDirection direction)
     {
-        var root = PowerMenuOpen ? (DependencyObject)PowerOverlay : Root;
+        var root = PowerMenuOpen ? (DependencyObject)PowerOverlay : ControlCenterOpen ? ControlCard : Root;
         if (!FocusManager.TryMoveFocus(direction, new FindNextElementOptions { SearchRoot = root }))
         {
             if (FocusManager.GetFocusedElement(XamlRoot) is null)

@@ -19,9 +19,6 @@ public sealed partial class Dashboard
     private const long MaxPictureBytes = 25 * 1024 * 1024;
     private static readonly string WorkWallpaper = Path.Combine(AppContext.BaseDirectory, "Assets", "WorkWallpaper.jpg");
     private readonly AccessibilitySettings _accessibility = new();
-    private CancellationTokenSource? _wallpaperAccentLoad;
-    private string? _wallpaperAccentPath;
-    private string? _appliedAccent;
     private bool _highContrast;
 
     private ConsoleTheme _theme = ConsoleTheme.Default;
@@ -76,14 +73,15 @@ public sealed partial class Dashboard
         if (persist && theme != _theme)
             PlayMenuSound(MenuCue.Confirm);
         _theme = theme;
-        CancelWallpaperAccentLoad();
-        _wallpaperAccentPath = null;
-        ApplyShellAccent(theme.Accent);
-        ApplyTiling(); // The focused window's border wears the accent.
+        _wallpaperAccentPath = null; // A wallpaper-matched accent is taken again from the new backdrop.
+        _wallpaperAccentRequest++; // Discard any extraction still pending for the previous backdrop.
+        ApplyAccentColor(theme.Accent);
         ApplyLayout();
         ApplyLayoutMetrics();
         _backdropPath = "\0"; // Force the backdrop to re-evaluate for the new mode.
         ApplyBackdrop(_screen == Screen.Details ? _selected : ShellPlayHome && _screen == Screen.Home ? _playGame : _featured);
+        if (_preferences.MatchWallpaper && _screen is not (Screen.Home or Screen.Details))
+            ApplyWallpaperAccent(); // ApplyBackdrop matches only on Home; Settings shows the same wallpaper.
         if (_ready)
         {
             ShowHome();
@@ -94,76 +92,11 @@ public sealed partial class Dashboard
             _ = SaveSettingAsync(store, ThemeSetting, theme.ToJson(), "theme");
     }
 
-    private void ApplyShellAccent(string accent)
-    {
-        if (_appliedAccent == accent)
-            return;
-        _appliedAccent = accent;
-        ApplyAccent(accent);
-        UpdateTabColors();
-        UpdateRingColor();
-    }
-
+    /// <summary>Drops a wallpaper-accent extraction still in flight (Helios left the foreground, or closed).</summary>
     private void CancelWallpaperAccentLoad()
     {
-        if (_wallpaperAccentLoad is not { } pending)
-            return;
-        _wallpaperAccentLoad = null;
-        _wallpaperAccentPath = null;
-        pending.Cancel();
-    }
-
-    private async void UpdateWallpaperAccent(string? path)
-    {
-        if (!_shellHome || !_preferences.WallpaperAccent || path is null || HideXboxArtwork)
-        {
-            CancelWallpaperAccentLoad();
-            _wallpaperAccentPath = null;
-            ApplyShellAccent(_theme.Accent);
-            return;
-        }
-        if (!_windowActive || !_lifecycle.Policy.KeepGpuSurfaces || _wallpaperAccentPath == path)
-            return;
-
-        CancelWallpaperAccentLoad();
-        _wallpaperAccentPath = path;
-        ApplyShellAccent(_theme.Accent);
-        using var request = new CancellationTokenSource();
-        _wallpaperAccentLoad = request;
-        try
-        {
-            var colors = await ArtworkColors.PaletteAsync(path, request.Token);
-            if (_closed || !_windowActive || request.IsCancellationRequested || !ReferenceEquals(_wallpaperAccentLoad, request))
-                return;
-            foreach (var color in colors)
-            {
-                var ink = ConsoleTheme.PrefersDarkText(color) ? ((byte)20, (byte)16, (byte)12) : ((byte)255, (byte)255, (byte)255);
-                if (Contrast(color, (17, 23, 32)) < 4.5 || Contrast(color, ink) < 4.5)
-                    continue;
-                ApplyShellAccent($"#{color.R:X2}{color.G:X2}{color.B:X2}");
-                break;
-            }
-        }
-        catch (OperationCanceledException) when (request.IsCancellationRequested)
-        {
-        }
-        finally
-        {
-            if (ReferenceEquals(_wallpaperAccentLoad, request))
-                _wallpaperAccentLoad = null;
-        }
-
-        static double Contrast((byte R, byte G, byte B) first, (byte R, byte G, byte B) second)
-        {
-            static double Linear(byte value)
-            {
-                double component = value / 255.0;
-                return component <= .04045 ? component / 12.92 : Math.Pow((component + .055) / 1.055, 2.4);
-            }
-            static double Lightness((byte R, byte G, byte B) color) => .2126 * Linear(color.R) + .7152 * Linear(color.G) + .0722 * Linear(color.B);
-            double a = Lightness(first), b = Lightness(second);
-            return (Math.Max(a, b) + .05) / (Math.Min(a, b) + .05);
-        }
+        _wallpaperAccentRequest++;
+        _wallpaperAccentPath = null; // Taken again from the wallpaper next time.
     }
 
     private void RenderArtworkVisibility()
@@ -176,6 +109,14 @@ public sealed partial class Dashboard
         ParticleHost.Visibility = visibility;
     }
 
+    /// <summary>Restyles everything that wears the accent: brushes, the tab pill, the switcher ring, the tiling border.</summary>
+    private void ApplyAccentColor(string accent)
+    {
+        ApplyAccent(accent);
+        ApplyTiling(); // The focused window's border wears the accent.
+        UpdateTabColors();
+        UpdateRingColor();
+    }
     private static void ApplyAccent(string accent)
     {
         if (!ConsoleTheme.TryParseColor(accent, out var rgb))
@@ -248,6 +189,7 @@ public sealed partial class Dashboard
         title = Math.Min(title, Math.Max(34, HeroArea.Height / 4.2));
         HeroTitle.FontSize = narrow ? Math.Min(title, 38) : title;
         HeroTitle.LineHeight = HeroTitle.FontSize * 1.1;
+        SizeDesktop();
     }
 
     private double LayoutHomeShelf(ScrollViewer scroll, ItemsRepeater shelf, TileStyle tile, double gutter)

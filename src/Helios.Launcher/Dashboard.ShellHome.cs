@@ -54,25 +54,17 @@ public sealed partial class Dashboard
         double width = _size.Width;
         bool xboxMode = XboxMode.IsActive() == true;
         XboxDock.Visibility = Visible(_shellHome && _screen == Screen.Home);
-        QuickControlsButton.Visibility = Visible(_shellHome);
-        PowerButton.Visibility = Visible(!_shellHome);
         BrandMark.Visibility = Visible(!_shellHome || width >= 735);
         Brand.Visibility = Visible(width >= (_shellHome ? 1120 : 900));
-        Clock.Visibility = Visible(_theme.ShowClock && width >= (_shellHome ? 940 : 700));
+        UpdateClockVisibility();
         XboxBadge.Visibility = Visible(xboxMode && width >= 1350);
         BarActivities.Visibility = Visible(!_shellHome || width >= 1400);
         ExitLabel.Visibility = Visible(xboxMode && width >= 850); // Outside Xbox mode the button closes Helios.
-        Header.Background = _shellHome ? ThemeBrush("HeliosShellPanel") : null;
-        Header.BorderBrush = _shellHome ? ThemeBrush("HeliosShellEdge") : null;
-        Header.BorderThickness = new Thickness(_shellHome ? 1 : 0);
-        // Inside the shell panels, Workspaces is a section under Projects rather than a second page title.
+        // Inside the shell, Workspaces is a section under Projects rather than a second page title.
         WorkspaceTitle.FontSize = _shellHome ? 22 : 34;
         WorkspaceTitle.FontWeight = _shellHome ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Bold;
-        Header.CornerRadius = new CornerRadius(_shellHome ? 20 : 0);
-        Header.Margin = _shellHome ? new Thickness(12, 8, 12, 0) : new Thickness(0);
-        Header.ColumnSpacing = _shellHome ? 6 : 20;
-        Header.Padding = _shellHome ? new Thickness(8, 6, 8, 6)
-            : width < 900 ? new Thickness(16, 10, 16, 6) : new Thickness(40, 18, 40, 6);
+        // The bar is floating islands in both presentations; each island carries its own glass.
+        Header.Padding = width < 900 ? new Thickness(16, 10, 16, 6) : new Thickness(40, 14, 40, 6);
         // On short screens the selected project pill already names the project, so the title gives its row back.
         ProjectName.Visibility = Visible(_size.Height >= 820);
         // Only where the screen has room below Projects and Workspaces, so it never sits under interactive content.

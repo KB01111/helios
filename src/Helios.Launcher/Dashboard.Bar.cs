@@ -85,6 +85,13 @@ public sealed partial class Dashboard
                 MediaPill.Visibility = Visibility.Collapsed;
             }
         }
+        RenderDesktopMedia(media);
+        var thumbnail = media?.Thumbnail;
+        if (!ReferenceEquals(thumbnail, _mediaArtSource))
+        {
+            _mediaArtSource = thumbnail;
+            _ = LoadMediaArtAsync(thumbnail);
+        }
         if (media is null)
         {
             IslandMedia.Visibility = Visibility.Collapsed;
@@ -105,18 +112,13 @@ public sealed partial class Dashboard
         MediaNext.IsEnabled = media.CanNext;
         MediaPrevious.IsEnabled = media.CanPrevious;
         IslandMedia.Visibility = Visibility.Visible;
-        if (!ReferenceEquals(media.Thumbnail, _mediaArtSource))
-        {
-            _mediaArtSource = media.Thumbnail;
-            _ = LoadMediaArtAsync(media.Thumbnail);
-        }
     }
 
     private async Task LoadMediaArtAsync(IRandomAccessStreamReference? thumbnail)
     {
         if (thumbnail is null)
         {
-            MediaArt.Source = IslandArt.Source = null;
+            MediaArt.Source = IslandArt.Source = DesktopMediaArt.Source = ControlMediaArt.Source = null;
             return;
         }
         try
@@ -126,13 +128,15 @@ public sealed partial class Dashboard
             await bitmap.SetSourceAsync(stream);
             if (!ReferenceEquals(thumbnail, _mediaArtSource))
                 return; // The track changed while this loaded.
-            MediaArt.Source = IslandArt.Source = bitmap;
+            MediaArt.Source = IslandArt.Source = DesktopMediaArt.Source = ControlMediaArt.Source = bitmap;
             if (AnimationsEnabled)
                 Motion.Fade(IslandArt, 1, 240);
         }
         catch (Exception error) when (error is System.Runtime.InteropServices.COMException or IOException or UnauthorizedAccessException)
         {
-            MediaArt.Source = IslandArt.Source = null;
+            if (!ReferenceEquals(thumbnail, _mediaArtSource))
+                return;
+            MediaArt.Source = IslandArt.Source = DesktopMediaArt.Source = ControlMediaArt.Source = null;
         }
     }
 
@@ -281,8 +285,12 @@ public sealed partial class Dashboard
                 }
             }
             Replace(PluginBar, bar);
-            Replace(WorkspaceWidgets, workspace);
-            WorkspaceWidgets.Visibility = Visible(workspace.Count > 0);
+            // The desktop's widget column holds them windowed; the full-screen shell shows them under Workspaces.
+            Panel host = _shellHome ? ShellWorkspaceWidgets : WorkspaceWidgets, other = _shellHome ? WorkspaceWidgets : ShellWorkspaceWidgets;
+            Replace(other, []);
+            other.Visibility = Visibility.Collapsed;
+            Replace(host, workspace);
+            host.Visibility = Visible(workspace.Count > 0);
             if (IslandOpen)
                 _ = RenderIslandWidgetsAsync();
             // Ask again only as often as a visible widget wants, and never while Helios is hidden.

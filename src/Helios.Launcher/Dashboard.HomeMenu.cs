@@ -19,9 +19,7 @@ public sealed partial class Dashboard
         await OpenHomeMenuAsync();
     }
 
-    private async void QuickControlsClicked(object sender, RoutedEventArgs args) => await OpenHomeMenuAsync(quickControls: true);
-
-    private async Task OpenHomeMenuAsync(bool quickControls = false)
+    private async Task OpenHomeMenuAsync()
     {
         if (_homeMenu is not null || PowerMenuOpen || IntroShowing || _closed || XamlRoot is null)
             return;
@@ -32,7 +30,7 @@ public sealed partial class Dashboard
         {
             XamlRoot = XamlRoot,
             RequestedTheme = ActualTheme,
-            Title = quickControls ? "Quick controls" : "Home menu",
+            Title = "Home menu",
             Content = items,
             CloseButtonText = "Close",
         };
@@ -49,7 +47,7 @@ public sealed partial class Dashboard
             var button = new Button
             {
                 Content = label,
-                Style = AppResources.Get<Style>(quickControls ? "HeliosShellAction" : "HeliosPill"),
+                Style = AppResources.Get<Style>("HeliosPill"),
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Left,
             };
@@ -63,39 +61,27 @@ public sealed partial class Dashboard
             items.Children.Add(button);
         }
 
-        if (quickControls)
+        AddAction("Helios Home", () => Navigate(Screen.Home, MenuCue.Switch));
+        AddAction("Library", ShowGameLibrary);
+        AddAction("File Explorer", OpenFileExplorer);
+        AddAction(CodingApp is { } coding ? $"Open {coding.Title}" : "Open coding app", () => _ = OpenCodingAppAsync());
+        AddAction("Bluetooth devices", () => OpenSettingsPage(SettingsPage.Bluetooth));
+        AddAction("Switch apps", () =>
         {
-            AddAction("Audio output", () => OpenSystemSurface("ms-settings:sound", "Windows Sound settings"));
-            if (_media?.Current is not null)
-                AddAction("Media controls", OpenIsland);
-            AddAction("Bluetooth", () => OpenSettingsPage(SettingsPage.Bluetooth));
-            AddAction("Display and HDR", () => OpenSettingsPage(SettingsPage.Display));
-            AddAction("Power", () => OpenPowerMenu(fromClose: false));
-        }
-        else
+            PlayMenuSound(MenuCue.Open);
+            OpenSwitcher(controller: _controllerInput);
+        });
+        AddAction("Apps", () =>
         {
-            AddAction("Helios Home", () => Navigate(Screen.Home, MenuCue.Switch));
-            AddAction("Library", ShowGameLibrary);
-            AddAction("File Explorer", OpenFileExplorer);
-            AddAction(CodingApp is { } coding ? $"Open {coding.Title}" : "Open coding app", () => _ = OpenCodingAppAsync());
-            AddAction("Bluetooth devices", () => OpenSettingsPage(SettingsPage.Bluetooth));
-            AddAction("Switch apps", () =>
-            {
-                PlayMenuSound(MenuCue.Open);
-                OpenSwitcher(controller: _controllerInput);
-            });
-            AddAction("Apps", () =>
-            {
-                PlayMenuSound(MenuCue.Switch);
-                ManageAppsClicked(this, new RoutedEventArgs());
-            });
-            AddAction("Open Game Bar", () =>
-            {
-                PlayMenuSound(MenuCue.Confirm);
-                OpenSystemSurface("ms-gamebar:", "Game Bar");
-            });
-            AddAction("Power options", () => OpenPowerMenu(fromClose: false));
-        }
+            PlayMenuSound(MenuCue.Switch);
+            ManageAppsClicked(this, new RoutedEventArgs());
+        });
+        AddAction("Open Game Bar", () =>
+        {
+            PlayMenuSound(MenuCue.Confirm);
+            OpenSystemSurface("ms-gamebar:", "Game Bar");
+        });
+        AddAction("Power options", () => OpenPowerMenu(fromClose: false));
 
         dialog.Opened += (_, _) => items.Children.OfType<Button>().FirstOrDefault()?.Focus(FocusState.Programmatic);
 
@@ -116,7 +102,7 @@ public sealed partial class Dashboard
             if (!_closed)
             {
                 UpdateControllerPolling();
-                (previous ?? (quickControls ? QuickControlsButton : HomeMenuButton)).Focus(FocusState.Programmatic);
+                (previous ?? HomeMenuButton).Focus(FocusState.Programmatic);
             }
         }
         if (!_closed)

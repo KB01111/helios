@@ -18,7 +18,7 @@ The selection is stored per user in `HKCU\Software\Microsoft\Windows\CurrentVers
 | `GamingHomeApp` | AUMID of the home app. For Helios this is `KB01111.HeliosLauncher_<publisher id>!App`. The Xbox app is `Microsoft.GamingApp_8wekyb3d8bbwe!Microsoft.Xbox.App`. |
 | `StartupToGamingHome` | `1` makes Windows start in Xbox mode at sign-in. |
 
-Choose the home in Windows Settings. The preview script also supports explicit choices with `-SetAsXboxHome` on install or `-HomeOnly` for an existing install. Both preserve the startup setting by default. Adding `-StartInXboxMode` enables it.
+Choose the home in Windows Settings, or turn on **Settings → Xbox mode → Use Helios instead of the Windows desktop** in Helios, which writes both values (and remembers the previous ones, so turning it off restores them). The package declares `desktop6:RegistryWriteVirtualization` disabled with the `unvirtualizedResources` capability for this: without it, MSIX would redirect the write into a private hive that Windows never reads. The preview script also supports explicit choices with `-SetAsXboxHome` on install or `-HomeOnly` for an existing install. Both preserve the startup setting by default. Adding `-StartInXboxMode` enables it.
 
 ## Game Bar Home and Library
 
@@ -49,6 +49,7 @@ The optional **Helios Home for Game Bar** widget has its own package and uses th
 | Crash while Helios is the active Xbox home | Helios logs unexpected UI and fatal errors to `crash.log` and requests Windows Error Reporting restart for eligible crashes or hangs. A deliberate exit unregisters. |
 | Damaged `library.db` | Helios moves the file aside as `library.db.corrupt-<time>`, starts an empty library, rescans installed games, and says so in **Settings → About**. |
 | Entering or leaving Xbox mode from Helios | If Windows answers that the change applies after a restart (handhelds with **Enter Xbox mode on startup** do this to restore background-app limits), Helios says so instead of reporting a failure. |
+| **Use Helios instead of the Windows desktop** on | Helios is the home, Xbox mode starts at sign-in and the sign-in task is on. A sign-in that lands on the desktop anyway asks for Xbox mode once (`activation.log`: `replacement=enterXboxMode`). Without Xbox mode the sign-in task opens Helios full screen. If the home or startup value was changed in Windows Settings since, the switch says so. |
 | Restart required | When Windows answers a mode change with "applies after restart", **Settings → Xbox mode** shows **Restart required** and a **Restart now** button. It always asks for confirmation first. |
 | Startup optimizations | Shown as *configured* only when Helios is the selected home and Xbox mode starts at sign-in, and always with the note that Helios cannot verify them: Windows has no API that reports which background limits it applied. Full-screen presentation is never reported as Xbox mode. |
 | After a crash | The next start runs once in safe mode: optional plugins stay off and only plugins that ship with Helios can load. **Settings → Plugins** says so. The following start is normal. |
@@ -78,7 +79,7 @@ The v0.2.0 development package appeared in **Choose home app** on Windows 11 bui
 
 ## Roll back
 
-- Run `scripts/Install-Helios.ps1 -RestoreXboxApp`, or choose Xbox in **Settings → Gaming → Xbox mode → Choose home app**.
+- Turn off **Settings → Xbox mode → Use Helios instead of the Windows desktop** in Helios, run `scripts/Install-Helios.ps1 -RestoreXboxApp`, or choose Xbox in **Settings → Gaming → Xbox mode → Choose home app**.
 - Use **Desktop** in Helios, Game Bar, Task View or Win+F11 to reach the Windows desktop.
 - Uninstalling Helios from **Apps** also removes it from the home picker.
 
