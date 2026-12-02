@@ -37,16 +37,18 @@ internal sealed partial class SystemReadings
         var memory = new MemoryStatus { Length = (uint)Marshal.SizeOf<MemoryStatus>() };
         bool memoryRead = GlobalMemoryStatusEx(ref memory);
 
-        var (received, sent) = NetworkBytes();
-        long now = Environment.TickCount64;
         double down = 0, up = 0;
-        if (_network is { } last)
+        if (TryNetworkBytes(out long received, out long sent))
         {
-            var elapsed = TimeSpan.FromMilliseconds(now - last.At);
-            down = ShellWidgets.Rate(last.Received, received, elapsed);
-            up = ShellWidgets.Rate(last.Sent, sent, elapsed);
+            long now = Environment.TickCount64;
+            if (_network is { } last)
+            {
+                var elapsed = TimeSpan.FromMilliseconds(now - last.At);
+                down = ShellWidgets.Rate(last.Received, received, elapsed);
+                up = ShellWidgets.Rate(last.Sent, sent, elapsed);
+            }
+            _network = (received, sent, now);
         }
-        _network = (received, sent, now);
 
         long diskUsed = 0, diskTotal = 0;
         try
@@ -68,9 +70,9 @@ internal sealed partial class SystemReadings
     }
 
     /// <summary>Bytes through every adapter that is up, except loopback and tunnels.</summary>
-    private static (long Received, long Sent) NetworkBytes()
+    private static bool TryNetworkBytes(out long received, out long sent)
     {
-        long received = 0, sent = 0;
+        received = sent = 0;
         try
         {
             foreach (var adapter in NetworkInterface.GetAllNetworkInterfaces())
@@ -85,8 +87,10 @@ internal sealed partial class SystemReadings
         }
         catch (NetworkInformationException)
         {
+            received = sent = 0;
+            return false;
         }
-        return (received, sent);
+        return true;
     }
 
     [StructLayout(LayoutKind.Sequential)]

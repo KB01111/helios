@@ -132,7 +132,7 @@ public sealed partial class Dashboard
             if (args.Handled)
                 return;
         }
-        if (!PowerMenuOpen && _homeMenu is null && Shortcut(args.Key))
+        if (!PowerMenuOpen && !ControlCenterOpen && _homeMenu is null && Shortcut(args.Key))
         {
             args.Handled = true;
             return;

@@ -423,21 +423,24 @@
 
                                 <!-- The month, with today marked and how much of the day is left. -->
                                 <Border x:Name="DesktopCalendarCard" Style="{StaticResource HeliosWidget}" Visibility="Collapsed">
-                                    <StackPanel Spacing="10">
-                                        <Grid>
-                                            <TextBlock x:Name="CalendarTitle" FontSize="17" FontWeight="SemiBold" />
-                                            <TextBlock x:Name="CalendarWeek" FontSize="12" HorizontalAlignment="Right" VerticalAlignment="Center"
-                                                       Foreground="{ThemeResource HeliosMuted}" />
-                                        </Grid>
-                                        <Grid x:Name="CalendarGrid" RowSpacing="2" />
-                                        <Grid ColumnSpacing="10">
-                                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                                            <TextBlock Text="Today" FontSize="12" Foreground="{ThemeResource HeliosMuted}" VerticalAlignment="Center" />
-                                            <ProgressBar x:Name="DayProgressBar" Grid.Column="1" Minimum="0" Maximum="1" VerticalAlignment="Center" />
-                                            <TextBlock x:Name="DayProgressText" Grid.Column="2" FontSize="12" Foreground="{ThemeResource HeliosMuted}"
-                                                       VerticalAlignment="Center" />
-                                        </Grid>
-                                    </StackPanel>
+                                    <ContentControl x:Name="DesktopCalendarFocus" IsTabStop="True" UseSystemFocusVisuals="True"
+                                                    HorizontalContentAlignment="Stretch" GotFocus="DesktopCalendarFocused">
+                                        <StackPanel Spacing="10">
+                                            <Grid>
+                                                <TextBlock x:Name="CalendarTitle" FontSize="17" FontWeight="SemiBold" />
+                                                <TextBlock x:Name="CalendarWeek" FontSize="12" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                           Foreground="{ThemeResource HeliosMuted}" />
+                                            </Grid>
+                                            <Grid x:Name="CalendarGrid" RowSpacing="2" />
+                                            <Grid ColumnSpacing="10">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                                <TextBlock Text="Today" FontSize="12" Foreground="{ThemeResource HeliosMuted}" VerticalAlignment="Center" />
+                                                <ProgressBar x:Name="DayProgressBar" Grid.Column="1" Minimum="0" Maximum="1" VerticalAlignment="Center" />
+                                                <TextBlock x:Name="DayProgressText" Grid.Column="2" FontSize="12" Foreground="{ThemeResource HeliosMuted}"
+                                                           VerticalAlignment="Center" />
+                                            </Grid>
+                                        </StackPanel>
+                                    </ContentControl>
                                 </Border>
 
                                 <Border x:Name="DesktopRecentCard" Style="{StaticResource HeliosWidget}" Visibility="Collapsed">
