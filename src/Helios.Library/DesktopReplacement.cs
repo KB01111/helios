@@ -119,9 +119,11 @@ public sealed record DesktopReplacement(bool Enabled = false, string? PreviousHo
     /// <summary>
     /// A sign-in that landed on the Windows desktop while the switch is on (a restart that skipped Xbox mode, a build
     /// that ignored the startup value): Helios asks Windows for Xbox mode once, so the desktop never stays in front.
+    /// Not when the home app or the startup value was changed in Windows Settings since: that choice wins.
     /// </summary>
-    public bool ShouldEnterXboxMode(LaunchRequest launch, bool? xboxModeActive, bool canSetXboxMode) =>
-        Enabled && launch.FromStartupTask && xboxModeActive == false && canSetXboxMode;
+    public bool ShouldEnterXboxMode(LaunchRequest launch, GamingHomeState home, bool? xboxModeActive, bool canSetXboxMode) =>
+        Enabled && launch.FromStartupTask && xboxModeActive == false && canSetXboxMode
+        && home.IsHelios && home.StartupToHome == true;
 
     public static string Describe(ReplacementStatus status) => status switch
     {

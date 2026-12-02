@@ -92,7 +92,7 @@ public sealed partial class MainWindow : Window
         string directory = DataDirectory;
         _ = Task.Run(() =>
         {
-            if (!replacement.ShouldEnterXboxMode(launch, XboxMode.IsActive(), XboxMode.CanSet()))
+            if (!replacement.ShouldEnterXboxMode(launch, XboxMode.ReadHome(), XboxMode.IsActive(), XboxMode.CanSet()))
                 return;
             var result = XboxMode.Set(true);
             DiagnosticsLog.Append(Path.Combine(directory, "activation.log"),
