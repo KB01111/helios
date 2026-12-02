@@ -150,6 +150,12 @@ public sealed partial class Dashboard
             var home = XboxMode.ReadHome();
             bool? supported = XboxMode.IsSupported();
             var previous = _replacement;
+            if (enable && supported == false && task is null)
+            {
+                // Without Xbox mode the sign-in task is the whole takeover, and Windows did not hand it over.
+                Status.Text = "Windows did not give Helios its sign-in task, so it cannot open Helios at sign-in on this PC.";
+                return;
+            }
             var change = enable
                 ? DesktopReplacement.Enable(home, appId, supported, taskOn)
                 : _replacement.Disable(home);
@@ -159,7 +165,11 @@ public sealed partial class Dashboard
                 return;
             if (!await Task.Run(() => XboxMode.WriteHome(change.HomeApp, change.StartupToHome, change.ClearStartup, change.ClearHome)))
             {
-                if (enable)
+                // The home value may have been written before a later value failed. Then the saved record is still
+                // needed to put it back, so it is kept (and the switch shows on); otherwise nothing changed.
+                if (enable && XboxMode.ReadHome().IsHelios && !home.IsHelios)
+                    _replacement = change.Saved;
+                else if (enable)
                     await TrySaveReplacementAsync(store, previous);
                 Status.Text = "Windows did not accept the change. Choose the home app in Windows Xbox mode settings instead.";
                 return;
