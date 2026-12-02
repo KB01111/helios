@@ -145,15 +145,17 @@ internal sealed partial class XboxMode : IDisposable
     /// <param name="homeApp">GamingHomeApp to write, or null to leave it.</param>
     /// <param name="startupToHome">StartupToGamingHome to write, or null to leave it (or delete it with <paramref name="clearStartup"/>).</param>
     /// <param name="clearStartup">Delete StartupToGamingHome.</param>
-    internal static bool WriteHome(string? homeApp, bool? startupToHome, bool clearStartup)
+    internal static bool WriteHome(string? homeApp, bool? startupToHome, bool clearStartup, bool clearHome = false)
     {
-        if (homeApp is null && startupToHome is null && !clearStartup)
+        if (homeApp is null && startupToHome is null && !clearStartup && !clearHome)
             return true;
         try
         {
             using var key = Registry.CurrentUser.CreateSubKey(ConfigurationKey, writable: true);
             if (homeApp is not null)
                 key.SetValue("GamingHomeApp", homeApp, RegistryValueKind.String);
+            else if (clearHome)
+                key.DeleteValue("GamingHomeApp", throwOnMissingValue: false);
             if (startupToHome is { } startup)
                 key.SetValue("StartupToGamingHome", startup ? 1 : 0, RegistryValueKind.DWord);
             else if (clearStartup)

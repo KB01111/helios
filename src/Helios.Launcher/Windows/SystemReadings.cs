@@ -22,7 +22,10 @@ internal sealed record SystemReading(
 internal sealed partial class SystemReadings
 {
     private (ulong Idle, ulong Kernel, ulong User)? _cpu;
-    private (long Received, long Sent, long At)? _network;
+    // Per adapter, so an adapter that comes up (or back after a failed read) starts from its own counters instead of
+    // adding its whole history to one sample.
+    private Dictionary<string, (long Received, long Sent)> _adapters = [];
+    private long _networkAt;
 
     internal SystemReading Sample()
     {
@@ -38,16 +41,22 @@ internal sealed partial class SystemReadings
         bool memoryRead = GlobalMemoryStatusEx(ref memory);
 
         double down = 0, up = 0;
-        if (TryNetworkBytes(out long received, out long sent))
+        if (TryNetworkBytes(out var adapters))
         {
             long now = Environment.TickCount64;
-            if (_network is { } last)
+            if (_networkAt != 0)
             {
-                var elapsed = TimeSpan.FromMilliseconds(now - last.At);
-                down = ShellWidgets.Rate(last.Received, received, elapsed);
-                up = ShellWidgets.Rate(last.Sent, sent, elapsed);
+                var elapsed = TimeSpan.FromMilliseconds(now - _networkAt);
+                foreach (var (id, current) in adapters)
+                {
+                    if (!_adapters.TryGetValue(id, out var last))
+                        continue; // New to this sample: its baseline starts now.
+                    down += ShellWidgets.Rate(last.Received, current.Received, elapsed);
+                    up += ShellWidgets.Rate(last.Sent, current.Sent, elapsed);
+                }
             }
-            _network = (received, sent, now);
+            _adapters = adapters;
+            _networkAt = now;
         }
 
         long diskUsed = 0, diskTotal = 0;
@@ -69,10 +78,10 @@ internal sealed partial class SystemReadings
             down, up, diskUsed, diskTotal, TimeSpan.FromMilliseconds(Environment.TickCount64));
     }
 
-    /// <summary>Bytes through every adapter that is up, except loopback and tunnels.</summary>
-    private static bool TryNetworkBytes(out long received, out long sent)
+    /// <summary>Bytes through each adapter that is up, except loopback and tunnels, keyed by adapter id.</summary>
+    private static bool TryNetworkBytes(out Dictionary<string, (long Received, long Sent)> adapters)
     {
-        received = sent = 0;
+        adapters = [];
         try
         {
             foreach (var adapter in NetworkInterface.GetAllNetworkInterfaces())
@@ -81,13 +90,12 @@ internal sealed partial class SystemReadings
                     || adapter.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel)
                     continue;
                 var statistics = adapter.GetIPStatistics();
-                received += statistics.BytesReceived;
-                sent += statistics.BytesSent;
+                adapters[adapter.Id] = (statistics.BytesReceived, statistics.BytesSent);
             }
         }
         catch (NetworkInformationException)
         {
-            received = sent = 0;
+            adapters = [];
             return false;
         }
         return true;

@@ -151,8 +151,7 @@ internal static class ShellTransitions
     {
         var visual = ElementCompositionPreview.GetElementVisual(element);
         visual.ImplicitAnimations = null;
-        if (!Active)
-            return;
+        // Registered even while layout motion is off, so turning it on later reaches this element too.
         void Placed(object? sender, object args)
         {
             element.LayoutUpdated -= Placed;

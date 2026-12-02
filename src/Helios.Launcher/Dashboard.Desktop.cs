@@ -555,6 +555,9 @@ public sealed partial class Dashboard
             var existing = DockApps.Children.OfType<Button>().FirstOrDefault(button => button.Tag is DockGroup<TaskWindow> shown && shown.Key == group.Key);
             if (existing is { Tag: DockGroup<TaskWindow> same } && string.Join(',', same.Windows.Select(window => window.Handle)) == handles)
             {
+                // Same windows, but a title or minimized state may have changed: refresh the labels and the menu's data.
+                existing.Tag = group;
+                UpdateDockButton(existing, group);
                 next.Add(existing);
                 continue;
             }

@@ -31,11 +31,14 @@ public sealed partial class Dashboard
             PlayMenuSound(MenuCue.Confirm);
         _theme = theme;
         _wallpaperAccentPath = null; // A wallpaper-matched accent is taken again from the new backdrop.
+        _wallpaperAccentRequest++; // Discard any extraction still pending for the previous backdrop.
         ApplyAccentColor(theme.Accent);
         ApplyLayout();
         ApplyLayoutMetrics();
         _backdropPath = "\0"; // Force the backdrop to re-evaluate for the new mode.
         ApplyBackdrop(_screen == Screen.Details ? _selected : _featured);
+        if (_preferences.MatchWallpaper && _screen is not (Screen.Home or Screen.Details))
+            ApplyWallpaperAccent(); // ApplyBackdrop matches only on Home; Settings shows the same wallpaper.
         if (_ready)
         {
             ShowHome();

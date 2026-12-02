@@ -21,9 +21,10 @@ public enum ReplacementStatus
 /// <param name="HomeApp">The GamingHomeApp value to write, or null to leave it alone.</param>
 /// <param name="StartupToHome">The StartupToGamingHome value to write; null with <paramref name="ClearStartup"/> deletes it.</param>
 /// <param name="ClearStartup">Delete StartupToGamingHome (it was not set before Helios turned it on).</param>
+/// <param name="ClearHome">Delete GamingHomeApp (Windows had none before Helios turned it on).</param>
 /// <param name="SignInTask">Turn the Helios sign-in task on (true), off (false) or leave it (null).</param>
 /// <param name="Saved">What to remember, so the opposite switch restores exactly what was there.</param>
-public sealed record ReplacementChange(string? HomeApp, bool? StartupToHome, bool ClearStartup, bool? SignInTask, DesktopReplacement Saved);
+public sealed record ReplacementChange(string? HomeApp, bool? StartupToHome, bool ClearStartup, bool? SignInTask, DesktopReplacement Saved, bool ClearHome = false);
 
 /// <summary>
 /// "Use Helios instead of the Windows desktop": the one switch that makes Helios the shell. Turning it on selects Helios
@@ -36,7 +37,10 @@ public sealed record ReplacementChange(string? HomeApp, bool? StartupToHome, boo
 /// <param name="PreviousHome">GamingHomeApp before Helios took over, or null when Windows had none.</param>
 /// <param name="PreviousStartup">StartupToGamingHome before Helios took over, or null when it was not set.</param>
 /// <param name="EnabledSignInTask">The sign-in task was off and this switch turned it on.</param>
-public sealed record DesktopReplacement(bool Enabled = false, string? PreviousHome = null, bool? PreviousStartup = null, bool EnabledSignInTask = false)
+/// <param name="HomeWasUnset">GamingHomeApp did not exist before Helios took over (so turning off deletes it again).</param>
+/// <param name="ChangedStartup">This switch wrote StartupToGamingHome; false where Xbox mode was unsupported and it was left alone.</param>
+public sealed record DesktopReplacement(bool Enabled = false, string? PreviousHome = null, bool? PreviousStartup = null,
+    bool EnabledSignInTask = false, bool HomeWasUnset = false, bool ChangedStartup = true)
 {
     public const string SettingKey = "desktopReplacement";
     private const int MaxJsonLength = 4 * 1024;
@@ -76,7 +80,8 @@ public sealed record DesktopReplacement(bool Enabled = false, string? PreviousHo
             StartupToHome: xbox ? true : null,
             ClearStartup: false,
             SignInTask: signInTaskOn ? null : true,
-            Saved: new DesktopReplacement(true, previousHome, xbox ? home.StartupToHome : null, !signInTaskOn));
+            Saved: new DesktopReplacement(true, previousHome, xbox ? home.StartupToHome : null, !signInTaskOn,
+                HomeWasUnset: !home.IsHelios && home.HomeApp is null, ChangedStartup: xbox));
     }
 
     /// <summary>What turning the switch off writes. Values changed in Windows Settings since are left alone.</summary>
@@ -85,14 +90,18 @@ public sealed record DesktopReplacement(bool Enabled = false, string? PreviousHo
         if (!Enabled)
             return new ReplacementChange(null, null, false, null, Off);
         // Only undo what is still Helios's doing: a home picked in Windows Settings since stays picked.
-        string? restoreHome = home.IsHelios ? PreviousHome ?? GamingHomeState.XboxAppId : null;
-        bool restoreStartup = home.IsHelios && home.StartupToHome == true;
+        bool clearHome = home.IsHelios && HomeWasUnset;
+        // No recorded home (Helios was already the home when this was turned on) falls back to the Xbox app.
+        string? restoreHome = home.IsHelios && !clearHome ? PreviousHome ?? GamingHomeState.XboxAppId : null;
+        // A startup value this switch never wrote is not its to restore.
+        bool restoreStartup = ChangedStartup && home.IsHelios && home.StartupToHome == true;
         return new ReplacementChange(
             HomeApp: restoreHome,
             StartupToHome: restoreStartup ? PreviousStartup : null,
             ClearStartup: restoreStartup && PreviousStartup is null,
             SignInTask: EnabledSignInTask ? false : null,
-            Saved: Off);
+            Saved: Off,
+            ClearHome: clearHome);
     }
 
     /// <summary>Where the takeover stands, from the saved switch and what Windows reports now.</summary>

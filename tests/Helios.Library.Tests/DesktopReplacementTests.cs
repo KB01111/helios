@@ -50,6 +50,37 @@ public sealed class DesktopReplacementTests
     }
 
     [Fact]
+    public void AnUnsetHomeIsDeletedAgainRatherThanReplacedByTheXboxApp()
+    {
+        var change = DesktopReplacement.Enable(Home(null, false), Helios, true, true);
+        Assert.True(change.Saved.HomeWasUnset);
+        var restore = change.Saved.Disable(Home(Helios, true));
+        Assert.Null(restore.HomeApp);
+        Assert.True(restore.ClearHome);
+        Assert.False(restore.StartupToHome);
+    }
+
+    [Fact]
+    public void AStartupValueLeftAloneWithoutXboxModeIsNotTouchedWhenTurningOff()
+    {
+        var change = DesktopReplacement.Enable(Home(Steam, true), Helios, xboxModeSupported: false, signInTaskOn: true);
+        Assert.False(change.Saved.ChangedStartup);
+        var restore = change.Saved.Disable(Home(Helios, true));
+        Assert.Equal(Steam, restore.HomeApp);
+        Assert.Null(restore.StartupToHome);
+        Assert.False(restore.ClearStartup);
+    }
+
+    [Fact]
+    public void SettingsSavedBeforeTheNewFieldsKeepTheirOldMeaning()
+    {
+        var saved = DesktopReplacement.FromJson("{\"enabled\":true,\"previousHome\":null,\"previousStartup\":null,\"enabledSignInTask\":false}");
+        Assert.True(saved.Enabled);
+        Assert.False(saved.HomeWasUnset);
+        Assert.True(saved.ChangedStartup);
+    }
+
+    [Fact]
     public void DisableLeavesChoicesMadeInWindowsSettingsAlone()
     {
         var saved = new DesktopReplacement(true, Steam, false, EnabledSignInTask: false);
