@@ -17,7 +17,7 @@ internal static class ExplorerTaskbar
 
     private static readonly Lock Gate = new();
     private static readonly List<nint> HiddenBars = [];
-    private static readonly List<Rect> SavedWorkAreas = [];
+    private static readonly List<(Rect Monitor, Rect Work)> SavedWorkAreas = [];
     private static bool _exitHooked;
 
     internal static bool IsHidden
@@ -70,12 +70,18 @@ internal static class ExplorerTaskbar
                     ShowWindow(bar, SwShowNoActivate);
             }
             HiddenBars.Clear();
-            foreach (var area in SavedWorkAreas)
+            if (SavedWorkAreas.Count > 0)
             {
-                var copy = area;
-                SystemParametersInfo(SpiSetWorkArea, 0, ref copy, SpifSendChange);
+                var currentMonitors = new HashSet<Rect>(EnumMonitors().Select(m => m.Monitor));
+                foreach (var (monitor, work) in SavedWorkAreas)
+                {
+                    if (!currentMonitors.Contains(monitor))
+                        continue; // Display bounds changed during the session; skip applying a stale work area.
+                    var copy = work;
+                    SystemParametersInfo(SpiSetWorkArea, 0, ref copy, SpifSendChange);
+                }
+                SavedWorkAreas.Clear();
             }
-            SavedWorkAreas.Clear();
         }
     }
 
@@ -92,6 +98,18 @@ internal static class ExplorerTaskbar
 
     private static void ExpandWorkAreas()
     {
+        foreach (var (monitor, work) in EnumMonitors())
+        {
+            if (monitor.Equals(work))
+                continue;
+            var full = monitor;
+            if (SystemParametersInfo(SpiSetWorkArea, 0, ref full, SpifSendChange))
+                SavedWorkAreas.Add((monitor, work));
+        }
+    }
+
+    private static List<(Rect Monitor, Rect Work)> EnumMonitors()
+    {
         var monitors = new List<(Rect Monitor, Rect Work)>();
         EnumDisplayMonitors(0, 0, (monitor, _, _, _) =>
         {
@@ -100,14 +118,7 @@ internal static class ExplorerTaskbar
                 monitors.Add((info.Monitor, info.Work));
             return true;
         }, 0);
-        foreach (var (monitor, work) in monitors)
-        {
-            if (monitor.Equals(work))
-                continue;
-            var full = monitor;
-            if (SystemParametersInfo(SpiSetWorkArea, 0, ref full, SpifSendChange))
-                SavedWorkAreas.Add(work);
-        }
+        return monitors;
     }
 
     [StructLayout(LayoutKind.Sequential)]

@@ -106,8 +106,8 @@ public sealed partial class Dashboard
 
     private async Task SaveAccentRevisionAsync(LibraryStore store, ConsoleTheme? theme)
     {
-        if (theme is not null)
-            await SaveSettingAsync(store, ThemeSetting, theme.ToJson(), "theme");
+        if (theme is not null && !await SaveSettingAsync(store, ThemeSetting, theme.ToJson(), "theme"))
+            return;
         await SaveSettingAsync(store, AccentRevisionSetting,
             ConsoleTheme.AccentRevision.ToString(System.Globalization.CultureInfo.InvariantCulture), "theme");
     }

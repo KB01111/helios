@@ -189,17 +189,19 @@ public sealed partial class Dashboard
         }
     }
 
-    private async Task SaveSettingAsync(LibraryStore store, string key, string value, string name)
+    private async Task<bool> SaveSettingAsync(LibraryStore store, string key, string value, string name)
     {
         await _libraryWrites.WaitAsync();
         try
         {
             await Task.Run(() => store.SetSetting(key, value));
+            return true;
         }
         catch (SqliteException error)
         {
             if (!_closed)
                 Status.Text = $"The {name} could not be saved. {error.Message}";
+            return false;
         }
         finally
         {
