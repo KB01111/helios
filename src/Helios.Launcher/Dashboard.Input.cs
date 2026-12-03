@@ -137,8 +137,8 @@ public sealed partial class Dashboard
             args.Handled = true;
             return;
         }
-        if ((PowerMenuOpen || ControlCenterOpen) && args.Key is VirtualKey.Up or VirtualKey.Down or VirtualKey.Left or VirtualKey.Right
-            && !(ControlCenterOpen && FocusManager.GetFocusedElement(XamlRoot) is Slider && args.Key is VirtualKey.Left or VirtualKey.Right))
+        if ((PowerMenuOpen || ControlCenterOpen || IslandOpen) && args.Key is VirtualKey.Up or VirtualKey.Down or VirtualKey.Left or VirtualKey.Right
+            && !((ControlCenterOpen || IslandOpen) && FocusManager.GetFocusedElement(XamlRoot) is Slider && args.Key is VirtualKey.Left or VirtualKey.Right))
         {
             // Keep arrow keys inside the modal power menu and the Control Center (a slider keeps Left and Right).
             MoveFocus(args.Key switch
@@ -226,9 +226,22 @@ public sealed partial class Dashboard
             }
             return;
         }
-        if (IslandOpen && action == ControllerAction.Back)
+        if (IslandOpen || CompactWidgetsFlyout.IsOpen)
         {
-            CloseIsland(animate: true);
+            switch (action)
+            {
+                case ControllerAction.Back:
+                    if (IslandOpen)
+                        CloseIsland(animate: true);
+                    else
+                        CompactWidgetsFlyout.Hide();
+                    break;
+                case ControllerAction.Confirm: ConfirmFocused(); break;
+                case ControllerAction.Up: MoveFocus(FocusNavigationDirection.Up); break;
+                case ControllerAction.Down: MoveFocus(FocusNavigationDirection.Down); break;
+                case ControllerAction.Left: MoveOrAdjust(FocusNavigationDirection.Left); break;
+                case ControllerAction.Right: MoveOrAdjust(FocusNavigationDirection.Right); break;
+            }
             return;
         }
         if (ControlCenterOpen)
@@ -382,7 +395,8 @@ public sealed partial class Dashboard
 
     private void MoveFocus(FocusNavigationDirection direction)
     {
-        var root = PowerMenuOpen ? (DependencyObject)PowerOverlay : ControlCenterOpen ? ControlCard : Root;
+        DependencyObject root = PowerMenuOpen ? PowerOverlay : ControlCenterOpen ? ControlCard : IslandOpen ? IslandCard
+            : CompactWidgetsFlyout.IsOpen ? CompactWidgetsScroll : Root;
         if (!FocusManager.TryMoveFocus(direction, new FindNextElementOptions { SearchRoot = root }))
         {
             if (FocusManager.GetFocusedElement(XamlRoot) is null)

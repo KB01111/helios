@@ -44,9 +44,7 @@ public sealed partial class Dashboard
 
     private bool DesktopShowing => DesktopHome && _screen == Screen.Home;
 
-    private bool NarrowDesktop => _size.Width is > 0 and < DesktopWidgetBreakpoint;
-
-    private bool UseCompactProjects => _shellHome && NarrowDesktop;
+    private bool UseCompactWidgets => _size.Width is > 0 and < DesktopWidgetBreakpoint;
 
     private void InitializeDesktop()
     {
@@ -61,8 +59,9 @@ public sealed partial class Dashboard
             _dockRefresh.Stop();
             _systemSample.Stop();
         };
-        foreach (var button in new[] { DockStart, CompactProjectsButton, DockExplorer, DockSwitcher, DockLibrary })
+        foreach (var button in new[] { DockStart, CompactWidgetsButton, DockExplorer, DockSwitcher, DockLibrary })
             AddDockHover(button);
+        DesktopWidgets.SizeChanged += (_, _) => UpdateCompactWidgetsEmpty();
         ApplyDesktopWidgets();
     }
 
@@ -81,25 +80,22 @@ public sealed partial class Dashboard
         PlaceProjectsPanel();
         UpdateClockVisibility();
         UpdateDock();
+        UpdateMediaClock();
     }
 
-    /// <summary>
-    /// Projects is the first desktop widget, or a dock flyout when the widget column runs out of room.
-    /// </summary>
+    /// <summary>Projects follows the desktop widgets in shell mode.</summary>
     private void PlaceProjectsPanel()
     {
-        bool compact = UseCompactProjects;
-        bool showButton = compact && DesktopShowing;
-        if (!showButton && CompactProjectsFlyout.IsOpen)
-            CompactProjectsFlyout.Hide();
-        CompactProjectsButton.Visibility = Visible(showButton);
+        bool showButton = UseCompactWidgets && DesktopShowing;
+        if (!showButton && CompactWidgetsFlyout.IsOpen)
+            CompactWidgetsFlyout.Hide();
+        CompactWidgetsButton.Visibility = Visible(showButton);
 
-        Panel host = compact ? CompactProjectsHost : _shellHome ? DesktopWidgets : WorkspacesRow;
+        Panel host = _shellHome ? DesktopWidgets : WorkspacesRow;
         if (!host.Children.Contains(ProjectsPanel))
         {
             // Check membership because Parent can be unavailable before the tree loads.
             DesktopWidgets.Children.Remove(ProjectsPanel);
-            CompactProjectsHost.Children.Remove(ProjectsPanel);
             WorkspacesRow.Children.Remove(ProjectsPanel);
             host.Children.Insert(0, ProjectsPanel);
         }
@@ -109,7 +105,7 @@ public sealed partial class Dashboard
         ProjectsPanel.Padding = _shellHome ? new Thickness(18, 16, 18, 16) : new Thickness(22, 16, 22, 20);
         ProjectsPanel.CornerRadius = new CornerRadius(_shellHome ? 22 : 20);
         ProjectName.FontSize = _shellHome ? 22 : 30;
-        ProjectCodingText.MaxWidth = compact ? 144 : _shellHome ? 96 : double.PositiveInfinity;
+        ProjectCodingText.MaxWidth = _shellHome ? 96 : double.PositiveInfinity;
         // The secondary actions keep their icons and tooltips, and the coding app keeps its name.
         foreach (var label in new[] { ProjectTerminalLabel, ProjectToolsLabel, ProjectFolderLabel })
             label.Visibility = Visible(!_shellHome);
@@ -127,21 +123,55 @@ public sealed partial class Dashboard
 
     private void SizeDesktop()
     {
-        bool narrow = NarrowDesktop;
-        DesktopWidgetColumn.Width = new GridLength(narrow ? 0 : _size.Width >= 1700 ? 420 : 380);
+        bool narrow = UseCompactWidgets;
+        double widgetWidth = Math.Clamp(_size.Width * .3, 312, 420);
+        DesktopWidgetColumn.Width = new GridLength(narrow ? 0 : widgetWidth);
         DesktopWidgetScroll.Visibility = Visible(!narrow);
-        DesktopArea.ColumnSpacing = narrow ? 0 : 32;
-        CompactProjectsScroll.Width = Math.Clamp(_size.Width - 48, 0, 480);
-        CompactProjectsScroll.MaxHeight = Math.Clamp(_size.Height - 120, 0, 520);
+        DesktopArea.ColumnSpacing = narrow ? 0 : 28;
+        CompactWidgetsScroll.Width = Math.Clamp(_size.Width - 64, 0, 352);
+        CompactWidgetsScroll.MaxHeight = Math.Clamp(_size.Height - 150, 0, 480);
+
+        var host = narrow ? CompactWidgetsScroll : DesktopWidgetScroll;
+        if (!ReferenceEquals(host.Content, DesktopWidgets))
+        {
+            if (!narrow && CompactWidgetsFlyout.IsOpen)
+                CompactWidgetsFlyout.Hide();
+            var previous = narrow ? DesktopWidgetScroll : CompactWidgetsScroll;
+            previous.Content = null;
+            host.Content = DesktopWidgets;
+        }
         PlaceProjectsPanel();
         ControlCard.Width = Math.Max(0, Math.Min(430, _size.Width - 32)); // Its 16 px margins stay on screen.
-        // Short screens (handhelds) keep the icons: the clock steps down a size.
-        bool compact = _size.Height < 760;
-        DesktopTime.FontSize = _preferences.Clock == ClockFace.Minimal ? (compact ? 52 : 64) : compact ? 76 : 112;
+        // Keep room for app rows when the shell is short or the activity rail wraps.
+        double clockSize = Math.Clamp(_size.Height * .118, 52, 104);
+        DesktopTime.FontSize = _preferences.Clock == ClockFace.Minimal ? Math.Min(clockSize, 64) : clockSize;
         DesktopTime.LineHeight = DesktopTime.FontSize * 1.05;
-        StackedDay.FontSize = compact ? 120 : 168;
-        StackedDay.LineHeight = StackedDay.FontSize * .95;
+        StackedDay.FontSize = clockSize * 1.46;
+        StackedDay.LineHeight = StackedDay.FontSize * .98;
+        StackedMonth.FontSize = Math.Clamp(clockSize * .43, 26, 44);
+        DesktopDate.FontSize = Math.Clamp(clockSize * .22, 16, 22);
+        UpdateMediaClock();
         UpdateSystemSampling();
+    }
+
+    private void CompactWidgetsOpened(object sender, object args)
+    {
+        UpdateCompactWidgetsEmpty();
+        UpdateSystemSampling();
+        UpdateMediaClock();
+    }
+
+    private void CompactWidgetsClosed(object sender, object args)
+    {
+        DesktopMedia.CancelSeek();
+        UpdateSystemSampling();
+        UpdateMediaClock();
+    }
+
+    private void UpdateCompactWidgetsEmpty()
+    {
+        if (CompactWidgetsFlyout.IsOpen)
+            CompactWidgetsEmpty.Visibility = Visible(!DesktopWidgets.Children.Any(child => child.Visibility == Visibility.Visible));
     }
 
     // ---- Widgets ----
@@ -162,6 +192,7 @@ public sealed partial class Dashboard
         DesktopCalendarCard.Visibility = Visible(_preferences.WidgetCalendar);
         _calendarDay = default; // Rebuild the month with the current brushes.
         RenderDesktopMedia(_media?.Current);
+        UpdateMediaClock();
         RenderClockNow();
         if (_ready)
             ShowDesktop();
@@ -170,7 +201,7 @@ public sealed partial class Dashboard
     private void RenderClockNow() => RenderDesktopClock(DateTime.Now);
 
     private bool ShouldSampleSystem => DesktopShowing && _preferences.WidgetSystem
-        && DesktopWidgetScroll.Visibility == Visibility.Visible && _windowActive && !_suspended && !_closed;
+        && (DesktopWidgetScroll.Visibility == Visibility.Visible || CompactWidgetsFlyout.IsOpen) && _windowActive && !_suspended && !_closed;
 
     /// <summary>The system monitor samples only while it is on screen and Helios is in front.</summary>
     private void UpdateSystemSampling()
@@ -356,9 +387,8 @@ public sealed partial class Dashboard
         DesktopEmptyText.Text = workspace is null
             ? "Refresh the library in Games, or add an app with Add file or Installed app."
             : "Right-click the desktop to add a folder or website, or right-click an app in Games → Apps to add it here.";
-        DesktopWorkspaceLine.Text = workspace is null
-            ? $"{CountLabel(items.Count, "app")} on this desktop"
-            : $"{workspace.Name} · {CountLabel(items.Count, "item")}";
+        DesktopAppsHeading.Text = workspace?.Name ?? "Apps";
+        DesktopWorkspaceLine.Text = CountLabel(items.Count, workspace is null ? "app" : "item");
 
         IReadOnlyList<GameEntry> recent = _preferences.WidgetGames ? DesktopLayout.RecentGames(_games, 4) : [];
         if (DesktopRecent.ItemsSource is not Tile[] tiles || !tiles.Select(tile => tile.Game).SequenceEqual(recent))
@@ -445,19 +475,12 @@ public sealed partial class Dashboard
 
     private void RenderDesktopMedia(MediaSnapshot? media)
     {
-        RenderControlMedia(media);
         DesktopMediaCard.Visibility = Visible(media is not null && _preferences.WidgetMedia);
-        if (media is null)
-            return;
-        DesktopMediaProgress.Visibility = Visible(media.Progress is not null);
-        DesktopMediaProgress.Value = media.Progress ?? 0;
-        DesktopMediaSource.Text = MediaSessions.DisplayName(media.SourceApp).ToUpperInvariant();
-        DesktopMediaTitle.Text = media.Title;
-        DesktopMediaArtist.Text = media.Artist;
-        DesktopMediaPlayGlyph.Glyph = media.IsPlaying ? "" : "";
-        DesktopMediaPlayPause.IsEnabled = media.CanPlayPause;
-        DesktopMediaNext.IsEnabled = media.CanNext;
-        DesktopMediaPrevious.IsEnabled = media.CanPrevious;
+        DesktopMedia.Render(media);
+        if (!DesktopMediaVisible)
+            DesktopMedia.CancelSeek();
+        UpdateCompactWidgetsEmpty();
+        UpdateMediaClock();
     }
 
     private async void DesktopIconClicked(object sender, RoutedEventArgs args)

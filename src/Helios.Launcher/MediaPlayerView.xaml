@@ -1,0 +1,61 @@
+<UserControl x:Class="Helios_Launcher.MediaPlayerView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <UserControl.Resources>
+        <Style x:Key="TransportButton" TargetType="Button" BasedOn="{StaticResource HeliosPill}">
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="MinWidth" Value="44" />
+            <Setter Property="MinHeight" Value="44" />
+            <Setter Property="CornerRadius" Value="22" />
+        </Style>
+    </UserControl.Resources>
+    <StackPanel Spacing="12">
+        <Grid ColumnSpacing="14">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+            <Border Width="72" Height="72" CornerRadius="14" Background="{ThemeResource HeliosChip}">
+                <Grid AutomationProperties.AccessibilityView="Raw">
+                    <FontIcon x:Name="ArtworkFallback" Glyph="&#xE8D6;" FontSize="26" Foreground="{ThemeResource HeliosAccentText}" />
+                    <Image x:Name="Artwork" Stretch="UniformToFill" />
+                </Grid>
+            </Border>
+            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
+                <TextBlock x:Name="SourceLine" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource HeliosAccentText}"
+                           TextTrimming="CharacterEllipsis" />
+                <TextBlock x:Name="TrackTitle" FontSize="19" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                <TextBlock x:Name="Artist" FontSize="13" Foreground="{ThemeResource HeliosMuted}" TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+        </Grid>
+        <Grid x:Name="TimelinePanel" Visibility="Collapsed">
+            <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+            <Slider x:Name="PositionSlider" MinHeight="30" Visibility="Collapsed" SmallChange="5" LargeChange="15"
+                    IsThumbToolTipEnabled="False" AutomationProperties.Name="Playback position" ValueChanged="PositionChanged" />
+            <ProgressBar x:Name="PositionProgress" Height="4" Margin="0,10,0,6" AutomationProperties.Name="Playback progress" />
+            <Grid Grid.Row="1">
+                <TextBlock x:Name="ElapsedText" FontSize="12" Foreground="{ThemeResource HeliosMuted}" />
+                <TextBlock x:Name="DurationText" HorizontalAlignment="Right" FontSize="12" Foreground="{ThemeResource HeliosMuted}" />
+            </Grid>
+        </Grid>
+        <Grid>
+            <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center">
+                <Button x:Name="Previous" Style="{StaticResource TransportButton}" Click="PreviousClicked"
+                        AutomationProperties.Name="Previous track" ToolTipService.ToolTip="Previous track">
+                    <FontIcon Glyph="&#xE892;" FontSize="14" />
+                </Button>
+                <Button x:Name="PlayPause" Style="{StaticResource HeliosAccentPill}" Padding="0" MinWidth="54" MinHeight="44"
+                        CornerRadius="22" Click="PlayPauseClicked" AutomationProperties.Name="Play">
+                    <FontIcon x:Name="PlayGlyph" Glyph="&#xE768;" FontSize="16" />
+                </Button>
+                <Button x:Name="Next" Style="{StaticResource TransportButton}" Click="NextClicked"
+                        AutomationProperties.Name="Next track" ToolTipService.ToolTip="Next track">
+                    <FontIcon Glyph="&#xE893;" FontSize="14" />
+                </Button>
+            </StackPanel>
+            <Button x:Name="OpenPlayer" Style="{StaticResource TransportButton}" HorizontalAlignment="Right" Click="OpenClicked"
+                    AutomationProperties.Name="Open player" ToolTipService.ToolTip="Open player">
+                <FontIcon Glyph="&#xE8A7;" FontSize="14" />
+            </Button>
+        </Grid>
+        <TextBlock x:Name="ErrorText" Visibility="Collapsed" TextWrapping="Wrap" FontSize="12"
+                   Foreground="{ThemeResource HeliosMuted}" AutomationProperties.LiveSetting="Polite" />
+    </StackPanel>
+</UserControl>

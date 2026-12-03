@@ -163,7 +163,7 @@ public sealed partial class Dashboard
         ShowSettingsPage(_settingsPage, animate: false);
     }
 
-    private static bool IsInside(DependencyObject element, DependencyObject ancestor)
+    private static bool IsInside(DependencyObject? element, DependencyObject ancestor)
     {
         for (var current = element; current is not null; current = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(current))
             if (ReferenceEquals(current, ancestor))
