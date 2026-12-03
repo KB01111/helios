@@ -51,8 +51,8 @@ public sealed partial class Dashboard
     // ---- Home focus ----
 
     /// <summary>
-    /// Windowed, Work is the desktop (icons, widgets and the dock) and Play is the console home with the game hero and
-    /// shelves. Full screen (Xbox mode or F11), Work is the shell's projects and workspaces and Play its game hero.
+    /// Work is the desktop (icons, widgets with Projects, and the dock) and Play is the console home with the game hero
+    /// and shelves, windowed and full screen alike; full screen, Work and Play are the bar's first two tabs.
     /// </summary>
     private void ApplyHomeFocus()
     {
@@ -82,11 +82,11 @@ public sealed partial class Dashboard
     // ---- Pills ----
 
     /// <summary>The workspaces as desktops in the dock: icons, with the selected one wide enough to show its name.</summary>
-    private Panel WorkspacePillHost => _shellHome ? ShellWorkspacePills : WorkspacePills;
+    private Panel WorkspacePillHost => WorkspacePills;
 
     private void RenderWorkspaces()
     {
-        // Windowed, the pills are desktops in the dock; full screen, they sit under Projects on Work.
+        // The pills are desktops in the dock. Full screen, pinned projects are listed in the Projects widget instead.
         var pills = WorkspacePillHost;
         WorkspacePills.Children.Clear();
         ShellWorkspacePills.Children.Clear();

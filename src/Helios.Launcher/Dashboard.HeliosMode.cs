@@ -19,6 +19,7 @@ public sealed partial class Dashboard
     private HeliosModeSession? _pendingHomeRestore;
     private bool _xboxModeWasActive;
     private bool _leavingHeliosMode;
+    private bool _taskbarRestoreHooked;
 
     /// <summary>Helios replaces the Windows UI right now: Xbox mode (with any home), or Helios mode covering the screen.</summary>
     private bool InHeliosMode => XboxMode.IsActive() == true || _heliosMode.Active;
@@ -27,9 +28,20 @@ public sealed partial class Dashboard
     private void LoadHeliosMode(IReadOnlyDictionary<string, string> settings)
     {
         _heliosMode = HeliosModeSession.FromJson(settings.GetValueOrDefault(HeliosModeSession.SettingKey));
-        if (_heliosMode.IsStale(XboxMode.IsActive(), _launch.FromGamingShell))
-            _ = FinishLeavingHeliosModeAsync(stepAside: false); // Opened on the desktop on purpose: stay in front.
+        bool stale = _heliosMode.IsStale(XboxMode.IsActive(), _launch.FromGamingShell);
+        bool coverAtSignIn = _replacement.Enabled && _launch.FromStartupTask && XboxMode.IsSupported() == false;
+        if (stale || (coverAtSignIn && !_heliosMode.Active))
+            _ = InitializeHeliosModeAsync(stale, coverAtSignIn);
         UpdateXboxChrome();
+    }
+
+    private async Task InitializeHeliosModeAsync(bool stale, bool coverAtSignIn)
+    {
+        if (stale)
+            await FinishLeavingHeliosModeAsync(stepAside: false, recoverStale: true); // Opened on the desktop on purpose: stay in front.
+        if (coverAtSignIn && !_closed && !_heliosMode.Active && _pendingHomeRestore is null)
+            // "Use Helios instead of the Windows desktop" without Xbox mode: the sign-in task makes Helios the shell.
+            await CoverDesktopAsync("Helios is your desktop. Return to Windows from the bar or Ctrl+Shift+M.");
     }
 
     private async void HeliosModeClicked(object sender, RoutedEventArgs args) => await ToggleHeliosModeAsync();
@@ -97,6 +109,7 @@ public sealed partial class Dashboard
                     // Windows takes over Xbox mode at the next restart, with Helios as home. Until then, cover the desktop.
                     _restartRequired = true;
                     _window.SetFullScreen(true);
+                    HideTaskbar();
                     Status.Text = "Windows switches to Xbox mode after a restart. Until then Helios covers the desktop.";
                     break;
                 default:
@@ -128,11 +141,35 @@ public sealed partial class Dashboard
     /// <summary>The way in without Xbox mode: Helios full screen as the shell.</summary>
     private async Task CoverDesktopAsync(string message, HeliosModeSession? recovery = null)
     {
-        _heliosMode = (recovery ?? new HeliosModeSession(true)) with { Route = HeliosModeRoute.FullScreen };
-        await SaveHeliosModeAsync(_heliosMode);
+        var session = (recovery ?? new HeliosModeSession(true)) with { Route = HeliosModeRoute.FullScreen };
+        _heliosMode = session;
+        bool saved = await SaveHeliosModeAsync(session);
+        if (_closed || !_heliosMode.Active)
+            return; // Return to Windows ran during the save; it already restored the taskbar.
         _window.SetFullScreen(true);
+        if (saved)
+            HideTaskbar();
+        else
+            UpdateAltTabHook(); // Helios mode stays active when the recovery record is not saved.
         if (!_closed)
-            Status.Text = message;
+            Status.Text = saved ? message : $"{message} Explorer's taskbar stays visible because Helios could not save the recovery record.";
+    }
+
+    /// <summary>
+    /// Without Xbox mode, Explorer's taskbar would still sit over apps opened from Helios: hide it for the session.
+    /// Every way out of Helios mode shows it again, and so does closing Helios.
+    /// </summary>
+    private void HideTaskbar()
+    {
+        if (_closed)
+            return;
+        if (!_taskbarRestoreHooked)
+        {
+            _taskbarRestoreHooked = true;
+            _window.Closed += (_, _) => ExplorerTaskbar.Restore();
+        }
+        ExplorerTaskbar.Hide();
+        UpdateAltTabHook(); // Alt+Tab opens the Helios switcher for the session.
     }
 
     /// <summary>Return to Windows: leaves Xbox mode (or full screen), restores what Helios mode changed, steps aside.</summary>
@@ -178,15 +215,20 @@ public sealed partial class Dashboard
     /// The second half of every way out. Steps aside first, synchronously, so the shell re-renders once as a window;
     /// then restores the home off the UI thread. Failed restoration stays available for retry.
     /// </summary>
-    private async Task FinishLeavingHeliosModeAsync(bool stepAside)
+    private async Task FinishLeavingHeliosModeAsync(bool stepAside, bool recoverStale = false)
     {
         if (_leavingHeliosMode)
             return;
+        var session = _pendingHomeRestore ?? _heliosMode;
+        // The taskbar first, so it is in front when Helios steps aside. Only stale-session crash recovery sweeps
+        // taskbars hidden by a previous process (including AppliesAfterRestart); normal exit restores only HiddenBars.
+        ExplorerTaskbar.Restore(any: recoverStale && session.Active);
         if (stepAside)
             _window.StepAside();
-        var session = _pendingHomeRestore ?? _heliosMode;
         _heliosMode = HeliosModeSession.Off;
         UpdateXboxChrome();
+        if (!_closed)
+            UpdateAltTabHook(); // Alt+Tab is Windows' again.
         if (!session.Active)
             return;
         _leavingHeliosMode = true;
@@ -247,17 +289,20 @@ public sealed partial class Dashboard
             return;
         }
         if (active && _heliosMode is { Active: true, Route: HeliosModeRoute.FullScreen })
+        {
             _heliosMode = _heliosMode with { Route = HeliosModeRoute.XboxMode }; // Xbox mode now carries the session.
+            ExplorerTaskbar.Restore(); // Xbox mode removes Explorer's shell itself, and brings it back when it ends.
+        }
     }
 
     private async Task<bool> SaveHeliosModeAsync(HeliosModeSession value)
     {
         if (_store is not { } store)
         {
-            // The library has not loaded yet: only a session that changed Windows needs a record to undo it.
+            // The library has not loaded yet: an active session needs a saved recovery record before changing Windows.
             if (value.ChangedHome && !_closed)
                 Status.Text = "Helios is still starting. Try Helios mode again in a moment.";
-            return !value.ChangedHome;
+            return !value.Active;
         }
         await _libraryWrites.WaitAsync();
         try

@@ -53,7 +53,8 @@ public sealed partial class Dashboard
     {
         double width = _size.Width;
         bool xboxMode = XboxMode.IsActive() == true;
-        XboxDock.Visibility = Visible(_shellHome && _screen == Screen.Home);
+        // On Work the desktop's own dock shows; the shell dock serves Play.
+        XboxDock.Visibility = Visible(_shellHome && _screen == Screen.Home && !DesktopHome);
         BrandMark.Visibility = Visible(!_shellHome || width >= 735);
         Brand.Visibility = Visible(width >= (_shellHome ? 1120 : 900));
         UpdateClockVisibility();
@@ -68,7 +69,8 @@ public sealed partial class Dashboard
         // On short screens the selected project pill already names the project, so the title gives its row back.
         ProjectName.Visibility = Visible(_size.Height >= 820);
         // Only where the screen has room below Projects and Workspaces, so it never sits under interactive content.
-        bool desktopClock = ShellWorkHome && _screen == Screen.Home && _theme.ShowClock && _size.Height >= 960 && width >= 1200;
+        // The desktop draws its own wall clock, so this one is for a Work home without it.
+        bool desktopClock = ShellWorkHome && !DesktopHome && _screen == Screen.Home && _theme.ShowClock && _size.Height >= 960 && width >= 1200;
         if (desktopClock != (DesktopClock.Visibility == Visibility.Visible))
         {
             DesktopClock.Visibility = Visible(desktopClock);

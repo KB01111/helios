@@ -72,9 +72,9 @@ internal sealed class AppRing : ISwitcherView
 
         // The halo marks the selection slot at the top of the ring and pulses on every move.
         var glow = compositor.CreateRadialGradientBrush();
-        _haloInner = compositor.CreateColorGradientStop(0, WinColor.FromArgb(0x90, 255, 184, 107));
+        _haloInner = compositor.CreateColorGradientStop(0, WinColor.FromArgb(0x90, 37, 99, 235));
         glow.ColorStops.Add(_haloInner);
-        glow.ColorStops.Add(compositor.CreateColorGradientStop(1, WinColor.FromArgb(0, 255, 184, 107)));
+        glow.ColorStops.Add(compositor.CreateColorGradientStop(1, WinColor.FromArgb(0, 37, 99, 235)));
         _halo = compositor.CreateSpriteVisual();
         _halo.Brush = glow;
         _decor.Children.InsertAtTop(_halo);
@@ -368,7 +368,7 @@ internal sealed class AppRing : ISwitcherView
             Width = size,
             Height = size,
             CornerRadius = new CornerRadius(size * .28),
-            Background = new SolidColorBrush(WinColor.FromArgb(0xD0, 30, 34, 46)),
+            Background = new SolidColorBrush(WinColor.FromArgb(0xD0, 18, 28, 50)),
             BorderBrush = new SolidColorBrush(WinColor.FromArgb(0x30, 255, 255, 255)),
             BorderThickness = new Thickness(1.5),
         };

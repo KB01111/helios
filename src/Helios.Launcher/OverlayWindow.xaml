@@ -13,15 +13,15 @@
          (Graphics/HdrBlackLevel). Input still goes to Root. -->
     <Grid x:Name="HdrFrame">
         <Grid x:Name="HdrHider">
-            <Grid x:Name="Root" Background="#A60D0F15" RequestedTheme="Dark" XYFocusKeyboardNavigation="Enabled"
+            <Grid x:Name="Root" Background="#A6070C18" RequestedTheme="Dark" XYFocusKeyboardNavigation="Enabled"
                   TabFocusNavigation="Cycle" PreviewKeyDown="RootKeyDown" PointerMoved="RootPointerMoved">
                 <!-- Accent edge where the panel meets the game. -->
                 <Rectangle HorizontalAlignment="Right" Width="1.5" IsHitTestVisible="False">
                     <Rectangle.Fill>
                         <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                            <GradientStop x:Name="EdgeTop" Color="#00FFB86B" Offset="0" />
-                            <GradientStop x:Name="EdgeMid" Color="#CCFFB86B" Offset=".45" />
-                            <GradientStop x:Name="EdgeBottom" Color="#00FFB86B" Offset="1" />
+                            <GradientStop x:Name="EdgeTop" Color="#002563EB" Offset="0" />
+                            <GradientStop x:Name="EdgeMid" Color="#CC2563EB" Offset=".45" />
+                            <GradientStop x:Name="EdgeBottom" Color="#002563EB" Offset="1" />
                         </LinearGradientBrush>
                     </Rectangle.Fill>
                 </Rectangle>
@@ -57,14 +57,14 @@
                             <Rectangle>
                                 <Rectangle.Fill>
                                     <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                                        <GradientStop Color="#000D0F15" Offset=".2" />
-                                        <GradientStop Color="#F00D0F15" Offset="1" />
+                                        <GradientStop Color="#00070C18" Offset=".2" />
+                                        <GradientStop Color="#F0070C18" Offset="1" />
                                     </LinearGradientBrush>
                                 </Rectangle.Fill>
                             </Rectangle>
                             <StackPanel VerticalAlignment="Bottom" Padding="18,0,18,16" Spacing="3">
                                 <TextBlock x:Name="NowSource" Text="NOW PLAYING" FontSize="11" FontWeight="SemiBold" CharacterSpacing="160"
-                                           Foreground="{ThemeResource HeliosAccent}" />
+                                           Foreground="{ThemeResource HeliosAccentText}" />
                                 <TextBlock x:Name="NowTitle" FontSize="24" FontWeight="Bold" TextTrimming="CharacterEllipsis" MaxLines="2"
                                            TextWrapping="WrapWholeWords" />
                                 <TextBlock x:Name="NowTime" FontSize="13" Foreground="{ThemeResource HeliosMuted}" />

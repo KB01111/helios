@@ -76,7 +76,7 @@ public sealed partial class SwitcherWindow : Window
         catch (Exception error) when (error is System.Runtime.InteropServices.COMException or DllNotFoundException or EntryPointNotFoundException)
         {
             // Without a see-through window, the switcher still works over a solid dimmed background.
-            Root.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(global::Windows.UI.Color.FromArgb(0xF2, 8, 10, 16));
+            Root.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(global::Windows.UI.Color.FromArgb(0xF2, 5, 9, 20));
         }
         _ring = new AppRing(graphics, DecorHost, Icons);
         _frames = new WindowFrames(graphics, DecorHost, Icons, _handle);

@@ -33,7 +33,7 @@ internal sealed partial class AmbientLight
     private readonly CompositionColorBrush _rayColor;
     private CompositionSurfaceBrush? _rayShape;
     private CompositionMaskBrush? _rayMask;
-    private Rgb[] _palette = [(255, 184, 107), (214, 120, 92), (120, 104, 220), (255, 184, 107), (214, 120, 92), (120, 104, 220)];
+    private Rgb[] _palette = [(37, 99, 235), (30, 64, 175), (96, 130, 240), (37, 99, 235), (30, 64, 175), (96, 130, 240)];
     private Vector2 _size;
     private bool _moving;
     /// <summary>Where the still aurora rests, and where the clock starts: an arbitrary, pleasing pose.</summary>

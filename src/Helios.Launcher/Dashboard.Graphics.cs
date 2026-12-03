@@ -287,7 +287,7 @@ public sealed partial class Dashboard
     }
 
     private global::Windows.UI.Color AccentColor() =>
-        ThemeBrush("HeliosAccent") is SolidColorBrush brush ? brush.Color : Microsoft.UI.ColorHelper.FromArgb(255, 255, 184, 107);
+        ThemeBrush("HeliosAccent") is SolidColorBrush brush ? brush.Color : Microsoft.UI.ColorHelper.FromArgb(255, 37, 99, 235);
 
     /// <summary>Frosted glass on the power card at Balanced and Ultra, when Windows Transparency effects are on.</summary>
     private void ApplyGlass()
@@ -295,10 +295,10 @@ public sealed partial class Dashboard
         PowerCard.Background = _graphics.Profile.Glass
             ? new AcrylicBrush
             {
-                TintColor = Microsoft.UI.ColorHelper.FromArgb(255, 21, 24, 32),
+                TintColor = Microsoft.UI.ColorHelper.FromArgb(255, 11, 20, 38),
                 TintOpacity = .62,
                 TintLuminosityOpacity = .85,
-                FallbackColor = Microsoft.UI.ColorHelper.FromArgb(0xF2, 21, 24, 32),
+                FallbackColor = Microsoft.UI.ColorHelper.FromArgb(0xF2, 11, 20, 38),
             }
             : ThemeBrush("HeliosPanel");
     }

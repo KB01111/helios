@@ -26,7 +26,7 @@ internal sealed class TileEffects
     private static readonly List<WeakReference<TileEffects>> All = [];
 
     /// <summary>The focus ring's color: near white, warmed by the theme accent.</summary>
-    internal static WinColor RingColor { get; set; } = WinColor.FromArgb(255, 255, 240, 226);
+    internal static WinColor RingColor { get; set; } = WinColor.FromArgb(255, 226, 236, 255);
 
     private readonly GraphicsEngine _graphics;
     private readonly FrameworkElement _root;
@@ -222,7 +222,7 @@ internal sealed class TileEffects
             _shadowShape = compositor.CreateRoundedRectangleGeometry();
             var shape = compositor.CreateShapeVisual();
             var fill = compositor.CreateSpriteShape(_shadowShape);
-            fill.FillBrush = compositor.CreateColorBrush(WinColor.FromArgb(255, 8, 9, 13));
+            fill.FillBrush = compositor.CreateColorBrush(WinColor.FromArgb(255, 5, 8, 16));
             shape.Shapes.Add(fill);
             shape.RelativeSizeAdjustment = Vector2.One;
             _drop = compositor.CreateDropShadow();

@@ -30,7 +30,7 @@ internal sealed class TabIndicator
         _mark = compositor.CreateRoundedRectangleGeometry();
         _mark.CornerRadius = new Vector2(MarkThickness / 2, MarkThickness / 2);
         _pillBrush = compositor.CreateColorBrush(WinColor.FromArgb(0x24, 255, 255, 255));
-        _accentBrush = compositor.CreateColorBrush(WinColor.FromArgb(255, 255, 184, 107));
+        _accentBrush = compositor.CreateColorBrush(WinColor.FromArgb(255, 37, 99, 235));
         var pill = compositor.CreateSpriteShape(_pill);
         pill.FillBrush = _pillBrush;
         var mark = compositor.CreateSpriteShape(_mark);

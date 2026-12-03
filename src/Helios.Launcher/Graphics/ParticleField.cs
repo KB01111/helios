@@ -29,8 +29,8 @@ internal sealed class ParticleField
         var compositor = graphics.Compositor;
         _root = compositor.CreateContainerVisual();
         _root.RelativeSizeAdjustment = Vector2.One;
-        _color = compositor.CreateColorBrush(WinColor.FromArgb(255, 255, 214, 170));
-        _glintColor = compositor.CreateColorBrush(WinColor.FromArgb(255, 255, 214, 170));
+        _color = compositor.CreateColorBrush(WinColor.FromArgb(255, 196, 214, 255));
+        _glintColor = compositor.CreateColorBrush(WinColor.FromArgb(255, 196, 214, 255));
         ElementCompositionPreview.SetElementChildVisual(host, _root);
         host.SizeChanged += (_, args) =>
         {

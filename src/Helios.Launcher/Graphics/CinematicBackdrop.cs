@@ -66,9 +66,9 @@ internal sealed partial class CinematicBackdrop
         var vignette = compositor.CreateRadialGradientBrush();
         vignette.EllipseCenter = new Vector2(.5f, .45f);
         vignette.EllipseRadius = new Vector2(.75f, .8f);
-        vignette.ColorStops.Add(compositor.CreateColorGradientStop(.55f, global::Windows.UI.Color.FromArgb(0, 13, 15, 21)));
-        vignette.ColorStops.Add(compositor.CreateColorGradientStop(.8f, global::Windows.UI.Color.FromArgb(0x46, 13, 15, 21)));
-        vignette.ColorStops.Add(compositor.CreateColorGradientStop(1, global::Windows.UI.Color.FromArgb(0xB0, 13, 15, 21)));
+        vignette.ColorStops.Add(compositor.CreateColorGradientStop(.55f, global::Windows.UI.Color.FromArgb(0, 7, 12, 24)));
+        vignette.ColorStops.Add(compositor.CreateColorGradientStop(.8f, global::Windows.UI.Color.FromArgb(0x46, 7, 12, 24)));
+        vignette.ColorStops.Add(compositor.CreateColorGradientStop(1, global::Windows.UI.Color.FromArgb(0xB0, 7, 12, 24)));
         _vignette = compositor.CreateSpriteVisual();
         _vignette.Brush = vignette;
         _vignette.RelativeSizeAdjustment = Vector2.One;

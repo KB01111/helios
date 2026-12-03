@@ -35,10 +35,11 @@ public sealed partial class Dashboard
     private int _wallpaperAccentRequest;
 
     /// <summary>
-    /// Home is the desktop rather than the console shelves. Only windowed: when Helios fills the screen, Home is the
-    /// Work/Play shell (Dashboard.ShellHome.cs).
+    /// Home is the desktop rather than the console shelves. When Helios fills the screen it stands in for the Windows
+    /// desktop, so Work is this desktop (with Projects as a widget) and Play is the console home. Windowed, Settings >
+    /// Appearance > Home picks one.
     /// </summary>
-    private bool DesktopHome => !_shellHome && _preferences.Home == HomeFocus.Work;
+    private bool DesktopHome => _shellHome ? EffectiveHome == HomeFocus.Work : _preferences.Home == HomeFocus.Work;
 
     private bool DesktopShowing => DesktopHome && _screen == Screen.Home;
 
@@ -70,8 +71,35 @@ public sealed partial class Dashboard
         // Home is a console screen sized to fit; a scrollbar there is noise. Focus and the wheel still scroll it.
         ContentScroll.VerticalScrollBarVisibility = !home ? ScrollBarVisibility.Auto
             : DesktopHome ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Hidden;
+        PlaceProjectsPanel();
         UpdateClockVisibility();
         UpdateDock();
+    }
+
+    /// <summary>
+    /// Projects (pinned folders with their coding app, terminal and agents) is the first desktop widget while Helios
+    /// is the shell. The same panel moves rather than being duplicated, so its state and focus handling stay single.
+    /// </summary>
+    private void PlaceProjectsPanel()
+    {
+        bool widget = _shellHome;
+        Panel host = widget ? DesktopWidgets : WorkspacesRow;
+        Panel other = widget ? WorkspacesRow : DesktopWidgets;
+        // Checked by membership: Parent is not reliable for an element whose tree has not loaded yet.
+        int index = other.Children.IndexOf(ProjectsPanel);
+        if (index >= 0)
+            other.Children.RemoveAt(index);
+        if (host.Children.IndexOf(ProjectsPanel) < 0)
+            host.Children.Insert(0, ProjectsPanel);
+        ProjectsPanel.MaxWidth = widget ? double.PositiveInfinity : 760;
+        ProjectsPanel.HorizontalAlignment = widget ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
+        ProjectsPanel.Margin = widget ? new Thickness(0) : new Thickness(0, 10, 0, 10);
+        ProjectsPanel.Padding = widget ? new Thickness(18, 16, 18, 16) : new Thickness(22, 16, 22, 20);
+        ProjectsPanel.CornerRadius = new CornerRadius(widget ? 22 : 20);
+        ProjectName.FontSize = widget ? 22 : 30;
+        // The widget column is narrow: the secondary actions keep their icons and tooltips, the coding app its name.
+        foreach (var label in new[] { ProjectTerminalLabel, ProjectToolsLabel, ProjectFolderLabel })
+            label.Visibility = Visible(!widget);
     }
 
     /// <summary>The wallpaper clock replaces the small one in the status island while the desktop shows.</summary>

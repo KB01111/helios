@@ -11,7 +11,7 @@
                     Tag="{x:Bind Game}" Click="TileClicked" ContextRequested="TileContextRequested" GotFocus="TileFocused" LostFocus="TileUnfocused"
                     AutomationProperties.Name="{x:Bind AccessibleName}">
                 <Grid>
-                    <TextBlock Text="{x:Bind Initials}" Visibility="{x:Bind InitialsVisibility}" FontSize="40" FontWeight="Bold" Foreground="{ThemeResource HeliosAccent}"
+                    <TextBlock Text="{x:Bind Initials}" Visibility="{x:Bind InitialsVisibility}" FontSize="40" FontWeight="Bold" Foreground="{ThemeResource HeliosAccentText}"
                                HorizontalAlignment="Center" VerticalAlignment="Center" Opacity=".8" />
                     <Image Source="{x:Bind Image}" Stretch="{x:Bind ArtStretch}" Margin="{x:Bind ArtMargin}"
                            Opacity="{x:Bind ArtOpacity}" />
@@ -21,8 +21,8 @@
                         <Rectangle VerticalAlignment="Bottom" Height="78">
                             <Rectangle.Fill>
                                 <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                                    <GradientStop Color="#000D0F15" Offset="0" />
-                                    <GradientStop Color="#E60D0F15" Offset="1" />
+                                    <GradientStop Color="#00070C18" Offset="0" />
+                                    <GradientStop Color="#E6070C18" Offset="1" />
                                 </LinearGradientBrush>
                             </Rectangle.Fill>
                         </Rectangle>
@@ -32,8 +32,8 @@
                         </StackPanel>
                     </Grid>
                     <Border Visibility="{x:Bind FavoriteBadge}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="10"
-                            Width="28" Height="28" CornerRadius="14" Background="#B30D0F15">
-                        <FontIcon Glyph="&#xE735;" FontSize="13" Foreground="{ThemeResource HeliosAccent}" />
+                            Width="28" Height="28" CornerRadius="14" Background="#B3070C18">
+                        <FontIcon Glyph="&#xE735;" FontSize="13" Foreground="{ThemeResource HeliosAccentText}" />
                     </Border>
                 </Grid>
             </Button>
@@ -51,7 +51,7 @@
                 <StackPanel Spacing="8" Width="100">
                     <Grid Width="58" Height="58" HorizontalAlignment="Center">
                         <Border CornerRadius="16" Background="{ThemeResource HeliosChip}" Visibility="{x:Bind GlyphVisibility}">
-                            <FontIcon Glyph="{x:Bind Glyph}" FontSize="26" Foreground="{ThemeResource HeliosAccent}" />
+                            <FontIcon Glyph="{x:Bind Glyph}" FontSize="26" Foreground="{ThemeResource HeliosAccentText}" />
                         </Border>
                         <Image Source="{x:Bind Image}" Stretch="Uniform" Opacity="{x:Bind Opacity}" />
                     </Grid>
@@ -155,19 +155,19 @@
             <Rectangle.OpacityTransition><ScalarTransition Duration="0:0:0.22" /></Rectangle.OpacityTransition>
             <Rectangle.Fill>
                 <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
-                    <GradientStop Color="#F20D0F15" Offset="0" />
-                    <GradientStop Color="#B30D0F15" Offset=".45" />
-                    <GradientStop Color="#400D0F15" Offset="1" />
+                    <GradientStop Color="#F2070C18" Offset="0" />
+                    <GradientStop Color="#B3070C18" Offset=".45" />
+                    <GradientStop Color="#40070C18" Offset="1" />
                 </LinearGradientBrush>
             </Rectangle.Fill>
         </Rectangle>
         <Rectangle x:Name="ScrimVertical" IsHitTestVisible="False">
             <Rectangle.Fill>
                 <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                    <GradientStop Color="#990D0F15" Offset="0" />
-                    <GradientStop Color="#000D0F15" Offset=".22" />
-                    <GradientStop Color="#330D0F15" Offset=".5" />
-                    <GradientStop Color="#FA0D0F15" Offset=".92" />
+                    <GradientStop Color="#99070C18" Offset="0" />
+                    <GradientStop Color="#00070C18" Offset=".22" />
+                    <GradientStop Color="#33070C18" Offset=".5" />
+                    <GradientStop Color="#FA070C18" Offset=".92" />
                 </LinearGradientBrush>
             </Rectangle.Fill>
         </Rectangle>
@@ -245,7 +245,7 @@
                     <Border x:Name="XboxBadge" Visibility="Collapsed" Padding="10,4" CornerRadius="12" VerticalAlignment="Center"
                             BorderThickness="1" BorderBrush="{ThemeResource HeliosAccent}">
                         <TextBlock Text="XBOX MODE" FontSize="11" FontWeight="SemiBold" CharacterSpacing="120"
-                                   Foreground="{ThemeResource HeliosAccent}" />
+                                   Foreground="{ThemeResource HeliosAccentText}" />
                     </Border>
                     <TextBlock x:Name="ActiveWorkspaceStatus" Visibility="Collapsed" MaxWidth="135" TextTrimming="CharacterEllipsis"
                                Foreground="{ThemeResource HeliosMuted}" FontSize="13" VerticalAlignment="Center" />
@@ -315,7 +315,7 @@
                         <StackPanel x:Name="WallClock" Spacing="0" Margin="2,0,0,4" IsHitTestVisible="False"
                                     AutomationProperties.LiveSetting="Off">
                             <TextBlock x:Name="DesktopGreeting" FontSize="14" FontWeight="SemiBold" CharacterSpacing="200"
-                                       Foreground="{ThemeResource HeliosAccent}" Margin="4,0,0,0" />
+                                       Foreground="{ThemeResource HeliosAccentText}" Margin="4,0,0,0" />
                             <StackPanel x:Name="ClockGrand" Orientation="Horizontal" Spacing="12">
                                 <TextBlock x:Name="DesktopTime" FontSize="112" FontWeight="SemiBold" LineHeight="118"
                                            OpticalMarginAlignment="TrimSideBearings" CharacterSpacing="-20" />
@@ -366,8 +366,8 @@
                                     <StackPanel Spacing="10">
                                         <Grid>
                                             <TextBlock Text="GOOD NIGHT" FontSize="12" FontWeight="SemiBold" CharacterSpacing="160"
-                                                       Foreground="{ThemeResource HeliosAccent}" />
-                                            <FontIcon Glyph="&#xE708;" FontSize="16" HorizontalAlignment="Right" Foreground="{ThemeResource HeliosAccent}" />
+                                                       Foreground="{ThemeResource HeliosAccentText}" />
+                                            <FontIcon Glyph="&#xE708;" FontSize="16" HorizontalAlignment="Right" Foreground="{ThemeResource HeliosAccentText}" />
                                         </Grid>
                                         <TextBlock x:Name="NightHeadline" FontSize="22" FontWeight="SemiBold" TextWrapping="Wrap" />
                                         <TextBlock x:Name="NightDetail" FontSize="13" Foreground="{ThemeResource HeliosMuted}" TextWrapping="Wrap" />
@@ -401,7 +401,7 @@
                                         </Border>
                                         <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
                                             <TextBlock x:Name="DesktopMediaSource" FontSize="11" FontWeight="SemiBold" CharacterSpacing="140"
-                                                       Foreground="{ThemeResource HeliosAccent}" />
+                                                       Foreground="{ThemeResource HeliosAccentText}" />
                                             <TextBlock x:Name="DesktopMediaTitle" FontSize="17" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
                                             <TextBlock x:Name="DesktopMediaArtist" FontSize="13" Foreground="{ThemeResource HeliosMuted}"
                                                        TextTrimming="CharacterEllipsis" />
@@ -532,7 +532,7 @@
                                     <Grid ColumnSpacing="16">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                                         <TextBlock Text="PROJECTS" FontSize="13" FontWeight="SemiBold" CharacterSpacing="160" VerticalAlignment="Center"
-                                                   Foreground="{ThemeResource HeliosAccent}" AutomationProperties.Name="Projects"
+                                                   Foreground="{ThemeResource HeliosAccentText}" AutomationProperties.Name="Projects"
                                                    AutomationProperties.HeadingLevel="Level1" />
                                         <Button x:Name="PinProjectButton" Grid.Column="1" Style="{StaticResource HeliosShellAction}" Padding="14,6" MinHeight="36"
                                                 FontSize="14" Click="PinProjectClicked" IsEnabled="False" AutomationProperties.Name="Pin project">
@@ -560,18 +560,21 @@
                                                     Click="OpenCodingAppClicked" AutomationProperties.Name="Coding app">
                                                 <StackPanel Orientation="Horizontal" Spacing="10"><FontIcon Glyph="&#xE943;" FontSize="15" /><TextBlock x:Name="ProjectCodingText" Text="Coding app" /></StackPanel>
                                             </Button>
-                                            <Button Style="{StaticResource HeliosShellAction}" Padding="16,8" Click="ProjectTerminalClicked" AutomationProperties.Name="Terminal here">
-                                                <StackPanel Orientation="Horizontal" Spacing="10"><FontIcon Glyph="&#xE756;" FontSize="14" /><TextBlock Text="Terminal" /></StackPanel>
+                                            <Button Style="{StaticResource HeliosShellAction}" Padding="16,8" Click="ProjectTerminalClicked" AutomationProperties.Name="Terminal here"
+                                                    ToolTipService.ToolTip="Terminal here">
+                                                <StackPanel Orientation="Horizontal" Spacing="10"><FontIcon Glyph="&#xE756;" FontSize="14" /><TextBlock x:Name="ProjectTerminalLabel" Text="Terminal" /></StackPanel>
                                             </Button>
-                                            <Button x:Name="ProjectTools" Style="{StaticResource HeliosShellAction}" Padding="16,8" AutomationProperties.Name="Coding tools here">
-                                                <StackPanel Orientation="Horizontal" Spacing="10"><FontIcon Glyph="&#xE99A;" FontSize="14" /><TextBlock Text="Agents" /><FontIcon Glyph="&#xE70D;" FontSize="10" /></StackPanel>
+                                            <Button x:Name="ProjectTools" Style="{StaticResource HeliosShellAction}" Padding="16,8" AutomationProperties.Name="Coding tools here"
+                                                    ToolTipService.ToolTip="Agents and coding tools here">
+                                                <StackPanel Orientation="Horizontal" Spacing="10"><FontIcon Glyph="&#xE99A;" FontSize="14" /><TextBlock x:Name="ProjectToolsLabel" Text="Agents" /><FontIcon Glyph="&#xE70D;" FontSize="10" /></StackPanel>
                                             </Button>
-                                            <Button Style="{StaticResource HeliosShellAction}" Padding="16,8" Click="ProjectFolderClicked" AutomationProperties.Name="Open folder">
-                                                <StackPanel Orientation="Horizontal" Spacing="10"><FontIcon Glyph="&#xE838;" FontSize="14" /><TextBlock Text="Folder" /></StackPanel>
+                                            <Button Style="{StaticResource HeliosShellAction}" Padding="16,8" Click="ProjectFolderClicked" AutomationProperties.Name="Open folder"
+                                                    ToolTipService.ToolTip="Open the folder">
+                                                <StackPanel Orientation="Horizontal" Spacing="10"><FontIcon Glyph="&#xE838;" FontSize="14" /><TextBlock x:Name="ProjectFolderLabel" Text="Folder" /></StackPanel>
                                             </Button>
                                         </StackPanel>
                                         <StackPanel x:Name="ProjectIssue" Visibility="Collapsed" Orientation="Horizontal" Spacing="12">
-                                            <FontIcon Glyph="&#xE7BA;" FontSize="14" Foreground="{ThemeResource HeliosAccent}" VerticalAlignment="Center" />
+                                            <FontIcon Glyph="&#xE7BA;" FontSize="14" Foreground="{ThemeResource HeliosAccentText}" VerticalAlignment="Center" />
                                             <TextBlock Text="Project folder is unavailable." TextWrapping="Wrap" VerticalAlignment="Center" />
                                             <Button Content="Change project folder" Style="{StaticResource HeliosShellAction}" Padding="14,6" MinHeight="36"
                                                     FontSize="14" Click="ChangeProjectFolderClicked" />
@@ -595,7 +598,7 @@
                         <Grid x:Name="HeroArea" Height="360">
                             <StackPanel x:Name="HeroText" VerticalAlignment="Bottom" Spacing="8" MaxWidth="760" HorizontalAlignment="Left" Margin="0,0,0,14">
                                 <TextBlock x:Name="HeroSource" Text="HELIOS" FontSize="13" FontWeight="SemiBold" CharacterSpacing="160"
-                                           Foreground="{ThemeResource HeliosAccent}" />
+                                           Foreground="{ThemeResource HeliosAccentText}" />
                                 <TextBlock x:Name="HeroTitle" Text="Your games" FontSize="56" FontWeight="Bold" LineHeight="62"
                                            TextWrapping="WrapWholeWords" MaxLines="2" TextTrimming="CharacterEllipsis" />
                                 <TextBlock x:Name="HeroDescription" Text="Import your installed games or add your own."
@@ -718,7 +721,7 @@
                             </ParallaxView>
                         </Border>
                         <TextBlock x:Name="DetailsSource" FontSize="13" FontWeight="SemiBold" CharacterSpacing="160"
-                                   Foreground="{ThemeResource HeliosAccent}" />
+                                   Foreground="{ThemeResource HeliosAccentText}" />
                         <TextBlock x:Name="DetailsTitle" FontSize="52" FontWeight="Bold" TextWrapping="Wrap" LineHeight="58" />
                         <TextBlock x:Name="DetailsMeta" FontSize="17" Foreground="{ThemeResource HeliosMuted}" TextWrapping="Wrap" />
                         <StackPanel Orientation="Horizontal" Spacing="10" Margin="0,10,0,0">
@@ -1094,6 +1097,10 @@
                     </ScrollViewer>
                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4">
                         <Rectangle Width="1" Height="28" Fill="{ThemeResource HeliosChip}" VerticalAlignment="Center" Margin="4,0" />
+                        <Button Style="{StaticResource HeliosDockButton}" Click="DockExplorerClicked"
+                                AutomationProperties.Name="File Explorer" ToolTipService.ToolTip="File Explorer">
+                            <FontIcon Glyph="&#xEC50;" FontSize="18" />
+                        </Button>
                         <Button Style="{StaticResource HeliosDockButton}" Click="DockSwitcherClicked"
                                 AutomationProperties.Name="Switch apps" ToolTipService.ToolTip="Switch apps">
                             <FontIcon Glyph="&#xE7C4;" FontSize="18" />
@@ -1146,8 +1153,8 @@
             <Rectangle>
                 <Rectangle.Fill>
                     <RadialGradientBrush>
-                        <GradientStop Color="#400D0F15" Offset="0" />
-                        <GradientStop Color="#F20D0F15" Offset="1" />
+                        <GradientStop Color="#40070C18" Offset="0" />
+                        <GradientStop Color="#F2070C18" Offset="1" />
                     </RadialGradientBrush>
                 </Rectangle.Fill>
             </Rectangle>
@@ -1157,7 +1164,7 @@
                     <Image x:Name="LaunchArt" Stretch="UniformToFill" />
                 </Border>
                 <TextBlock x:Name="LaunchVerb" Text="STARTING" FontSize="13" FontWeight="SemiBold" CharacterSpacing="300" HorizontalAlignment="Center"
-                           Foreground="{ThemeResource HeliosAccent}" Margin="0,18,0,0" />
+                           Foreground="{ThemeResource HeliosAccentText}" Margin="0,18,0,0" />
                 <TextBlock x:Name="LaunchTitle" FontSize="38" FontWeight="Bold" HorizontalAlignment="Center" TextAlignment="Center"
                            TextWrapping="WrapWholeWords" MaxWidth="760" MaxLines="2" TextTrimming="CharacterEllipsis" />
                 <ProgressBar IsIndeterminate="True" Width="220" Margin="0,8,0,0" Foreground="{ThemeResource HeliosAccent}" />
@@ -1167,7 +1174,7 @@
         </Grid>
 
         <!-- Power and exit menu. Modal: controller focus stays inside while it is open. -->
-        <Grid x:Name="PowerOverlay" Visibility="Collapsed" Background="#D907080C" TabFocusNavigation="Cycle"
+        <Grid x:Name="PowerOverlay" Visibility="Collapsed" Background="#D9050914" TabFocusNavigation="Cycle"
               XYFocusKeyboardNavigation="Enabled" Tapped="PowerOverlayTapped">
             <Border x:Name="PowerCard" Style="{StaticResource HeliosCardStyle}" Background="{ThemeResource HeliosPanel}"
                     HorizontalAlignment="Center" VerticalAlignment="Center" Width="420" Margin="16" Padding="28,24"
@@ -1197,7 +1204,7 @@
                                 <Image x:Name="IslandArt" Stretch="UniformToFill" />
                             </Border>
                             <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-                                <TextBlock x:Name="IslandSource" FontSize="11" FontWeight="SemiBold" CharacterSpacing="120" Foreground="{ThemeResource HeliosAccent}" />
+                                <TextBlock x:Name="IslandSource" FontSize="11" FontWeight="SemiBold" CharacterSpacing="120" Foreground="{ThemeResource HeliosAccentText}" />
                                 <TextBlock x:Name="IslandTitle" FontSize="17" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
                                 <TextBlock x:Name="IslandArtist" FontSize="13" Foreground="{ThemeResource HeliosMuted}" TextTrimming="CharacterEllipsis" />
                             </StackPanel>
@@ -1225,7 +1232,7 @@
 
         <!-- Control Center (View button, Ctrl+Shift+A, or the status island): the quick settings an OS needs, because
              Windows' own are not there in Xbox mode. Session, radios, sound, power mode and media on one rail. -->
-        <Grid x:Name="ControlLayer" Visibility="Collapsed" Background="#73050608" Tapped="ControlLayerTapped">
+        <Grid x:Name="ControlLayer" Visibility="Collapsed" Background="#73040812" Tapped="ControlLayerTapped">
             <Border x:Name="ControlCard" HorizontalAlignment="Right" VerticalAlignment="Stretch" Width="430" Margin="16"
                     Background="{ThemeResource HeliosPanel}" BorderBrush="{ThemeResource HeliosChip}" BorderThickness="1"
                     CornerRadius="30" Tapped="ControlCardTapped" TabFocusNavigation="Cycle" XYFocusKeyboardNavigation="Enabled"
@@ -1325,7 +1332,7 @@
         </Grid>
 
         <!-- Command palette (Ctrl+Space or Ctrl+P): apps, workspaces, commands, settings, plugins, files and math. -->
-        <Grid x:Name="PaletteLayer" Visibility="Collapsed" Background="#A6050608" Tapped="PaletteLayerTapped">
+        <Grid x:Name="PaletteLayer" Visibility="Collapsed" Background="#A6040812" Tapped="PaletteLayerTapped">
             <Border x:Name="PaletteCard" Style="{StaticResource HeliosCardStyle}" Background="{ThemeResource HeliosPanel}"
                     HorizontalAlignment="Center" VerticalAlignment="Top" Width="680" Margin="16,96,16,16" Padding="10"
                     CornerRadius="22" Tapped="PaletteCardTapped">
@@ -1371,9 +1378,9 @@
                         <Ellipse.RenderTransform><ScaleTransform x:Name="IntroGlowScale" /></Ellipse.RenderTransform>
                         <Ellipse.Fill>
                             <RadialGradientBrush>
-                                <GradientStop x:Name="IntroGlowInner" Color="#66FFB86B" Offset="0" />
-                                <GradientStop x:Name="IntroGlowMid" Color="#1FFFB86B" Offset=".55" />
-                                <GradientStop x:Name="IntroGlowOuter" Color="#00FFB86B" Offset="1" />
+                                <GradientStop x:Name="IntroGlowInner" Color="#662563EB" Offset="0" />
+                                <GradientStop x:Name="IntroGlowMid" Color="#1F2563EB" Offset=".55" />
+                                <GradientStop x:Name="IntroGlowOuter" Color="#002563EB" Offset="1" />
                             </RadialGradientBrush>
                         </Ellipse.Fill>
                     </Ellipse>
@@ -1410,7 +1417,7 @@
 
         <!-- Ctrl+Shift+F: frame rate, longest frame and display refresh rate (Graphics/FrameRateMeter). -->
         <Border x:Name="FrameRateChip" Visibility="Collapsed" IsHitTestVisible="False" HorizontalAlignment="Right" VerticalAlignment="Top"
-                Margin="0,96,40,0" Padding="12,5" CornerRadius="14" Background="#CC0D0F15" BorderBrush="#33FFFFFF" BorderThickness="1">
+                Margin="0,96,40,0" Padding="12,5" CornerRadius="14" Background="#CC070C18" BorderBrush="#33FFFFFF" BorderThickness="1">
             <TextBlock x:Name="FrameRateText" FontSize="13" FontFamily="Consolas" Foreground="#E6FFFFFF"
                        AutomationProperties.Name="Frame rate" AutomationProperties.LiveSetting="Off" />
         </Border>

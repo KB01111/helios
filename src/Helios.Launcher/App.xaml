@@ -9,41 +9,80 @@
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
+                <!-- WinUI's own accent (toggles, progress, sliders, accent buttons) wears the Helios accent rather than
+                     the Windows accent colour, so the shell has one accent everywhere. These live in a dictionary merged
+                     after XamlControlsResources because a dictionary's merged dictionaries are searched before its own
+                     theme dictionaries: overrides placed beside the Helios brushes below would never be found.
+                     Dashboard.Theme.ApplyAccent retints each of them by key. -->
+                <ResourceDictionary>
+                    <ResourceDictionary.ThemeDictionaries>
+                        <ResourceDictionary x:Key="Dark">
+                            <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="#2563EB" />
+                            <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="#E62563EB" />
+                            <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="#CC2563EB" />
+                            <SolidColorBrush x:Key="AccentTextFillColorPrimaryBrush" Color="#6692F1" />
+                            <SolidColorBrush x:Key="TextOnAccentFillColorPrimaryBrush" Color="#FFFFFF" />
+                            <SolidColorBrush x:Key="ProgressBarForeground" Color="#2563EB" />
+                            <SolidColorBrush x:Key="ProgressRingForegroundThemeBrush" Color="#2563EB" />
+                            <SolidColorBrush x:Key="ToggleSwitchFillOn" Color="#2563EB" />
+                            <SolidColorBrush x:Key="ToggleSwitchFillOnPointerOver" Color="#E62563EB" />
+                            <SolidColorBrush x:Key="ToggleSwitchFillOnPressed" Color="#CC2563EB" />
+                            <SolidColorBrush x:Key="ToggleSwitchKnobFillOn" Color="#FFFFFF" />
+                            <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPointerOver" Color="#FFFFFF" />
+                            <SolidColorBrush x:Key="ToggleSwitchKnobFillOnPressed" Color="#FFFFFF" />
+                            <SolidColorBrush x:Key="SliderTrackValueFill" Color="#2563EB" />
+                            <SolidColorBrush x:Key="SliderTrackValueFillPointerOver" Color="#2563EB" />
+                            <SolidColorBrush x:Key="SliderTrackValueFillPressed" Color="#2563EB" />
+                            <SolidColorBrush x:Key="SliderThumbBackground" Color="#2563EB" />
+                            <SolidColorBrush x:Key="SliderThumbBackgroundPointerOver" Color="#E62563EB" />
+                            <SolidColorBrush x:Key="SliderThumbBackgroundPressed" Color="#CC2563EB" />
+                            <SolidColorBrush x:Key="SystemControlFocusVisualPrimaryBrush" Color="#8DB0F7" />
+                            <SolidColorBrush x:Key="SystemControlFocusVisualSecondaryBrush" Color="#99070C18" />
+                        </ResourceDictionary>
+                    </ResourceDictionary.ThemeDictionaries>
+                </ResourceDictionary>
             </ResourceDictionary.MergedDictionaries>
             <ResourceDictionary.ThemeDictionaries>
                 <ResourceDictionary x:Key="Dark">
-                    <SolidColorBrush x:Key="HeliosBase" Color="#0D0F15" />
-                    <SolidColorBrush x:Key="HeliosPanel" Color="#E6151820" />
+                    <!-- Midnight: deep navy surfaces under a dark blue accent. Dashboard.Theme.ApplyAccent retints every
+                         accent brush below at runtime, so the aliases further down follow the chosen accent too. -->
+                    <SolidColorBrush x:Key="HeliosBase" Color="#070C18" />
+                    <SolidColorBrush x:Key="HeliosPanel" Color="#E80C1426" />
                     <!-- In-app acrylic over the wallpaper. Windows swaps in the fallback colour when transparency effects are off. -->
-                    <AcrylicBrush x:Key="HeliosShellPanel" TintColor="#111720" TintOpacity=".78" TintLuminosityOpacity=".9" FallbackColor="#F2111720" />
-                    <SolidColorBrush x:Key="HeliosShellOutline" Color="#C2A0B1C2" />
-                    <SolidColorBrush x:Key="HeliosShellEdge" Color="#38FFFFFF" />
-                    <SolidColorBrush x:Key="HeliosCard" Color="#B31A1E28" />
-                    <SolidColorBrush x:Key="HeliosChip" Color="#24FFFFFF" />
-                    <SolidColorBrush x:Key="HeliosHover" Color="#1AFFFFFF" />
-                    <SolidColorBrush x:Key="HeliosIslandFill" Color="#B80E1016" />
-                    <SolidColorBrush x:Key="HeliosArtwork" Color="#232837" />
-                    <SolidColorBrush x:Key="HeliosAccent" Color="#FFB86B" />
-                    <SolidColorBrush x:Key="HeliosOnAccent" Color="#1E1208" />
-                    <SolidColorBrush x:Key="HeliosMuted" Color="#B3E9ECF5" />
-                    <SolidColorBrush x:Key="SystemControlFocusVisualPrimaryBrush" Color="#FFD7A3" />
-                    <SolidColorBrush x:Key="SystemControlFocusVisualSecondaryBrush" Color="#990D0F15" />
+                    <AcrylicBrush x:Key="HeliosShellPanel" TintColor="#0B1426" TintOpacity=".78" TintLuminosityOpacity=".9" FallbackColor="#F20B1426" />
+                    <SolidColorBrush x:Key="HeliosShellOutline" Color="#C2A3B6D9" />
+                    <SolidColorBrush x:Key="HeliosShellEdge" Color="#33C8D7FF" />
+                    <SolidColorBrush x:Key="HeliosCard" Color="#B3111B30" />
+                    <SolidColorBrush x:Key="HeliosChip" Color="#26C8D7FF" />
+                    <SolidColorBrush x:Key="HeliosHover" Color="#1CC8D7FF" />
+                    <SolidColorBrush x:Key="HeliosIslandFill" Color="#BF0A1222" />
+                    <SolidColorBrush x:Key="HeliosArtwork" Color="#1A2540" />
+                    <SolidColorBrush x:Key="HeliosAccent" Color="#2563EB" />
+                    <SolidColorBrush x:Key="HeliosAccentSecondary" Color="#E62563EB" />
+                    <SolidColorBrush x:Key="HeliosAccentTertiary" Color="#CC2563EB" />
+                    <!-- The accent as small text on navy: lifted toward white just enough for 6:1 (ConsoleTheme.ReadableOnBase). -->
+                    <SolidColorBrush x:Key="HeliosAccentText" Color="#6692F1" />
+                    <SolidColorBrush x:Key="HeliosOnAccent" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="HeliosMuted" Color="#BCD9E2F5" />
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="Light">
-                    <SolidColorBrush x:Key="HeliosBase" Color="#F3EFEA" />
-                    <SolidColorBrush x:Key="HeliosPanel" Color="#EEFFFBF7" />
-                    <AcrylicBrush x:Key="HeliosShellPanel" TintColor="#FFFBF7" TintOpacity=".82" TintLuminosityOpacity=".92" FallbackColor="#F8FFFBF7" />
-                    <SolidColorBrush x:Key="HeliosShellOutline" Color="#756E64" />
-                    <SolidColorBrush x:Key="HeliosShellEdge" Color="#26000000" />
+                    <SolidColorBrush x:Key="HeliosBase" Color="#EEF2F8" />
+                    <SolidColorBrush x:Key="HeliosPanel" Color="#EEF8FAFD" />
+                    <AcrylicBrush x:Key="HeliosShellPanel" TintColor="#F8FAFD" TintOpacity=".82" TintLuminosityOpacity=".92" FallbackColor="#F8F8FAFD" />
+                    <SolidColorBrush x:Key="HeliosShellOutline" Color="#5E6B85" />
+                    <SolidColorBrush x:Key="HeliosShellEdge" Color="#260B1A3A" />
                     <SolidColorBrush x:Key="HeliosCard" Color="#CCFFFFFF" />
-                    <SolidColorBrush x:Key="HeliosChip" Color="#14000000" />
-                    <SolidColorBrush x:Key="HeliosHover" Color="#0F000000" />
-                    <SolidColorBrush x:Key="HeliosIslandFill" Color="#D9FFFBF7" />
-                    <SolidColorBrush x:Key="HeliosArtwork" Color="#E4D6C8" />
-                    <SolidColorBrush x:Key="HeliosAccent" Color="#874714" />
+                    <SolidColorBrush x:Key="HeliosChip" Color="#140B1A3A" />
+                    <SolidColorBrush x:Key="HeliosHover" Color="#0F0B1A3A" />
+                    <SolidColorBrush x:Key="HeliosIslandFill" Color="#D9F8FAFD" />
+                    <SolidColorBrush x:Key="HeliosArtwork" Color="#D5DEEC" />
+                    <SolidColorBrush x:Key="HeliosAccent" Color="#1D4ED8" />
+                    <SolidColorBrush x:Key="HeliosAccentSecondary" Color="#E61D4ED8" />
+                    <SolidColorBrush x:Key="HeliosAccentTertiary" Color="#CC1D4ED8" />
+                    <SolidColorBrush x:Key="HeliosAccentText" Color="#1D4ED8" />
                     <SolidColorBrush x:Key="HeliosOnAccent" Color="#FFFFFF" />
-                    <SolidColorBrush x:Key="HeliosMuted" Color="#B3201A14" />
-                    <SolidColorBrush x:Key="SystemControlFocusVisualPrimaryBrush" Color="#874714" />
+                    <SolidColorBrush x:Key="HeliosMuted" Color="#B30F172A" />
+                    <SolidColorBrush x:Key="SystemControlFocusVisualPrimaryBrush" Color="#1D4ED8" />
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="HighContrast">
                     <SolidColorBrush x:Key="HeliosBase" Color="{ThemeResource SystemColorWindowColor}" />
@@ -58,10 +97,18 @@
                     <SolidColorBrush x:Key="HeliosArtwork" Color="{ThemeResource SystemColorWindowColor}" />
                     <SolidColorBrush x:Key="HeliosAccent" Color="{ThemeResource SystemColorHighlightColor}" />
                     <SolidColorBrush x:Key="HeliosOnAccent" Color="{ThemeResource SystemColorHighlightTextColor}" />
+                    <SolidColorBrush x:Key="HeliosAccentSecondary" Color="{ThemeResource SystemColorHighlightColor}" />
+                    <SolidColorBrush x:Key="HeliosAccentTertiary" Color="{ThemeResource SystemColorHighlightColor}" />
+                    <SolidColorBrush x:Key="HeliosAccentText" Color="{ThemeResource SystemColorHighlightColor}" />
                     <SolidColorBrush x:Key="HeliosMuted" Color="{ThemeResource SystemColorWindowTextColor}" />
                 </ResourceDictionary>
             </ResourceDictionary.ThemeDictionaries>
 
+            <!-- Progress wears the Helios accent: the template reads Foreground, which WinUI otherwise takes from the
+                 Windows accent colour inside its own theme dictionaries. -->
+            <Style TargetType="ProgressBar" BasedOn="{StaticResource DefaultProgressBarStyle}">
+                <Setter Property="Foreground" Value="{ThemeResource HeliosAccent}" />
+            </Style>
             <!-- Rounded pill button used for tabs, chips and actions. Lean template: no per-state brush churn. -->
             <Style x:Key="HeliosPill" TargetType="Button">
                 <Setter Property="Background" Value="{ThemeResource HeliosChip}" />

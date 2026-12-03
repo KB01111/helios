@@ -43,7 +43,7 @@ Right-click an icon for Open, Favorite, Details and Workspaces. Inside a workspa
 
 ### Workspaces
 
-Development, Communication, Research, Business, Focus, Entertainment and Gaming come built in. On the windowed desktop, selecting one in the dock puts its items on the desktop. In the full-screen **Work** view, selecting one shows its apps on the shelf and its folders, websites and commands as shortcuts. Opening a workspace (**Open** in its menu, or **Open** from the desktop's menu) also starts the items you marked **Start when it opens**. Nothing else launches on its own.
+Development, Communication, Research, Business, Focus, Entertainment and Gaming come built in. Selecting one in the dock puts its items on the desktop, windowed or full screen. Opening a workspace (**Open** in its menu, or **Open** from the desktop's menu) also starts the items you marked **Start when it opens**. Nothing else launches on its own.
 
 Right-click a workspace in the dock (or press Shift+F10) to rename, duplicate, reorder or delete it, add a folder or website, or export and import all workspaces as a `.helios-workspaces.json` file. The **+** button creates one. To add an app, right-click its icon or tile and choose **Workspaces**. A workspace can carry a graphics level, which applies while it is selected (Focus uses Performance).
 
@@ -75,13 +75,13 @@ The script trusts the supplied preview certificate and temporarily enables Devel
 
 ## Helios mode
 
-Opened on the Windows desktop, Helios can replace the Windows UI for the rest of the session. Select **Helios mode** in the bar, press **Ctrl+Shift+M**, run **Enter Helios mode** from the command palette, or use **Settings → Xbox mode**. Where Windows has Xbox mode, Helios becomes its home for the session and asks Windows for Xbox mode, so Explorer's taskbar and desktop actually go away and Windows applies its background-process limits. On PCs without Xbox mode, Helios covers the screen as the shell instead.
+Opened on the Windows desktop, Helios can replace the Windows UI for the rest of the session. Select **Helios mode** in the bar, press **Ctrl+Shift+M**, run **Enter Helios mode** from the command palette, or use **Settings → Xbox mode**. Where Windows has Xbox mode, Helios becomes its home for the session and asks Windows for Xbox mode, so Explorer's taskbar and desktop actually go away and Windows applies its background-process limits. On PCs without Xbox mode, Helios covers the screen as the shell instead and hides Explorer's taskbar for the session, expanding the work area so maximized windows fill the whole screen without the taskbar (apps still open at their own window size unless maximized, whereas Xbox mode asks file-path desktop apps to open maximized); Alt+Tab opens the Helios switcher. The taskbar comes back with every way out: Return to Windows, closing Helios, and the next start after a crash.
 
 **Return to Windows** (the same button, Ctrl+Shift+M, the palette or the power menu) leaves Xbox mode and restores the home app that was selected before. Helios then becomes an ordinary minimized window in efficiency mode, so the Windows desktop and taskbar are in front. Win+F11 and Game Bar do the same. If a crash or restart skips this, the next start restores the home app. A home chosen in Windows Settings in the meantime, or **Use Helios instead of the Windows desktop**, is left alone. Helios mode never changes what happens at sign-in.
 
 ## Use Helios as the Xbox mode home
 
-The quickest way is **Settings → Xbox mode → Use Helios instead of the Windows desktop** inside Helios. That one switch selects Helios as the Xbox mode home, makes Windows start in Xbox mode at sign-in, and turns on the Helios sign-in task as a backstop. If a sign-in still lands on the Windows desktop (a restart that skipped Xbox mode, for example), Helios asks Windows for Xbox mode once. On PCs without Xbox mode, Helios opens full screen at sign-in instead. Turning the switch off puts back the home app and startup values you had before, unless you changed them in Windows Settings since; then those are left alone. If Helios was already the home before you turned the switch on, there is nothing earlier to put back, so turning it off selects the Xbox app.
+The quickest way is **Settings → Xbox mode → Use Helios instead of the Windows desktop** inside Helios. That one switch selects Helios as the Xbox mode home, makes Windows start in Xbox mode at sign-in, and turns on the Helios sign-in task as a backstop. If a sign-in still lands on the Windows desktop (a restart that skipped Xbox mode, for example), Helios asks Windows for Xbox mode once. On PCs without Xbox mode, Helios opens full screen at sign-in in Helios mode instead, with Explorer's taskbar hidden. Turning the switch off puts back the home app and startup values you had before, unless you changed them in Windows Settings since; then those are left alone. If Helios was already the home before you turned the switch on, there is nothing earlier to put back, so turning it off selects the Xbox app.
 
 You can also open **Settings → Gaming → Xbox mode → Choose home app** and select **Helios Launcher** on builds with a home picker. **Enter Xbox mode on startup** is optional. The built-in Game Bar **Home** and **Library** commands target the selected home on supported builds. `Win+F11` switches between Xbox mode and the desktop. Helios shows its registration, selected home, mode and startup state under **Settings → Xbox mode**. Its **Desktop** button is available while Xbox mode is active. The power menu exposes Sleep or Turn off display according to the PC's sleep model, plus restart, shut down and sign out.
 
@@ -102,9 +102,9 @@ Press `Win+G`, or the controller’s Xbox button when it opens Game Bar, and cho
 
 ## Work and Play: the full-screen shell
 
-Whenever Helios fills the screen, as the Xbox mode home or full screen on the regular desktop (F11, or **Full screen on the desktop** under **Display and startup** in Settings), it presents as the shell: the island top bar, the Work and Play views and a dock over an original wallpaper, with a large clock on Work when the screen has room. A window on the desktop keeps the desktop Home described above. Use **Work** or **Play** in the top bar. Home returns to the view you last used in the running session. **Settings → Appearance → Home** chooses the default at startup.
+Whenever Helios fills the screen, as the Xbox mode home or full screen on the regular desktop (F11, or **Full screen on the desktop** under **Display and startup** in Settings), it presents as the shell and stands in for the Windows desktop: the island top bar, the Work and Play views and a dock over an original wallpaper. Work is the desktop described above (wall clock, icons, widgets and the dock), with **Projects** as its first widget. A window on the desktop keeps the Home chosen in Settings. Use **Work** or **Play** in the top bar. Home returns to the view you last used in the running session. **Settings → Appearance → Home** chooses the default at startup.
 
-- **Work** starts with pinned projects. Choose **Pin project** and pick a drive-letter folder. Select a project to open its folder, start a terminal there, or run an installed coding tool from its root. **Change project folder** is in the project's context menu. The dock opens search, your coding app, File Explorer, or the window switcher.
+- **Work** is the desktop. The **Projects** widget lists pinned projects: choose **Pin project** and pick a drive-letter folder, then select a project to open its coding app, start a terminal there, run an installed coding tool from its root, or open the folder. **Change project folder** is in the project's context menu. The dock holds search, your workspaces, the apps with open windows, File Explorer, the window switcher and Games.
 - **Play** offers **Resume** when Helios identifies the live window for its tracked game. **Play again** starts the most recently played available game. **Browse games** opens the full library. Use **Switch apps** to return to a game when Windows prevents the direct foreground handoff.
 - The status island opens the **Control Center** in both presentations, with sound, radios, HDR, the power mode, media and links to Windows' audio output and display settings. **Desktop** returns to the Windows desktop in Xbox mode; outside it the same button closes Helios.
 
@@ -161,13 +161,13 @@ Drag a window onto another one to swap them, or onto another monitor to move it 
 | Home layout | **Shelves** (a hero plus Jump back in and Favorites shelves), **Spotlight** (a tall hero and one compact shelf), **Cinema** (full-strength art with a slim carousel), **Grid** (every game in a wrapping grid) |
 | Tiles | Landscape, Covers (uses Steam's portrait art when the client has cached it), Square |
 | Corners | Sharp, Soft, Round |
-| Accent | Eight colors. Button text switches between dark and light to stay readable. |
+| Accent | Nine colors, dark blue first. Button text switches between dark and light, and accent-colored labels are lightened just enough to stay readable on the navy surfaces. Toggles, progress bars and sliders wear the accent too, not the Windows accent color. |
 | Background | Art from the focused game, a solid color, or your own picture (Helios keeps a private copy) |
 | Tile labels | Always, or only on the focused tile so the shelf reads as pure art |
 | Background brightness | 40% to 150% of the layout's normal strength |
 | Extras | Navigation hints, the clock (12- or 24-hour) and the battery level can be turned on or off |
 
-Five presets are built in: Ember, Tide, Marquee, Arcade and Slate. **Export theme** saves the current theme as a `.helios-theme.json` file, and **Import theme** loads one.
+Six presets are built in: **Midnight** (the default: a dark blue accent on deep navy), Tide, Ember, Marquee, Arcade and Slate. Existing installs move to the dark blue accent once when they update, keeping their layout, tiles and background; an accent you choose after that stays. **Export theme** saves the current theme as a `.helios-theme.json` file, and **Import theme** loads one.
 
 ## Graphics
 
