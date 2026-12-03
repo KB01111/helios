@@ -54,7 +54,8 @@ public sealed partial class Dashboard
     {
         if (_altTab is not { } hook)
             return;
-        bool altTab = _altTabEnabled && XboxMode.IsActive() == true;
+        // In Helios mode (Xbox mode, or Helios covering the desktop) the shell owns Alt+Tab, as Explorer would.
+        bool altTab = _altTabEnabled && InHeliosMode;
         bool tiling = _tiler?.IsActive == true;
         hook.AltTab = altTab;
         hook.TilingKeys = tiling;

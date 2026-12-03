@@ -42,7 +42,7 @@ public sealed partial class Dashboard
                 Settings: LibraryStore.PeekSettings(Path.Combine(_window.DataDirectory, "library.db"),
                     "fullScreen", ThemeSetting, ControllerSetting, AdaptiveHintsSetting,
                     GraphicsProfile.SettingKey, OverlayPolicy.SettingKey, SwitcherPolicy.SettingKey, UiPreferences.SettingKey,
-                    CodingAppSetting, DesktopReplacement.SettingKey, HeliosModeSession.SettingKey, WelcomeSetting)));
+                    CodingAppSetting, DesktopReplacement.SettingKey, HeliosModeSession.SettingKey, WelcomeSetting, AccentRevisionSetting)));
             if (_closed)
                 return;
             _store = store;
@@ -59,7 +59,11 @@ public sealed partial class Dashboard
             string? codingApp = saved.Settings.GetValueOrDefault(CodingAppSetting);
             _preferredCodingApp = ProductivityApps.CodingAppIds.Contains(codingApp) && codingApp != ProductivityApps.DefaultCodingAppId
                 ? codingApp : null;
-            ApplyTheme(ConsoleTheme.FromJson(saved.Settings.GetValueOrDefault(ThemeSetting)) ?? ConsoleTheme.Default, persist: false);
+            var theme = SavedTheme(saved.Settings.GetValueOrDefault(ThemeSetting), saved.Settings.GetValueOrDefault(AccentRevisionSetting),
+                out bool adopted);
+            ApplyTheme(theme ?? ConsoleTheme.Default, persist: false);
+            if (adopted)
+                _ = SaveAccentRevisionAsync(store, theme);
             _ready = true;
             _lifecycle.StartupComplete();
             ApplySound();

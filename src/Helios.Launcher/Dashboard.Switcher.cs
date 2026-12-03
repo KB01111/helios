@@ -200,7 +200,7 @@ public sealed partial class Dashboard
 
     private void UpdateAppsHint() => AppsHint.Text = AppsHintText();
 
-    private string AppsHintText() => XboxMode.IsActive() == true
+    private string AppsHintText() => InHeliosMode
         ? (_altTabEnabled ? "Alt+Tab or double-press the Xbox button to switch" : "Double-press the Xbox button to switch")
         : "Double-press the Xbox button to switch apps";
 

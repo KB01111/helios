@@ -13,12 +13,12 @@
                   PointerPressed="RootPressed" PointerReleased="RootReleased" PointerCanceled="RootTouchCanceled" PointerMoved="RootPointerMoved" SizeChanged="RootResized" Background="Transparent">
                 <!-- The window is see-through (Graphics/TransparentBackdrop): this dims whatever is behind, and fading it out
                      reveals the chosen app. -->
-                <Rectangle x:Name="Scrim" Fill="#B8080A10" IsHitTestVisible="False" />
+                <Rectangle x:Name="Scrim" Fill="#B8050914" IsHitTestVisible="False" />
                 <Rectangle x:Name="Vignette" IsHitTestVisible="False">
                     <Rectangle.Fill>
                         <RadialGradientBrush>
-                            <GradientStop Color="#00080A10" Offset=".35" />
-                            <GradientStop Color="#C0080A10" Offset="1" />
+                            <GradientStop Color="#00050914" Offset=".35" />
+                            <GradientStop Color="#C0050914" Offset="1" />
                         </RadialGradientBrush>
                     </Rectangle.Fill>
                 </Rectangle>
@@ -28,11 +28,11 @@
                     <Grid x:Name="DecorHost" IsHitTestVisible="False" />
                     <Canvas x:Name="Icons" />
                     <!-- Live preview area. DWM draws the window preview here; the frame and the icon show when it can't. -->
-                    <Border x:Name="PreviewFrame" CornerRadius="14" BorderThickness="1" BorderBrush="#30FFFFFF" Background="#66101218"
+                    <Border x:Name="PreviewFrame" CornerRadius="14" BorderThickness="1" BorderBrush="#30FFFFFF" Background="#660B1222"
                             HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False">
                         <Grid>
                             <Image x:Name="PreviewIcon" Width="96" Height="96" Opacity=".9" />
-                            <TextBlock x:Name="PreviewHint" FontSize="13" Foreground="#B3E9ECF5" HorizontalAlignment="Center"
+                            <TextBlock x:Name="PreviewHint" FontSize="13" Foreground="#BCD9E2F5" HorizontalAlignment="Center"
                                        VerticalAlignment="Bottom" Margin="0,0,0,14" />
                         </Grid>
                     </Border>
@@ -42,7 +42,7 @@
                 <StackPanel x:Name="Caption" VerticalAlignment="Bottom" HorizontalAlignment="Center" Spacing="4" Margin="24,0,24,26"
                             IsHitTestVisible="False">
                     <TextBlock x:Name="AppName" FontSize="13" FontWeight="SemiBold" CharacterSpacing="160" HorizontalAlignment="Center"
-                               Foreground="{ThemeResource HeliosAccent}" />
+                               Foreground="{ThemeResource HeliosAccentText}" />
                     <TextBlock x:Name="WindowTitle" AutomationProperties.LiveSetting="Polite" FontSize="26" FontWeight="Bold" HorizontalAlignment="Center" TextAlignment="Center"
                                TextTrimming="CharacterEllipsis" MaxLines="1" MaxWidth="900" />
                     <StackPanel x:Name="Hints" Orientation="Horizontal" Spacing="18" HorizontalAlignment="Center" Margin="0,10,0,0" />

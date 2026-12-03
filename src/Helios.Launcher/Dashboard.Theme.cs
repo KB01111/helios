@@ -16,6 +16,7 @@ namespace Helios_Launcher;
 public sealed partial class Dashboard
 {
     private const string ThemeSetting = "theme";
+    private const string AccentRevisionSetting = "accentRevision";
     private const long MaxPictureBytes = 25 * 1024 * 1024;
     private static readonly string WorkWallpaper = Path.Combine(AppContext.BaseDirectory, "Assets", "WorkWallpaper.jpg");
     private readonly AccessibilitySettings _accessibility = new();
@@ -92,6 +93,25 @@ public sealed partial class Dashboard
             _ = SaveSettingAsync(store, ThemeSetting, theme.ToJson(), "theme");
     }
 
+    /// <summary>
+    /// The saved theme, moved once to the current default accent when it was saved under an older revision (the
+    /// dark blue default replaced amber). <paramref name="adopt"/> says the move (or just the revision) needs saving.
+    /// </summary>
+    internal static ConsoleTheme? SavedTheme(string? json, string? revision, out bool adopt)
+    {
+        var theme = ConsoleTheme.FromJson(json);
+        adopt = revision != ConsoleTheme.AccentRevision.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return adopt ? theme?.AdoptDefaultAccent() : theme;
+    }
+
+    private async Task SaveAccentRevisionAsync(LibraryStore store, ConsoleTheme? theme)
+    {
+        if (theme is not null)
+            await SaveSettingAsync(store, ThemeSetting, theme.ToJson(), "theme");
+        await SaveSettingAsync(store, AccentRevisionSetting,
+            ConsoleTheme.AccentRevision.ToString(System.Globalization.CultureInfo.InvariantCulture), "theme");
+    }
+
     /// <summary>Drops a wallpaper-accent extraction still in flight (Helios left the foreground, or closed).</summary>
     private void CancelWallpaperAccentLoad()
     {
@@ -109,6 +129,29 @@ public sealed partial class Dashboard
         ParticleHost.Visibility = visibility;
     }
 
+    private enum AccentRole { Fill, Hover, Pressed, Text, OnAccent, Focus }
+
+    /// <summary>
+    /// Every brush in App.xaml's dark theme that wears the accent: Helios's own, and WinUI's lightweight-styling keys
+    /// for toggles, progress and sliders, which otherwise take the Windows accent colour.
+    /// </summary>
+    private static readonly (string Key, AccentRole Role)[] AccentBrushKeys =
+    [
+        ("HeliosAccent", AccentRole.Fill), ("HeliosAccentSecondary", AccentRole.Hover), ("HeliosAccentTertiary", AccentRole.Pressed),
+        ("HeliosAccentText", AccentRole.Text), ("HeliosOnAccent", AccentRole.OnAccent),
+        ("AccentFillColorDefaultBrush", AccentRole.Fill), ("AccentFillColorSecondaryBrush", AccentRole.Hover),
+        ("AccentFillColorTertiaryBrush", AccentRole.Pressed), ("AccentTextFillColorPrimaryBrush", AccentRole.Text),
+        ("TextOnAccentFillColorPrimaryBrush", AccentRole.OnAccent),
+        ("ProgressBarForeground", AccentRole.Fill), ("ProgressRingForegroundThemeBrush", AccentRole.Fill),
+        ("ToggleSwitchFillOn", AccentRole.Fill), ("ToggleSwitchFillOnPointerOver", AccentRole.Hover),
+        ("ToggleSwitchFillOnPressed", AccentRole.Pressed), ("ToggleSwitchKnobFillOn", AccentRole.OnAccent),
+        ("ToggleSwitchKnobFillOnPointerOver", AccentRole.OnAccent), ("ToggleSwitchKnobFillOnPressed", AccentRole.OnAccent),
+        ("SliderTrackValueFill", AccentRole.Fill), ("SliderTrackValueFillPointerOver", AccentRole.Fill),
+        ("SliderTrackValueFillPressed", AccentRole.Fill), ("SliderThumbBackground", AccentRole.Fill),
+        ("SliderThumbBackgroundPointerOver", AccentRole.Hover), ("SliderThumbBackgroundPressed", AccentRole.Pressed),
+        ("SystemControlFocusVisualPrimaryBrush", AccentRole.Focus),
+    ];
+
     /// <summary>Restyles everything that wears the accent: brushes, the tab pill, the switcher ring, the tiling border.</summary>
     private void ApplyAccentColor(string accent)
     {
@@ -121,18 +164,51 @@ public sealed partial class Dashboard
     {
         if (!ConsoleTheme.TryParseColor(accent, out var rgb))
             return;
-        if (Application.Current.Resources.ThemeDictionaries["Dark"] is not ResourceDictionary dark)
-            return;
-        var color = ColorHelper.FromArgb(255, rgb.R, rgb.G, rgb.B);
+        var text = ConsoleTheme.ReadableOnBase(rgb);
         // Brushes are shared through ThemeResource, so changing their color restyles every control at once.
-        if (dark["HeliosAccent"] is SolidColorBrush accentBrush)
-            accentBrush.Color = color;
-        if (dark["HeliosOnAccent"] is SolidColorBrush onAccent)
-            onAccent.Color = ConsoleTheme.PrefersDarkText(rgb) ? ColorHelper.FromArgb(255, 20, 16, 12) : Colors.White;
-        if (dark["SystemControlFocusVisualPrimaryBrush"] is SolidColorBrush focus)
-            focus.Color = ColorHelper.FromArgb(255, Lighten(rgb.R), Lighten(rgb.G), Lighten(rgb.B));
+        var fill = ColorHelper.FromArgb(255, rgb.R, rgb.G, rgb.B);
+        var hover = ColorHelper.FromArgb(0xE6, rgb.R, rgb.G, rgb.B);
+        var pressed = ColorHelper.FromArgb(0xCC, rgb.R, rgb.G, rgb.B);
+        var readable = ColorHelper.FromArgb(255, text.R, text.G, text.B);
+        var onAccent = ConsoleTheme.PrefersDarkText(rgb) ? ColorHelper.FromArgb(255, 7, 12, 24) : Colors.White;
+        // The focus ring must stand out from the accent fill it often surrounds: the readable tint, lifted further.
+        var focus = ColorHelper.FromArgb(255, Lighten(text.R), Lighten(text.G), Lighten(text.B));
+        foreach (var dark in DarkDictionaries())
+        {
+            foreach (var (key, role) in AccentBrushKeys)
+            {
+                SetColor(dark, key, role switch
+                {
+                    AccentRole.Hover => hover,
+                    AccentRole.Pressed => pressed,
+                    AccentRole.Text => readable,
+                    AccentRole.OnAccent => onAccent,
+                    AccentRole.Focus => focus,
+                    _ => fill,
+                });
+            }
+        }
 
-        static byte Lighten(byte value) => (byte)(value + (255 - value) * 0.35);
+        static byte Lighten(byte value) => (byte)(value + (255 - value) * 0.2);
+        static void SetColor(ResourceDictionary dictionary, string key, global::Windows.UI.Color color)
+        {
+            if (dictionary.TryGetValue(key, out object? value) && value is SolidColorBrush brush)
+                brush.Color = color;
+        }
+    }
+
+    /// <summary>
+    /// The dark theme dictionaries that hold accent brushes: the app's own (Helios brushes) and the one merged after
+    /// XamlControlsResources (WinUI's accent keys). XamlControlsResources itself is left alone.
+    /// </summary>
+    private static IEnumerable<ResourceDictionary> DarkDictionaries()
+    {
+        var resources = Application.Current.Resources;
+        foreach (var dictionary in resources.MergedDictionaries.Where(merged => merged is not XamlControlsResources).Prepend(resources))
+        {
+            if (dictionary.ThemeDictionaries.TryGetValue("Dark", out object? dark) && dark is ResourceDictionary theme)
+                yield return theme;
+        }
     }
 
     /// <summary>Theme-dependent structure: shelf arrangement and the library grid.</summary>

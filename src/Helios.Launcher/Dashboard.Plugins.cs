@@ -95,7 +95,7 @@ public sealed partial class Dashboard
             Foreground = ThemeBrush("HeliosMuted"),
         });
         if (plugin.Error is { Length: > 0 } error)
-            details.Children.Add(new TextBlock { Text = error, FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = ThemeBrush("HeliosAccent") });
+            details.Children.Add(new TextBlock { Text = error, FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = ThemeBrush("HeliosAccentText") });
 
         bool on = plugin.State is not (PluginState.Disabled or PluginState.Invalid);
         var toggle = new ToggleSwitch { IsOn = on, IsEnabled = plugin.State != PluginState.Invalid, OnContent = "On", OffContent = "Off" };

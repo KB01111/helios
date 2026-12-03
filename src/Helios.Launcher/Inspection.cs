@@ -18,6 +18,12 @@ internal static class Inspection
 
     internal static bool Enabled => Folder is not null;
 
+    /// <summary>
+    /// With <c>HELIOS_INSPECT_SHELL=1</c> as well, the off-screen window presents as the shell (what full screen and
+    /// Xbox mode show), so the shell's Work desktop and Play home can be inspected without taking over the screen.
+    /// </summary>
+    internal static bool Shell { get; } = Enabled && Environment.GetEnvironmentVariable("HELIOS_INSPECT_SHELL") == "1";
+
     /// <summary>The same size as <paramref name="monitor"/>, far to the left of every display.</summary>
     internal static RectInt32 OffScreen(RectInt32 monitor) => new(-monitor.Width - 8000, 0, monitor.Width, monitor.Height);
 

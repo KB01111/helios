@@ -40,7 +40,7 @@ public sealed partial class Dashboard : Page
         _window = window;
         _launch = launch;
         // Matches the window mode MainWindow applies next; FullScreenChanged corrects it if that differs.
-        _shellHome = XboxMode.IsActive() == true
+        _shellHome = Inspection.Shell || XboxMode.IsActive() == true
             || (!Inspection.Enabled && (desktopFullScreen || launch.FromStartupTask || launch.FromGamingShell));
         DesktopFullScreenPreference = desktopFullScreen;
         _xboxModeWasActive = XboxMode.IsActive() == true;
@@ -194,7 +194,7 @@ public sealed partial class Dashboard : Page
     /// </summary>
     private void RefreshShellPresentation(bool force)
     {
-        bool shell = XboxMode.IsActive() == true || _window.IsFullScreen;
+        bool shell = XboxMode.IsActive() == true || _window.IsFullScreen || Inspection.Shell;
         if (shell == _shellHome && !force)
             return;
         _shellHome = shell;
@@ -334,8 +334,8 @@ public sealed partial class Dashboard : Page
 
         Control control = _screen switch
         {
-            Screen.Home when ShellWorkHome => ProjectPills.Children.OfType<Button>()
-                .FirstOrDefault(button => (string?)button.Tag == _activeWorkspaceId) ?? PinProjectButton,
+            Screen.Home when ShellWorkHome && ActiveWorkspace?.ProjectRoot is not null => ProjectPills.Children.OfType<Button>()
+                .FirstOrDefault(button => (string?)button.Tag == _activeWorkspaceId) ?? DockStart,
             // While a Steam window is being verified, Resume is disabled and cannot take focus.
             Screen.Home when ShellPlayHome => HeroAction.IsEnabled ? HeroAction
                 : HeroBrowse.Visibility == Visibility.Visible ? HeroBrowse : XboxPlayTab,

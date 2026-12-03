@@ -57,6 +57,45 @@ public sealed class ConsoleThemeTests
     }
 
     [Fact]
+    public void Default_IsDarkBlueWithReadableAccentText()
+    {
+        Assert.Equal("#2563EB", ConsoleTheme.Default.Accent);
+        Assert.Same(ConsoleTheme.Default, ConsoleTheme.Presets[0]);
+        Assert.Equal(ConsoleTheme.DefaultAccent, ConsoleTheme.AccentSwatches[0]);
+        Assert.True(ConsoleTheme.TryParseColor(ConsoleTheme.DefaultAccent, out var blue));
+        // White text on the accent, and the accent itself is a visible UI color (3:1) on the navy base.
+        Assert.False(ConsoleTheme.PrefersDarkText(blue));
+        Assert.True(ConsoleTheme.ContrastRatio(blue, (255, 255, 255)) >= 4.5);
+        Assert.True(ConsoleTheme.ContrastRatio(blue, ConsoleTheme.BaseSurface) >= 3);
+    }
+
+    [Fact]
+    public void ReadableOnBase_LiftsDeepAccentsOnlyAsFarAsNeeded()
+    {
+        var text = ConsoleTheme.ReadableOnBase((37, 99, 235));
+        Assert.True(ConsoleTheme.ContrastRatio(text, ConsoleTheme.BaseSurface) >= ConsoleTheme.ReadableContrast);
+        Assert.True(text.B > text.R, "Stays blue");
+        Assert.Equal((255, 184, 107), ConsoleTheme.ReadableOnBase((255, 184, 107)));
+        Assert.True(ConsoleTheme.ContrastRatio(ConsoleTheme.ReadableOnBase((0, 0, 0)), ConsoleTheme.BaseSurface) >= ConsoleTheme.ReadableContrast);
+    }
+
+    [Fact]
+    public void AdoptDefaultAccent_KeepsLayoutAndRenamesOnlyWhatChanged()
+    {
+        var ember = ConsoleTheme.Presets.First(preset => preset.Name == "Ember");
+        Assert.Equal(ConsoleTheme.Default with { ShowHints = ember.ShowHints }, ember.AdoptDefaultAccent());
+
+        var cinema = ConsoleTheme.Default with { Name = "Custom", Layout = HomeLayout.Cinema, Accent = "#9DB0FF", ShowClock = false };
+        var moved = cinema.AdoptDefaultAccent();
+        Assert.Equal(ConsoleTheme.DefaultAccent, moved.Accent);
+        Assert.Equal(HomeLayout.Cinema, moved.Layout);
+        Assert.False(moved.ShowClock);
+        Assert.Equal("Custom", moved.Name);
+
+        Assert.Same(ConsoleTheme.Default, ConsoleTheme.Default.AdoptDefaultAccent());
+    }
+
+    [Fact]
     public void TileMetrics_KeepShapeProportions()
     {
         Assert.Equal((300, 169), TileMetrics.Size(HomeLayout.Shelves, TileShape.Landscape));

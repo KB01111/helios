@@ -36,15 +36,17 @@ public sealed partial class MainWindow : Window
         _handle = WindowNative.GetWindowHandle(this);
         AppWindow.SetIcon("Assets/AppIcon.ico");
         AppWindow.TitleBar.PreferredTheme = TitleBarTheme.Dark;
+        PaintTitleBar(AppWindow.TitleBar);
         DataDirectory = GetDataDirectory();
         XboxMode.LoadObservedHome(DataDirectory);
         if (launch.FromGamingShell)
             XboxMode.RecordObservedHome(DataDirectory);
 
         // Read the display mode and theme before the first frame, so Helios opens full screen in its own colors.
-        var early = LibraryStore.PeekSettings(Path.Combine(DataDirectory, "library.db"), "fullScreen", "theme", DesktopReplacement.SettingKey);
+        var early = LibraryStore.PeekSettings(Path.Combine(DataDirectory, "library.db"), "fullScreen", "theme", DesktopReplacement.SettingKey, "accentRevision");
         bool desktopFullScreen = early.GetValueOrDefault("fullScreen") != "false"; // Full screen unless turned off.
-        var dashboard = new Dashboard(this, launch, ConsoleTheme.FromJson(early.GetValueOrDefault("theme")), desktopFullScreen);
+        var dashboard = new Dashboard(this, launch,
+            Dashboard.SavedTheme(early.GetValueOrDefault("theme"), early.GetValueOrDefault("accentRevision"), out _), desktopFullScreen);
         Content = dashboard;
 
         // The windowed size is what F11 or the Settings toggle returns to on the desktop.
@@ -173,6 +175,29 @@ public sealed partial class MainWindow : Window
             SetFullScreen(true);
         Activate();
         NativeWindow.RequestForeground(_handle);
+    }
+
+    /// <summary>
+    /// The windowed title bar in the shell's navy rather than the Windows accent, so the window reads as one surface.
+    /// Windows keeps the caption buttons' hover and pressed feedback.
+    /// </summary>
+    private static void PaintTitleBar(AppWindowTitleBar bar)
+    {
+        var navy = global::Windows.UI.Color.FromArgb(255, 7, 12, 24);
+        var text = global::Windows.UI.Color.FromArgb(255, 226, 232, 245);
+        var dim = global::Windows.UI.Color.FromArgb(255, 122, 134, 160);
+        bar.BackgroundColor = navy;
+        bar.InactiveBackgroundColor = navy;
+        bar.ForegroundColor = text;
+        bar.InactiveForegroundColor = dim;
+        bar.ButtonBackgroundColor = navy;
+        bar.ButtonInactiveBackgroundColor = navy;
+        bar.ButtonForegroundColor = text;
+        bar.ButtonInactiveForegroundColor = dim;
+        bar.ButtonHoverBackgroundColor = global::Windows.UI.Color.FromArgb(255, 24, 36, 64);
+        bar.ButtonHoverForegroundColor = text;
+        bar.ButtonPressedBackgroundColor = global::Windows.UI.Color.FromArgb(255, 32, 48, 84);
+        bar.ButtonPressedForegroundColor = text;
     }
 
     internal static string GetDataDirectory()

@@ -75,9 +75,9 @@ internal sealed class WindowFrames : ISwitcherView
         _decor = compositor.CreateContainerVisual();
         // A soft glow behind the selected frame, pulsing on each move at Balanced and Ultra.
         var glow = compositor.CreateRadialGradientBrush();
-        _glowInner = compositor.CreateColorGradientStop(0, WinColor.FromArgb(0x70, 255, 184, 107));
+        _glowInner = compositor.CreateColorGradientStop(0, WinColor.FromArgb(0x70, 37, 99, 235));
         glow.ColorStops.Add(_glowInner);
-        glow.ColorStops.Add(compositor.CreateColorGradientStop(1, WinColor.FromArgb(0, 255, 184, 107)));
+        glow.ColorStops.Add(compositor.CreateColorGradientStop(1, WinColor.FromArgb(0, 37, 99, 235)));
         _glow = compositor.CreateSpriteVisual();
         _glow.Brush = glow;
         _decor.Children.InsertAtBottom(_glow);
@@ -85,7 +85,7 @@ internal sealed class WindowFrames : ISwitcherView
         _ringGeometry = compositor.CreateRoundedRectangleGeometry();
         _ringShape = compositor.CreateSpriteShape(_ringGeometry);
         _ringShape.StrokeThickness = RingThickness;
-        _ringShape.StrokeBrush = compositor.CreateColorBrush(WinColor.FromArgb(255, 255, 184, 107));
+        _ringShape.StrokeBrush = compositor.CreateColorBrush(WinColor.FromArgb(255, 37, 99, 235));
         _ringVisual = compositor.CreateShapeVisual();
         _ringVisual.Shapes.Add(_ringShape);
         _decor.Children.InsertAtTop(_ringVisual);
@@ -469,7 +469,7 @@ internal sealed class WindowFrames : ISwitcherView
         body.Children.Add(bigIcon);
         var element = new Border
         {
-            Background = new SolidColorBrush(WinColor.FromArgb(0xE0, 22, 25, 34)),
+            Background = new SolidColorBrush(WinColor.FromArgb(0xE0, 13, 21, 38)),
             BorderThickness = new Thickness(1),
             Child = body,
         };

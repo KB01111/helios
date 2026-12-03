@@ -37,19 +37,45 @@ public sealed record ConsoleTheme(
     public const string FileExtension = ".helios-theme.json";
     private const int MaxJsonLength = 16 * 1024;
 
-    public static ConsoleTheme Default { get; } = new("Ember", HomeLayout.Shelves, "#FFB86B", TileShape.Landscape, CornerStyle.Round, BackdropStyle.GameArt);
+    /// <summary>Dark blue: the Helios accent on deep navy surfaces.</summary>
+    public const string DefaultAccent = "#2563EB";
+
+    /// <summary>
+    /// Bumped when the default accent changes, so an install that kept an older accent moves to the new one once
+    /// (<see cref="AdoptDefaultAccent"/>). Accents chosen after that are left alone.
+    /// </summary>
+    public const int AccentRevision = 2;
+
+    /// <summary>The shell's darkest surface (HeliosBase): deep navy. Accent text is checked for contrast against it.</summary>
+    public static (byte R, byte G, byte B) BaseSurface { get; } = (7, 12, 24);
+
+    public static ConsoleTheme Default { get; } = new("Midnight", HomeLayout.Shelves, DefaultAccent, TileShape.Landscape, CornerStyle.Round, BackdropStyle.GameArt);
 
     public static IReadOnlyList<ConsoleTheme> Presets { get; } =
     [
         Default,
         new("Tide", HomeLayout.Spotlight, "#6FD3C4", TileShape.Landscape, CornerStyle.Soft, BackdropStyle.GameArt),
+        new("Ember", HomeLayout.Shelves, "#FFB86B", TileShape.Landscape, CornerStyle.Round, BackdropStyle.GameArt),
         new("Marquee", HomeLayout.Cinema, "#F4E4C1", TileShape.Portrait, CornerStyle.Soft, BackdropStyle.GameArt),
         new("Arcade", HomeLayout.Grid, "#FF7A9C", TileShape.Portrait, CornerStyle.Round, BackdropStyle.GameArt),
         new("Slate", HomeLayout.Shelves, "#9DB0FF", TileShape.Square, CornerStyle.Square, BackdropStyle.Solid),
     ];
 
     public static IReadOnlyList<string> AccentSwatches { get; } =
-        ["#FFB86B", "#FF7A9C", "#C79BFF", "#9DB0FF", "#6FD3C4", "#8BD873", "#F4E4C1", "#F5D25B"];
+        [DefaultAccent, "#9DB0FF", "#6FD3C4", "#8BD873", "#F5D25B", "#FFB86B", "#FF7A9C", "#C79BFF", "#F4E4C1"];
+
+    /// <summary>
+    /// The one-time move to the current default accent for a theme saved under an older revision. Layout, tiles,
+    /// corners and background stay as they were; a preset whose accent changes becomes "Custom".
+    /// </summary>
+    public ConsoleTheme AdoptDefaultAccent()
+    {
+        if (string.Equals(Accent, DefaultAccent, StringComparison.OrdinalIgnoreCase))
+            return this;
+        bool looksLikeDefault = Layout == Default.Layout && Shape == Default.Shape && Corners == Default.Corners
+            && Backdrop == Default.Backdrop;
+        return this with { Accent = DefaultAccent, Name = looksLikeDefault ? Default.Name : "Custom" };
+    }
 
     public string ToJson() => JsonSerializer.Serialize(this, SharedFileJson.Default.ConsoleTheme);
 
@@ -96,15 +122,48 @@ public sealed record ConsoleTheme(
     }
 
     /// <summary>True when text on the accent should be dark (WCAG relative luminance above the midpoint).</summary>
-    public static bool PrefersDarkText((byte R, byte G, byte B) color)
+    public static bool PrefersDarkText((byte R, byte G, byte B) color) => Luminance(color) > 0.179;
+
+    /// <summary>WCAG contrast ratio between two colors, from 1 to 21.</summary>
+    public static double ContrastRatio((byte R, byte G, byte B) first, (byte R, byte G, byte B) second)
+    {
+        double a = Luminance(first), b = Luminance(second);
+        return (Math.Max(a, b) + .05) / (Math.Min(a, b) + .05);
+    }
+
+    /// <summary>
+    /// Contrast for accent text against the navy base. Above WCAG's 4.5:1 because the text usually sits on translucent
+    /// islands and wallpaper that are lighter than the base itself.
+    /// </summary>
+    public const double ReadableContrast = 6;
+
+    /// <summary>
+    /// The accent as small text (labels, headings) on the navy base: blended toward white just enough to reach
+    /// <see cref="ReadableContrast"/>, so a deep accent like dark blue keeps its hue and still reads. Light accents come
+    /// back unchanged.
+    /// </summary>
+    public static (byte R, byte G, byte B) ReadableOnBase((byte R, byte G, byte B) accent)
+    {
+        for (int step = 0; step <= 20; step++)
+        {
+            double t = step / 20.0;
+            var color = (Mix(accent.R, t), Mix(accent.G, t), Mix(accent.B, t));
+            if (ContrastRatio(color, BaseSurface) >= ReadableContrast)
+                return color;
+        }
+        return (255, 255, 255);
+
+        static byte Mix(byte value, double t) => (byte)Math.Round(value + (255 - value) * t);
+    }
+
+    private static double Luminance((byte R, byte G, byte B) color)
     {
         static double Channel(byte value)
         {
             double c = value / 255.0;
             return c <= 0.03928 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4);
         }
-        double luminance = 0.2126 * Channel(color.R) + 0.7152 * Channel(color.G) + 0.0722 * Channel(color.B);
-        return luminance > 0.179;
+        return 0.2126 * Channel(color.R) + 0.7152 * Channel(color.G) + 0.0722 * Channel(color.B);
     }
 
     private static bool IsLocalPicture(string? path) =>
