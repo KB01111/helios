@@ -16,6 +16,7 @@ namespace Helios_Launcher;
 public sealed partial class Dashboard
 {
     private HeliosModeSession _heliosMode = HeliosModeSession.Off;
+    private HeliosModeSession? _pendingHomeRestore;
     private bool _xboxModeWasActive;
     private bool _leavingHeliosMode;
 
@@ -43,12 +44,19 @@ public sealed partial class Dashboard
 
     private async Task EnterHeliosModeAsync()
     {
-        if (_switchingXboxMode || InHeliosMode)
+        if (_switchingXboxMode || _leavingHeliosMode || InHeliosMode)
             return;
         _switchingXboxMode = true;
         RenderModeSwitch();
         try
         {
+            // Retry an incomplete restoration before another session can replace its recovery record.
+            if (_pendingHomeRestore is not null)
+            {
+                await FinishLeavingHeliosModeAsync(stepAside: false);
+                if (_pendingHomeRestore is not null)
+                    return;
+            }
             string? appId = XboxMode.AppUserModelId;
             var (home, supported, canSet) = await Task.Run(() => (XboxMode.ReadHome(), XboxMode.IsSupported(), XboxMode.CanSet()));
             var change = HeliosModeSession.Enter(home, appId, supported, canSet);
@@ -92,8 +100,12 @@ public sealed partial class Dashboard
                     Status.Text = "Windows switches to Xbox mode after a restart. Until then Helios covers the desktop.";
                     break;
                 default:
-                    await RestoreHomeAsync(_heliosMode);
-                    await CoverDesktopAsync("Windows did not switch to Xbox mode, so Helios covers the Windows desktop instead.");
+                    var session = _heliosMode;
+                    bool restored = await RestoreHomeAsync(session);
+                    await CoverDesktopAsync(restored
+                        ? "Windows did not switch to Xbox mode, so Helios covers the Windows desktop instead."
+                        : "Helios covers the Windows desktop. Windows did not restore the previous Xbox mode home.",
+                        restored ? null : session);
                     break;
             }
         }
@@ -113,10 +125,10 @@ public sealed partial class Dashboard
         }
     }
 
-    /// <summary>The way in without Xbox mode: Helios full screen as the shell, with nothing in Windows to undo.</summary>
-    private async Task CoverDesktopAsync(string message)
+    /// <summary>The way in without Xbox mode: Helios full screen as the shell.</summary>
+    private async Task CoverDesktopAsync(string message, HeliosModeSession? recovery = null)
     {
-        _heliosMode = new HeliosModeSession(true, HeliosModeRoute.FullScreen);
+        _heliosMode = (recovery ?? new HeliosModeSession(true)) with { Route = HeliosModeRoute.FullScreen };
         await SaveHeliosModeAsync(_heliosMode);
         _window.SetFullScreen(true);
         if (!_closed)
@@ -164,23 +176,31 @@ public sealed partial class Dashboard
 
     /// <summary>
     /// The second half of every way out. Steps aside first, synchronously, so the shell re-renders once as a window;
-    /// then restores the home off the UI thread. Safe to call twice: only the first call finds a session to undo.
+    /// then restores the home off the UI thread. Failed restoration stays available for retry.
     /// </summary>
     private async Task FinishLeavingHeliosModeAsync(bool stepAside)
     {
+        if (_leavingHeliosMode)
+            return;
         if (stepAside)
             _window.StepAside();
-        var session = _heliosMode;
+        var session = _pendingHomeRestore ?? _heliosMode;
         _heliosMode = HeliosModeSession.Off;
         UpdateXboxChrome();
-        if (!session.Active || _leavingHeliosMode)
+        if (!session.Active)
             return;
         _leavingHeliosMode = true;
         try
         {
-            await RestoreHomeAsync(session);
-            await SaveHeliosModeAsync(HeliosModeSession.Off);
-            if (!_closed && stepAside)
+            _pendingHomeRestore = session;
+            if (!await RestoreHomeAsync(session))
+            {
+                if (!_closed)
+                    Status.Text = "Windows did not restore the previous Xbox mode home. Helios will retry the next time it starts or you switch modes.";
+                return;
+            }
+            _pendingHomeRestore = null;
+            if (await SaveHeliosModeAsync(HeliosModeSession.Off) && !_closed && stepAside)
                 Status.Text = "Back on the Windows desktop. Ctrl+Shift+M or the Helios mode button switches back.";
         }
         finally
@@ -191,19 +211,20 @@ public sealed partial class Dashboard
         }
     }
 
-    private async Task RestoreHomeAsync(HeliosModeSession session)
+    private async Task<bool> RestoreHomeAsync(HeliosModeSession session)
     {
         bool replacement = _replacement.Enabled;
-        var change = await Task.Run(() =>
+        return await Task.Run(() =>
         {
             var leave = session.Leave(XboxMode.ReadHome(), replacement);
-            if (leave.HomeApp is not null || leave.ClearHome)
-                XboxMode.WriteHome(leave.HomeApp, null, false, leave.ClearHome);
-            return leave;
-        });
-        if (change.HomeApp is not null || change.ClearHome)
+            if (leave.HomeApp is null && !leave.ClearHome)
+                return true;
+            if (!XboxMode.WriteHome(leave.HomeApp, null, false, leave.ClearHome))
+                return false;
             DiagnosticsLog.Append(Path.Combine(_window.DataDirectory, "activation.log"),
-                $"{DateTimeOffset.UtcNow:O} heliosMode=leave route={session.Route} restoredHome={change.HomeApp ?? "unset"}");
+                $"{DateTimeOffset.UtcNow:O} heliosMode=leave route={session.Route} restoredHome={leave.HomeApp ?? "unset"}");
+            return true;
+        });
     }
 
     /// <summary>Asks Windows to enter or leave Xbox mode off the UI thread, and says so when Windows is slow to answer.</summary>

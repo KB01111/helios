@@ -45,6 +45,7 @@ internal sealed partial class XboxMode : IDisposable
     // is registered the answer is cached and refreshed by Windows' callback, so those checks cost a field read instead
     // of a call into the gaming API. Without a registration every check asks Windows, as before.
     private const int NotRead = -1, Unknown = 2;
+    private static readonly object ActiveQueryLock = new();
     private static int _active = NotRead;
     private static int _listeners;
     private static readonly Lazy<bool?> Supported = new(() => Call(IsGamingFullScreenExperienceSupported));
@@ -62,9 +63,12 @@ internal sealed partial class XboxMode : IDisposable
 
     private static bool? Query()
     {
-        bool? active = Call(IsGamingFullScreenExperienceActive);
-        Volatile.Write(ref _active, active is { } on ? (on ? 1 : 0) : Unknown);
-        return active;
+        lock (ActiveQueryLock)
+        {
+            bool? active = Call(IsGamingFullScreenExperienceActive);
+            Volatile.Write(ref _active, active is { } on ? (on ? 1 : 0) : Unknown);
+            return active;
+        }
     }
 
     /// <summary>Whether this PC has Xbox mode at all. Fixed for the life of the Windows session, so read once.</summary>
@@ -80,7 +84,9 @@ internal sealed partial class XboxMode : IDisposable
         try
         {
             int result = SetGamingFullScreenExperience(active);
-            Volatile.Write(ref _active, NotRead); // The next check asks Windows; the notification refreshes it too.
+            // Invalidate after any in-flight query has published. The next check asks Windows again.
+            lock (ActiveQueryLock)
+                Volatile.Write(ref _active, NotRead);
             // ERROR_FAIL_NOACTION_REBOOT: Windows accepted the change and applies it on restart. Handhelds that start
             // in Xbox mode offer a restart when re-entering, to bring back the background-process limits.
             return result == unchecked((int)0x8007015E) ? SetResult.AppliesAfterRestart
