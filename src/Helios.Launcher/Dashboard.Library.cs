@@ -42,7 +42,7 @@ public sealed partial class Dashboard
                 Settings: LibraryStore.PeekSettings(Path.Combine(_window.DataDirectory, "library.db"),
                     "fullScreen", ThemeSetting, ControllerSetting, AdaptiveHintsSetting,
                     GraphicsProfile.SettingKey, OverlayPolicy.SettingKey, SwitcherPolicy.SettingKey, UiPreferences.SettingKey,
-                    CodingAppSetting, DesktopReplacement.SettingKey, WelcomeSetting)));
+                    CodingAppSetting, DesktopReplacement.SettingKey, HeliosModeSession.SettingKey, WelcomeSetting)));
             if (_closed)
                 return;
             _store = store;
@@ -52,6 +52,7 @@ public sealed partial class Dashboard
             LoadPreferences(saved.Settings);
             LoadWelcome(saved.Settings);
             LoadDesktopReplacement(saved.Settings);
+            LoadHeliosMode(saved.Settings); // After the replacement: leaving defers to it.
             LoadOverlaySetting(saved.Settings);
             LoadSwitcherSetting(saved.Settings);
             _games = saved.Games;

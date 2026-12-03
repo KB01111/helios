@@ -22,7 +22,12 @@ internal sealed partial class XboxMode : IDisposable
 
     internal XboxMode()
     {
-        _routine = _ => Changed?.Invoke();
+        _routine = _ =>
+        {
+            // Windows calls back on its own thread. Refresh the cached state before anyone hears about the change.
+            Query();
+            Changed?.Invoke();
+        };
         try
         {
             if (RegisterGamingFullScreenExperienceChangeNotification(_routine, 0, out _registration) < 0)
@@ -32,11 +37,42 @@ internal sealed partial class XboxMode : IDisposable
         {
             _registration = 0;
         }
+        if (_registration != 0)
+            Interlocked.Increment(ref _listeners);
     }
 
-    internal static bool? IsActive() => Call(IsGamingFullScreenExperienceActive);
+    // The shell asks "is Xbox mode on?" on every layout pass, key press and window change. While a change notification
+    // is registered the answer is cached and refreshed by Windows' callback, so those checks cost a field read instead
+    // of a call into the gaming API. Without a registration every check asks Windows, as before.
+    private const int NotRead = -1, Unknown = 2;
+    private static readonly object ActiveQueryLock = new();
+    private static int _active = NotRead;
+    private static int _listeners;
+    private static readonly Lazy<bool?> Supported = new(() => Call(IsGamingFullScreenExperienceSupported));
 
-    internal static bool? IsSupported() => Call(IsGamingFullScreenExperienceSupported);
+    /// <summary>True when Windows reports Xbox mode changes, so callers can rely on <see cref="Changed"/>.</summary>
+    internal static bool Notifies => Volatile.Read(ref _listeners) > 0;
+
+    internal static bool? IsActive()
+    {
+        int cached = Volatile.Read(ref _active);
+        if (cached == NotRead || !Notifies)
+            return Query();
+        return cached == Unknown ? null : cached == 1;
+    }
+
+    private static bool? Query()
+    {
+        lock (ActiveQueryLock)
+        {
+            bool? active = Call(IsGamingFullScreenExperienceActive);
+            Volatile.Write(ref _active, active is { } on ? (on ? 1 : 0) : Unknown);
+            return active;
+        }
+    }
+
+    /// <summary>Whether this PC has Xbox mode at all. Fixed for the life of the Windows session, so read once.</summary>
+    internal static bool? IsSupported() => Supported.Value;
 
     internal static bool CanSet() => Call(CanSetGamingFullScreenExperience) == true;
 
@@ -48,6 +84,9 @@ internal sealed partial class XboxMode : IDisposable
         try
         {
             int result = SetGamingFullScreenExperience(active);
+            // Invalidate after any in-flight query has published. The next check asks Windows again.
+            lock (ActiveQueryLock)
+                Volatile.Write(ref _active, NotRead);
             // ERROR_FAIL_NOACTION_REBOOT: Windows accepted the change and applies it on restart. Handhelds that start
             // in Xbox mode offer a restart when re-entering, to bring back the background-process limits.
             return result == unchecked((int)0x8007015E) ? SetResult.AppliesAfterRestart
@@ -190,6 +229,7 @@ internal sealed partial class XboxMode : IDisposable
             return;
         UnregisterGamingFullScreenExperienceChangeNotification(_registration);
         _registration = 0;
+        Interlocked.Decrement(ref _listeners);
         GC.KeepAlive(_routine);
     }
 

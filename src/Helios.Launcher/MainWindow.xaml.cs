@@ -107,8 +107,11 @@ public sealed partial class MainWindow : Window
         Close();
     }
 
-    /// <summary>Sets the window mode. Xbox mode always wins: the home app never leaves full screen there.</summary>
-    internal void SetFullScreen(bool fullScreen)
+    /// <summary>
+    /// Sets the window mode. Xbox mode always wins: the home app never leaves full screen there. Returns true when the
+    /// mode changed (and <see cref="FullScreenChanged"/> was raised).
+    /// </summary>
+    internal bool SetFullScreen(bool fullScreen)
     {
         if (Inspection.Enabled)
             fullScreen = false; // Headless inspection keeps the window off-screen.
@@ -116,9 +119,23 @@ public sealed partial class MainWindow : Window
             fullScreen = true;
         var kind = fullScreen ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Default;
         if (AppWindow.Presenter.Kind == kind)
-            return;
+            return false;
         AppWindow.SetPresenter(kind);
         FullScreenChanged?.Invoke();
+        return true;
+    }
+
+    /// <summary>
+    /// Leaving Helios mode: hand the screen back to Windows. Helios becomes an ordinary window and minimizes, so the
+    /// Windows desktop and taskbar are what is in front, and Helios drops to its background (efficiency) mode.
+    /// </summary>
+    internal void StepAside()
+    {
+        if (Inspection.Enabled)
+            return;
+        SetFullScreen(false);
+        if (AppWindow.Presenter is OverlappedPresenter presenter)
+            presenter.Minimize();
     }
 
     /// <summary>Raised on the UI thread after Helios enters or leaves full screen.</summary>

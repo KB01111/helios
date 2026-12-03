@@ -121,8 +121,8 @@ public sealed partial class Dashboard
         }
         bool xbox = XboxMode.IsActive() == true;
         var choices = new List<PowerChoice>();
-        if (xbox)
-            choices.Add(new("", "Return to desktop", ReturnToDesktop, Accent: fromClose));
+        if (InHeliosMode)
+            choices.Add(new("", "Return to Windows", ReturnToDesktop, Accent: fromClose));
         choices.Add(Power.IsModernStandby()
             ? new("", "Turn off display", () => RunPower(PowerAction.TurnOffDisplay, "Requesting display off…"))
             : new("", "Sleep", () => RunPower(PowerAction.Sleep, "Requesting sleep…")));
@@ -134,7 +134,7 @@ public sealed partial class Dashboard
             : new("", "Exit Helios", ExitFromPowerMenu));
         choices.Add(new("", "Cancel", () => ClosePowerMenu(), Cue: MenuCue.Back));
         ShowPowerCard(fromClose && xbox ? "Leave Helios?" : "Power",
-            fromClose && xbox ? "Helios is your Xbox mode home. Return to the desktop to keep it ready for Game Bar Home." : null,
+            fromClose && xbox ? "Helios is your Xbox mode home. Return to Windows to keep it ready for Game Bar Home." : null,
             choices);
     }
 
@@ -249,7 +249,7 @@ public sealed partial class Dashboard
     private async void ReturnToDesktop()
     {
         ClosePowerMenu();
-        await ChangeXboxModeAsync(enter: false);
+        await LeaveHeliosModeAsync();
     }
 
     private void PowerOverlayTapped(object sender, TappedRoutedEventArgs args) => ClosePowerMenu(playSound: true);

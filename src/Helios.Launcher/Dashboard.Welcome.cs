@@ -25,6 +25,7 @@ public sealed partial class Dashboard
         ("Switch apps", "Xbox button twice"),
         ("Settings", "Menu"),
         ("Home menu", "Ctrl+Shift+H"),
+        ("Helios mode / back to Windows", "Ctrl+Shift+M"),
     ];
 
     private void LoadWelcome(IReadOnlyDictionary<string, string> settings)
