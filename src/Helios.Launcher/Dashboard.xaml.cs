@@ -334,7 +334,7 @@ public sealed partial class Dashboard : Page
 
         Control control = _screen switch
         {
-            Screen.Home when UseCompactProjects && ActiveWorkspace?.ProjectRoot is not null => CompactProjectsButton,
+            Screen.Home when ShellWorkHome && UseCompactProjects && CompactProjectsButton.Visibility == Visibility.Visible && ActiveWorkspace?.ProjectRoot is not null => CompactProjectsButton,
             Screen.Home when ShellWorkHome && ActiveWorkspace?.ProjectRoot is not null => ProjectPills.Children.OfType<Button>()
                 .FirstOrDefault(button => (string?)button.Tag == _activeWorkspaceId) ?? DockStart,
             // While a Steam window is being verified, Resume is disabled and cannot take focus.

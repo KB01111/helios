@@ -804,9 +804,33 @@ public sealed partial class Dashboard
         if (iconsOnly)
             return;
         if (DesktopWidgetScroll.Visibility == Visibility.Visible)
-            Motion.Stagger(DesktopWidgets.Children.Where(widget => widget.Visibility == Visibility.Visible),
+            Motion.Stagger(VisibleWidgetsInViewport(),
                 new Vector3(12, 0, 0), stepMs: 24, durationMs: 260, startMs: startMs, limit: 5, fromOpacity: .72f);
         if (Dock.Visibility == Visibility.Visible)
-            Motion.Enter(Dock, new Vector3(0, 8, 0), 220, fromOpacity: .72f);
+            Motion.Enter(Dock, new Vector3(0, 8, 0), 220, delayMs: startMs, fromOpacity: .72f);
+    }
+
+    private IEnumerable<UIElement> VisibleWidgetsInViewport()
+    {
+        double viewportHeight = DesktopWidgetScroll.ViewportHeight;
+        foreach (var child in DesktopWidgets.Children)
+        {
+            if (child.Visibility != Visibility.Visible)
+                continue;
+            if (viewportHeight > 0 && child is FrameworkElement element && element.ActualHeight > 0)
+            {
+                try
+                {
+                    double top = element.TransformToVisual(DesktopWidgetScroll).TransformPoint(default).Y;
+                    if (top >= viewportHeight || top + element.ActualHeight <= 0)
+                        continue;
+                }
+                catch (ArgumentException)
+                {
+                    // Not yet connected to the visual tree; include it rather than dropping the entrance.
+                }
+            }
+            yield return child;
+        }
     }
 }
