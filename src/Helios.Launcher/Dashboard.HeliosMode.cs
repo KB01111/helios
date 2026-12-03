@@ -149,6 +149,8 @@ public sealed partial class Dashboard
         _window.SetFullScreen(true);
         if (saved)
             HideTaskbar();
+        else
+            UpdateAltTabHook(); // Helios mode stays active when the recovery record is not saved.
         if (!_closed)
             Status.Text = saved ? message : $"{message} Explorer's taskbar stays visible because Helios could not save the recovery record.";
     }
@@ -219,8 +221,8 @@ public sealed partial class Dashboard
             return;
         var session = _pendingHomeRestore ?? _heliosMode;
         // The taskbar first, so it is in front when Helios steps aside. Only stale-session crash recovery sweeps
-        // taskbars hidden by a previous process; normal exit restores only the bars this process hid.
-        ExplorerTaskbar.Restore(any: recoverStale && session is { Active: true, Route: HeliosModeRoute.FullScreen });
+        // taskbars hidden by a previous process (including AppliesAfterRestart); normal exit restores only HiddenBars.
+        ExplorerTaskbar.Restore(any: recoverStale && session.Active);
         if (stepAside)
             _window.StepAside();
         _heliosMode = HeliosModeSession.Off;

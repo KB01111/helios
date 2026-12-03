@@ -90,7 +90,7 @@ public sealed partial class Dashboard
         }
         RenderAppearance();
         if (persist && _store is { } store)
-            _ = SaveSettingAsync(store, ThemeSetting, theme.ToJson(), "theme");
+            _ = SaveAccentRevisionAsync(store, theme);
     }
 
     /// <summary>
