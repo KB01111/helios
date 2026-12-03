@@ -79,8 +79,8 @@ public sealed partial class Dashboard
     {
         WallClock.Visibility = Visible(_theme.ShowClock);
         // The center clock bar style moves the time out of the status island into its own.
-        bool centerClock = _preferences.Bar == BarStyle.Kairos;
-        BarClockIsland.Visibility = Visible(centerClock && _theme.ShowClock && _size.Width >= 760);
+        bool centerClock = _preferences.Bar == BarStyle.Kairos && _theme.ShowClock && _size.Width >= 760;
+        BarClockIsland.Visibility = Visible(centerClock);
         Clock.Visibility = Visible(_theme.ShowClock && !centerClock && _size.Width >= (_shellHome ? 940 : 700) && !DesktopShowing);
     }
 

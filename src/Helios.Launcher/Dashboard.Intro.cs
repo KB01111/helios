@@ -86,6 +86,7 @@ public sealed partial class Dashboard
     {
         if (_introPlayed)
             FinishIntro();
+        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, MaybeShowWelcome);
     }
 
     private void FinishIntro()

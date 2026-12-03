@@ -15,7 +15,7 @@ public sealed partial class Dashboard
 
     private enum WelcomeStep { Keys, Bar, Clock, Widgets }
 
-    private bool _welcomePending;
+    private bool _welcomePending = true;
 
     private static readonly (string Action, string Keys)[] WelcomeKeys =
     [
@@ -29,20 +29,30 @@ public sealed partial class Dashboard
 
     private void LoadWelcome(IReadOnlyDictionary<string, string> settings)
     {
-        _welcomePending = !settings.ContainsKey(WelcomeSetting);
-        MaybeShowWelcome();
+        if (settings.ContainsKey(WelcomeSetting))
+            _welcomePending = false;
+        else if (!_welcomePending && _store is { } store)
+            _ = SaveSettingAsync(store, WelcomeSetting, "true", "welcome tour"); // The palette opened it before the library loaded.
     }
 
     /// <summary>Shows the welcome once, when the dashboard is in front and nothing else is open.</summary>
     private void MaybeShowWelcome()
     {
-        if (!_welcomePending || !_ready || _closed || IntroShowing || LaunchShowing || !_windowActive
+        if (!_welcomePending || !_ready || _store is null || _closed || IntroShowing || LaunchShowing || !_windowActive
             || PowerMenuOpen || ControlCenterOpen || PaletteOpen || _homeMenu is not null)
             return;
-        _welcomePending = false;
-        // Remembered as soon as it shows: dismissing it is an answer too.
-        if (_store is { } store)
-            _ = SaveSettingAsync(store, WelcomeSetting, "true", "welcome tour");
+        StartWelcome();
+    }
+
+    private void StartWelcome()
+    {
+        if (_welcomePending)
+        {
+            _welcomePending = false;
+            // Remembered as soon as it shows: dismissing it is an answer too.
+            if (_store is { } store)
+                _ = SaveSettingAsync(store, WelcomeSetting, "true", "welcome tour");
+        }
         ShowWelcome(WelcomeStep.Keys);
     }
 

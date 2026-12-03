@@ -319,7 +319,7 @@ public sealed partial class Dashboard
             case "helios.switcher": OpenSwitcher(controller: false); break;
             case "helios.refresh": await RefreshLibraryAsync(); break;
             case "helios.power": OpenPowerMenu(fromClose: false); break;
-            case "helios.welcome": ShowWelcome(WelcomeStep.Keys); break;
+            case "helios.welcome": StartWelcome(); break;
             case "helios.restart":
                 OpenPowerMenu(fromClose: false);
                 Confirm("Restart now?", PowerAction.Restart, "Restart", "Restarting…");

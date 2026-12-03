@@ -103,7 +103,7 @@ public static class ShellWidgets
         var wake = now.Date.AddHours(Math.Clamp(wakeHour, 0, 23));
         if (wake <= now)
             wake = wake.AddDays(1);
-        return wake - now;
+        return wake.ToUniversalTime() - now.ToUniversalTime();
     }
 
     /// <summary>"7 h 20 min", "45 min": whole minutes, rounded down.</summary>
