@@ -44,7 +44,9 @@ public sealed partial class Dashboard
 
     private bool DesktopShowing => DesktopHome && _screen == Screen.Home;
 
-    private bool UseCompactProjects => _shellHome && _size.Width is > 0 and < DesktopWidgetBreakpoint;
+    private bool NarrowDesktop => _size.Width is > 0 and < DesktopWidgetBreakpoint;
+
+    private bool UseCompactProjects => _shellHome && NarrowDesktop;
 
     private void InitializeDesktop()
     {
@@ -93,14 +95,14 @@ public sealed partial class Dashboard
         CompactProjectsButton.Visibility = Visible(showButton);
 
         Panel host = compact ? CompactProjectsHost : _shellHome ? DesktopWidgets : WorkspacesRow;
-        if (host.Children.Contains(ProjectsPanel))
-            return;
-
-        // Check membership because Parent can be unavailable before the tree loads.
-        DesktopWidgets.Children.Remove(ProjectsPanel);
-        CompactProjectsHost.Children.Remove(ProjectsPanel);
-        WorkspacesRow.Children.Remove(ProjectsPanel);
-        host.Children.Insert(0, ProjectsPanel);
+        if (!host.Children.Contains(ProjectsPanel))
+        {
+            // Check membership because Parent can be unavailable before the tree loads.
+            DesktopWidgets.Children.Remove(ProjectsPanel);
+            CompactProjectsHost.Children.Remove(ProjectsPanel);
+            WorkspacesRow.Children.Remove(ProjectsPanel);
+            host.Children.Insert(0, ProjectsPanel);
+        }
         ProjectsPanel.MaxWidth = _shellHome ? double.PositiveInfinity : 760;
         ProjectsPanel.HorizontalAlignment = _shellHome ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
         ProjectsPanel.Margin = _shellHome ? new Thickness(0) : new Thickness(0, 10, 0, 10);
@@ -125,7 +127,7 @@ public sealed partial class Dashboard
 
     private void SizeDesktop()
     {
-        bool narrow = _size.Width < DesktopWidgetBreakpoint;
+        bool narrow = NarrowDesktop;
         DesktopWidgetColumn.Width = new GridLength(narrow ? 0 : _size.Width >= 1700 ? 420 : 380);
         DesktopWidgetScroll.Visibility = Visible(!narrow);
         DesktopArea.ColumnSpacing = narrow ? 0 : 32;
@@ -785,7 +787,7 @@ public sealed partial class Dashboard
         ShellTransitions.SmoothProperties(icon, ShellTransitions.Smooth.Scale, 145);
         icon.SizeChanged += (_, args) =>
             icon.CenterPoint = new Vector3((float)args.NewSize.Width / 2, (float)args.NewSize.Height / 2, 0);
-        button.PointerEntered += (_, _) => icon.Scale = ShellTransitions.Active ? new Vector3(1.1f, 1.1f, 1) : Vector3.One;
+        button.PointerEntered += (_, _) => icon.Scale = new Vector3(1.1f, 1.1f, 1);
         button.PointerExited += (_, _) => icon.Scale = Vector3.One;
         button.PointerCanceled += (_, _) => icon.Scale = Vector3.One;
     }
