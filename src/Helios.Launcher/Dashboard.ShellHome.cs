@@ -21,9 +21,11 @@ public sealed partial class Dashboard
         if (!_shellHome)
             return;
 
-        if (EffectiveHome != view)
+        bool changingView = EffectiveHome != view;
+        bool switchingHome = changingView && _screen == Screen.Home;
+        if (changingView)
         {
-            if (_screen == Screen.Home)
+            if (switchingHome)
                 PlayMenuSound(MenuCue.Switch);
             _returnFocusId = null;
         }
@@ -31,6 +33,8 @@ public sealed partial class Dashboard
         ApplyHomeFocus();
         ApplyWorkspaceGraphics();
         Navigate(Screen.Home, MenuCue.Switch);
+        if (switchingHome)
+            AnimateShellHomeSwitch();
     }
 
     private void RenderHomeTabs()

@@ -20,6 +20,7 @@ namespace Helios_Launcher;
 public sealed partial class Dashboard
 {
     private const double DesktopIconSize = 48;
+    private const double DesktopWidgetBreakpoint = 900;
     private static readonly TileStyle RecentTileStyle = new(160, 90, 12, TileShape.Landscape);
     private const int SparkSamples = 40;
 
@@ -43,6 +44,10 @@ public sealed partial class Dashboard
 
     private bool DesktopShowing => DesktopHome && _screen == Screen.Home;
 
+    private bool NarrowDesktop => _size.Width is > 0 and < DesktopWidgetBreakpoint;
+
+    private bool UseCompactProjects => _shellHome && NarrowDesktop;
+
     private void InitializeDesktop()
     {
         _dockRefresh = DispatcherQueue.CreateTimer();
@@ -56,6 +61,8 @@ public sealed partial class Dashboard
             _dockRefresh.Stop();
             _systemSample.Stop();
         };
+        foreach (var button in new[] { DockStart, CompactProjectsButton, DockExplorer, DockSwitcher, DockLibrary })
+            AddDockHover(button);
         ApplyDesktopWidgets();
     }
 
@@ -77,29 +84,35 @@ public sealed partial class Dashboard
     }
 
     /// <summary>
-    /// Projects (pinned folders with their coding app, terminal and agents) is the first desktop widget while Helios
-    /// is the shell. The same panel moves rather than being duplicated, so its state and focus handling stay single.
+    /// Projects is the first desktop widget, or a dock flyout when the widget column runs out of room.
     /// </summary>
     private void PlaceProjectsPanel()
     {
-        bool widget = _shellHome;
-        Panel host = widget ? DesktopWidgets : WorkspacesRow;
-        Panel other = widget ? WorkspacesRow : DesktopWidgets;
-        // Checked by membership: Parent is not reliable for an element whose tree has not loaded yet.
-        int index = other.Children.IndexOf(ProjectsPanel);
-        if (index >= 0)
-            other.Children.RemoveAt(index);
-        if (host.Children.IndexOf(ProjectsPanel) < 0)
+        bool compact = UseCompactProjects;
+        bool showButton = compact && DesktopShowing;
+        if (!showButton && CompactProjectsFlyout.IsOpen)
+            CompactProjectsFlyout.Hide();
+        CompactProjectsButton.Visibility = Visible(showButton);
+
+        Panel host = compact ? CompactProjectsHost : _shellHome ? DesktopWidgets : WorkspacesRow;
+        if (!host.Children.Contains(ProjectsPanel))
+        {
+            // Check membership because Parent can be unavailable before the tree loads.
+            DesktopWidgets.Children.Remove(ProjectsPanel);
+            CompactProjectsHost.Children.Remove(ProjectsPanel);
+            WorkspacesRow.Children.Remove(ProjectsPanel);
             host.Children.Insert(0, ProjectsPanel);
-        ProjectsPanel.MaxWidth = widget ? double.PositiveInfinity : 760;
-        ProjectsPanel.HorizontalAlignment = widget ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
-        ProjectsPanel.Margin = widget ? new Thickness(0) : new Thickness(0, 10, 0, 10);
-        ProjectsPanel.Padding = widget ? new Thickness(18, 16, 18, 16) : new Thickness(22, 16, 22, 20);
-        ProjectsPanel.CornerRadius = new CornerRadius(widget ? 22 : 20);
-        ProjectName.FontSize = widget ? 22 : 30;
-        // The widget column is narrow: the secondary actions keep their icons and tooltips, the coding app its name.
+        }
+        ProjectsPanel.MaxWidth = _shellHome ? double.PositiveInfinity : 760;
+        ProjectsPanel.HorizontalAlignment = _shellHome ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
+        ProjectsPanel.Margin = _shellHome ? new Thickness(0) : new Thickness(0, 10, 0, 10);
+        ProjectsPanel.Padding = _shellHome ? new Thickness(18, 16, 18, 16) : new Thickness(22, 16, 22, 20);
+        ProjectsPanel.CornerRadius = new CornerRadius(_shellHome ? 22 : 20);
+        ProjectName.FontSize = _shellHome ? 22 : 30;
+        ProjectCodingText.MaxWidth = compact ? 144 : _shellHome ? 96 : double.PositiveInfinity;
+        // The secondary actions keep their icons and tooltips, and the coding app keeps its name.
         foreach (var label in new[] { ProjectTerminalLabel, ProjectToolsLabel, ProjectFolderLabel })
-            label.Visibility = Visible(!widget);
+            label.Visibility = Visible(!_shellHome);
     }
 
     /// <summary>The wallpaper clock replaces the small one in the status island while the desktop shows.</summary>
@@ -114,10 +127,13 @@ public sealed partial class Dashboard
 
     private void SizeDesktop()
     {
-        bool narrow = _size.Width < 900;
+        bool narrow = NarrowDesktop;
         DesktopWidgetColumn.Width = new GridLength(narrow ? 0 : _size.Width >= 1700 ? 420 : 380);
         DesktopWidgetScroll.Visibility = Visible(!narrow);
         DesktopArea.ColumnSpacing = narrow ? 0 : 32;
+        CompactProjectsScroll.Width = Math.Clamp(_size.Width - 48, 0, 480);
+        CompactProjectsScroll.MaxHeight = Math.Clamp(_size.Height - 120, 0, 520);
+        PlaceProjectsPanel();
         ControlCard.Width = Math.Max(0, Math.Min(430, _size.Width - 32)); // Its 16 px margins stay on screen.
         // Short screens (handhelds) keep the icons: the clock steps down a size.
         bool compact = _size.Height < 760;
@@ -706,12 +722,7 @@ public sealed partial class Dashboard
         };
         AutomationPropertiesHelper.SetName(button, $"{name}, open window");
         ToolTipService.SetToolTip(button, group.Windows.Count > 1 ? string.Join('\n', group.Windows.Select(w => w.Title)) : title);
-        // ImplicitTransition: the icon lifts under the pointer by assigning Scale; XAML animates it.
-        ShellTransitions.SmoothProperties(button, ShellTransitions.Smooth.Scale, 180);
-        button.SizeChanged += (_, args) => button.CenterPoint = new Vector3((float)args.NewSize.Width / 2, (float)args.NewSize.Height, 0);
-        button.PointerEntered += (_, _) => button.Scale = new Vector3(1.14f, 1.14f, 1);
-        button.PointerExited += (_, _) => button.Scale = Vector3.One;
-        button.PointerCanceled += (_, _) => button.Scale = Vector3.One;
+        AddDockHover(button);
         button.Click += (_, _) => ActivateDockWindow(((DockGroup<TaskWindow>)button.Tag).Front);
         button.ContextRequested += (sender, args) =>
         {
@@ -767,20 +778,61 @@ public sealed partial class Dashboard
 
     private void DockStartClicked(object sender, RoutedEventArgs args) => OpenPalette();
 
+    private static void AddDockHover(Button button)
+    {
+        if (button.Content is not FrameworkElement icon)
+            return;
+
+        // Scale the artwork inside the button so its target and focus outline stay put.
+        ShellTransitions.SmoothProperties(icon, ShellTransitions.Smooth.Scale, 145);
+        icon.SizeChanged += (_, args) =>
+            icon.CenterPoint = new Vector3((float)args.NewSize.Width / 2, (float)args.NewSize.Height / 2, 0);
+        button.PointerEntered += (_, _) => icon.Scale = new Vector3(1.1f, 1.1f, 1);
+        button.PointerExited += (_, _) => icon.Scale = Vector3.One;
+        button.PointerCanceled += (_, _) => icon.Scale = Vector3.One;
+    }
+
     private void DockSwitcherClicked(object sender, RoutedEventArgs args)
     {
         if (!OpenSwitcher(controller: _controllerInput))
             Status.Text = "No other apps are open.";
     }
 
-    /// <summary>The desktop arrives: icons drift down into place column by column, widgets and dock follow.</summary>
+    /// <summary>The desktop settles in a short ripple. Off-screen widgets and distant icons skip the stagger.</summary>
     private void StaggerDesktop(double startMs, bool iconsOnly = false)
     {
-        Motion.Stagger(Realized(DesktopIcons).Select(slot => (UIElement?)DesktopIconButton(slot) ?? slot), new Vector3(0, 18, 0), stepMs: 22, startMs: startMs, limit: 24, fromScale: .92f);
+        Motion.Stagger(Realized(DesktopIcons).Select(slot => (UIElement?)DesktopIconButton(slot) ?? slot),
+            new Vector3(0, 8, 0), stepMs: 14, durationMs: 220, startMs: startMs, limit: 10, fromOpacity: .72f);
         if (iconsOnly)
             return;
-        Motion.Stagger(DesktopWidgets.Children, new Vector3(24, 0, 0), stepMs: 50, startMs: startMs + 60, durationMs: 480, limit: 7);
+        if (DesktopWidgetScroll.Visibility == Visibility.Visible)
+            Motion.Stagger(VisibleWidgetsInViewport(),
+                new Vector3(12, 0, 0), stepMs: 24, durationMs: 260, startMs: startMs, limit: 5, fromOpacity: .72f);
         if (Dock.Visibility == Visibility.Visible)
-            Motion.Enter(Dock, new Vector3(0, 22, 0), 520, delayMs: startMs, fromOpacity: 0);
+            Motion.Enter(Dock, new Vector3(0, 8, 0), 220, delayMs: startMs, fromOpacity: .72f);
+    }
+
+    private IEnumerable<UIElement> VisibleWidgetsInViewport()
+    {
+        double viewportHeight = DesktopWidgetScroll.ViewportHeight;
+        foreach (var child in DesktopWidgets.Children)
+        {
+            if (child.Visibility != Visibility.Visible)
+                continue;
+            if (viewportHeight > 0 && child is FrameworkElement element && element.ActualHeight > 0)
+            {
+                try
+                {
+                    double top = element.TransformToVisual(DesktopWidgetScroll).TransformPoint(default).Y;
+                    if (top >= viewportHeight || top + element.ActualHeight <= 0)
+                        continue;
+                }
+                catch (ArgumentException)
+                {
+                    // Not yet connected to the visual tree; include it rather than dropping the entrance.
+                }
+            }
+            yield return child;
+        }
     }
 }
