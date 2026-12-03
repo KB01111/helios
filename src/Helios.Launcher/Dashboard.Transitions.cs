@@ -62,6 +62,38 @@ public sealed partial class Dashboard
         DesktopArea.Scale = new Vector3(scale, scale, 1);
     }
 
+    private void AnimateShellHomeSwitch()
+    {
+        if (!AnimationsEnabled || IntroShowing || LaunchShowing)
+            return;
+
+        bool work = DesktopHome;
+        var (offset, scale) = _preferences.Transition switch
+        {
+            TransitionStyle.Fade => (Vector3.Zero, 1f),
+            TransitionStyle.Slide => (new Vector3(work ? -18 : 18, 0, 0), 1f),
+            _ => (new Vector3(0, 6, 0), .988f),
+        };
+        void Enter(UIElement element) => Motion.Enter(element, offset, 240, fromOpacity: .72f, fromScale: scale);
+
+        // The desktop container's opacity and scale also respond to overlays. Keep the entrance on its contents.
+        if (work)
+        {
+            if (WallClock.Visibility == Visibility.Visible)
+                Enter(WallClock);
+            Enter(DesktopSurface);
+            if (DesktopWidgetScroll.Visibility == Visibility.Visible)
+                Enter(DesktopWidgetScroll);
+        }
+        else
+            Enter(HomePane);
+
+        var dock = work ? Dock : XboxDock;
+        if (dock.Visibility == Visibility.Visible)
+            Motion.Enter(dock, _preferences.Transition == TransitionStyle.Fade ? Vector3.Zero : new Vector3(0, 8, 0),
+                220, fromOpacity: .72f);
+    }
+
     // ---- Settings > Motion: the curve preview ----
 
     private const double CurveDotSize = 26;

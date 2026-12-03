@@ -558,7 +558,7 @@
                                         <StackPanel x:Name="ProjectActions" Orientation="Horizontal" Spacing="8">
                                             <Button x:Name="ProjectCoding" Style="{StaticResource HeliosAccentPill}" Padding="20,8" MinHeight="44" FontSize="15"
                                                     Click="OpenCodingAppClicked" AutomationProperties.Name="Coding app">
-                                                <StackPanel Orientation="Horizontal" Spacing="10"><FontIcon Glyph="&#xE943;" FontSize="15" /><TextBlock x:Name="ProjectCodingText" Text="Coding app" /></StackPanel>
+                                                 <StackPanel Orientation="Horizontal" Spacing="10"><FontIcon Glyph="&#xE943;" FontSize="15" /><TextBlock x:Name="ProjectCodingText" Text="Coding app" TextTrimming="CharacterEllipsis" /></StackPanel>
                                             </Button>
                                             <Button Style="{StaticResource HeliosShellAction}" Padding="16,8" Click="ProjectTerminalClicked" AutomationProperties.Name="Terminal here"
                                                     ToolTipService.ToolTip="Terminal here">
@@ -1084,6 +1084,25 @@
                                            HorizontalAlignment="Center" VerticalAlignment="Center" />
                             </Border>
                         </Button>
+                        <Button x:Name="CompactProjectsButton" Style="{StaticResource HeliosDockButton}" Visibility="Collapsed"
+                                AutomationProperties.Name="Projects" ToolTipService.ToolTip="Projects">
+                            <Button.Flyout>
+                                <Flyout x:Name="CompactProjectsFlyout" Placement="Top">
+                                    <Flyout.FlyoutPresenterStyle>
+                                        <Style TargetType="FlyoutPresenter">
+                                            <Setter Property="Padding" Value="0" />
+                                            <Setter Property="Background" Value="Transparent" />
+                                            <Setter Property="BorderThickness" Value="0" />
+                                        </Style>
+                                    </Flyout.FlyoutPresenterStyle>
+                                    <ScrollViewer x:Name="CompactProjectsScroll" HorizontalScrollBarVisibility="Disabled"
+                                                  VerticalScrollBarVisibility="Auto" XYFocusKeyboardNavigation="Enabled">
+                                        <StackPanel x:Name="CompactProjectsHost" />
+                                    </ScrollViewer>
+                                </Flyout>
+                            </Button.Flyout>
+                            <FontIcon Glyph="&#xE943;" FontSize="18" />
+                        </Button>
                         <Rectangle Width="1" Height="28" Fill="{ThemeResource HeliosChip}" VerticalAlignment="Center" Margin="4,0" />
                     </StackPanel>
                     <ScrollViewer x:Name="DockScroll" Grid.Column="1" Loaded="MenuScrollLoaded" HorizontalScrollMode="Enabled"
@@ -1097,15 +1116,15 @@
                     </ScrollViewer>
                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4">
                         <Rectangle Width="1" Height="28" Fill="{ThemeResource HeliosChip}" VerticalAlignment="Center" Margin="4,0" />
-                        <Button Style="{StaticResource HeliosDockButton}" Click="DockExplorerClicked"
+                        <Button x:Name="DockExplorer" Style="{StaticResource HeliosDockButton}" Click="DockExplorerClicked"
                                 AutomationProperties.Name="File Explorer" ToolTipService.ToolTip="File Explorer">
                             <FontIcon Glyph="&#xEC50;" FontSize="18" />
                         </Button>
-                        <Button Style="{StaticResource HeliosDockButton}" Click="DockSwitcherClicked"
+                        <Button x:Name="DockSwitcher" Style="{StaticResource HeliosDockButton}" Click="DockSwitcherClicked"
                                 AutomationProperties.Name="Switch apps" ToolTipService.ToolTip="Switch apps">
                             <FontIcon Glyph="&#xE7C4;" FontSize="18" />
                         </Button>
-                        <Button Style="{StaticResource HeliosDockButton}" Click="LibraryClicked"
+                        <Button x:Name="DockLibrary" Style="{StaticResource HeliosDockButton}" Click="LibraryClicked"
                                 AutomationProperties.Name="Games" ToolTipService.ToolTip="Games">
                             <FontIcon Glyph="&#xE7FC;" FontSize="18" />
                         </Button>
