@@ -73,6 +73,12 @@ Helios needs Windows 11 24H2 or later. Use the x64 package and public preview ce
 
 The script trusts the supplied preview certificate and temporarily enables Developer Mode if the gaming-home capability needs it for installation. Windows Settings is the main setup path. For preview automation, `-SetAsXboxHome` selects Helios and adding `-StartInXboxMode` also enables Xbox-mode startup. For an existing install, `-HomeOnly` selects Helios and preserves the current startup setting unless `-StartInXboxMode` is supplied.
 
+## Helios mode
+
+Opened on the Windows desktop, Helios can replace the Windows UI for the rest of the session. Select **Helios mode** in the bar, press **Ctrl+Shift+M**, run **Enter Helios mode** from the command palette, or use **Settings → Xbox mode**. Where Windows has Xbox mode, Helios becomes its home for the session and asks Windows for Xbox mode, so Explorer's taskbar and desktop actually go away and Windows applies its background-process limits. On PCs without Xbox mode, Helios covers the screen as the shell instead.
+
+**Return to Windows** (the same button, Ctrl+Shift+M, the palette or the power menu) leaves Xbox mode and restores the home app that was selected before. Helios then becomes an ordinary minimized window in efficiency mode, so the Windows desktop and taskbar are in front. Win+F11 and Game Bar do the same. If a crash or restart skips this, the next start restores the home app. A home chosen in Windows Settings in the meantime, or **Use Helios instead of the Windows desktop**, is left alone. Helios mode never changes what happens at sign-in.
+
 ## Use Helios as the Xbox mode home
 
 The quickest way is **Settings → Xbox mode → Use Helios instead of the Windows desktop** inside Helios. That one switch selects Helios as the Xbox mode home, makes Windows start in Xbox mode at sign-in, and turns on the Helios sign-in task as a backstop. If a sign-in still lands on the Windows desktop (a restart that skipped Xbox mode, for example), Helios asks Windows for Xbox mode once. On PCs without Xbox mode, Helios opens full screen at sign-in instead. Turning the switch off puts back the home app and startup values you had before, unless you changed them in Windows Settings since; then those are left alone. If Helios was already the home before you turned the switch on, there is nothing earlier to put back, so turning it off selects the Xbox app.

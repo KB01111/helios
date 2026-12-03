@@ -147,6 +147,7 @@
             <KeyboardAccelerator Key="H" Modifiers="Control,Shift" Invoked="HomeMenuShortcutInvoked" />
             <KeyboardAccelerator Key="F" Modifiers="Control,Shift" Invoked="FrameRateShortcutInvoked" />
             <KeyboardAccelerator Key="A" Modifiers="Control,Shift" Invoked="ControlCenterShortcutInvoked" />
+            <KeyboardAccelerator Key="M" Modifiers="Control,Shift" Invoked="HeliosModeShortcutInvoked" />
         </Grid.KeyboardAccelerators>
         <!-- Cinematic backdrop: blurred, color-graded game art on the compositor (Graphics/CinematicBackdrop). -->
         <Grid x:Name="BackdropHost" IsHitTestVisible="False" />
@@ -271,11 +272,20 @@
                                     Click="PowerClicked" AutomationProperties.Name="Power options">
                                 <FontIcon Glyph="&#xE7E8;" FontSize="14" />
                             </Button>
+                            <!-- On the Windows desktop: replace the Windows UI with Helios (Xbox mode with Helios as home). -->
+                            <Button x:Name="HeliosModeButton" Style="{StaticResource HeliosDockButton}" MinWidth="40" MinHeight="40" CornerRadius="20"
+                                    Click="HeliosModeClicked" AutomationProperties.Name="Enter Helios mode"
+                                    ToolTipService.ToolTip="Helios mode: replace the Windows desktop with Helios (Ctrl+Shift+M)">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon Glyph="&#xE7F4;" FontSize="14" />
+                                    <TextBlock x:Name="HeliosModeLabel" Text="Helios mode" Visibility="Collapsed" />
+                                </StackPanel>
+                            </Button>
                             <Button x:Name="ExitButton" Style="{StaticResource HeliosDockButton}" MinWidth="40" MinHeight="40" CornerRadius="20"
                                     Click="ExitClicked" AutomationProperties.Name="Exit Helios">
                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                     <FontIcon x:Name="ExitGlyph" Glyph="&#xE8BB;" FontSize="14" />
-                                    <TextBlock x:Name="ExitLabel" Text="Desktop" Visibility="Collapsed" />
+                                    <TextBlock x:Name="ExitLabel" Text="Windows" Visibility="Collapsed" />
                                 </StackPanel>
                             </Button>
                         </StackPanel>
@@ -775,7 +785,7 @@
                                     <TextBlock x:Name="ModeMessage" TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
                                     <StackPanel Orientation="Horizontal" Spacing="8">
                                         <Button x:Name="ChooseHomeButton" Content="Windows Xbox mode settings" Style="{StaticResource HeliosPill}" Click="OpenModeClicked" />
-                                        <Button x:Name="ModeSwitchButton" Content="Enter Xbox mode" Style="{StaticResource HeliosPill}" Click="ModeSwitchClicked" />
+                                        <Button x:Name="ModeSwitchButton" Content="Enter Helios mode" Style="{StaticResource HeliosPill}" Click="ModeSwitchClicked" />
                                         <Button x:Name="RestartForModeButton" Content="Restart now" Style="{StaticResource HeliosAccentPill}"
                                                 Visibility="Collapsed" Click="RestartForModeClicked" />
                                     </StackPanel>

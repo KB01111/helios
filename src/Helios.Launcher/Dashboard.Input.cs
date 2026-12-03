@@ -159,7 +159,7 @@ public sealed partial class Dashboard
                 args.Handled = true;
             }
         }
-        else if (args.Key == VirtualKey.F11 && XboxMode.IsActive() != true && !PowerMenuOpen && !WindowsKeyDown())
+        else if (args.Key == VirtualKey.F11 && !InHeliosMode && !PowerMenuOpen && !WindowsKeyDown())
         {
             ApplyFullScreen(!_window.IsFullScreen);
             args.Handled = true;

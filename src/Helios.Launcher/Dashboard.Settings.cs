@@ -70,7 +70,6 @@ public sealed partial class Dashboard
         bool? active = XboxMode.IsActive();
         bool? supported = XboxMode.IsSupported();
         var home = XboxMode.ReadHome();
-        bool canSet = XboxMode.CanSet();
 
         ModeState.Text = active switch
         {
@@ -92,8 +91,7 @@ public sealed partial class Dashboard
                 ? "Windows has opened Helios as home before. Open Windows Settings to check the current selection."
                 : "Open Windows Settings and choose Helios if the home app picker is available on this PC.";
         RenderDesktopReplacement(home, active, supported);
-        ModeSwitchButton.Content = active == true ? "Return to desktop" : "Enter Xbox mode";
-        ModeSwitchButton.IsEnabled = !_switchingXboxMode && (active == true || canSet);
+        RenderModeSwitch();
         RenderEnvironment();
         AboutText.Text = $"Helios {AppVersion()} · {XboxMode.AppUserModelId ?? "running without package identity"}";
     }
@@ -258,41 +256,7 @@ public sealed partial class Dashboard
         }
     }
 
-    private async void ModeSwitchClicked(object sender, RoutedEventArgs args) =>
-        await ChangeXboxModeAsync(XboxMode.IsActive() != true);
-
-    private async Task ChangeXboxModeAsync(bool enter)
-    {
-        if (_switchingXboxMode)
-            return;
-        _switchingXboxMode = true;
-        ModeSwitchButton.IsEnabled = false;
-        Status.Text = enter ? "Requesting Xbox mode…" : "Requesting the Windows desktop…";
-        try
-        {
-            var change = Task.Run(() => XboxMode.Set(enter));
-            if (await Task.WhenAny(change, Task.Delay(TimeSpan.FromSeconds(5))) != change && !_closed)
-                Status.Text = "Windows is still responding. You can also switch modes with Win+F11 or Game Bar.";
-            var result = await change;
-            if (result == XboxMode.SetResult.AppliesAfterRestart)
-                _restartRequired = true;
-            if (!_closed)
-                Status.Text = result switch
-                {
-                    XboxMode.SetResult.AppliesAfterRestart => enter
-                        ? "Windows will start Xbox mode after a restart. Use Restart now in Settings → Xbox mode when you're ready."
-                        : "Windows will return to the desktop after a restart. Use Restart now in Settings → Xbox mode when you're ready.",
-                    XboxMode.SetResult.Declined => "Windows did not switch modes. Use Game Bar, Task View or Win+F11.",
-                    _ => enter ? "Xbox mode requested." : "Windows desktop requested.",
-                };
-        }
-        finally
-        {
-            _switchingXboxMode = false;
-            if (!_closed)
-                RenderXboxMode();
-        }
-    }
+    private async void ModeSwitchClicked(object sender, RoutedEventArgs args) => await ToggleHeliosModeAsync();
 
     private void RenderStartup(StartupTask task)
     {

@@ -59,7 +59,8 @@ public sealed partial class Dashboard
         UpdateClockVisibility();
         XboxBadge.Visibility = Visible(xboxMode && width >= 1350);
         BarActivities.Visibility = Visible(!_shellHome || width >= 1400);
-        ExitLabel.Visibility = Visible(xboxMode && width >= 850); // Outside Xbox mode the button closes Helios.
+        ExitLabel.Visibility = Visible(InHeliosMode && width >= 850); // Outside Helios mode the button closes Helios.
+        HeliosModeLabel.Visibility = Visible(width >= 850);
         // Inside the shell, Workspaces is a section under Projects rather than a second page title.
         WorkspaceTitle.FontSize = _shellHome ? 22 : 34;
         WorkspaceTitle.FontWeight = _shellHome ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Bold;

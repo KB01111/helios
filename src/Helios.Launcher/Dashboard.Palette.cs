@@ -224,10 +224,9 @@ public sealed partial class Dashboard
             game.Id, game.Title, Tile.SourceLabel(game.Source), game.IsApp ? PaletteCategory.App : PaletteCategory.Game,
             game.IsApp ? "" : "", game.IsFavorite ? ["favorite"] : null, Rank: game.IsApp ? 2 : 0)).ToArray();
 
-    /// <summary>Built-in commands. Ones that do not apply right now (Desktop outside Xbox mode) are left out.</summary>
+    /// <summary>Built-in commands. Ones that do not apply right now (Return to Windows outside Helios mode) are left out.</summary>
     private IReadOnlyList<PaletteItem> HeliosCommands()
     {
-        bool xbox = XboxMode.IsActive() == true;
         var commands = new List<PaletteItem>
         {
             Command("helios.home", "Go to Home", "", "start", "dashboard"),
@@ -261,13 +260,11 @@ public sealed partial class Dashboard
         // Pinned projects live on the full-screen shell's Work view (Xbox mode, or Helios full screen on the desktop).
         if (_shellHome && _store is not null)
             commands.Add(Command("helios.project.pin", "Pin project", "", "folder", "project", "workspace"));
-        if (xbox)
-        {
-            commands.Add(Command("helios.desktop", "Return to the Windows desktop", "", "exit", "leave", "xbox mode"));
-        }
-        else if (XboxMode.CanSet())
-            commands.Add(Command("helios.xbox", "Enter Xbox mode", "", "full screen experience", "console"));
-        if (!xbox)
+        if (InHeliosMode)
+            commands.Add(Command("helios.desktop", "Return to Windows", "", "exit", "leave", "desktop", "xbox mode", "helios mode"));
+        else
+            commands.Add(Command("helios.xbox", "Enter Helios mode", "", "xbox mode", "shell", "full screen experience", "console"));
+        if (!InHeliosMode)
             commands.Add(Command("helios.fullscreen", "Toggle full screen", "", "window", "f11"));
         foreach (var (page, glyph, label) in SettingsCategories)
             commands.Add(new PaletteItem($"helios.settings.{page.ToString().ToLowerInvariant()}", $"Settings: {label}", null,
@@ -325,7 +322,7 @@ public sealed partial class Dashboard
                 Confirm("Restart now?", PowerAction.Restart, "Restart", "Restarting…");
                 break;
             case "helios.desktop": ReturnToDesktop(); break;
-            case "helios.xbox": await ChangeXboxModeAsync(enter: true); break;
+            case "helios.xbox": await EnterHeliosModeAsync(); break;
             case "helios.fullscreen": ApplyFullScreen(!_window.IsFullScreen); break;
             case "helios.framerate": _frameRate.Toggle(); break;
             case "helios.workspace.new": Navigate(Screen.Home, MenuCue.Switch); NewWorkspace(); break;

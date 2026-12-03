@@ -43,6 +43,7 @@ public sealed partial class Dashboard : Page
         _shellHome = XboxMode.IsActive() == true
             || (!Inspection.Enabled && (desktopFullScreen || launch.FromStartupTask || launch.FromGamingShell));
         DesktopFullScreenPreference = desktopFullScreen;
+        _xboxModeWasActive = XboxMode.IsActive() == true;
         CreateGraphics();
         InitializeComponent();
         InitializeLifecycle();
@@ -169,9 +170,15 @@ public sealed partial class Dashboard : Page
 
     private void XboxModeChanged()
     {
-        _window.SetFullScreen(XboxMode.IsActive() == true || DesktopFullScreenPreference);
-        RefreshShellPresentation(force: true);
+        bool active = XboxMode.IsActive() == true;
+        bool left = _xboxModeWasActive && !active;
+        // Leaving Xbox mode by any route returns to Windows: Helios steps aside instead of covering the desktop.
+        OnXboxModeTransition(active);
+        // A presentation change already re-rendered the shell (FullScreenChanged); only force it when nothing moved.
+        bool presented = !left && _window.SetFullScreen(active || DesktopFullScreenPreference);
+        RefreshShellPresentation(force: !presented && !left);
         UpdateXboxChrome();
+        RenderModeSwitch();
         UpdateControllerPolling(); // Alt+Tab belongs to the Helios switcher only in Xbox mode.
         UpdateAppsHint();
         if (XboxMode.IsActive() != true && PowerMenuOpen)
@@ -210,10 +217,13 @@ public sealed partial class Dashboard : Page
 
     private void UpdateXboxChrome()
     {
-        bool active = XboxMode.IsActive() == true;
-        // As the Xbox mode home, closing Helios would leave an empty session, so offer the desktop instead.
+        bool active = InHeliosMode;
+        // In Helios mode, closing Helios would leave an empty session, so the button returns to Windows instead.
         ExitGlyph.Glyph = active ? "\uE7F4" : "\uE8BB";
-        AutomationPropertiesHelper.SetName(ExitButton, active ? "Return to the Windows desktop" : "Exit Helios");
+        AutomationPropertiesHelper.SetName(ExitButton, active ? "Return to Windows" : "Exit Helios");
+        ToolTipService.SetToolTip(ExitButton, active ? "Return to Windows (Ctrl+Shift+M)" : "Exit Helios");
+        HeliosModeButton.Visibility = Visible(!active);
+        ExitLabel.Visibility = Visible(active && _size.Width >= 850);
         AboutExitButton.Content = XboxMode.IsManagedHome() ? "Close Helios" : "Exit Helios";
     }
 
@@ -674,7 +684,8 @@ public sealed partial class Dashboard : Page
         InputHints.Hint[] hints = PowerMenuOpen || ControlCenterOpen ? [select, InputHints.Of("Close", "Esc", "B")] : _screen switch
         {
             Screen.Home => [InputHints.Of("Select", string.Empty, "A"), search, InputHints.Of("Favorite", string.Empty, "Y"), tabs,
-                InputHints.Of("Home menu", "Ctrl+Shift+H", string.Empty), InputHints.Of("Control Center", "Ctrl+Shift+A", "View")],
+                InputHints.Of("Home menu", "Ctrl+Shift+H", string.Empty), InputHints.Of("Control Center", "Ctrl+Shift+A", "View"),
+                InputHints.Of(InHeliosMode ? "Windows" : "Helios mode", "Ctrl+Shift+M", string.Empty)],
             Screen.Library => [InputHints.Of("Select", string.Empty, "A"), search, back, favorite,
                 InputHints.Of("Actions", "Right-click", string.Empty), InputHints.Of("Filter", string.Empty, "LT RT")],
             Screen.Details => [select, back, favorite],
@@ -705,13 +716,13 @@ public sealed partial class Dashboard : Page
             OpenDetails(game);
     }
 
-    /// <summary>Header button: Exit on the desktop, Desktop in Xbox mode (closing the home would leave an empty session).</summary>
-    private void ExitClicked(object sender, RoutedEventArgs args)
+    /// <summary>Header button: Exit on the desktop, Return to Windows in Helios mode (closing would leave an empty session).</summary>
+    private async void ExitClicked(object sender, RoutedEventArgs args)
     {
-        if (XboxMode.IsActive() != true)
+        if (!InHeliosMode)
             _window.CloseForReal();
         else
-            ReturnToDesktop();
+            await LeaveHeliosModeAsync();
     }
 
     /// <summary>Settings > About: in Xbox mode, closing Helios needs confirmation.</summary>

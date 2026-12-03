@@ -51,4 +51,5 @@ internal sealed partial class SharedFileJson : JsonSerializerContext;
     ])]
 [JsonSerializable(typeof(UiPreferences))]
 [JsonSerializable(typeof(DesktopReplacement))]
+[JsonSerializable(typeof(HeliosModeSession))]
 internal sealed partial class SettingsJson : JsonSerializerContext;
