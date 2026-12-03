@@ -86,6 +86,7 @@ public sealed partial class Dashboard
     {
         if (_introPlayed)
             FinishIntro();
+        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, MaybeShowWelcome);
     }
 
     private void FinishIntro()
@@ -131,6 +132,7 @@ public sealed partial class Dashboard
             _focusSearchAfterIntro = false;
             FocusSearchBox();
         }
+        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, MaybeShowWelcome);
     }
 
     /// <summary>Game Bar Home/Library or helios-launcher:// asked for a page while Helios was already running.</summary>

@@ -14,10 +14,11 @@ In Xbox mode Helios is the shell: there is no taskbar and no Windows quick setti
 
 | Part | What it shows |
 | --- | --- |
-| **Bar** | Floating islands: Helios and its places on the left, live activities (what is playing, plugin widgets) in the middle, and the status island on the right with the network, volume, battery and time. Select the status island for the Control Center. |
+| **Bar** | Floating islands: Helios and its places on the left, live activities (what is playing, plugin widgets) in the middle, and the status island on the right with the network, volume, battery and time. Select the status island for the Control Center. **Settings → Desktop → Bar** picks the style: **Islands**, **Rail** (one flat, monochrome strip across the top) or **Center clock** (the time and date in an island of their own in the middle). |
 | **Clock** | Drawn on the wallpaper, large enough to read from the couch, with the date and a greeting. **Settings → Desktop** chooses **Grand**, **Stacked date** (a huge day number with the month across it) or **Minimal**. |
 | **Icons** | The selected workspace's apps, folders, websites and commands, column by column like desktop icons. The desktop shows at most 48 available apps in **All apps**. Open **Games → Apps** to find the remaining apps. Select an icon to open it. |
-| **Widgets** | What is playing, with progress and controls; a system monitor with CPU and network graphs, memory, free disk space and uptime; the month with today marked and the hours left in the day; **Jump back in** with your recent games; and the workspace's plugin widgets. **Settings → Desktop** turns each one on or off. |
+| **Widgets** | What is playing, with progress and controls; a system monitor with CPU and network graphs, memory, free disk space and uptime; the month with today marked and the hours left in the day; **Jump back in** with your recent games; **Good night**, from 9 PM to 5 AM, with how much sleep is left before 7:00 and buttons to sleep (or turn off the display) and lock; and the workspace's plugin widgets. **Settings → Desktop** turns each one on or off. |
+| **Welcome** | On first start, a short tour shows the buttons that open almost everything and lets you pick the bar, the clock and the widgets. Run **Welcome tour** from the command palette to see it again. |
 | **Dock** | **✦** opens the command palette. Your workspaces sit beside it as desktops, and the selected one shows its name. Next come the apps that have windows open, one icon per app with a dot for each, then **Switch apps** and **Games**. |
 
 **Match the accent color to the wallpaper** (Settings → Desktop) retints the bar, the dock, focus and every highlight from the wallpaper's own color, kept readable on dark surfaces.

@@ -138,4 +138,50 @@ public sealed class ShellWidgetsTests
         Assert.Contains("\"clock\":\"stacked\"", preferences.ToJson());
         Assert.Equal(ClockFace.Grand, UiPreferences.FromJson("{\"clock\":\"nope\"}").Clock);
     }
+
+    [Fact]
+    public void Preferences_RoundTripTheBarStyleAndNightCard()
+    {
+        var preferences = UiPreferences.Default with { Bar = BarStyle.Kairos, WidgetNight = false };
+        Assert.Contains("\"bar\":\"kairos\"", preferences.ToJson());
+        Assert.Equal(preferences, UiPreferences.FromJson(preferences.ToJson()));
+        Assert.Equal(BarStyle.Islands, UiPreferences.FromJson("{\"bar\":\"nope\"}").Bar);
+        Assert.Equal(BarStyle.Islands, UiPreferences.FromJson("{}").Bar);
+        Assert.True(UiPreferences.FromJson("{}").WidgetNight);
+    }
+
+    [Theory]
+    [InlineData(20, 59, false)]
+    [InlineData(21, 0, true)]
+    [InlineData(23, 59, true)]
+    [InlineData(0, 0, true)]
+    [InlineData(4, 59, true)]
+    [InlineData(5, 0, false)]
+    [InlineData(12, 0, false)]
+    public void Night_CoversLateEveningToEarlyMorning(int hour, int minute, bool night) =>
+        Assert.Equal(night, ShellWidgets.IsNight(new DateTime(2026, 12, 3, hour, minute, 0)));
+
+    [Fact]
+    public void Night_HeadlineFollowsMidnight()
+    {
+        Assert.Equal("It's getting late", ShellWidgets.NightHeadline(new DateTime(2026, 12, 3, 22, 0, 0)));
+        Assert.Equal("It's past midnight", ShellWidgets.NightHeadline(new DateTime(2026, 12, 4, 1, 0, 0)));
+    }
+
+    [Fact]
+    public void UntilWake_RollsToTheNextMorning()
+    {
+        Assert.Equal(new TimeSpan(8, 40, 0), ShellWidgets.UntilWake(new DateTime(2026, 12, 3, 22, 20, 0)));
+        Assert.Equal(new TimeSpan(5, 30, 0), ShellWidgets.UntilWake(new DateTime(2026, 12, 4, 1, 30, 0)));
+        Assert.Equal(TimeSpan.FromDays(1), ShellWidgets.UntilWake(new DateTime(2026, 12, 4, 7, 0, 0)));
+    }
+
+    [Theory]
+    [InlineData(0, "0 min")]
+    [InlineData(45, "45 min")]
+    [InlineData(60, "1 h 00 min")]
+    [InlineData(440, "7 h 20 min")]
+    [InlineData(-5, "0 min")]
+    public void Duration_ReadsInHoursAndMinutes(int minutes, string expected) =>
+        Assert.Equal(expected, ShellWidgets.Duration(TimeSpan.FromMinutes(minutes)));
 }

@@ -187,11 +187,11 @@
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <Border Style="{StaticResource HeliosIsland}" VerticalAlignment="Center">
+                <Border x:Name="NavIsland" Style="{StaticResource HeliosIsland}" VerticalAlignment="Center">
                     <StackPanel Orientation="Horizontal" Spacing="6">
                         <StackPanel x:Name="BrandMark" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" Margin="4,0,8,0">
-                            <Border Width="32" Height="32" CornerRadius="16" Background="{ThemeResource HeliosAccent}">
-                                <TextBlock Text="✦" FontSize="18" FontWeight="Bold" Foreground="{ThemeResource HeliosOnAccent}"
+                            <Border x:Name="BrandDisc" Width="32" Height="32" CornerRadius="16" Background="{ThemeResource HeliosAccent}">
+                                <TextBlock x:Name="BrandGlyph" Text="✦" FontSize="18" FontWeight="Bold" Foreground="{ThemeResource HeliosOnAccent}"
                                            HorizontalAlignment="Center" VerticalAlignment="Center" />
                             </Border>
                             <TextBlock x:Name="Brand" Text="HELIOS" FontSize="15" FontWeight="Bold" CharacterSpacing="220" VerticalAlignment="Center" />
@@ -208,8 +208,18 @@
                         </Grid>
                     </StackPanel>
                 </Border>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" HorizontalAlignment="Center">
+                <!-- Center clock bar style (Settings > Desktop > Bar): the time and date in one island of their own. -->
+                <Border x:Name="BarClockIsland" Style="{StaticResource HeliosIsland}" Padding="22,0" MinHeight="54" Visibility="Collapsed"
+                        VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw">
+                    <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                        <TextBlock x:Name="BarClockTime" FontSize="22" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <Border Width="1" Height="18" Background="{ThemeResource HeliosChip}" VerticalAlignment="Center" />
+                        <TextBlock x:Name="BarClockDate" FontSize="14" Foreground="{ThemeResource HeliosMuted}" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Border>
                 <!-- Dynamic Bar: live activities (media, plugin widgets) that only appear while they have something to show. -->
-                <StackPanel x:Name="BarActivities" Grid.Column="1" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center"
+                <StackPanel x:Name="BarActivities" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center"
                             HorizontalAlignment="Center">
                     <Button x:Name="MediaPill" Style="{StaticResource HeliosIslandButton}" Padding="5,4,14,4" Visibility="Collapsed"
                             Click="MediaPillClicked" AutomationProperties.Name="Now playing. Open media controls">
@@ -228,6 +238,7 @@
                         </StackPanel>
                     </Button>
                     <StackPanel x:Name="PluginBar" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" />
+                </StackPanel>
                 </StackPanel>
                 <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                     <Border x:Name="XboxBadge" Visibility="Collapsed" Padding="10,4" CornerRadius="12" VerticalAlignment="Center"
@@ -250,7 +261,7 @@
                             <TextBlock x:Name="Clock" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" />
                         </StackPanel>
                     </Button>
-                    <Border Style="{StaticResource HeliosIsland}" Padding="4">
+                    <Border x:Name="ActionsIsland" Style="{StaticResource HeliosIsland}" Padding="4">
                         <StackPanel Orientation="Horizontal" Spacing="2">
                             <Button x:Name="HomeMenuButton" Style="{StaticResource HeliosDockButton}" MinWidth="40" MinHeight="40" CornerRadius="20"
                                     Click="HomeMenuClicked" AutomationProperties.Name="Home menu" ToolTipService.ToolTip="Home menu (Ctrl+Shift+H)">
@@ -340,6 +351,34 @@
                         <ScrollViewer x:Name="DesktopWidgetScroll" Grid.Column="1" Grid.RowSpan="2" Loaded="MenuScrollLoaded"
                                       HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Hidden">
                             <StackPanel x:Name="DesktopWidgets" Spacing="14" Padding="0,4,0,8">
+                                <!-- Night card: from 21:00 to 05:00, how long a night's sleep is left and a way to take it. -->
+                                <Border x:Name="DesktopNightCard" Style="{StaticResource HeliosWidget}" Visibility="Collapsed">
+                                    <StackPanel Spacing="10">
+                                        <Grid>
+                                            <TextBlock Text="GOOD NIGHT" FontSize="12" FontWeight="SemiBold" CharacterSpacing="160"
+                                                       Foreground="{ThemeResource HeliosAccent}" />
+                                            <FontIcon Glyph="&#xE708;" FontSize="16" HorizontalAlignment="Right" Foreground="{ThemeResource HeliosAccent}" />
+                                        </Grid>
+                                        <TextBlock x:Name="NightHeadline" FontSize="22" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                        <TextBlock x:Name="NightDetail" FontSize="13" Foreground="{ThemeResource HeliosMuted}" TextWrapping="Wrap" />
+                                        <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
+                                            <Button x:Name="NightSleep" Style="{StaticResource HeliosAccentPill}" Padding="16,0" MinHeight="40"
+                                                    Click="NightSleepClicked">
+                                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                                    <FontIcon Glyph="&#xE708;" FontSize="13" />
+                                                    <TextBlock x:Name="NightSleepText" Text="Sleep" />
+                                                </StackPanel>
+                                            </Button>
+                                            <Button Style="{StaticResource HeliosPill}" Padding="16,0" MinHeight="40" Click="NightLockClicked"
+                                                    AutomationProperties.Name="Lock">
+                                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                                    <FontIcon Glyph="&#xE72E;" FontSize="13" />
+                                                    <TextBlock Text="Lock" />
+                                                </StackPanel>
+                                            </Button>
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Border>
                                 <Border x:Name="DesktopMediaCard" Style="{StaticResource HeliosWidget}" Visibility="Collapsed">
                                     <Grid ColumnSpacing="14" RowSpacing="12">
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
@@ -779,6 +818,7 @@
                                     <ToggleSwitch x:Name="WidgetSystemToggle" Header="System monitor (CPU, network, memory, disk)" Toggled="PreferenceToggled" />
                                     <ToggleSwitch x:Name="WidgetCalendarToggle" Header="Calendar" Toggled="PreferenceToggled" />
                                     <ToggleSwitch x:Name="WidgetGamesToggle" Header="Jump back in (recent games)" Toggled="PreferenceToggled" />
+                                    <ToggleSwitch x:Name="WidgetNightToggle" Header="Good night (from 9 PM to 5 AM: sleep and lock)" Toggled="PreferenceToggled" />
                                     <ToggleSwitch x:Name="MatchWallpaperToggle" Header="Match the accent color to the wallpaper" Toggled="PreferenceToggled" />
                                     <TextBlock Text="The bar, the dock and every highlight take the wallpaper's own color, kept readable on dark surfaces. Turn it off to use the theme's accent."
                                                TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
@@ -1126,6 +1166,8 @@
                     <StackPanel Spacing="10">
                         <TextBlock x:Name="PowerTitle" Text="Power" FontSize="28" FontWeight="Bold" TextWrapping="Wrap" />
                         <TextBlock x:Name="PowerMessage" TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" Visibility="Collapsed" />
+                        <!-- Extra content for sheets that use this card, such as the welcome tour's key guide. -->
+                        <StackPanel x:Name="PowerExtra" Spacing="8" Visibility="Collapsed" />
                         <StackPanel x:Name="PowerChoices" Spacing="8" Margin="0,6,0,0" />
                     </StackPanel>
                 </ScrollViewer>

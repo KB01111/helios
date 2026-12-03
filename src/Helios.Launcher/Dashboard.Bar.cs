@@ -55,11 +55,69 @@ public sealed partial class Dashboard
     /// <summary>Called when Helios comes back to the front.</summary>
     private void ResumeBar()
     {
+        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, MaybeShowWelcome);
         if (_mediaDirty)
         {
             _mediaDirty = false;
             RenderMedia();
         }
+    }
+
+    // ---- Bar style ----
+
+    /// <summary>
+    /// Settings &gt; Desktop &gt; Bar. Islands: each island carries its own glass. Rail: one flat, monochrome strip
+    /// across the top, the islands sitting on it without glass of their own. Center clock: islands, with the time
+    /// lifted out of the status island into one in the middle. Theme brushes are copied here, so a contrast change
+    /// redraws it (through <see cref="RenderShellLayout"/>).
+    /// </summary>
+    private void ApplyBarStyle()
+    {
+        bool rail = _preferences.Bar == BarStyle.Rail;
+        double gutter = _size.Width < 900 ? 16 : 40;
+        Header.Padding = rail ? new Thickness(gutter, 6, gutter, 6)
+            : _size.Width < 900 ? new Thickness(16, 10, 16, 6) : new Thickness(40, 14, 40, 6);
+        Header.Margin = new Thickness(0, 0, 0, rail ? 8 : 0);
+        if (rail)
+        {
+            Header.Background = ThemeBrush("HeliosIslandFill");
+            Header.BorderBrush = ThemeBrush("HeliosChip");
+            Header.BorderThickness = new Thickness(0, 0, 0, 1);
+            foreach (var island in new[] { NavIsland, ActionsIsland, BarClockIsland })
+            {
+                island.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent);
+                island.BorderThickness = new Thickness(0);
+            }
+            foreach (var island in new[] { StatusButton, MediaPill })
+            {
+                island.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent);
+                island.BorderThickness = new Thickness(0);
+            }
+            // Monochrome: the brand mark gives up the accent, which stays for focus and selection.
+            BrandDisc.Background = ThemeBrush("HeliosChip");
+            BrandGlyph.Foreground = ThemeBrush("TextFillColorPrimaryBrush");
+        }
+        else
+        {
+            Header.ClearValue(Panel.BackgroundProperty);
+            Header.ClearValue(Grid.BorderBrushProperty);
+            Header.ClearValue(Grid.BorderThicknessProperty);
+            foreach (var island in new[] { NavIsland, ActionsIsland, BarClockIsland })
+            {
+                island.ClearValue(Border.BackgroundProperty);
+                island.ClearValue(Border.BorderThicknessProperty);
+            }
+            foreach (var island in new Control[] { StatusButton, MediaPill })
+            {
+                island.ClearValue(Control.BackgroundProperty);
+                island.ClearValue(Control.BorderThicknessProperty);
+            }
+            BrandDisc.ClearValue(Border.BackgroundProperty);
+            BrandGlyph.ClearValue(TextBlock.ForegroundProperty);
+        }
+        UpdateClockVisibility();
+        if (BarClockIsland.Visibility == Visibility.Visible && BarClockTime.Text.Length == 0)
+            UpdateClock(); // First time shown: fill it now rather than on the next clock tick.
     }
 
     // ---- Media ----

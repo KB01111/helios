@@ -256,6 +256,7 @@ public sealed partial class Dashboard
         foreach (var style in Enum.GetValues<SwitcherStyle>())
             commands.Add(Command($"helios.switcher.{style.ToString().ToLowerInvariant()}", $"Switcher style: {TilingPolicy.Label(style)}", "",
                 "alt tab", "switcher", "ring", "frames", "overview"));
+        commands.Add(Command("helios.welcome", "Welcome tour", "\uE897", "tour", "keys", "shortcuts", "help", "bar style", "onboarding"));
         commands.Add(Command("helios.quick-controls", "Control Center", "", "quick settings", "audio", "volume", "wi-fi", "bluetooth", "display", "power"));
         // Pinned projects live on the full-screen shell's Work view (Xbox mode, or Helios full screen on the desktop).
         if (_shellHome && _store is not null)
@@ -318,6 +319,7 @@ public sealed partial class Dashboard
             case "helios.switcher": OpenSwitcher(controller: false); break;
             case "helios.refresh": await RefreshLibraryAsync(); break;
             case "helios.power": OpenPowerMenu(fromClose: false); break;
+            case "helios.welcome": StartWelcome(); break;
             case "helios.restart":
                 OpenPowerMenu(fromClose: false);
                 Confirm("Restart now?", PowerAction.Restart, "Restart", "Restarting…");
