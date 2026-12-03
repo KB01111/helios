@@ -221,6 +221,11 @@ public sealed partial class Dashboard : Page
     {
         var now = DateTime.Now;
         Clock.Text = now.ToString(_preferences.Clock24Hour ? "HH:mm" : "t");
+        if (BarClockIsland.Visibility == Visibility.Visible)
+        {
+            BarClockTime.Text = Clock.Text;
+            BarClockDate.Text = now.ToString("ddd, MMM d");
+        }
         RenderDesktopClock(now);
         if (DesktopClock.Visibility == Visibility.Visible)
         {

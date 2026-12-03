@@ -13,6 +13,17 @@ public enum ClockFace
     Minimal,
 }
 
+/// <summary>How the top bar is drawn (after Ryoku's bar styles).</summary>
+public enum BarStyle
+{
+    /// <summary>Floating islands: navigation, live activities and status each carry their own glass. The default.</summary>
+    Islands,
+    /// <summary>One continuous monochrome rail across the top of the screen, flat and quiet.</summary>
+    Rail,
+    /// <summary>Islands, with the time and date lifted into a single island in the middle of the bar.</summary>
+    Kairos,
+}
+
 /// <summary>Windows power modes (Settings &gt; System &gt; Power), as power-scheme overlays.</summary>
 public enum PowerMode { Efficiency, Balanced, Performance }
 
@@ -27,6 +38,13 @@ public static class ShellWidgets
         ClockFace.Stacked => "Stacked date",
         ClockFace.Minimal => "Minimal",
         _ => "Grand",
+    };
+
+    public static string Label(BarStyle style) => style switch
+    {
+        BarStyle.Rail => "Rail",
+        BarStyle.Kairos => "Center clock",
+        _ => "Islands",
     };
 
     public static string Label(PowerMode mode) => mode switch
@@ -68,6 +86,32 @@ public static class ShellWidgets
 
     /// <summary>The line above the desktop clock.</summary>
     public static string Greeting(int hour) => DesktopLayout.Greeting(hour);
+
+    // ---- Night card ----
+
+    /// <summary>The hour the night card assumes you get up, for "sleep now and get …".</summary>
+    public const int WakeHour = 7;
+
+    /// <summary>The night card shows from 21:00 until 04:59.</summary>
+    public static bool IsNight(DateTime now) => now.Hour >= 21 || now.Hour < 5;
+
+    public static string NightHeadline(DateTime now) => now.Hour >= 21 ? "It's getting late" : "It's past midnight";
+
+    /// <summary>Time from <paramref name="now"/> until the next <paramref name="wakeHour"/>:00.</summary>
+    public static TimeSpan UntilWake(DateTime now, int wakeHour = WakeHour)
+    {
+        var wake = now.Date.AddHours(Math.Clamp(wakeHour, 0, 23));
+        if (wake <= now)
+            wake = wake.AddDays(1);
+        return wake - now;
+    }
+
+    /// <summary>"7 h 20 min", "45 min": whole minutes, rounded down.</summary>
+    public static string Duration(TimeSpan span)
+    {
+        int minutes = Math.Max(0, (int)span.TotalMinutes);
+        return minutes >= 60 ? $"{minutes / 60} h {minutes % 60:00} min" : $"{minutes} min";
+    }
 
     // ---- System monitor ----
 

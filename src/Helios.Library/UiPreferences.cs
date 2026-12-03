@@ -104,7 +104,9 @@ public sealed record UiPreferences(
     bool MatchWallpaper = false,
     MotionCurve Curve = MotionCurve.Fluent,
     bool Parallax = true,
-    bool LayoutMotion = true)
+    bool LayoutMotion = true,
+    BarStyle Bar = BarStyle.Islands,
+    bool WidgetNight = true)
 {
     public const string SettingKey = "preferences";
     public const int MinBrightness = 40;
@@ -144,6 +146,7 @@ public sealed record UiPreferences(
         Gaps = Enum.IsDefined(Gaps) ? Gaps : Default.Gaps,
         Clock = Enum.IsDefined(Clock) ? Clock : Default.Clock,
         Curve = Enum.IsDefined(Curve) ? Curve : Default.Curve,
+        Bar = Enum.IsDefined(Bar) ? Bar : Default.Bar,
         SoundVolume = Math.Clamp(SoundVolume, 0, 100),
         BackgroundBrightness = Math.Clamp(BackgroundBrightness, MinBrightness, MaxBrightness),
     };

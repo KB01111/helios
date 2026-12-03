@@ -91,8 +91,10 @@ public sealed partial class Dashboard
         }
         if (previous.Clock != preferences.Clock || previous.WidgetMedia != preferences.WidgetMedia
             || previous.WidgetSystem != preferences.WidgetSystem || previous.WidgetCalendar != preferences.WidgetCalendar
-            || previous.WidgetGames != preferences.WidgetGames)
+            || previous.WidgetGames != preferences.WidgetGames || previous.WidgetNight != preferences.WidgetNight)
             ApplyDesktopWidgets();
+        if (previous.Bar != preferences.Bar)
+            RenderShellLayout(); // Restyles the bar and moves the clock.
         if (previous.MatchWallpaper != preferences.MatchWallpaper)
             ApplyWallpaperAccent();
         if (previous.Curve != preferences.Curve && persist)
@@ -303,6 +305,10 @@ public sealed partial class Dashboard
             [(ClockFace.Grand, ShellWidgets.Label(ClockFace.Grand)), (ClockFace.Stacked, ShellWidgets.Label(ClockFace.Stacked)),
                 (ClockFace.Minimal, ShellWidgets.Label(ClockFace.Minimal))],
             preferences => preferences.Clock, (preferences, value) => preferences with { Clock = value });
+        AddPreferenceRow(DesktopRows, "Bar",
+            [(BarStyle.Islands, ShellWidgets.Label(BarStyle.Islands)), (BarStyle.Rail, ShellWidgets.Label(BarStyle.Rail)),
+                (BarStyle.Kairos, ShellWidgets.Label(BarStyle.Kairos))],
+            preferences => preferences.Bar, (preferences, value) => preferences with { Bar = value });
         // Tile labels belong with the other appearance choices.
         AddPreferenceRow(AppearanceRows, "Tile labels",
             [(TileLabels.Always, UiPreferences.Label(TileLabels.Always)), (TileLabels.Focused, UiPreferences.Label(TileLabels.Focused))],
@@ -365,6 +371,7 @@ public sealed partial class Dashboard
         WidgetSystemToggle.IsOn = preferences.WidgetSystem;
         WidgetCalendarToggle.IsOn = preferences.WidgetCalendar;
         WidgetGamesToggle.IsOn = preferences.WidgetGames;
+        WidgetNightToggle.IsOn = preferences.WidgetNight;
         MatchWallpaperToggle.IsOn = preferences.MatchWallpaper;
         LayoutMotionToggle.IsOn = preferences.LayoutMotion;
         ParallaxToggle.IsOn = preferences.Parallax;
@@ -411,6 +418,7 @@ public sealed partial class Dashboard
             _ when ReferenceEquals(sender, WidgetSystemToggle) => p with { WidgetSystem = WidgetSystemToggle.IsOn },
             _ when ReferenceEquals(sender, WidgetCalendarToggle) => p with { WidgetCalendar = WidgetCalendarToggle.IsOn },
             _ when ReferenceEquals(sender, WidgetGamesToggle) => p with { WidgetGames = WidgetGamesToggle.IsOn },
+            _ when ReferenceEquals(sender, WidgetNightToggle) => p with { WidgetNight = WidgetNightToggle.IsOn },
             _ when ReferenceEquals(sender, MatchWallpaperToggle) => p with { MatchWallpaper = MatchWallpaperToggle.IsOn },
             _ when ReferenceEquals(sender, LayoutMotionToggle) => p with { LayoutMotion = LayoutMotionToggle.IsOn },
             _ when ReferenceEquals(sender, ParallaxToggle) => p with { Parallax = ParallaxToggle.IsOn },

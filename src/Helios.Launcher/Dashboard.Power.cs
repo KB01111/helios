@@ -155,9 +155,14 @@ public sealed partial class Dashboard
             _window.CloseForReal();
     }
 
-    private void ShowPowerCard(string title, string? message, IReadOnlyList<PowerChoice> choices)
+    private int _powerFocus;
+
+    private void ShowPowerCard(string title, string? message, IReadOnlyList<PowerChoice> choices, int focus = 0)
     {
         bool opening = !PowerMenuOpen;
+        _powerFocus = focus;
+        PowerExtra.Children.Clear();
+        PowerExtra.Visibility = Visibility.Collapsed;
         _powerClosing = false;
         PowerOverlay.IsHitTestVisible = true;
         PowerTitle.Text = title;
@@ -197,7 +202,8 @@ public sealed partial class Dashboard
     private void FocusPowerMenu()
     {
         UpdateLayout();
-        (PowerChoices.Children.FirstOrDefault() as Control)?.Focus(FocusState.Programmatic);
+        (PowerChoices.Children.ElementAtOrDefault(_powerFocus) as Control ?? PowerChoices.Children.FirstOrDefault() as Control)
+            ?.Focus(FocusState.Programmatic);
     }
 
     private void ClosePowerMenu(bool playSound = false)
@@ -218,6 +224,8 @@ public sealed partial class Dashboard
             PowerOverlay.Visibility = Visibility.Collapsed;
             PowerOverlay.IsHitTestVisible = true;
             PowerChoices.Children.Clear();
+            PowerExtra.Children.Clear();
+            PowerExtra.Visibility = Visibility.Collapsed;
         });
         UpdateHints();
         var target = _powerReturnFocus;

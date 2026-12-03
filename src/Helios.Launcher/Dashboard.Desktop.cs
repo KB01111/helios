@@ -78,7 +78,10 @@ public sealed partial class Dashboard
     private void UpdateClockVisibility()
     {
         WallClock.Visibility = Visible(_theme.ShowClock);
-        Clock.Visibility = Visible(_theme.ShowClock && _size.Width >= (_shellHome ? 940 : 700) && !DesktopShowing);
+        // The center clock bar style moves the time out of the status island into its own.
+        bool centerClock = _preferences.Bar == BarStyle.Kairos;
+        BarClockIsland.Visibility = Visible(centerClock && _theme.ShowClock && _size.Width >= 760);
+        Clock.Visibility = Visible(_theme.ShowClock && !centerClock && _size.Width >= (_shellHome ? 940 : 700) && !DesktopShowing);
     }
 
     private void SizeDesktop()
@@ -355,6 +358,45 @@ public sealed partial class Dashboard
         ControlDate.Text = now.ToString("D", culture);
         if (_preferences.WidgetCalendar)
             RenderCalendar(now);
+        RenderNightCard(now);
+    }
+
+    // ---- Night card ----
+
+    private bool? _modernStandby;
+
+    /// <summary>From 21:00 to 05:00: how much of a night's sleep is left, and Sleep (or display off) and Lock.</summary>
+    private void RenderNightCard(DateTime now)
+    {
+        bool show = _preferences.WidgetNight && ShellWidgets.IsNight(now);
+        DesktopNightCard.Visibility = Visible(show);
+        if (!show)
+            return;
+        var culture = System.Globalization.CultureInfo.CurrentCulture;
+        string wake = now.Date.AddHours(ShellWidgets.WakeHour).ToString(_preferences.Clock24Hour ? "HH:mm" : "t", culture);
+        string rest = $"Sleep now and you still get {ShellWidgets.Duration(ShellWidgets.UntilWake(now))} before {wake}.";
+        NightHeadline.Text = ShellWidgets.NightHeadline(now);
+        NightDetail.Text = _keepAwake ? rest + " Keep awake is on, so this PC will not sleep by itself." : rest;
+        // Modern Standby PCs sleep by turning the display off, as the power menu does.
+        bool standby = _modernStandby ??= Power.IsModernStandby();
+        NightSleepText.Text = standby ? "Display off" : "Sleep";
+        AutomationPropertiesHelper.SetName(NightSleep, standby ? "Turn off the display" : "Sleep");
+    }
+
+    private void NightSleepClicked(object sender, RoutedEventArgs args)
+    {
+        PlayMenuSound(MenuCue.Confirm);
+        if (_modernStandby ??= Power.IsModernStandby())
+            RunPower(PowerAction.TurnOffDisplay, "Requesting display off…");
+        else
+            RunPower(PowerAction.Sleep, "Requesting sleep…");
+    }
+
+    private void NightLockClicked(object sender, RoutedEventArgs args)
+    {
+        PlayMenuSound(MenuCue.Confirm);
+        if (!SessionControls.Lock())
+            Status.Text = "Windows did not lock the PC.";
     }
 
     private void RenderDesktopMedia(MediaSnapshot? media)
@@ -709,7 +751,7 @@ public sealed partial class Dashboard
         Motion.Stagger(Realized(DesktopIcons).Select(slot => (UIElement?)DesktopIconButton(slot) ?? slot), new Vector3(0, 18, 0), stepMs: 22, startMs: startMs, limit: 24, fromScale: .92f);
         if (iconsOnly)
             return;
-        Motion.Stagger(DesktopWidgets.Children, new Vector3(24, 0, 0), stepMs: 50, startMs: startMs + 60, durationMs: 480, limit: 6);
+        Motion.Stagger(DesktopWidgets.Children, new Vector3(24, 0, 0), stepMs: 50, startMs: startMs + 60, durationMs: 480, limit: 7);
         if (Dock.Visibility == Visibility.Visible)
             Motion.Enter(Dock, new Vector3(0, 22, 0), 520, delayMs: startMs, fromOpacity: 0);
     }

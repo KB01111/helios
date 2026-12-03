@@ -63,8 +63,7 @@ public sealed partial class Dashboard
         // Inside the shell, Workspaces is a section under Projects rather than a second page title.
         WorkspaceTitle.FontSize = _shellHome ? 22 : 34;
         WorkspaceTitle.FontWeight = _shellHome ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Bold;
-        // The bar is floating islands in both presentations; each island carries its own glass.
-        Header.Padding = width < 900 ? new Thickness(16, 10, 16, 6) : new Thickness(40, 14, 40, 6);
+        ApplyBarStyle();
         // On short screens the selected project pill already names the project, so the title gives its row back.
         ProjectName.Visibility = Visible(_size.Height >= 820);
         // Only where the screen has room below Projects and Workspaces, so it never sits under interactive content.
