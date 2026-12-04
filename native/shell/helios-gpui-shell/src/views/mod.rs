@@ -6,6 +6,7 @@
 mod apps;
 mod cards;
 mod dock;
+mod dock_preview;
 mod hero;
 mod telemetry;
 mod top_bar;
@@ -192,7 +193,7 @@ impl HomeView {
             top_bar: cx.new(|cx| top_bar::TopBar::new(store.clone(), window, cx)),
             hero: cx.new(|cx| hero::HeroClock::new(store.clone(), cx)),
             rail: cx.new(|cx| cards::Rail::new(store.clone(), window, cx)),
-            dock: cx.new(|cx| dock::Dock::new(store.clone(), cx)),
+            dock: cx.new(|cx| dock::Dock::new(store.clone(), window, cx)),
             drawer: cx.new(|cx| apps::Drawer::new(store.clone(), cx)),
             grid,
             store,
@@ -234,6 +235,7 @@ impl Render for HomeView {
             }))
             .on_action(cx.listener(|this, _: &CloseOverlay, _, cx| {
                 this.store.update(cx, |store, cx| store.set_drawer(None, cx));
+                this.dock.update(cx, |dock, cx| dock.dismiss(cx));
             }))
             .size_full()
             .relative()

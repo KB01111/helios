@@ -25,7 +25,7 @@ use windows::Win32::Security::{
     GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows::Win32::Storage::EnhancedStorage::PKEY_Link_TargetParsingPath;
-use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFamilyName;
+use windows::Win32::Storage::Packaging::Appx::{GetApplicationUserModelId, GetCurrentPackageFamilyName};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize};
 use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::System::SystemInformation::{GetLocalTime, GlobalMemoryStatusEx, MEMORYSTATUSEX};
@@ -40,11 +40,13 @@ use windows::Win32::UI::Shell::{
     SIGDN_PARENTRELATIVEPARSING, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND, EnumWindows, GA_ROOTOWNER,
-    GW_OWNER, GWL_EXSTYLE, GetAncestor, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, OBJID_WINDOW, PostMessageW, SC_MONITORPOWER, SW_RESTORE,
-    SW_SHOWNORMAL, SetForegroundWindow, SetWindowLongPtrW, ShowWindowAsync, WINEVENT_OUTOFCONTEXT,
-    WINEVENT_SKIPOWNPROCESS, WM_SYSCOMMAND, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
+    EVENT_SYSTEM_MINIMIZESTART, EnumWindows, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetForegroundWindow,
+    GetWindow, GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, OBJID_WINDOW,
+    PostMessageW, SC_MONITORPOWER, SPI_GETCLIENTAREAANIMATION, SW_RESTORE, SW_SHOWNORMAL,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetForegroundWindow, SetWindowLongPtrW, ShowWindowAsync,
+    SystemParametersInfoW, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_SYSCOMMAND, WS_EX_APPWINDOW,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 
@@ -325,9 +327,12 @@ impl Vitals {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskWindow {
     pub hwnd: isize,
+    pub pid: u32,
     pub exe: String,
+    pub app_id: Option<String>,
     pub title: String,
     pub focused: bool,
+    pub minimized: bool,
 }
 
 /// Visible, uncloaked, unowned windows with a title that are not tool windows, excluding this process.
@@ -364,13 +369,16 @@ pub fn task_windows() -> Vec<TaskWindow> {
             if length <= 0 {
                 return BOOL(1);
             }
-            let Some(exe) = process_path(pid) else { return BOOL(1) };
+            let Some((exe, app_id)) = process_identity(pid) else { return BOOL(1) };
             let focused = GetAncestor(scan.foreground, GA_ROOTOWNER) == hwnd || scan.foreground == hwnd;
             scan.found.push(TaskWindow {
                 hwnd: hwnd.0 as isize,
+                pid,
                 exe,
+                app_id,
                 title: String::from_utf16_lossy(&title[..length as usize]),
                 focused,
+                minimized: IsIconic(hwnd).as_bool(),
             });
         }
         BOOL(1)
@@ -383,11 +391,22 @@ pub fn task_windows() -> Vec<TaskWindow> {
     }
 }
 
-/// Brings forward the most recent window of the app running `exe`, restoring it when minimized. Allowed because
-/// the click that asks for it gave the shell the foreground.
-pub fn focus_app_window(exe: &str) {
-    let Some(window) = task_windows().into_iter().find(|w| w.exe.eq_ignore_ascii_case(exe)) else { return };
-    let hwnd = HWND(window.hwnd as *mut c_void);
+impl TaskWindow {
+    /// Validate the stored HWND before using it, including after a coalesced window event.
+    pub fn live_handle(&self) -> Option<HWND> {
+        let hwnd = HWND(self.hwnd as *mut c_void);
+        let mut pid = 0;
+        // SAFETY: these queries accept stale window handles and fail for a destroyed window.
+        unsafe {
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            (pid == self.pid && IsWindowVisible(hwnd).as_bool()).then_some(hwnd)
+        }
+    }
+}
+
+/// Brings forward a dock window, restoring it if minimized.
+pub fn focus_task_window(window: &TaskWindow) {
+    let Some(hwnd) = window.live_handle() else { return };
     // SAFETY: plain window management calls; a stale handle only makes them fail.
     unsafe {
         if IsIconic(hwnd).as_bool() {
@@ -397,16 +416,34 @@ pub fn focus_app_window(exe: &str) {
     }
 }
 
-fn process_path(pid: u32) -> Option<String> {
+pub fn animations_enabled() -> bool {
+    let mut enabled = BOOL(1);
+    // SAFETY: SPI_GETCLIENTAREAANIMATION writes one BOOL to the supplied pointer.
+    unsafe {
+        let _ = SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&mut enabled as *mut BOOL).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        );
+    }
+    enabled.as_bool()
+}
+
+fn process_identity(pid: u32) -> Option<(String, Option<String>)> {
     // SAFETY: limited query access; the handle is closed before returning.
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buffer = [0u16; MAX_PATH as usize * 2];
         let mut length = buffer.len() as u32;
         let ok = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buffer.as_mut_ptr()), &mut length);
+        let mut app_id = [0u16; 256];
+        let mut app_id_len = app_id.len() as u32;
+        let app_id = (GetApplicationUserModelId(process, &mut app_id_len, Some(PWSTR(app_id.as_mut_ptr()))).0 == 0)
+            .then(|| String::from_utf16_lossy(&app_id[..app_id_len.saturating_sub(1) as usize]));
         let _ = CloseHandle(process);
         ok.ok()?;
-        Some(String::from_utf16_lossy(&buffer[..length as usize]))
+        Some((String::from_utf16_lossy(&buffer[..length as usize]), app_id))
     }
 }
 
@@ -442,6 +479,7 @@ impl WindowEvents {
         let hooks = unsafe {
             [
                 (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, WINEVENT_OUTOFCONTEXT),
+                (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS),
                 // DESTROY, SHOW and HIDE are consecutive. Ignore the shell's own object events.
                 (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS),
             ]

@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use futures::StreamExt;
@@ -34,14 +35,24 @@ pub enum StoreEvent {
 /// A dock entry: an app with open windows, or a pinned one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DockApp {
-    /// Icon and identity key: the executable path for running apps, the AppsFolder id for pinned ones.
+    /// Stable group key: the AppUserModelID for packaged apps, or the executable path for desktop apps.
     pub key: String,
     pub icon_source: String,
-    exe: Option<String>,
+    pinned_exe: Option<String>,
     pub title: String,
-    pub windows: u32,
+    pub windows: Vec<TaskWindow>,
     pub focused: bool,
     pub app: Option<AppEntry>,
+}
+
+impl DockApp {
+    pub fn id(&self) -> &str {
+        &self.key
+    }
+
+    pub fn preview_window(&self) -> Option<&TaskWindow> {
+        self.windows.iter().find(|window| !window.minimized)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -58,7 +69,7 @@ pub struct Store {
     icon_requests: UnboundedSender<(String, String)>,
     pub projects: Vec<Project>,
     project_read: u64,
-    pub dock: Vec<DockApp>,
+    pub dock: Rc<[DockApp]>,
     windows: Vec<TaskWindow>,
     pub drawer: Option<Drawer>,
     pub hub: Option<String>,
@@ -144,7 +155,7 @@ impl Store {
             apps_loaded: false,
             icons: HashMap::new(),
             icon_requests,
-            dock: Vec::new(),
+            dock: Rc::default(),
             windows: Vec::new(),
             drawer: None,
             hub: None,
@@ -408,21 +419,25 @@ impl Store {
         let mut seen = HashSet::new();
         self.dock
             .iter()
-            .filter(|d| d.windows > 0)
             .filter_map(|d| {
-                let exe = d.exe.as_ref()?;
+                let exe = &d.windows.first()?.exe;
                 seen.insert(exe.to_ascii_lowercase()).then(|| RunningApp {
                     path: exe.clone(),
                     title: d.title.clone(),
-                    windows: d.windows,
+                    windows: d.windows.len() as u32,
                     focused: d.focused,
                 })
             })
             .collect()
     }
 
-    fn app_for_exe(&self, exe: &str) -> Option<&AppEntry> {
-        self.apps.iter().find(|a| a.target.as_deref().is_some_and(|t| t.eq_ignore_ascii_case(exe)))
+    fn app_for_window(&self, window: &TaskWindow) -> Option<&AppEntry> {
+        if let Some(id) = &window.app_id {
+            return self.apps.iter().find(|app| app.id.eq_ignore_ascii_case(id));
+        }
+        self.apps
+            .iter()
+            .find(|app| app.target.as_deref().is_some_and(|target| target.eq_ignore_ascii_case(&window.exe)))
     }
 
     /// Pinned dock apps first (with their windows counted), then other running apps by first appearance.
@@ -432,48 +447,58 @@ impl Store {
             if let Some(app) = self.app(id) {
                 dock.push(DockApp {
                     key: app.id.clone(),
-                    exe: app.target.clone(),
+                    pinned_exe: app.target.clone(),
                     icon_source: app.launch_uri(),
                     title: app.name.clone(),
-                    windows: 0,
+                    windows: Vec::new(),
                     focused: false,
                     app: Some(app.clone()),
                 });
             }
         }
+        let pinned = dock.len();
         for window in &self.windows {
+            let key = window.app_id.as_deref().unwrap_or(&window.exe);
             let mut matched = false;
-            for entry in
-                dock.iter_mut().filter(|d| d.exe.as_ref().is_some_and(|exe| exe.eq_ignore_ascii_case(&window.exe)))
-            {
-                entry.windows += 1;
+            for entry in dock.iter_mut().filter(|entry| {
+                entry.key.eq_ignore_ascii_case(key)
+                    || (window.app_id.is_none()
+                        && entry.pinned_exe.as_ref().is_some_and(|exe| exe.eq_ignore_ascii_case(&window.exe)))
+            }) {
+                entry.windows.push(window.clone());
                 entry.focused |= window.focused;
                 matched = true;
             }
             if matched {
                 continue;
             }
-            let app = self.app_for_exe(&window.exe).cloned();
+            let app = self.app_for_window(window).cloned();
             dock.push(DockApp {
-                key: window.exe.clone(),
-                exe: Some(window.exe.clone()),
-                icon_source: window.exe.clone(),
+                key: key.to_string(),
+                pinned_exe: None,
+                icon_source: app.as_ref().map_or_else(|| window.exe.clone(), AppEntry::launch_uri),
                 title: app.as_ref().map_or_else(|| window.title.clone(), |a| a.name.clone()),
-                windows: 1,
+                windows: vec![window.clone()],
                 focused: window.focused,
                 app,
             });
         }
-        let changed = dock != self.dock;
-        self.dock = dock;
-        changed
+        // Foreground changes reorder HWNDs, but existing dock buttons should stay under the pointer.
+        dock[pinned..].sort_by_key(|entry| {
+            self.dock.iter().position(|previous| previous.key.eq_ignore_ascii_case(&entry.key)).unwrap_or(usize::MAX)
+        });
+        if dock.as_slice() == self.dock.as_ref() {
+            return false;
+        }
+        self.dock = dock.into();
+        true
     }
 
-    pub fn activate_dock(&mut self, key: &str, cx: &mut Context<Self>) {
-        let Some(entry) = self.dock.iter().find(|d| d.key == key).cloned() else { return };
-        if let Some(exe) = entry.exe.as_deref().filter(|_| entry.windows > 0) {
-            win32::focus_app_window(exe);
-        } else if let Some(app) = entry.app {
+    pub fn activate_dock(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(entry) = self.dock.iter().find(|d| d.id() == id) else { return };
+        if let Some(window) = entry.windows.first() {
+            win32::focus_task_window(window);
+        } else if let Some(app) = entry.app.clone() {
             self.launch(&app, false, cx);
         }
     }
