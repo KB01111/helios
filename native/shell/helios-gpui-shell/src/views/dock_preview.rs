@@ -2,16 +2,16 @@
 //! independently of the shell's DirectComposition swap chain.
 
 use gpui::{Bounds, Pixels, Size, Window, px, size};
-use windows::Win32::Foundation::{HWND, POINT, RECT, SIZE};
+use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Dwm::{
     DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE,
     DwmRegisterThumbnail, DwmUnregisterThumbnail, DwmUpdateThumbnailProperties,
 };
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, GetClientRect, GetWindowDisplayAffinity, HWND_TOP, IsIconic, SW_HIDE,
-    SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_SHOWWINDOW, SetWindowPos, ShowWindow, WDA_NONE, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_POPUP,
+    CreateWindowExW, DestroyWindow, GetClientRect, GetWindowDisplayAffinity, HWND_TOP, IsIconic, LWA_ALPHA, SW_HIDE,
+    SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow, WDA_NONE,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::w;
 
@@ -22,7 +22,7 @@ pub struct LiveThumbnail {
     host: HWND,
     thumbnail: Option<isize>,
     client_size: SIZE,
-    positioned: Option<RECT>,
+    positioned: Option<(RECT, u8)>,
 }
 
 impl LiveThumbnail {
@@ -46,7 +46,7 @@ impl LiveThumbnail {
                 return None;
             }
             let host = CreateWindowExW(
-                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT,
                 w!("STATIC"),
                 w!(""),
                 WS_POPUP,
@@ -71,7 +71,7 @@ impl LiveThumbnail {
         size(px(width as f32), px(height as f32))
     }
 
-    pub fn present(&mut self, slot: Bounds<Pixels>, scale: f32) -> bool {
+    pub fn present(&mut self, slot: Bounds<Pixels>, scale: f32, visibility: f32) -> bool {
         let device = |logical: Pixels| (f32::from(logical) * scale).round() as i32;
         let mut origin = POINT { x: device(slot.left()), y: device(slot.top()) };
         let width = device(slot.right()) - origin.x;
@@ -89,23 +89,39 @@ impl LiveThumbnail {
             let left = origin.x + (width - image_width) / 2;
             let top = origin.y + (height - image_height) / 2;
             let bounds = RECT { left, top, right: left + image_width, bottom: top + image_height };
-            if self.positioned == Some(bounds) {
+            let alpha = (visibility * 255.).round() as u8;
+            if self.positioned == Some((bounds, alpha)) {
                 return true;
             }
             let Some(thumbnail) = self.thumbnail else { return false };
-            if DwmUpdateThumbnailProperties(
-                thumbnail,
-                &DWM_THUMBNAIL_PROPERTIES {
-                    dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_SOURCECLIENTAREAONLY,
-                    rcDestination: RECT { left: 0, top: 0, right: image_width, bottom: image_height },
-                    fVisible: true.into(),
-                    fSourceClientAreaOnly: true.into(),
-                    opacity: 255,
-                    ..Default::default()
-                },
-            )
-            .is_err()
-                || SetWindowPos(
+            let previous = self.positioned;
+            if previous
+                .is_none_or(|(rect, _)| rect.right - rect.left != image_width || rect.bottom - rect.top != image_height)
+                && DwmUpdateThumbnailProperties(
+                    thumbnail,
+                    &DWM_THUMBNAIL_PROPERTIES {
+                        dwFlags: DWM_TNP_RECTDESTINATION
+                            | DWM_TNP_VISIBLE
+                            | DWM_TNP_OPACITY
+                            | DWM_TNP_SOURCECLIENTAREAONLY,
+                        rcDestination: RECT { left: 0, top: 0, right: image_width, bottom: image_height },
+                        fVisible: true.into(),
+                        fSourceClientAreaOnly: true.into(),
+                        opacity: 255,
+                        ..Default::default()
+                    },
+                )
+                .is_err()
+            {
+                return false;
+            }
+            if previous.is_none_or(|(_, old_alpha)| old_alpha != alpha)
+                && SetLayeredWindowAttributes(self.host, COLORREF(0), alpha, LWA_ALPHA).is_err()
+            {
+                return false;
+            }
+            if previous.is_none_or(|(rect, _)| rect != bounds)
+                && SetWindowPos(
                     self.host,
                     Some(HWND_TOP),
                     left,
@@ -118,7 +134,7 @@ impl LiveThumbnail {
             {
                 return false;
             }
-            self.positioned = Some(bounds);
+            self.positioned = Some((bounds, alpha));
             true
         }
     }

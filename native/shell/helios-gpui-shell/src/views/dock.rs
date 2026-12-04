@@ -24,6 +24,8 @@ const SLOT: f32 = 50.;
 const GAP: f32 = 4.;
 const PREVIEW_DELAY: Duration = Duration::from_millis(330);
 const WAVE_DURATION: Duration = Duration::from_millis(160);
+const PREVIEW_ENTER: Duration = Duration::from_millis(180);
+const PREVIEW_EXIT: Duration = Duration::from_millis(140);
 
 #[derive(Clone, Copy, Default)]
 struct Wave {
@@ -77,6 +79,7 @@ impl Motion {
 }
 
 struct Card {
+    source: Option<(isize, u32)>,
     title: String,
     icon: Option<Arc<RenderImage>>,
     running: bool,
@@ -86,12 +89,68 @@ struct Card {
 struct Hover {
     id: String,
     index: usize,
-    source: Option<(isize, u32)>,
-    card: Option<Card>,
 }
 
 fn source_for(app: &DockApp) -> Option<(isize, u32)> {
     app.preview_window().map(|window| (window.hwnd, window.pid))
+}
+
+struct PreviewMotion {
+    from: f32,
+    visible: bool,
+    started: Instant,
+}
+
+impl PreviewMotion {
+    fn new(animate: bool, now: Instant) -> Self {
+        Self { from: if animate { 0. } else { 1. }, visible: true, started: now }
+    }
+
+    fn sample(&self, now: Instant) -> (f32, bool) {
+        let target = if self.visible { 1. } else { 0. };
+        let duration = if self.visible { PREVIEW_ENTER } else { PREVIEW_EXIT };
+        let elapsed = now.duration_since(self.started);
+        if self.from == target || elapsed >= duration {
+            return (target, false);
+        }
+        let progress = elapsed.as_secs_f32() / duration.as_secs_f32();
+        let eased = if self.visible { 1. - (1. - progress).powi(3) } else { progress * progress };
+        (self.from + (target - self.from) * eased, true)
+    }
+
+    fn retarget(&mut self, visible: bool, animate: bool, now: Instant) {
+        if self.visible != visible {
+            self.from = if animate {
+                self.sample(now).0
+            } else if visible {
+                1.
+            } else {
+                0.
+            };
+            self.visible = visible;
+            self.started = now;
+        }
+    }
+}
+
+struct Preview {
+    id: String,
+    anchor: Bounds<Pixels>,
+    card: Card,
+    motion: PreviewMotion,
+}
+
+impl Card {
+    fn open(app: &DockApp, store: &Store, window: &Window) -> Self {
+        let source = app.preview_window();
+        Self {
+            source: source_for(app),
+            title: source.map_or_else(|| app.title.clone(), |window| window.title.clone()),
+            icon: store.icons.get(&app.key).cloned().flatten(),
+            running: !app.windows.is_empty(),
+            image: source.and_then(|source| LiveThumbnail::open(window, source)),
+        }
+    }
 }
 
 pub struct Dock {
@@ -99,6 +158,7 @@ pub struct Dock {
     menu: Option<(Anchor, SharedString)>,
     slots: Rc<RefCell<Vec<Bounds<Pixels>>>>,
     hover: Option<Hover>,
+    preview: Option<Preview>,
     show_card: Option<Task<()>>,
     motion: Motion,
     _subscriptions: Vec<Subscription>,
@@ -132,11 +192,11 @@ impl Dock {
                     if this.menu.as_ref().is_some_and(|(_, id)| !entries.iter().any(|app| app.id() == id.as_ref())) {
                         this.menu = None;
                     }
-                    if this.hover.as_ref().is_some_and(|hover| {
-                        !entries
-                            .get(hover.index)
-                            .is_some_and(|app| app.id() == hover.id && source_for(app) == hover.source)
-                    }) {
+                    if this
+                        .hover
+                        .as_ref()
+                        .is_some_and(|hover| !entries.get(hover.index).is_some_and(|app| app.id() == hover.id))
+                    {
                         this.dismiss(cx);
                     }
                 }
@@ -150,6 +210,7 @@ impl Dock {
             menu: None,
             slots: Rc::default(),
             hover: None,
+            preview: None,
             show_card: None,
             motion: Motion {
                 from: Wave::default(),
@@ -162,8 +223,20 @@ impl Dock {
     }
 
     pub fn dismiss(&mut self, cx: &mut Context<Self>) {
+        let had_preview = self.preview.take().is_some();
         self.show_card = None;
-        if self.hover.take().is_some() || self.motion.to.strength > 0. {
+        if self.hover.take().is_some() || had_preview {
+            self.motion.retarget(None);
+            cx.notify();
+        }
+    }
+
+    fn leave_hover(&mut self, cx: &mut Context<Self>) {
+        self.show_card = None;
+        if self.hover.take().is_some() {
+            if let Some(preview) = &mut self.preview {
+                preview.motion.retarget(false, self.motion.enabled, Instant::now());
+            }
             self.motion.retarget(None);
             cx.notify();
         }
@@ -177,22 +250,29 @@ impl Dock {
             let slots = self.slots.borrow();
             slots.iter().position(|slot| slot.contains(&position)).and_then(|index| {
                 let app = self.store.read(cx).dock.get(index)?;
-                Some((index, app.id().to_owned(), source_for(app), f32::from(position.x - slots[0].center().x)))
+                Some((index, app.id().to_owned(), f32::from(position.x - slots[0].center().x)))
             })
         };
-        let Some((index, id, source, x)) = hit else {
-            self.dismiss(cx);
+        let Some((index, id, x)) = hit else {
+            self.leave_hover(cx);
             return;
         };
         if self.hover.as_ref().is_none_or(|hover| hover.id != id) {
             if self.hover.is_none() {
                 self.motion.enabled = win32::animations_enabled();
             }
-            self.hover = Some(Hover { id, index, source, card: None });
-            self.show_card = Some(cx.spawn_in(window, async move |dock, cx| {
-                cx.background_executor().timer(PREVIEW_DELAY).await;
-                let _ = dock.update_in(cx, |this, window, cx| this.open_card(window, cx));
-            }));
+            let returning = self.preview.as_mut().is_some_and(|preview| {
+                let same_icon = preview.id == id;
+                preview.motion.retarget(same_icon, self.motion.enabled, Instant::now());
+                same_icon
+            });
+            self.hover = Some(Hover { id, index });
+            self.show_card = (!returning).then(|| {
+                cx.spawn_in(window, async move |dock, cx| {
+                    cx.background_executor().timer(PREVIEW_DELAY).await;
+                    let _ = dock.update_in(cx, |this, window, cx| this.open_card(window, cx));
+                })
+            });
             cx.notify();
         }
         if self.motion.enabled && ((x - self.motion.to.x).abs() >= 0.5 || self.motion.to.strength == 0.) {
@@ -202,29 +282,38 @@ impl Dock {
     }
 
     fn open_card(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let Some(hover) = self.hover.as_mut() else { return };
+        let Some(hover) = self.hover.as_ref() else { return };
         let slots = self.slots.borrow();
-        if !window.is_window_hovered()
-            || !slots.get(hover.index).is_some_and(|slot| slot.contains(&window.mouse_position()))
-        {
+        let Some(&slot) = slots.get(hover.index) else { return };
+        if !window.is_window_hovered() || !slot.contains(&window.mouse_position()) {
             return;
         }
         let store = self.store.read(cx);
         let Some(app) = store.dock.get(hover.index).filter(|app| app.id() == hover.id) else { return };
-        let source = app.preview_window();
-        hover.card = Some(Card {
-            title: source.map_or_else(|| app.title.clone(), |window| window.title.clone()),
-            icon: store.icons.get(&app.key).cloned().flatten(),
-            running: !app.windows.is_empty(),
-            image: source.and_then(|source| LiveThumbnail::open(window, source)),
+        self.preview = Some(Preview {
+            id: hover.id.clone(),
+            anchor: slot,
+            card: Card::open(app, store, window),
+            motion: PreviewMotion::new(self.motion.enabled, Instant::now()),
         });
         cx.notify();
     }
 
-    fn render_card(&mut self, window: &Window, t: &helios_theme::Theme) -> Option<AnyElement> {
-        let hover = self.hover.as_mut()?;
-        let card = hover.card.as_mut()?;
-        let slot = *self.slots.borrow().get(hover.index)?;
+    fn refresh_card(&mut self, window: &Window, cx: &Context<Self>) {
+        let Some(preview) = self.preview.as_mut().filter(|preview| preview.motion.visible) else { return };
+        let Some(hover) = self.hover.as_ref() else { return };
+        let store = self.store.read(cx);
+        let Some(app) = store.dock.get(hover.index).filter(|app| app.id() == hover.id) else { return };
+        let running = !app.windows.is_empty();
+        if preview.card.source != source_for(app) || preview.card.running != running {
+            preview.card = Card::open(app, store, window);
+        }
+    }
+
+    fn render_card(&mut self, window: &Window, t: &helios_theme::Theme, reveal: f32) -> Option<AnyElement> {
+        let preview = self.preview.as_mut()?;
+        let card = &mut preview.card;
+        let slot = preview.anchor;
         let viewport = window.viewport_size();
         if viewport.width < px(32.) {
             return None;
@@ -235,10 +324,10 @@ impl Dock {
         let fitted = card.image.as_ref().map(|image| image.fitted_size(size(max_width - inset * 2., px(176.))));
         let width = fitted.map_or(px(0.), |media| media.width + inset * 2.).max(px(190.).min(max_width));
         let left = (slot.center().x - width / 2.).clamp(px(8.), viewport.width - width - px(8.));
-        let bottom = slot.top() - px(23.);
+        let bottom = slot.top() - px(23. - 8. * (1. - reveal));
         let image_visible = card.image.as_mut().zip(fitted).is_some_and(|(image, media)| {
             let origin = point(left + (width - media.width) / 2., bottom - inset - media.height);
-            image.present(Bounds::new(origin, media), window.scale_factor())
+            image.present(Bounds::new(origin, media), window.scale_factor(), reveal)
         });
         if !image_visible {
             card.image = None;
@@ -256,6 +345,7 @@ impl Dock {
         let content =
             div()
                 .w(width)
+                .opacity(reveal)
                 .bg(hsla(t.color.glass_elevated).opacity(1.))
                 .text_color(hsla(t.color.text_primary))
                 .text_size(px(13.))
@@ -296,10 +386,17 @@ fn divider(t: &helios_theme::Theme) -> impl IntoElement {
 impl Render for Dock {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.hover.is_some() && !window.is_window_hovered() {
-            self.dismiss(cx);
+            self.leave_hover(cx);
         }
-        let (wave, animating) = self.motion.sample(Instant::now());
-        if animating {
+        let now = Instant::now();
+        let (wave, animating) = self.motion.sample(now);
+        let (reveal, preview_animating) =
+            self.preview.as_ref().map_or((0., false), |preview| preview.motion.sample(now));
+        if reveal == 0. && !preview_animating {
+            self.preview = None;
+        }
+        self.refresh_card(window, cx);
+        if animating || preview_animating {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
         }
         let t = theme(cx);
@@ -499,14 +596,14 @@ impl Render for Dock {
             .items_center()
             .on_hover(cx.listener(|this, hovered, _, cx| {
                 if !hovered {
-                    this.dismiss(cx);
+                    this.leave_hover(cx);
                 }
             }))
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
                 if event.pressed_button.is_none() {
                     this.pointer_moved(event.position, window, cx);
                 } else {
-                    this.dismiss(cx);
+                    this.leave_hover(cx);
                 }
             }))
             .on_scroll(cx.listener(|this, _, _, cx| this.dismiss(cx)))
@@ -519,7 +616,7 @@ impl Render for Dock {
                     .children(apps)
                     .on_children_prepainted(move |bounds, _, _| *slots.borrow_mut() = bounds),
             );
-        let card = self.render_card(window, &t);
+        let card = self.render_card(window, &t, reveal);
         let shelf = div()
             .absolute()
             .left(px(4.))
@@ -557,6 +654,39 @@ impl Render for Dock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_reverses_from_its_current_opacity_and_stops_after_exit() {
+        let now = Instant::now();
+        let mut motion = PreviewMotion::new(true, now);
+        assert_eq!(motion.sample(now), (0., true));
+        let leaving = now + PREVIEW_ENTER / 2;
+        let halfway = motion.sample(leaving).0;
+        assert!(halfway > 0. && halfway < 1.);
+        motion.retarget(false, true, leaving);
+        assert_eq!(motion.sample(leaving), (halfway, true));
+
+        let returning = leaving + PREVIEW_EXIT / 2;
+        let fading = motion.sample(returning).0;
+        assert!(fading > 0. && fading < halfway);
+        motion.retarget(true, true, returning);
+        assert_eq!(motion.sample(returning), (fading, true));
+        let shown = returning + PREVIEW_ENTER;
+        assert_eq!(motion.sample(shown), (1., false));
+        motion.retarget(false, true, shown);
+        assert_eq!(motion.sample(shown + PREVIEW_EXIT), (0., false));
+    }
+
+    #[test]
+    fn preview_snaps_with_windows_animations_disabled() {
+        let now = Instant::now();
+        let mut motion = PreviewMotion::new(false, now);
+        assert_eq!(motion.sample(now), (1., false));
+        motion.retarget(false, false, now);
+        assert_eq!(motion.sample(now), (0., false));
+        motion.retarget(true, false, now);
+        assert_eq!(motion.sample(now), (1., false));
+    }
 
     #[test]
     fn magnification_peaks_at_the_pointer_and_falls_off_to_the_neighbors() {
