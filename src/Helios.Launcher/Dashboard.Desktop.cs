@@ -109,8 +109,20 @@ public sealed partial class Dashboard
         ProjectsPanel.MaxWidth = _shellHome ? double.PositiveInfinity : 760;
         ProjectsPanel.HorizontalAlignment = _shellHome ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
         ProjectsPanel.Margin = _shellHome ? new Thickness(0) : new Thickness(0, 10, 0, 10);
-        ProjectsPanel.Padding = _shellHome ? new Thickness(18, 16, 18, 16) : new Thickness(22, 16, 22, 20);
-        ProjectsPanel.CornerRadius = new CornerRadius(_shellHome ? 22 : 20);
+        ProjectsPanel.Padding = _shellHome ? new Thickness(18, 14, 18, 16) : new Thickness(22, 16, 22, 20);
+        ProjectsPanel.CornerRadius = new CornerRadius(20);
+        // On the desktop Projects is one of the widgets, so it wears their glass and their header.
+        ProjectsPanel.Background = ThemeBrush(_shellHome ? "HeliosWidgetFill" : "HeliosShellPanel");
+        ProjectsPanel.BorderBrush = ThemeBrush(_shellHome ? "HeliosWidgetEdge" : "HeliosShellEdge");
+        ProjectsGlyph.Visibility = Visible(_shellHome);
+        ProjectsLabel.FontSize = _shellHome ? 11 : 13;
+        ProjectsLabel.CharacterSpacing = _shellHome ? 140 : 160;
+        ProjectsLabel.Foreground = ThemeBrush(_shellHome ? "HeliosMuted" : "HeliosAccentText");
+        PinProjectButton.MinHeight = _shellHome ? 30 : 36;
+        PinProjectButton.Padding = _shellHome ? new Thickness(12, 0, 12, 0) : new Thickness(14, 6, 14, 6);
+        PinProjectButton.FontSize = _shellHome ? 12 : 14;
+        PinProjectButton.Margin = _shellHome ? new Thickness(0, -4, -6, -4) : new Thickness(0);
+        ProjectEmpty.FontSize = _shellHome ? 13 : 15;
         ProjectName.FontSize = _shellHome ? 22 : 30;
         ProjectCodingText.MaxWidth = compact ? 144 : _shellHome ? 96 : double.PositiveInfinity;
         // The secondary actions keep their icons and tooltips, and the coding app keeps its name.
@@ -267,7 +279,7 @@ public sealed partial class Dashboard
         _calendarDay = today;
         var culture = System.Globalization.CultureInfo.CurrentCulture;
         var firstDay = culture.DateTimeFormat.FirstDayOfWeek;
-        CalendarTitle.Text = now.ToString("MMMM yyyy", culture);
+        CalendarTitle.Text = now.ToString("MMMM yyyy", culture).ToUpper(culture);
         int week = culture.Calendar.GetWeekOfYear(now, culture.DateTimeFormat.CalendarWeekRule, firstDay);
         CalendarWeek.Text = $"WEEK {week}";
         CalendarGrid.Children.Clear();
@@ -367,7 +379,7 @@ public sealed partial class Dashboard
         if (DesktopRecent.ItemsSource is not Tile[] tiles || !tiles.Select(tile => tile.Game).SequenceEqual(recent))
             DesktopRecent.ItemsSource = recent.Select(game => new Tile(game, RecentTileStyle)).ToArray();
         DesktopRecentCard.Visibility = Visible(recent.Count > 0);
-        DesktopRecentTitle.Text = recent.Any(game => game.LastLaunch is not null) ? "Jump back in" : "Your games";
+        DesktopRecentTitle.Text = recent.Any(game => game.LastLaunch is not null) ? "JUMP BACK IN" : "YOUR GAMES";
 
         static string CountLabel(int count, string noun) => count == 1 ? $"1 {noun}" : $"{count} {noun}s";
     }
@@ -421,8 +433,10 @@ public sealed partial class Dashboard
             return;
         var culture = System.Globalization.CultureInfo.CurrentCulture;
         string wake = now.Date.AddHours(ShellWidgets.WakeHour).ToString(_preferences.Clock24Hour ? "HH:mm" : "t", culture);
-        string rest = $"Sleep now and you still get {ShellWidgets.Duration(ShellWidgets.UntilWake(now))} before {wake}.";
+        // The wake time sits in the header, so the body only says how much sleep is left.
+        string rest = $"Sleep now and you still get {ShellWidgets.Duration(ShellWidgets.UntilWake(now))}.";
         NightHeadline.Text = ShellWidgets.NightHeadline(now);
+        NightWake.Text = $"Wake {wake}";
         NightDetail.Text = _keepAwake ? rest + " Keep awake is on, so this PC will not sleep by itself." : rest;
         // Modern Standby PCs sleep by turning the display off, as the power menu does.
         bool standby = _modernStandby ??= Power.IsModernStandby();
@@ -438,6 +452,9 @@ public sealed partial class Dashboard
         else
             RunPower(PowerAction.Sleep, "Requesting sleep…");
     }
+
+    private void SystemTaskManagerClicked(object sender, RoutedEventArgs args) =>
+        OpenSystemSurface(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "Taskmgr.exe"), "Task Manager");
 
     private void NightLockClicked(object sender, RoutedEventArgs args)
     {

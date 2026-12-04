@@ -343,8 +343,8 @@ public sealed partial class Dashboard
                 }
             }
             Replace(PluginBar, bar);
-            // The desktop's widget column holds them windowed; the full-screen shell shows them under Workspaces.
-            Panel host = _shellHome ? ShellWorkspaceWidgets : WorkspaceWidgets, other = _shellHome ? WorkspaceWidgets : ShellWorkspaceWidgets;
+            // The desktop's widget column holds them, in the shell (whose Work view is that desktop) and in a window.
+            Panel host = WorkspaceWidgets, other = ShellWorkspaceWidgets;
             Replace(other, []);
             other.Visibility = Visibility.Collapsed;
             Replace(host, workspace);

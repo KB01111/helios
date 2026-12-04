@@ -66,6 +66,17 @@
                     <SolidColorBrush x:Key="HeliosAccentSoft" Color="#472563EB" />
                     <SolidColorBrush x:Key="HeliosOnAccent" Color="#FFFFFF" />
                     <SolidColorBrush x:Key="HeliosMuted" Color="#BCD9E2F5" />
+                    <!-- Widget glass edge: lit from above and fading toward the bottom, like light on a glass card. -->
+                    <LinearGradientBrush x:Key="HeliosWidgetEdge" StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Color="#40D6E1FF" Offset="0" />
+                        <GradientStop Color="#14C8D7FF" Offset=".45" />
+                        <GradientStop Color="#0AC8D7FF" Offset="1" />
+                    </LinearGradientBrush>
+                    <!-- Widget glass: a breath lighter at the top, so cards read as raised from the wallpaper. -->
+                    <LinearGradientBrush x:Key="HeliosWidgetFill" StartPoint="0,0" EndPoint="0,1">
+                        <GradientStop Color="#C8111B30" Offset="0" />
+                        <GradientStop Color="#C20A1222" Offset="1" />
+                    </LinearGradientBrush>
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="Light">
                     <SolidColorBrush x:Key="HeliosBase" Color="#EEF2F8" />
@@ -85,6 +96,8 @@
                     <SolidColorBrush x:Key="HeliosAccentSoft" Color="#331D4ED8" />
                     <SolidColorBrush x:Key="HeliosOnAccent" Color="#FFFFFF" />
                     <SolidColorBrush x:Key="HeliosMuted" Color="#B30F172A" />
+                    <SolidColorBrush x:Key="HeliosWidgetEdge" Color="#1F0B1A3A" />
+                    <SolidColorBrush x:Key="HeliosWidgetFill" Color="#D9F8FAFD" />
                     <SolidColorBrush x:Key="SystemControlFocusVisualPrimaryBrush" Color="#1D4ED8" />
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="HighContrast">
@@ -105,6 +118,8 @@
                     <SolidColorBrush x:Key="HeliosAccentText" Color="{ThemeResource SystemColorHighlightColor}" />
                     <SolidColorBrush x:Key="HeliosAccentSoft" Color="{ThemeResource SystemColorHighlightColor}" />
                     <SolidColorBrush x:Key="HeliosMuted" Color="{ThemeResource SystemColorWindowTextColor}" />
+                    <SolidColorBrush x:Key="HeliosWidgetEdge" Color="{ThemeResource SystemColorWindowTextColor}" />
+                    <SolidColorBrush x:Key="HeliosWidgetFill" Color="{ThemeResource SystemColorWindowColor}" />
                 </ResourceDictionary>
             </ResourceDictionary.ThemeDictionaries>
 
@@ -200,13 +215,59 @@
                 <Setter Property="Padding" Value="18,0" />
                 <Setter Property="MinHeight" Value="54" />
             </Style>
-            <!-- Desktop widgets: the island glass in a card, so they sit on the wallpaper like the bar does. -->
+            <!-- Desktop widgets: edge-lit glass cards on the wallpaper, the same family as the bar's islands. -->
             <Style x:Key="HeliosWidget" TargetType="Border">
-                <Setter Property="Background" Value="{ThemeResource HeliosIslandFill}" />
-                <Setter Property="BorderBrush" Value="{ThemeResource HeliosChip}" />
+                <Setter Property="Background" Value="{ThemeResource HeliosWidgetFill}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource HeliosWidgetEdge}" />
                 <Setter Property="BorderThickness" Value="1" />
-                <Setter Property="CornerRadius" Value="22" />
-                <Setter Property="Padding" Value="18,16" />
+                <Setter Property="CornerRadius" Value="20" />
+                <Setter Property="Padding" Value="18,14,18,16" />
+            </Style>
+            <!-- The widget header: accent glyph, quiet caps label, and one fact or action on the right. -->
+            <Style x:Key="HeliosWidgetGlyph" TargetType="FontIcon">
+                <Setter Property="FontSize" Value="14" />
+                <Setter Property="Foreground" Value="{ThemeResource HeliosAccentText}" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+            </Style>
+            <Style x:Key="HeliosWidgetLabel" TargetType="TextBlock">
+                <Setter Property="FontSize" Value="11" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+                <Setter Property="CharacterSpacing" Value="140" />
+                <Setter Property="Foreground" Value="{ThemeResource HeliosMuted}" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+                <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+            </Style>
+            <Style x:Key="HeliosWidgetMeta" TargetType="TextBlock">
+                <Setter Property="FontSize" Value="12" />
+                <Setter Property="Foreground" Value="{ThemeResource HeliosMuted}" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+            </Style>
+            <Style x:Key="HeliosWidgetHeadline" TargetType="TextBlock">
+                <Setter Property="FontSize" Value="19" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+                <Setter Property="TextWrapping" Value="Wrap" />
+            </Style>
+            <Style x:Key="HeliosWidgetBody" TargetType="TextBlock">
+                <Setter Property="FontSize" Value="13" />
+                <Setter Property="LineHeight" Value="19" />
+                <Setter Property="Foreground" Value="{ThemeResource HeliosMuted}" />
+                <Setter Property="TextWrapping" Value="Wrap" />
+            </Style>
+            <Style x:Key="HeliosWidgetRowLabel" TargetType="TextBlock">
+                <Setter Property="FontSize" Value="13" />
+                <Setter Property="Foreground" Value="{ThemeResource HeliosMuted}" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+            </Style>
+            <!-- A small header action: quiet until hovered, so the card's content leads. -->
+            <Style x:Key="HeliosWidgetAction" TargetType="Button" BasedOn="{StaticResource HeliosPill}">
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="Foreground" Value="{ThemeResource HeliosMuted}" />
+                <Setter Property="Padding" Value="9,0" />
+                <Setter Property="MinHeight" Value="28" />
+                <Setter Property="MinWidth" Value="28" />
+                <Setter Property="CornerRadius" Value="14" />
+                <Setter Property="FontSize" Value="12" />
+                <Setter Property="Margin" Value="0,-6,-8,-6" />
             </Style>
             <!-- Control Center tiles: an icon disc, a name and a state; on wears the accent. -->
             <Style x:Key="HeliosControlTile" TargetType="Button" BasedOn="{StaticResource HeliosPill}">
