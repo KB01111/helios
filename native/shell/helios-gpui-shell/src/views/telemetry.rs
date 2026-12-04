@@ -81,11 +81,13 @@ impl Telemetry {
                         // desktop would read as a few fps because the pill redrew to say "idle".
                         let own = history.iter().filter(|(_, _, repainted)| *repainted).count() as u64;
                         match recent.subtract(oldest) {
-                            Ok(()) => Reading {
-                                fps: (recent.len().saturating_sub(own) as f64 / elapsed).round() as u32,
-                                max_ms: recent.max() as f32 / 1_000_000.0,
-                                hz,
-                            },
+                            Ok(()) => {
+                                let fps = (recent.len().saturating_sub(own) as f64 / elapsed).round() as u32;
+                                // Only the pill's own repaints: report idle with no max, or that max would change
+                                // the reading, which repaints the pill, which changes the max… forever.
+                                let max_ms = if fps == 0 { 0.0 } else { recent.max() as f32 / 1_000_000.0 };
+                                Reading { fps, max_ms, hz }
+                            }
                             Err(_) => Reading { fps: 0, max_ms: 0.0, hz },
                         }
                     }
