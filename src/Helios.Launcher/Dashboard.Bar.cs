@@ -177,6 +177,7 @@ public sealed partial class Dashboard
         if (thumbnail is null)
         {
             MediaArt.Source = IslandArt.Source = DesktopMediaArt.Source = ControlMediaArt.Source = null;
+            DesktopMediaWash.Background = null;
             return;
         }
         try
@@ -187,14 +188,22 @@ public sealed partial class Dashboard
             if (!ReferenceEquals(thumbnail, _mediaArtSource))
                 return; // The track changed while this loaded.
             MediaArt.Source = IslandArt.Source = DesktopMediaArt.Source = ControlMediaArt.Source = bitmap;
+            // The cover washes the whole Now playing card; the scrim above it keeps the text readable.
+            DesktopMediaWash.Background = _highContrast ? null
+                : new Microsoft.UI.Xaml.Media.ImageBrush { ImageSource = bitmap, Stretch = Microsoft.UI.Xaml.Media.Stretch.UniformToFill };
             if (AnimationsEnabled)
+            {
                 Motion.Fade(IslandArt, 1, 240);
+                DesktopMediaWash.Opacity = 0;
+                Motion.Fade(DesktopMediaWash, .55f, 520);
+            }
         }
         catch (Exception error) when (error is System.Runtime.InteropServices.COMException or IOException or UnauthorizedAccessException)
         {
             if (!ReferenceEquals(thumbnail, _mediaArtSource))
                 return;
             MediaArt.Source = IslandArt.Source = DesktopMediaArt.Source = ControlMediaArt.Source = null;
+            DesktopMediaWash.Background = null;
         }
     }
 

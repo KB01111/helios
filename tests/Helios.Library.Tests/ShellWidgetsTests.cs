@@ -169,6 +169,16 @@ public sealed class ShellWidgetsTests
     }
 
     [Fact]
+    public void NightProgress_RunsFromNineInTheEveningToTheWakeHour()
+    {
+        Assert.Equal(0, ShellWidgets.NightProgress(new DateTime(2026, 12, 3, 21, 0, 0)));
+        Assert.Equal(.3, ShellWidgets.NightProgress(new DateTime(2026, 12, 4, 0, 0, 0)), 3); // 3 h of a 10 h night.
+        Assert.Equal(.5, ShellWidgets.NightProgress(new DateTime(2026, 12, 4, 2, 0, 0)), 3);
+        Assert.Equal(1, ShellWidgets.NightProgress(new DateTime(2026, 12, 4, 7, 0, 0)));
+        Assert.Equal(1, ShellWidgets.NightProgress(new DateTime(2026, 12, 4, 9, 0, 0))); // Past wake: clamped.
+    }
+
+    [Fact]
     public void UntilWake_RollsToTheNextMorning()
     {
         Assert.Equal(new TimeSpan(8, 40, 0), ShellWidgets.UntilWake(new DateTime(2026, 12, 3, 22, 20, 0)));

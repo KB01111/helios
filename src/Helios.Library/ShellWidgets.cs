@@ -106,6 +106,23 @@ public static class ShellWidgets
         return wake.ToUniversalTime() - now.ToUniversalTime();
     }
 
+    /// <summary>The hour the night card's timeline starts: the evening the card first appears.</summary>
+    public const int NightStartHour = 21;
+
+    /// <summary>
+    /// How far through the night <paramref name="now"/> is, from 21:00 to the wake hour (0 at 21:00, 1 at wake). The
+    /// night card draws it as a timeline whose remainder is the sleep that is left.
+    /// </summary>
+    public static double NightProgress(DateTime now, int wakeHour = WakeHour)
+    {
+        var start = now.Date.AddHours(NightStartHour);
+        if (now < start)
+            start = start.AddDays(-1);
+        var wake = start.Date.AddDays(1).AddHours(Math.Clamp(wakeHour, 0, 23));
+        double total = (wake - start).TotalMinutes;
+        return total <= 0 ? 1 : Math.Clamp((now - start).TotalMinutes / total, 0, 1);
+    }
+
     /// <summary>"7 h 20 min", "45 min": whole minutes, rounded down.</summary>
     public static string Duration(TimeSpan span)
     {

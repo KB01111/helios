@@ -32,6 +32,10 @@ public sealed partial class Dashboard
     private readonly StatsHistory _cpuHistory = new(SparkSamples);
     private readonly StatsHistory _netHistory = new(SparkSamples);
     private DateOnly _calendarDay;
+    private RingGauge _cpuRing = null!;
+    private RingGauge _memoryRing = null!;
+    private RingGauge _diskRing = null!;
+    private RingGauge _dayRing = null!;
     private string? _wallpaperAccentPath;
     private int _wallpaperAccentRequest;
 
@@ -63,6 +67,16 @@ public sealed partial class Dashboard
         };
         foreach (var button in new[] { DockStart, CompactProjectsButton, DockExplorer, DockSwitcher, DockLibrary })
             WireDockButton(button);
+        _cpuRing = new RingGauge(64, 6, 14, warnAt: .9);
+        _memoryRing = new RingGauge(64, 6, 14, warnAt: .9);
+        _diskRing = new RingGauge(64, 6, 14, warnAt: .9);
+        _dayRing = new RingGauge(50, 5, 12);
+        CpuRingHost.Child = _cpuRing;
+        MemoryRingHost.Child = _memoryRing;
+        DiskRingHost.Child = _diskRing;
+        DayRingHost.Child = _dayRing;
+        foreach (var card in new FrameworkElement[] { DesktopNightCard, DesktopMediaCard, DesktopSystemCard, DesktopCalendarCard, DesktopRecentCard })
+            LiftOnHover(card);
         // The dock rises out of the bottom edge and grows from its base.
         Dock.SizeChanged += (_, args) => Dock.CenterPoint = new Vector3((float)args.NewSize.Width / 2, (float)args.NewSize.Height, 0);
         ApplyDesktopWidgets();
@@ -228,18 +242,23 @@ public sealed partial class Dashboard
             return;
         _cpuHistory.Add(reading.CpuPercent);
         _netHistory.Add(reading.DownloadPerSecond + reading.UploadPerSecond);
-        CpuText.Text = $"{reading.CpuPercent:0}%";
         NetDownText.Text = "↓ " + ShellWidgets.RateLabel(reading.DownloadPerSecond);
         NetUpText.Text = "↑ " + ShellWidgets.RateLabel(reading.UploadPerSecond);
-        MemoryBar.Value = reading.MemoryTotal == 0 ? 0 : (double)reading.MemoryUsed / reading.MemoryTotal;
-        MemoryText.Text = $"{ShellWidgets.Bytes(reading.MemoryUsed)} / {ShellWidgets.Bytes(reading.MemoryTotal)}";
-        DiskBar.Value = reading.DiskTotal == 0 ? 0 : (double)reading.DiskUsed / reading.DiskTotal;
-        DiskText.Text = $"{ShellWidgets.Bytes(reading.DiskTotal - reading.DiskUsed)} free";
-        SystemUptime.Text = $"UP {ShellWidgets.Uptime(reading.Uptime).ToUpperInvariant()}";
-        DrawSpark(CpuSpark, CpuLine, CpuFill, _cpuHistory, ceiling: 100);
+        double memory = reading.MemoryTotal == 0 ? 0 : (double)reading.MemoryUsed / reading.MemoryTotal;
+        double disk = reading.DiskTotal == 0 ? 0 : (double)reading.DiskUsed / reading.DiskTotal;
+        _cpuRing.Set(reading.CpuPercent / 100, $"{reading.CpuPercent:0}%");
+        _memoryRing.Set(memory, $"{memory * 100:0}%");
+        _diskRing.Set(disk, $"{disk * 100:0}%");
+        string memoryDetail = $"{ShellWidgets.Bytes(reading.MemoryUsed)} / {ShellWidgets.Bytes(reading.MemoryTotal)}";
+        string diskFree = $"{ShellWidgets.Bytes(reading.DiskTotal - reading.DiskUsed)} free";
+        MemoryText.Text = "Memory";
+        DiskText.Text = "Disk";
+        ToolTipService.SetToolTip(MemoryRingHost, $"Memory: {memoryDetail}");
+        ToolTipService.SetToolTip(DiskRingHost, $"Disk: {diskFree}");
+        SystemUptime.Text = $"Up {ShellWidgets.Uptime(reading.Uptime)}";
         DrawSpark(NetSpark, NetLine, NetFill, _netHistory, ceiling: null);
         AutomationPropertiesHelper.SetName(DesktopSystemCard,
-            $"System: CPU {reading.CpuPercent:0} percent, memory {MemoryText.Text}, {DiskText.Text}");
+            $"System: CPU {reading.CpuPercent:0} percent, memory {memoryDetail}, disk {diskFree}");
     }
 
     private static void DrawSpark(FrameworkElement host, Microsoft.UI.Xaml.Shapes.Polyline line,
@@ -272,23 +291,26 @@ public sealed partial class Dashboard
     private void RenderCalendar(DateTime now)
     {
         var today = DateOnly.FromDateTime(now);
-        DayProgressBar.Value = ShellWidgets.DayProgress(now);
-        DayProgressText.Text = $"{(1 - ShellWidgets.DayProgress(now)) * 24:0.#} h left";
+        double left = 1 - ShellWidgets.DayProgress(now);
+        _dayRing.Set(left, $"{left * 24:0.#}h");
         if (today == _calendarDay)
             return;
         _calendarDay = today;
         var culture = System.Globalization.CultureInfo.CurrentCulture;
         var firstDay = culture.DateTimeFormat.FirstDayOfWeek;
-        CalendarTitle.Text = now.ToString("MMMM yyyy", culture).ToUpper(culture);
+        CalendarDay.Text = now.Day.ToString(culture);
+        string weekday = now.ToString("dddd", culture);
+        CalendarWeekday.Text = weekday.Length > 0 ? char.ToUpper(weekday[0], culture) + weekday[1..] : weekday;
+        CalendarTitle.Text = now.ToString("MMMM yyyy", culture);
         int week = culture.Calendar.GetWeekOfYear(now, culture.DateTimeFormat.CalendarWeekRule, firstDay);
-        CalendarWeek.Text = $"WEEK {week}";
+        CalendarWeek.Text = $"Week {week}";
         CalendarGrid.Children.Clear();
         CalendarGrid.ColumnDefinitions.Clear();
         CalendarGrid.RowDefinitions.Clear();
         for (int column = 0; column < 7; column++)
             CalendarGrid.ColumnDefinitions.Add(new ColumnDefinition());
         for (int row = 0; row < 7; row++)
-            CalendarGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(row == 0 ? 22 : 32) });
+            CalendarGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(row == 0 ? 22 : 30) });
         var headings = ShellWidgets.WeekdayHeadings(firstDay, culture);
         for (int column = 0; column < 7; column++)
             CalendarGrid.Children.Add(Cell(new TextBlock
@@ -311,7 +333,7 @@ public sealed partial class Dashboard
                 VerticalAlignment = VerticalAlignment.Center,
             };
             UIElement cell = day.IsToday
-                ? new Border { Width = 30, Height = 30, CornerRadius = new CornerRadius(15), Background = ThemeBrush("HeliosAccent"), Child = label }
+                ? new Border { Width = 28, Height = 28, CornerRadius = new CornerRadius(14), Background = ThemeBrush("HeliosAccent"), Child = label }
                 : label;
             CalendarGrid.Children.Add(Cell(cell, 1 + index / 7, index % 7));
         }
@@ -437,6 +459,12 @@ public sealed partial class Dashboard
         string rest = $"Sleep now and you still get {ShellWidgets.Duration(ShellWidgets.UntilWake(now))}.";
         NightHeadline.Text = ShellWidgets.NightHeadline(now);
         NightWake.Text = $"Wake {wake}";
+        // The timeline: what is behind the dot is the night so far; the bright trail ahead is the sleep that is left.
+        double through = ShellWidgets.NightProgress(now);
+        NightPassed.Width = new GridLength(Math.Max(through, .0001), GridUnitType.Star);
+        NightLeft.Width = new GridLength(Math.Max(1 - through, .0001), GridUnitType.Star);
+        NightStart.Text = now.Date.AddHours(ShellWidgets.NightStartHour).ToString(_preferences.Clock24Hour ? "HH:mm" : "t", culture);
+        NightEnd.Text = wake;
         NightDetail.Text = _keepAwake ? rest + " Keep awake is on, so this PC will not sleep by itself." : rest;
         // Modern Standby PCs sleep by turning the display off, as the power menu does.
         bool standby = _modernStandby ??= Power.IsModernStandby();
@@ -451,6 +479,15 @@ public sealed partial class Dashboard
             RunPower(PowerAction.TurnOffDisplay, "Requesting display off…");
         else
             RunPower(PowerAction.Sleep, "Requesting sleep…");
+    }
+
+    /// <summary>A card rises a few pixels under the pointer, like lifting a card off the desk.</summary>
+    private static void LiftOnHover(FrameworkElement card)
+    {
+        ShellTransitions.SmoothProperties(card, ShellTransitions.Smooth.Translation, 200);
+        card.PointerEntered += (_, _) => card.Translation = new Vector3(0, -3, 0);
+        card.PointerExited += (_, _) => card.Translation = Vector3.Zero;
+        card.PointerCanceled += (_, _) => card.Translation = Vector3.Zero;
     }
 
     private void SystemTaskManagerClicked(object sender, RoutedEventArgs args) =>

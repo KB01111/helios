@@ -191,6 +191,12 @@ public sealed partial class Dashboard
             }
         }
 
+        // The widgets' corner glow is a pool of the accent mixed into their navy glass.
+        foreach (var dark in DarkDictionaries())
+            if (dark.TryGetValue("HeliosWidgetFill", out object? glow) && glow is RadialGradientBrush radial && radial.GradientStops.Count > 0)
+                radial.GradientStops[0].Color = ColorHelper.FromArgb(0xD2, Mix(17, rgb.R), Mix(27, rgb.G), Mix(48, rgb.B));
+
+        static byte Mix(byte navy, byte accent) => (byte)(navy + (accent - navy) * 0.22);
         static byte Lighten(byte value) => (byte)(value + (255 - value) * 0.2);
         static void SetColor(ResourceDictionary dictionary, string key, global::Windows.UI.Color color)
         {
