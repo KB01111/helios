@@ -1,0 +1,118 @@
+# The GPUI desktop shell
+
+`native/shell/helios-gpui-shell` is the always-on Helios desktop: the top bar, the hero clock and app grid, the widget rail and the dock, drawn with [GPUI](https://crates.io/crates/gpui-fast) (`gpui-fast` 0.1.20, Zed's GPU UI framework, DirectX 11 on Windows). The WinUI 3 app (`src/Helios.Launcher`) becomes the hub: it opens on demand for Settings and the game library, and the desktop no longer depends on it running.
+
+## Why a second renderer now
+
+[Decision 1 in the architecture record](README.md#3-decisions) kept WinUI 3 as the only renderer. That still holds for plugins: plugin UI stays declarative and never renders. The desktop itself is the exception, for three reasons.
+
+- **The desktop is on screen all day.** A XAML page that hosts the desktop keeps the .NET runtime, the XAML tree and the compositor resident. GPUI redraws only the entities that call `notify()`, so an idle desktop draws no frames. The telemetry pill shows "idle · 0 redraws".
+- **Frame budget.** At 240 Hz a frame has 4.16 ms. GPUI lays out and paints in one Rust pass with no garbage collector, and `AnyView::cached` reuses whole subtrees (the top bar, hero, grid, rail and dock) when nothing in them changed.
+- **Isolation.** A hub crash, update or restart no longer takes the desktop with it. The shell is one small native process (about 16 MB on disk in release).
+
+What stays in C#: Settings, the game library, Xbox mode integration, the overlay and everything WinRT-heavy. The shell does not reimplement them; it asks the hub.
+
+## Processes
+
+```text
+helios-gpui-shell.exe (always on, per user)                    Helios.Launcher.exe (on demand)
+  GPUI window: top bar · hero · grid · rail · dock               Settings, library, Xbox mode
+  pipe server  \\.\pipe\helios-shell-ipc-<SID>  ◄── ShellLink ── Dashboard.ShellHub.cs (connects when running)
+  watches theme.json  ◄──────────── shared file ─────────────►  watches and writes the accent
+  no hub? opens helios-launcher://settings/<page>  ───────────►  LaunchRequest → Settings page
+```
+
+- The shell starts at sign-in (see [the README](../../README.md#the-gpui-desktop-shell)) and is single-instance: the pipe is created with `first_pipe_instance`, so a second copy exits with "already running".
+- When the hub is running, Settings in the top bar sends `open_settings` over the pipe. When it is not, the shell activates `helios-launcher://settings[/page]`. The page name may contain only letters, digits and dashes. Windows starts the packaged hub, and its `LaunchRequest` opens that page once the intro has finished.
+- Closing the hub sends `hub_closing`. The shell stays up and keeps the desktop.
+
+## Protocol (version 1)
+
+Frames are a little-endian `u32` length and then one UTF-8 JSON object of at most 64 KiB. The object is tagged by `type` in snake case.
+
+- **Rust side:** `native/crates/helios-ipc/src/shell.rs` defines the messages, and its tests pin the exact JSON.
+- **C# side:** `src/Helios.Plugin.Client/ShellLink.cs` speaks the same format, and `tests/Helios.Plugin.Tests/ShellLinkTests.cs` drives it against an in-process pipe server.
+
+| `type` | Direction | Fields | Meaning |
+| --- | --- | --- | --- |
+| `hello` | both, first | `protocol`, `client` | Handshake. The server waits 5 s for it and drops other versions. |
+| `mode` | both | `mode`: `work` / `play` / `games` | The Work / Play / Games switcher. |
+| `open_settings` | shell → hub | `page`: string or null | Bring the hub forward on Settings (`xbox-mode`, `sound`, …). |
+| `theme_changed` | both | | `theme.json` changed. Both sides also watch the file; this covers a missed event. |
+| `pin_folder` / `unpin_folder` | hub → shell | `path` | Projects card. |
+| `launch` | hub → shell | `target` | Open a path, URI or `shell:AppsFolder\…` id. |
+| `display_off`, `lock` | hub → shell | | Good Night card actions. |
+| `running_apps` | shell → hub | `apps[]`: `path`, `title`, `windows`, `focused` | The dock's running apps, for the hub's own switcher. |
+| `hub_closing` | hub → shell | | The hub is exiting. |
+
+Both sides skip frames with an unknown `type`, so either side can be updated first.
+
+**Security:**
+
+- The pipe name carries the user's SID.
+- The server's DACL (`D:P(A;;GA;;;<SID>)`) admits only that user, and remote clients are rejected.
+- The C# client uses `PipeOptions.CurrentUserOnly`, so Windows checks that the server belongs to the same user.
+
+## theme.json
+
+One design-token file in the Helios data folder, read by both processes.
+
+- **Format:** documented for editors by `sdk/schemas/helios-theme.schema.json`. `native/crates/helios-theme` is the authority.
+- **Defaults:** every field has one. The defaults are the dark blue galaxy theme (accent `#3B82F6`, deep navy glass, Inter and JetBrains Mono).
+- **Unknown fields** are rejected.
+- **Bad files:** a file that does not parse leaves the current theme on screen. The telemetry pill then says "theme.json not applied". Out-of-range metrics are clamped.
+- **Shell:** watches the file and debounces changes by 120 ms. A change re-renders every view once.
+- **Hub:** owns only `color.accent`, `color.accentBright` and `color.accentGlow`.
+  - Picking an accent in the hub writes the file.
+  - An accent edited on disk is adopted by the hub.
+  - Writes happen only when the accent actually changes, so the two watchers never echo each other.
+  - At startup, if the file still holds the shell's built-in default, the hub's saved accent wins.
+
+Data folder:
+
+1. `--data-dir <folder>`, or `HELIOS_DATA_DIR`.
+2. Otherwise, when the shell runs inside the Helios package, the package's `LocalState`.
+3. Otherwise, when the hub is installed, its `%LOCALAPPDATA%\Packages\KB01111.HeliosLauncher_<hash>\LocalState`. This is the usual case: the shell runs unpackaged next to the packaged hub, and both read one `theme.json`.
+4. Otherwise `%LOCALAPPDATA%\HeliosLauncher`, which is the hub's own unpackaged fallback.
+
+The shell also keeps `shell-state.json` there. It holds the mode, whether the window is windowed, the telemetry toggle, pinned apps and folders, dock apps and the sleep window.
+
+## Rendering and the frame budget
+
+- **One entity per region:** top bar, telemetry pill, hero, grid, rail (Projects, Good Night, System cards) and dock. Each subscribes only to the `StoreEvent`s it shows.
+  - The clock and the Good Night card wake on the minute boundary, not on a fast timer.
+  - The vitals card samples every 2 s, and only while the window is active.
+- **Fixed-size regions** are wrapped in `AnyView::cached` with an explicit size. A repaint of the hero does not lay out the grid.
+- **Background threads:**
+  - Shell enumeration (AppsFolder), icon extraction and window scans run on worker threads.
+  - Icons are extracted on an STA thread and cached as `RenderImage`s.
+  - WinEvent hooks coalesce window changes into one rescan per 150 ms.
+- **Window:**
+  - As the desktop it is fullscreen, frameless, `WS_EX_TOOLWINDOW` (not in Alt+Tab or the taskbar), with no DWM border and square corners.
+  - F11 or the Helios mode pill toggles a windowed preview: 1600×960, rounded corners, in the taskbar.
+  - An inactive window refreshes at most every 33 ms.
+- **Measuring:**
+  - Ctrl+Shift+F shows the telemetry pill: fps, slowest frame and display rate from GPUI's own draw histograms. It leaves out its own repaints.
+  - Set `HELIOS_SHELL_FRAME_LOG=1` to also print per-250 ms frame percentiles to stderr.
+  - `HELIOS_SHELL_TIME=HH:MM` pins the clock for repeatable screenshots.
+
+## Look
+
+- **Brand mark:** the Helios mark (`assets/icons/helios.svg`, original artwork) is an H whose crossbar is the sun, with the stems curving around it. It sits at the start of the top bar and in the dock's orb. Every other icon is Lucide, at a 1.75 px stroke.
+- **Cards** each carry a hue: Projects the accent, Good Night the sleep indigo, System the cyan of good health.
+  - The hue tints the glass from the top-left corner, lights the rim along the top edge and fills the icon well in the header.
+  - Titles are in sentence case.
+- **Pills** come in three kinds:
+  - *Action chips* are quiet ghost capsules that take the accent only on hover.
+  - *Readouts* show a muted label and a mono value on a tinted inset (`Wake │ 07:00`).
+  - The *active segment* (the current mode, Helios mode, an open drawer) is solid lit glass with a small glowing bar at its foot.
+- **Gauges** are segmented, and the top fifth lights amber.
+- **Fonts:** Inter and JetBrains Mono are bundled (OFL), so nothing falls back to Segoe UI.
+
+## Layout rules
+
+- **Margins:** 24 px at the sides and 20 px at the top.
+- **Top bar:** 44 px high, in three islands (mode switcher, telemetry, system and power).
+- **Body:** the hero and grid on the left; the rail on the right at 22 % of the width, clamped to 380–410 px.
+- **Dock clearance:** everything above the dock reserves `dockHeight + dockBottomMargin + dockClearance` (60 + 24 + 28 px), so no card or tile is ever drawn behind it. The grid and the rail scroll inside that space. The rail shows a fade at the bottom when there is more below.
+- **Scaling:** all sizes are logical pixels, which GPUI scales by the monitor's DPI.

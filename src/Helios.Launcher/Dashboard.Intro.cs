@@ -21,7 +21,7 @@ public sealed partial class Dashboard
     private bool _introPlayed;
     private bool _introLeaving;
     private bool _introDone;
-    private LaunchTarget? _pendingTarget;
+    private LaunchRequest? _pendingTarget;
 
     private bool IntroShowing => !_introDone;
 
@@ -143,16 +143,24 @@ public sealed partial class Dashboard
         if (!launch.HasDestination)
             return; // A Start menu or taskbar launch just brings Helios forward where the player left it.
         if (IntroShowing)
-            _pendingTarget = launch.Target;
+            _pendingTarget = launch;
         else
-            ShowTarget(launch.Target);
+            ShowTarget(launch);
     }
 
-    private void ShowTarget(LaunchTarget target)
+    private void ShowTarget(LaunchRequest launch)
     {
+        var target = launch.Target;
         _homeMenu?.Hide();
         ClosePowerMenu();
         KeyboardPane.Visibility = Visibility.Collapsed;
+        if (target == LaunchTarget.Settings)
+        {
+            // The desktop shell names pages in kebab case (xbox-mode); the enum is XboxMode.
+            string name = (launch.SettingsPage ?? string.Empty).Replace("-", string.Empty, StringComparison.Ordinal);
+            OpenSettingsPage(Enum.TryParse<SettingsPage>(name, ignoreCase: true, out var page) ? page : SettingsPage.XboxMode);
+            return;
+        }
         if (target == LaunchTarget.Library)
             ShowAllGames();
         Navigate(target == LaunchTarget.Library ? Screen.Library : Screen.Home);

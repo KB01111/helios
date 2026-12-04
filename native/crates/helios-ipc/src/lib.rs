@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
+pub mod shell;
 mod widget;
 pub use widget::{Emphasis, Node, NodeKind, Widget, WidgetError};
 

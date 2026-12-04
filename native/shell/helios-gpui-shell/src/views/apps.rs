@@ -1,0 +1,530 @@
+//! The desktop app grid and the All apps drawer. Every tile is the same 108×116 glass card with its icon on a
+//! 52×52 plate, so bare vector logos and full-bleed icons sit at the same visual weight.
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    App, Context, ElementId, Entity, FocusHandle, Focusable, FontWeight, ImageSource, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, img, point, px,
+};
+use helios_theme::Theme;
+
+use super::widgets::{MenuItem, render_menu};
+use super::{Anchor, now_minute};
+use crate::store::{Store, StoreEvent};
+use crate::theme::{ThemeGlobal, eyebrow, glow, glyph, hsla, icon, island, theme};
+use crate::win32::AppEntry;
+
+const TILE_GAP: f32 = 14.;
+
+/// One tile. `selected` is keyboard focus (a crisp accent border and halo); hover lifts it 2px.
+fn tile(
+    t: &Theme,
+    store: &Entity<Store>,
+    app: &AppEntry,
+    id: ElementId,
+    selected: bool,
+    cx: &mut App,
+) -> gpui::Stateful<gpui::Div> {
+    let m = &t.metrics;
+    let image = store.update(cx, |store, _| store.icon(&app.id, &app.launch_uri()));
+    let plate = div()
+        .size(px(m.icon_plate))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(m.icon_plate_radius))
+        .bg(hsla(t.color.glass_base))
+        .border_1()
+        .border_color(gpui::white().opacity(0.05))
+        .map(|plate| match image {
+            Some(image) => plate.child(img(ImageSource::Render(image)).size(px(m.icon_plate - 16.))),
+            None => plate.child(
+                div()
+                    .text_size(px(20.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(hsla(t.color.accent_bright))
+                    .child(app.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default()),
+            ),
+        });
+    let accent = hsla(t.color.accent_bright);
+    div()
+        .id(id)
+        .relative()
+        .w(px(m.tile_width))
+        .h(px(m.tile_height))
+        .flex_none()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(10.))
+        .px(px(8.))
+        .rounded(px(m.tile_radius))
+        .bg(hsla(t.color.tile_rest))
+        .border_1()
+        .border_color(hsla(t.color.hairline))
+        .cursor_pointer()
+        .hover(move |s| s.top(px(-2.)).bg(hsla(t.color.glass_elevated)).border_color(accent.opacity(0.45)))
+        .when(selected, |this| this.border_2().border_color(accent).shadow(glow(t)))
+        .child(plate)
+        .child(
+            div()
+                .w_full()
+                .text_center()
+                .truncate()
+                .text_size(px(t.type_scale.tile_label))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(hsla(t.color.text_primary))
+                .child(app.name.clone()),
+        )
+}
+
+fn app_menu(store: &Entity<Store>, app: &AppEntry, cx: &App) -> Vec<MenuItem> {
+    let state = &store.read(cx).state;
+    let on_desktop = state.pinned_apps.contains(&app.id);
+    let in_dock = state.dock_apps.contains(&app.id);
+    let has_target = app.target.is_some();
+    let (s1, s2, s3, s4, s5) = (store.clone(), store.clone(), store.clone(), store.clone(), store.clone());
+    let (a1, a2, a3, a4, a5) = (app.clone(), app.clone(), app.clone(), app.clone(), app.clone());
+    vec![
+        MenuItem::new("Open", move |_, cx| s1.update(cx, |s, cx| s.launch(&a1, false, cx))),
+        MenuItem::new("Run as administrator", move |_, cx| s2.update(cx, |s, cx| s.launch(&a2, true, cx)))
+            .enabled(has_target),
+        MenuItem::new("Open file location", move |_, cx| s3.read(cx).open_location(&a3)).enabled(has_target),
+        MenuItem::new(if on_desktop { "Unpin from desktop" } else { "Pin to desktop" }, move |_, cx| {
+            s4.update(cx, |s, cx| s.toggle_desktop_app(&a4.id, cx))
+        }),
+        MenuItem::new(if in_dock { "Unpin from dock" } else { "Pin to dock" }, move |_, cx| {
+            s5.update(cx, |s, cx| s.toggle_dock_app(&a5.id, cx))
+        }),
+    ]
+}
+
+/// Arrow keys over a wrapped grid of `count` items in `columns` columns.
+pub fn step(selected: usize, count: usize, columns: usize, key: &str) -> usize {
+    if count == 0 {
+        return 0;
+    }
+    let columns = columns.max(1);
+    let last = count - 1;
+    match key {
+        "left" => selected.saturating_sub(1),
+        "right" => (selected + 1).min(last),
+        "up" => selected.checked_sub(columns).unwrap_or(selected),
+        "down" => {
+            if selected + columns <= last {
+                selected + columns
+            } else {
+                selected
+            }
+        }
+        "home" => 0,
+        "end" => last,
+        _ => selected,
+    }
+    .min(last)
+}
+
+pub struct AppGrid {
+    store: Entity<Store>,
+    focus: FocusHandle,
+    scroll: ScrollHandle,
+    selected: usize,
+    columns: usize,
+    menu: Option<(Anchor, AppEntry)>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl AppGrid {
+    pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
+        let subscriptions = vec![
+            cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
+            cx.subscribe(&store, |this, _, event, cx| match event {
+                StoreEvent::Apps | StoreEvent::Icons => cx.notify(),
+                StoreEvent::ResetView => {
+                    this.selected = 0;
+                    this.menu = None;
+                    this.scroll.set_offset(point(px(0.), px(0.)));
+                    cx.notify();
+                }
+                _ => {}
+            }),
+        ];
+        Self {
+            store,
+            focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+            selected: 0,
+            columns: 1,
+            menu: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let apps = self.store.read(cx).desktop_apps();
+        let key = event.keystroke.key.as_str();
+        match key {
+            "enter" | "space" => {
+                if let Some(app) = apps.get(self.selected) {
+                    self.store.update(cx, |store, cx| store.launch(app, false, cx));
+                }
+            }
+            "f10" if event.keystroke.modifiers.shift => {
+                if let Some(app) = apps.get(self.selected).cloned() {
+                    let origin = self.scroll.bounds_for_item(self.selected).map(|b| b.center()).unwrap_or_default();
+                    self.menu = Some((origin, app));
+                    cx.notify();
+                }
+            }
+            _ => {
+                let next = step(self.selected, apps.len(), self.columns, key);
+                if next != self.selected {
+                    self.selected = next;
+                    self.scroll.scroll_to_item(next);
+                    cx.notify();
+                }
+            }
+        }
+        let _ = window;
+    }
+}
+
+impl Focusable for AppGrid {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for AppGrid {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        let m = &t.metrics;
+        // The grid's width is the window's minus the margins, the rail and the gap (HomeView's layout).
+        let width = f32::from(window.viewport_size().width)
+            - 2. * m.margin_x
+            - m.rail_width(f32::from(window.viewport_size().width))
+            - 32.;
+        self.columns = (((width + TILE_GAP) / (m.tile_width + TILE_GAP)).floor() as usize).max(1);
+        let apps = self.store.read(cx).desktop_apps();
+        self.selected = self.selected.min(apps.len().saturating_sub(1));
+        let focused = self.focus.is_focused(window);
+        let tiles = apps
+            .iter()
+            .enumerate()
+            .map(|(index, app)| {
+                let launch = app.clone();
+                let context = app.clone();
+                tile(
+                    &t,
+                    &self.store,
+                    app,
+                    ElementId::NamedInteger("tile".into(), index as u64),
+                    focused && index == self.selected,
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.selected = index;
+                    this.store.update(cx, |store, cx| store.launch(&launch, false, cx));
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        this.selected = index;
+                        this.menu = Some((event.position, context.clone()));
+                        cx.notify();
+                    }),
+                )
+            })
+            .collect::<Vec<_>>();
+        let menu = self.menu.as_ref().map(|(anchor, app)| {
+            let entity = cx.entity().downgrade();
+            render_menu(&t, "tile-menu", *anchor, app_menu(&self.store, app, cx), move |_, cx| {
+                let _ = entity.update(cx, |this, cx| {
+                    this.menu = None;
+                    cx.notify();
+                });
+            })
+        });
+        let empty = apps.is_empty() && self.store.read(cx).apps_loaded;
+        div()
+            .id("app-grid")
+            .size_full()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
+            // Tiles are the scroll container's direct children, so the keyboard can scroll one into view.
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .flex()
+            .flex_wrap()
+            .content_start()
+            .gap(px(TILE_GAP))
+            .pt(px(4.))
+            .pb(px(16.))
+            .children(tiles)
+            .when(empty, |this| {
+                this.child(
+                    div()
+                        .text_size(px(13.5))
+                        .text_color(hsla(t.color.text_secondary))
+                        .child("Right-click an app in All apps and choose Pin to desktop."),
+                )
+            })
+            .children(menu)
+    }
+}
+
+pub struct Drawer {
+    store: Entity<Store>,
+    focus: FocusHandle,
+    scroll: ScrollHandle,
+    selected: usize,
+    menu: Option<(Anchor, AppEntry)>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Drawer {
+    pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
+        let subscriptions = vec![
+            cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
+            cx.subscribe(&store, |this, _, event, cx| {
+                if matches!(event, StoreEvent::Apps | StoreEvent::Icons | StoreEvent::Drawer) {
+                    if *event == StoreEvent::Drawer {
+                        this.selected = 0;
+                        this.menu = None;
+                        this.scroll.set_offset(point(px(0.), px(0.)));
+                    }
+                    cx.notify();
+                }
+            }),
+        ];
+        Self {
+            store,
+            focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+            selected: 0,
+            menu: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn matches(&self, cx: &App) -> Vec<AppEntry> {
+        let store = self.store.read(cx);
+        let query = store.drawer.as_ref().map(|d| d.query.to_lowercase()).unwrap_or_default();
+        let mut found: Vec<AppEntry> =
+            store.apps.iter().filter(|a| query.is_empty() || a.name.to_lowercase().contains(&query)).cloned().collect();
+        if !query.is_empty() {
+            // Names that start with the query first.
+            found.sort_by_key(|a| !a.name.to_lowercase().starts_with(&query));
+        }
+        found
+    }
+
+    fn set_query(&mut self, query: String, cx: &mut Context<Self>) {
+        self.selected = 0;
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        self.store.update(cx, |store, cx| {
+            if let Some(drawer) = store.drawer.as_mut() {
+                drawer.query = query;
+                cx.notify();
+            }
+        });
+        cx.notify();
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let query = self.store.read(cx).drawer.as_ref().map(|d| d.query.clone()).unwrap_or_default();
+        let keystroke = &event.keystroke;
+        match keystroke.key.as_str() {
+            "enter" => {
+                if let Some(app) = self.matches(cx).get(self.selected).cloned() {
+                    self.store.update(cx, |store, cx| {
+                        store.launch(&app, false, cx);
+                        store.set_drawer(None, cx);
+                    });
+                }
+            }
+            "backspace" => {
+                let mut query = query;
+                query.pop();
+                self.set_query(query, cx);
+            }
+            key @ ("left" | "right" | "up" | "down" | "home" | "end") => {
+                let next = step(self.selected, self.matches(cx).len(), 8, key);
+                if next != self.selected {
+                    self.selected = next;
+                    self.scroll.scroll_to_item(next);
+                    cx.notify();
+                }
+            }
+            _ => {
+                let modifiers = keystroke.modifiers;
+                if modifiers.control || modifiers.alt || modifiers.platform {
+                    return;
+                }
+                if let Some(typed) = keystroke.key_char.as_ref().filter(|c| c.chars().all(|c| !c.is_control()))
+                    && query.len() < 64
+                {
+                    self.set_query(query + typed, cx);
+                }
+            }
+        }
+    }
+}
+
+impl Focusable for Drawer {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for Drawer {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        let query = self.store.read(cx).drawer.as_ref().map(|d| d.query.clone()).unwrap_or_default();
+        let found = self.matches(cx);
+        self.selected = self.selected.min(found.len().saturating_sub(1));
+        let focused = self.focus.is_focused(window);
+        let tiles = found
+            .iter()
+            .enumerate()
+            .map(|(index, app)| {
+                let launch = app.clone();
+                let context = app.clone();
+                tile(
+                    &t,
+                    &self.store,
+                    app,
+                    ElementId::NamedInteger("drawer-tile".into(), index as u64),
+                    focused && index == self.selected,
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.store.update(cx, |store, cx| {
+                        store.launch(&launch, false, cx);
+                        store.set_drawer(None, cx);
+                    });
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        this.selected = index;
+                        this.menu = Some((event.position, context.clone()));
+                        cx.notify();
+                    }),
+                )
+            })
+            .collect::<Vec<_>>();
+        let menu = self.menu.as_ref().map(|(anchor, app)| {
+            let entity = cx.entity().downgrade();
+            render_menu(&t, "drawer-menu", *anchor, app_menu(&self.store, app, cx), move |_, cx| {
+                let _ = entity.update(cx, |this, cx| {
+                    this.menu = None;
+                    cx.notify();
+                });
+            })
+        });
+        let close_store = self.store.clone();
+        let search: SharedString = if query.is_empty() { "Type to search apps".into() } else { query.clone().into() };
+        let _ = now_minute;
+        div()
+            .id("drawer-backdrop")
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(gpui::black().opacity(0.45))
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| close_store.update(cx, |s, cx| s.set_drawer(None, cx)))
+            .child(
+                div()
+                    .id("drawer")
+                    .track_focus(&self.focus)
+                    .on_key_down(cx.listener(Self::on_key))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .w(px(1040.))
+                    .max_w_full()
+                    .h(gpui::relative(0.78))
+                    .flex()
+                    .flex_col()
+                    .gap(px(16.))
+                    .p(px(24.))
+                    .rounded(px(t.metrics.card_radius + 4.))
+                    .bg(hsla(t.color.glass_elevated).opacity(0.96))
+                    .border_1()
+                    .border_color(hsla(t.color.hairline))
+                    .shadow(crate::theme::glass_shadow(&t))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(10.))
+                                    .child(icon(glyph::ALL_APPS, 14., hsla(t.color.accent_bright)))
+                                    .child(eyebrow(&t, "ALL APPS", t.type_scale.card_title)),
+                            )
+                            .child(
+                                island(&t)
+                                    .h(px(36.))
+                                    .w(px(360.))
+                                    .px(px(14.))
+                                    .gap(px(10.))
+                                    .border_color(if focused {
+                                        hsla(t.color.accent_bright).opacity(0.5)
+                                    } else {
+                                        hsla(t.color.hairline)
+                                    })
+                                    .child(icon(glyph::SEARCH, 13., hsla(t.color.text_secondary)))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.5))
+                                            .text_color(if query.is_empty() {
+                                                hsla(t.color.text_secondary)
+                                            } else {
+                                                hsla(t.color.text_primary)
+                                            })
+                                            .child(search),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("drawer-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .flex()
+                            .flex_wrap()
+                            .content_start()
+                            .gap(px(TILE_GAP))
+                            .children(tiles),
+                    )
+                    .children(menu),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::step;
+
+    #[test]
+    fn arrows_move_through_a_wrapped_grid() {
+        // 10 items, 4 columns: rows 0-3, 4-7, 8-9.
+        assert_eq!(step(0, 10, 4, "right"), 1);
+        assert_eq!(step(0, 10, 4, "left"), 0);
+        assert_eq!(step(1, 10, 4, "down"), 5);
+        assert_eq!(step(5, 10, 4, "down"), 9);
+        assert_eq!(step(7, 10, 4, "down"), 7); // No item below.
+        assert_eq!(step(9, 10, 4, "up"), 5);
+        assert_eq!(step(2, 10, 4, "up"), 2);
+        assert_eq!(step(9, 10, 4, "right"), 9);
+        assert_eq!(step(4, 10, 4, "end"), 9);
+        assert_eq!(step(4, 0, 4, "right"), 0);
+    }
+}

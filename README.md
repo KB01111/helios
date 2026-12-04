@@ -152,6 +152,41 @@ In Xbox mode, app windows snap into tiles as they open, so nothing overlaps. Clo
 
 Drag a window onto another one to swap them, or onto another monitor to move it there. Gaps can be None, Small, Medium or Large, and the focused window's border takes the accent color (you can turn that off). Games, dialogs, windows pinned on top and Helios itself always float. Nothing moves while a game is in front: tiles catch up when it leaves. **Tile on the desktop too** extends tiling beyond Xbox mode. Turning tiling off, leaving Xbox mode or closing Helios hands every window back: windows that opened maximized are maximized again, and scrolled-away columns come back on screen. The palette has **Turn on/off window tiling**, **Tile open windows again**, one command per layout, and **Switcher style: Ring** and **Frames**.
 
+## The GPUI desktop shell
+
+`helios-gpui-shell` is an always-on desktop drawn with GPUI, Zed's GPU UI framework, in its own small native process. It shows the island top bar (Work, Play and Games; a telemetry pill; network, sound, Home, Power and the Helios mode toggle), a wall clock with your apps, a widget rail (Projects, Good Night and System), and a dock (the Helios orb, All apps, utilities, and pinned and running apps). The WinUI app becomes the hub: **Settings** in the shell's top bar opens it on the right page, and closing it leaves the desktop running. When nothing changes on screen, the shell draws no frames. The design is in [docs/architecture/gpui-shell.md](docs/architecture/gpui-shell.md).
+
+Build it and run it in a window:
+
+~~~powershell
+cd native/shell
+cargo build --release
+.\target\release\helios-gpui-shell.exe --windowed   # or --desktop for full screen; F11 switches
+~~~
+
+To set it up:
+
+1. **Install the hub first** (the MSIX above). The shell finds the hub's data folder on its own, and both read the same `theme.json` there. Use `--data-dir <folder>` or `HELIOS_DATA_DIR` to point it elsewhere.
+2. **Start the shell at sign-in.** Put a shortcut to `helios-gpui-shell.exe --desktop` in `shell:startup`, or run:
+
+   ~~~powershell
+   $exe = (Resolve-Path native/shell/target/release/helios-gpui-shell.exe).Path
+   New-ItemProperty -Path HKCU:\Software\Microsoft\Windows\CurrentVersion\Run -Name HeliosShell -Value "`"$exe`" --desktop" -Force
+   ~~~
+
+   Only one copy runs per user. A second start exits with "already running".
+3. **Theme it.** Edit `theme.json` in the data folder. `sdk/schemas/helios-theme.schema.json` gives your editor completion. Changes apply as you save, and an invalid file leaves the current theme on screen. Picking an accent in the hub's **Settings → Appearance** updates the same file.
+
+| Key | Action |
+| --- | --- |
+| Ctrl+Shift+F | Show or hide the telemetry pill (fps, slowest frame, display rate) |
+| F11 | Switch between full-screen desktop and a window |
+| Ctrl+Space | All apps; type to filter, Enter to open |
+| Arrow keys, Enter, Shift+F10 | Move through the app grid, open an app, open its menu |
+| Escape | Close a menu or All apps |
+
+Right-click an app for **Run as administrator**, **Open file location** and pinning to the desktop or the dock. Drop folders on **Projects** to pin them. Each project row opens the folder in File Explorer, in Windows Terminal (`wt`), or in your coding app.
+
 ## Console themes
 
 **Settings → Appearance** restyles Helios live, and the theme is saved on this PC.
@@ -276,6 +311,16 @@ dotnet test tests/Helios.Library.Tests/Helios.Library.Tests.csproj -c Release -p
 dotnet test tests/Helios.Plugin.Tests/Helios.Plugin.Tests.csproj -c Release   # C# client against the real Rust core
 powershell -NoProfile -File tests/Install-Helios.Tests.ps1
 dotnet run --project src/Helios.Launcher/Helios.Launcher.csproj -c Debug -p:Platform=x64 -p:SelfContained=true
+~~~
+
+The GPUI desktop shell is its own Cargo workspace, kept out of `native/` so that building Helios Core never compiles GPUI:
+
+~~~powershell
+cd native/shell
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo build --release
 ~~~
 
 The run command registers an unpacked development package and requires Developer Mode. To build a self-contained x64 launcher package and sign it with a development certificate, run the following commands from the repository root.

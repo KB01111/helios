@@ -96,6 +96,7 @@ public sealed partial class Dashboard : Page
         InitializeBar();
         InitializeControlCenter();
         InitializePalette();
+        InitializeShellHub();
         UpdateClock();
         _clock.Start();
         UpdateXboxChrome();

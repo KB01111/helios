@@ -1,0 +1,57 @@
+[package]
+name = "helios-gpui-shell"
+description = "The always-on Helios desktop shell, drawn with GPUI on Direct3D 11 and DirectComposition"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "helios-gpui-shell"
+path = "src/main.rs"
+
+[dependencies]
+# gpui-fast keeps GPUI's crate name (`gpui`) so its macros resolve; `profiler` gives the telemetry pill real
+# draw-duration histograms instead of guesses.
+gpui = { package = "gpui-fast", version = "0.1.20", default-features = false, features = ["font-kit", "windows-manifest", "profiler"] }
+gpui_platform = { package = "gpui-fast-platform", version = "0.1.20", default-features = false }
+helios-ipc = { path = "../../crates/helios-ipc" }
+helios-theme = { path = "../../crates/helios-theme" }
+anyhow = "1"
+futures = "0.3"
+hdrhistogram = { version = "7", default-features = false }
+image = { version = "0.25", default-features = false }
+notify = { version = "8", default-features = false }
+raw-window-handle = "0.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+smallvec = "1"
+tokio = { version = "1.54", features = ["rt", "net", "io-util", "sync", "macros"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_EnhancedStorage",
+    "Win32_Storage_Packaging_Appx",
+    "Win32_System_Com",
+    "Win32_System_Power",
+    "Win32_System_Shutdown",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

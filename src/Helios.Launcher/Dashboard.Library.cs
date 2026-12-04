@@ -31,6 +31,8 @@ public sealed partial class Dashboard
     {
         Loaded -= LoadLibrary;
         Navigate(_launch.Target == LaunchTarget.Library ? Screen.Library : Screen.Home);
+        if (_launch.Target == LaunchTarget.Settings)
+            _pendingTarget = _launch; // Settings pages need the preferences, so open the page once the intro is done.
         StartIntro();
         try
         {
@@ -65,6 +67,7 @@ public sealed partial class Dashboard
             if (adopted)
                 _ = SaveAccentRevisionAsync(store, theme);
             _ready = true;
+            AdoptShellAccent(startup: true); // theme.json, shared with the desktop shell, is canonical for the accent.
             _lifecycle.StartupComplete();
             ApplySound();
             UpdateAltTabHook(); // Saved preferences are in: tiling may start now.

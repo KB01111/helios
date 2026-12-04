@@ -52,6 +52,24 @@ jobs:
           & $msbuild src/Helios.GameBarWidget/Helios.GameBarWidget.csproj /restore /m /p:Configuration=Release /p:Platform=x64 /p:GenerateAppxPackageOnBuild=true /p:UapAppxPackageBuildMode=SideloadOnly
           exit $LASTEXITCODE
 
+  # The always-on GPUI desktop shell. Its own workspace (native/shell), so the core job never compiles GPUI.
+  gpui-shell:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Format, lints and tests
+        working-directory: native/shell
+        run: |
+          rustup show active-toolchain
+          cargo fmt --all --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo test --workspace --locked
+      - name: Release build
+        working-directory: native/shell
+        run: cargo build --release --locked
+
   rust-audit:
     runs-on: windows-latest
     steps:
