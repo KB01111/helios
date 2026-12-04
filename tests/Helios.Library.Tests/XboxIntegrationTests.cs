@@ -17,11 +17,30 @@ public sealed class XboxIntegrationTests : IDisposable
     [InlineData("Protocol", "windows.gaming://lib/rary", LaunchTarget.Home, false)]
     [InlineData("Launch", null, LaunchTarget.Home, false)]
     [InlineData("Protocol", "not a uri", LaunchTarget.Home, false)]
+    [InlineData("Protocol", "helios-launcher://settings", LaunchTarget.Settings, false)]
+    [InlineData("Protocol", "helios-launcher://settings/sound", LaunchTarget.Settings, false)]
+    [InlineData("Protocol", "windows.gaming://settings", LaunchTarget.Home, false)]
     public void LaunchRequest_MapsGameBarButtons(string kind, string? uri, LaunchTarget target, bool gaming)
     {
         var request = LaunchRequest.Parse(kind, uri);
         Assert.Equal(target, request.Target);
         Assert.Equal(gaming, request.FromGamingShell);
+    }
+
+    [Theory]
+    [InlineData("helios-launcher://settings", null)]
+    [InlineData("helios-launcher://settings/", null)]
+    [InlineData("helios-launcher://settings/Xbox-Mode", "xbox-mode")]
+    [InlineData("helios-launcher://settings/a%20b", null)]
+    [InlineData("helios-launcher://settings/a.b", null)]
+    public void LaunchRequest_CarriesTheSettingsPage(string uri, string? page)
+    {
+        var request = LaunchRequest.Parse("Protocol", uri);
+        Assert.Equal(LaunchTarget.Settings, request.Target);
+        Assert.True(request.HasDestination);
+        Assert.Equal(page, request.SettingsPage);
+        Assert.Equal("sound", LaunchRequest.ForSettings("sound").SettingsPage);
+        Assert.Null(LaunchRequest.ForSettings("bad page").SettingsPage);
     }
 
     [Fact]

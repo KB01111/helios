@@ -1,0 +1,326 @@
+//! The desktop, as strictly separate entities. `HomeView` only lays them out: it holds no ticking state, so a
+//! clock tick, a telemetry sample or a projects change repaints only its own entity, never the wallpaper,
+//! the grid or the other cards. Fixed-size entities are embedded with `.cached()` so GPUI reuses their
+//! subtree until they are notified.
+
+mod apps;
+mod cards;
+mod dock;
+mod dock_preview;
+mod hero;
+mod telemetry;
+mod top_bar;
+mod widgets;
+
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::{
+    AnyView, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement,
+    Pixels, Point, Render, SharedString, StyleRefinement, Styled, Subscription, Window, canvas, div, linear_color_stop,
+    linear_gradient, point, px, size,
+};
+use helios_ipc::shell::ShellMessage;
+use helios_theme::Theme;
+
+use crate::clock::{self, Minute};
+use crate::store::{Store, StoreEvent};
+use crate::theme::{ThemeGlobal, hsla, theme};
+use crate::{CloseOverlay, OpenDrawer, ToggleTelemetry, ToggleWindowed};
+
+/// Local time as minutes since midnight. `HELIOS_SHELL_TIME=HH:MM` pins it, for screenshots and checks.
+pub fn now_minute() -> Minute {
+    if let Some(fixed) = std::env::var("HELIOS_SHELL_TIME").ok().and_then(|t| clock::parse_hhmm(&t)) {
+        return fixed;
+    }
+    let (hour, minute) = crate::win32::local_time();
+    clock::minute_of_day(hour, minute)
+}
+
+/// Time until the next minute starts (plus a little, so the tick lands inside the new minute).
+pub fn until_next_minute() -> std::time::Duration {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let into_minute = now.as_millis() % 60_000;
+    std::time::Duration::from_millis((60_000 - into_minute) as u64 + 50)
+}
+
+pub fn apply_hub_message(store: &mut Store, message: ShellMessage, cx: &mut Context<Store>) {
+    match message {
+        ShellMessage::Mode { mode } => store.set_mode(mode, cx),
+        ShellMessage::ThemeChanged => cx.defer(reload_theme),
+        ShellMessage::PinFolder { path } => store.pin_folder(&path, cx),
+        ShellMessage::UnpinFolder { path } => store.unpin_folder(&path, cx),
+        ShellMessage::Launch { target } => {
+            let _ = crate::win32::shell_open(&target, None, None, None);
+        }
+        ShellMessage::DisplayOff => {
+            if let Some(hwnd) = store.hwnd {
+                crate::win32::display_off(hwnd);
+            }
+        }
+        ShellMessage::Lock => {
+            let _ = crate::win32::lock();
+        }
+        // Shell → hub only, or handled by the pipe itself.
+        ShellMessage::Hello { .. }
+        | ShellMessage::HubClosing
+        | ShellMessage::OpenSettings { .. }
+        | ShellMessage::RunningApps { .. } => {}
+    }
+}
+
+/// Re-reads theme.json. A bad edit keeps the current theme and shows why; the next good edit clears it.
+pub fn reload_theme(cx: &mut App) {
+    let path = cx.global::<ThemeGlobal>().path.clone();
+    match Theme::load(&path) {
+        Ok(theme) => {
+            let global = cx.global_mut::<ThemeGlobal>();
+            let theme = crate::theme::resolve_fonts(theme, &global.installed_fonts);
+            if *global.theme != theme || global.error.is_some() {
+                global.theme = Arc::new(theme);
+                global.error = None;
+            }
+        }
+        Err(error) => cx.global_mut::<ThemeGlobal>().error = Some(SharedString::from(error.to_string())),
+    }
+}
+
+/// The night-sky wallpaper: a deep vertical gradient with a fixed scatter of stars. Its own entity, cached, so
+/// it is painted once and reused until the theme or the window size changes.
+pub struct Wallpaper {
+    _theme: Subscription,
+}
+
+impl Wallpaper {
+    fn new(cx: &mut Context<Self>) -> Self {
+        Self { _theme: cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()) }
+    }
+}
+
+/// Deterministic star field: positions in 0–1 and a brightness, from a small integer hash.
+fn stars() -> impl Iterator<Item = (f32, f32, f32)> {
+    (0u32..140).map(|i| {
+        let hash = |seed: u32| {
+            let mut x = i.wrapping_mul(0x9E37_79B9) ^ seed;
+            x ^= x >> 15;
+            x = x.wrapping_mul(0x2C1B_3C6D);
+            x ^= x >> 12;
+            (x & 0xFFFF) as f32 / 65535.0
+        };
+        let y = hash(0xA5A5) * hash(0x1234).max(0.35); // Denser near the top of the sky.
+        (hash(0x5EED), y, 0.25 + 0.75 * hash(0xBEEF))
+    })
+}
+
+impl Render for Wallpaper {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        let star = hsla(t.color.text_primary);
+        let glow = hsla(t.color.accent).opacity(0.10);
+        div()
+            .size_full()
+            .bg(linear_gradient(
+                180.,
+                linear_color_stop(hsla(t.color.wallpaper_top), 0.),
+                linear_color_stop(hsla(t.color.wallpaper_bottom), 1.),
+            ))
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        // A low horizon glow, then the stars.
+                        let horizon = gpui::Bounds::new(
+                            point(bounds.origin.x, bounds.origin.y + bounds.size.height * 0.62),
+                            size(bounds.size.width, bounds.size.height * 0.38),
+                        );
+                        window.paint_quad(gpui::fill(horizon, gpui::transparent_black()).background(linear_gradient(
+                            180.,
+                            linear_color_stop(gpui::transparent_black(), 0.),
+                            linear_color_stop(glow, 1.),
+                        )));
+                        for (x, y, brightness) in stars() {
+                            let side = if brightness > 0.92 { 2.0 } else { 1.2 };
+                            let origin = point(
+                                bounds.origin.x + bounds.size.width * x,
+                                bounds.origin.y + bounds.size.height * y * 0.7,
+                            );
+                            let dot = gpui::Bounds::new(origin, size(px(side), px(side)));
+                            window.paint_quad(gpui::fill(dot, star.opacity(brightness * 0.75)).corner_radii(px(side)));
+                        }
+                    },
+                )
+                .size_full(),
+            )
+    }
+}
+
+pub struct HomeView {
+    store: Entity<Store>,
+    focus: FocusHandle,
+    wallpaper: Entity<Wallpaper>,
+    top_bar: Entity<top_bar::TopBar>,
+    hero: Entity<hero::HeroClock>,
+    grid: Entity<apps::AppGrid>,
+    rail: Entity<cards::Rail>,
+    dock: Entity<dock::Dock>,
+    drawer: Entity<apps::Drawer>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl HomeView {
+    pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        let grid = cx.new(|cx| apps::AppGrid::new(store.clone(), window, cx));
+        window.focus(&grid.read(cx).focus_handle(cx), cx);
+        let subscriptions = vec![
+            cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
+            // Only layout-level changes repaint the root: the drawer opening or closing.
+            cx.subscribe_in(&store, window, |this, _, event, window, cx| match event {
+                StoreEvent::Drawer => {
+                    if this.store.read(cx).drawer.is_some() {
+                        window.focus(&this.drawer.read(cx).focus_handle(cx), cx);
+                    } else {
+                        window.focus(&this.grid.read(cx).focus_handle(cx), cx);
+                    }
+                    cx.notify();
+                }
+                StoreEvent::Windowed => cx.notify(),
+                _ => {}
+            }),
+        ];
+        Self {
+            wallpaper: cx.new(Wallpaper::new),
+            top_bar: cx.new(|cx| top_bar::TopBar::new(store.clone(), window, cx)),
+            hero: cx.new(|cx| hero::HeroClock::new(store.clone(), cx)),
+            rail: cx.new(|cx| cards::Rail::new(store.clone(), window, cx)),
+            dock: cx.new(|cx| dock::Dock::new(store.clone(), window, cx)),
+            drawer: cx.new(|cx| apps::Drawer::new(store.clone(), cx)),
+            grid,
+            store,
+            focus,
+            _subscriptions: subscriptions,
+        }
+    }
+}
+
+fn sized(width: f32, height: f32) -> StyleRefinement {
+    StyleRefinement::default().w(px(width)).h(px(height)).flex_none()
+}
+
+fn full() -> StyleRefinement {
+    StyleRefinement::default().size_full()
+}
+
+impl Render for HomeView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        let m = t.metrics.clone();
+        let viewport = window.viewport_size();
+        let rail_width = m.rail_width(f32::from(viewport.width));
+        let drawer_open = self.store.read(cx).drawer.is_some();
+        let mut ui = div().font_family(SharedString::from(t.font.ui.clone())).font_features(crate::theme::tabular());
+        ui.text_style().font_fallbacks = Some(crate::theme::ui_fallbacks());
+
+        ui.id("home")
+            .key_context("HeliosShell")
+            .track_focus(&self.focus)
+            .on_key_down(move |event, window, cx| {
+                let key = &event.keystroke;
+                if !drawer_open
+                    && key.key == "tab"
+                    && !key.modifiers.control
+                    && !key.modifiers.alt
+                    && !key.modifiers.platform
+                {
+                    if key.modifiers.shift {
+                        window.focus_prev(cx);
+                    } else {
+                        window.focus_next(cx);
+                    }
+                    cx.stop_propagation();
+                }
+            })
+            .on_action(cx.listener(|this, _: &ToggleTelemetry, _, cx| {
+                this.store.update(cx, |store, cx| store.toggle_telemetry(cx));
+            }))
+            .on_action(cx.listener(|this, _: &ToggleWindowed, window, cx| {
+                this.store.update(cx, |store, cx| store.toggle_windowed(window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &OpenDrawer, _, cx| {
+                this.store.update(cx, |store, cx| store.set_drawer(Some(Default::default()), cx));
+            }))
+            .on_action(cx.listener(|this, _: &CloseOverlay, _, cx| {
+                this.store.update(cx, |store, cx| store.set_drawer(None, cx));
+                this.dock.update(cx, |dock, cx| dock.dismiss(cx));
+            }))
+            .size_full()
+            .relative()
+            .text_color(hsla(t.color.text_primary))
+            .bg(hsla(t.color.wallpaper_top))
+            .child(div().absolute().inset_0().child(AnyView::from(self.wallpaper.clone()).cached(full())))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .flex_col()
+                    .px(px(m.margin_x))
+                    .pt(px(m.margin_top))
+                    // Explicit dock clearance: nothing in the body can reach under the dock.
+                    .pb(px(m.dock_reserve()))
+                    .child(
+                        AnyView::from(self.top_bar.clone())
+                            .cached(StyleRefinement::default().w_full().h(px(m.top_bar_height + 8.)).flex_none()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_row()
+                            .gap(px(32.))
+                            .pt(px(24.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(28.))
+                                    .child(AnyView::from(self.hero.clone()).cached(sized(640., hero::HEIGHT)))
+                                    .child(
+                                        div().flex_1().min_h_0().child(AnyView::from(self.grid.clone()).cached(full())),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .w(px(rail_width))
+                                    .flex_none()
+                                    .min_h_0()
+                                    .child(AnyView::from(self.rail.clone()).cached(full())),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom(px(m.dock_bottom_margin))
+                    .h(px(m.dock_height))
+                    .flex()
+                    .justify_center()
+                    .child(self.dock.clone()),
+            )
+            .when(drawer_open, |this| this.child(div().absolute().inset_0().child(self.drawer.clone())))
+    }
+}
+
+use gpui::prelude::FluentBuilder as _;
+
+/// A click position, for anchoring menus.
+pub type Anchor = Point<Pixels>;
+
+/// Shared click handler type for menu items.
+pub type Action = Rc<dyn Fn(&mut Window, &mut App)>;

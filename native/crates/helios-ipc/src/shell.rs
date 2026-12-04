@@ -1,0 +1,249 @@
+//! The desktop shell protocol: `helios-gpui-shell` (the always-on desktop, pipe server) and the WinUI 3 hub
+//! (Settings and configuration, on demand, pipe client).
+//!
+//! Same framing as the Core protocol: a little-endian `u32` length, then one UTF-8 JSON object, at most
+//! [`MAX_SHELL_FRAME_BYTES`]. Messages are fire-and-forget in both directions; state the other side needs on
+//! connect (the mode, the running windows) is sent again after `hello`. Blocking `std::io` on purpose: the shell
+//! runs it on a dedicated thread next to GPUI's own loop, with no async runtime.
+//!
+//! `Helios.Plugin.Client/ShellLink.cs` mirrors these types; the tests below pin the JSON shape for both sides.
+
+use std::io::{Read, Write};
+
+use serde::{Deserialize, Serialize};
+
+pub const SHELL_PROTOCOL_VERSION: u32 = 1;
+pub const MAX_SHELL_FRAME_BYTES: usize = 64 * 1024;
+/// Pipe name prefix. The full name adds the user's SID (`\\.\pipe\helios-shell-ipc-S-1-5-21-…`), so two users
+/// signed in to one PC each get their own shell, as with Helios Core.
+pub const SHELL_PIPE_PREFIX: &str = r"\\.\pipe\helios-shell-ipc";
+
+pub fn shell_pipe_name(user_sid: &str) -> String {
+    format!("{SHELL_PIPE_PREFIX}-{user_sid}")
+}
+
+/// The top-bar workspace modes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShellMode {
+    Work,
+    Play,
+    Games,
+}
+
+/// One application window the dock shows as running.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunningApp {
+    /// Full path of the executable, the dock's grouping key.
+    pub path: String,
+    pub title: String,
+    pub windows: u32,
+    pub focused: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ShellMessage {
+    /// First message from each side. A peer with another protocol version is disconnected.
+    Hello {
+        protocol: u32,
+        client: String,
+    },
+    /// Shell → hub after `hello`, and on every change; hub → shell to switch.
+    Mode {
+        mode: ShellMode,
+    },
+    /// Shell → hub: show Settings, at `page` when given (for example `desktop` or `appearance`).
+    OpenSettings {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        page: Option<String>,
+    },
+    /// Either way: theme.json changed. The file watcher normally catches it; this is for writes it may coalesce.
+    ThemeChanged,
+    /// Hub → shell: pin or unpin a project folder in the Projects card.
+    PinFolder {
+        path: String,
+    },
+    UnpinFolder {
+        path: String,
+    },
+    /// Hub → shell: launch a file, folder, URL or `shell:AppsFolder\…` target from the shell.
+    Launch {
+        target: String,
+    },
+    DisplayOff,
+    Lock,
+    /// Shell → hub: the dock's running applications, after `hello` and when the set changes.
+    RunningApps {
+        apps: Vec<RunningApp>,
+    },
+    /// Hub → shell: the hub is closing (its process exits after this).
+    HubClosing,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ShellFrameError {
+    #[error("pipe error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("empty frame")]
+    Empty,
+    #[error("frame of {0} bytes exceeds the {MAX_SHELL_FRAME_BYTES}-byte limit")]
+    TooLarge(usize),
+    #[error("invalid message: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+pub fn encode_shell(message: &ShellMessage) -> Result<Vec<u8>, ShellFrameError> {
+    let body = serde_json::to_vec(message)?;
+    if body.len() > MAX_SHELL_FRAME_BYTES {
+        return Err(ShellFrameError::TooLarge(body.len()));
+    }
+    let mut frame = Vec::with_capacity(4 + body.len());
+    frame.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    frame.extend_from_slice(&body);
+    Ok(frame)
+}
+
+pub fn write_shell<W: Write>(writer: &mut W, message: &ShellMessage) -> Result<(), ShellFrameError> {
+    writer.write_all(&encode_shell(message)?)?;
+    writer.flush()?;
+    Ok(())
+}
+
+/// Reads one message. `Ok(None)` is a clean end of stream. After `TooLarge` or `Empty` the stream cannot be
+/// resynchronized and the caller must disconnect; a `Json` error leaves the stream aligned on the next frame.
+pub fn read_shell<R: Read>(reader: &mut R) -> Result<Option<ShellMessage>, ShellFrameError> {
+    let mut header = [0u8; 4];
+    match reader.read_exact(&mut header) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(error) => return Err(error.into()),
+    }
+    let length = u32::from_le_bytes(header) as usize;
+    if length == 0 {
+        return Err(ShellFrameError::Empty);
+    }
+    if length > MAX_SHELL_FRAME_BYTES {
+        return Err(ShellFrameError::TooLarge(length));
+    }
+    let mut body = vec![0u8; length];
+    reader.read_exact(&mut body)?;
+    Ok(Some(serde_json::from_slice(&body)?))
+}
+
+/// Async form of [`write_shell`], for a pipe owned by a Tokio runtime (reads and writes on one pipe at once).
+pub async fn write_shell_async<W: tokio::io::AsyncWrite + Unpin>(
+    writer: &mut W,
+    message: &ShellMessage,
+) -> Result<(), ShellFrameError> {
+    use tokio::io::AsyncWriteExt;
+    writer.write_all(&encode_shell(message)?).await?;
+    writer.flush().await?;
+    Ok(())
+}
+
+/// Async form of [`read_shell`], with the same end-of-stream and error rules.
+pub async fn read_shell_async<R: tokio::io::AsyncRead + Unpin>(
+    reader: &mut R,
+) -> Result<Option<ShellMessage>, ShellFrameError> {
+    use tokio::io::AsyncReadExt;
+    let mut header = [0u8; 4];
+    match reader.read_exact(&mut header).await {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(error) => return Err(error.into()),
+    }
+    let length = u32::from_le_bytes(header) as usize;
+    if length == 0 {
+        return Err(ShellFrameError::Empty);
+    }
+    if length > MAX_SHELL_FRAME_BYTES {
+        return Err(ShellFrameError::TooLarge(length));
+    }
+    let mut body = vec![0u8; length];
+    reader.read_exact(&mut body).await?;
+    Ok(Some(serde_json::from_slice(&body)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn async_and_blocking_codecs_agree() {
+        let message = ShellMessage::OpenSettings { page: Some("appearance".into()) };
+        let mut stream = Vec::new();
+        write_shell_async(&mut stream, &message).await.unwrap();
+        assert_eq!(stream, encode_shell(&message).unwrap());
+        let mut reader = stream.as_slice();
+        assert_eq!(read_shell_async(&mut reader).await.unwrap(), Some(message));
+        assert!(read_shell_async(&mut reader).await.unwrap().is_none());
+    }
+
+    fn shape(message: &ShellMessage) -> serde_json::Value {
+        serde_json::to_value(message).unwrap()
+    }
+
+    #[test]
+    fn pins_the_json_shape_shared_with_csharp() {
+        assert_eq!(
+            shape(&ShellMessage::Hello { protocol: 1, client: "helios-hub".into() }),
+            json!({ "type": "hello", "protocol": 1, "client": "helios-hub" })
+        );
+        assert_eq!(shape(&ShellMessage::Mode { mode: ShellMode::Games }), json!({ "type": "mode", "mode": "games" }));
+        assert_eq!(shape(&ShellMessage::OpenSettings { page: None }), json!({ "type": "open_settings" }));
+        assert_eq!(
+            shape(&ShellMessage::OpenSettings { page: Some("desktop".into()) }),
+            json!({ "type": "open_settings", "page": "desktop" })
+        );
+        assert_eq!(shape(&ShellMessage::ThemeChanged), json!({ "type": "theme_changed" }));
+        assert_eq!(shape(&ShellMessage::HubClosing), json!({ "type": "hub_closing" }));
+        assert_eq!(
+            shape(&ShellMessage::RunningApps {
+                apps: vec![RunningApp { path: "C:\\a.exe".into(), title: "A".into(), windows: 2, focused: true }]
+            }),
+            json!({ "type": "running_apps", "apps": [{ "path": "C:\\a.exe", "title": "A", "windows": 2, "focused": true }] })
+        );
+    }
+
+    #[test]
+    fn round_trips_frames() {
+        let messages = [
+            ShellMessage::Hello { protocol: SHELL_PROTOCOL_VERSION, client: "helios-gpui-shell".into() },
+            ShellMessage::PinFolder { path: "C:\\src\\helios".into() },
+            ShellMessage::Launch { target: "shell:AppsFolder\\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App".into() },
+            ShellMessage::DisplayOff,
+        ];
+        let mut stream = Vec::new();
+        for message in &messages {
+            write_shell(&mut stream, message).unwrap();
+        }
+        let mut reader = stream.as_slice();
+        for message in &messages {
+            assert_eq!(read_shell(&mut reader).unwrap().as_ref(), Some(message));
+        }
+        assert!(read_shell(&mut reader).unwrap().is_none());
+    }
+
+    #[test]
+    fn refuses_oversized_and_empty_frames_before_allocating() {
+        let mut huge = ((MAX_SHELL_FRAME_BYTES + 1) as u32).to_le_bytes().to_vec();
+        huge.extend_from_slice(b"{}");
+        assert!(matches!(read_shell(&mut huge.as_slice()), Err(ShellFrameError::TooLarge(_))));
+        assert!(matches!(read_shell(&mut [0u8, 0, 0, 0].as_slice()), Err(ShellFrameError::Empty)));
+        let unknown = encode_body(br#"{"type":"format_disk"}"#);
+        assert!(matches!(read_shell(&mut unknown.as_slice()), Err(ShellFrameError::Json(_))));
+    }
+
+    #[test]
+    fn names_the_pipe_per_user() {
+        assert_eq!(shell_pipe_name("S-1-5-21-1"), r"\\.\pipe\helios-shell-ipc-S-1-5-21-1");
+    }
+
+    fn encode_body(body: &[u8]) -> Vec<u8> {
+        let mut frame = (body.len() as u32).to_le_bytes().to_vec();
+        frame.extend_from_slice(body);
+        frame
+    }
+}

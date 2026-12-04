@@ -1,0 +1,659 @@
+//! Windows plumbing the shell needs beyond what GPUI does: window styles, DWM, the user's SID and data folder,
+//! launching, power actions, locale, system counters, running windows and app icons.
+//!
+//! Every call here is a documented Win32 or shell API; nothing hooks into other processes. Anything slow (COM
+//! enumeration, icon extraction) runs on a worker thread, never on GPUI's thread.
+
+use std::ffi::c_void;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, HWND, LPARAM, LocalFree, MAX_PATH, SIZE, WPARAM};
+use windows::Win32::Globalization::{GetDateFormatEx, GetLocaleInfoEx, LOCALE_STIMEFORMAT};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_BORDER_COLOR, DWMWA_CLOAKED, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
+    DwmGetWindowAttribute, DwmSetWindowAttribute,
+};
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject,
+    GetDIBits, GetObjectW, HGDIOBJ,
+};
+use windows::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+};
+use windows::Win32::Security::{
+    GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+};
+use windows::Win32::Storage::EnhancedStorage::PKEY_Link_TargetParsingPath;
+use windows::Win32::Storage::Packaging::Appx::{GetApplicationUserModelId, GetCurrentPackageFamilyName};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize};
+use windows::Win32::System::Shutdown::LockWorkStation;
+use windows::Win32::System::SystemInformation::{GetLocalTime, GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, GetCurrentProcessId, GetSystemTimes, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+use windows::Win32::UI::Shell::{
+    BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, IShellItem2, IShellItemImageFactory,
+    KF_FLAG_DEFAULT, SHCreateItemFromParsingName, SHGetKnownFolderItem, SIGDN_NORMALDISPLAY,
+    SIGDN_PARENTRELATIVEPARSING, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, ShellExecuteW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
+    EVENT_SYSTEM_MINIMIZESTART, EnumWindows, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetForegroundWindow,
+    GetWindow, GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, OBJID_WINDOW,
+    PostMessageW, SC_MONITORPOWER, SPI_GETCLIENTAREAANIMATION, SW_RESTORE, SW_SHOWNORMAL,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetForegroundWindow, SetWindowLongPtrW, ShowWindowAsync,
+    SystemParametersInfoW, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_SYSCOMMAND, WS_EX_APPWINDOW,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+};
+use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
+
+fn wide_to_string(text: PWSTR) -> String {
+    // SAFETY: callers pass a NUL-terminated string returned by Windows.
+    unsafe { text.to_string().unwrap_or_default() }
+}
+
+/// The string SID of the user running this process, for example `S-1-5-21-…`.
+pub fn current_user_sid() -> io::Result<String> {
+    // SAFETY: standard token query; every handle and buffer is released before returning.
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)?;
+        let mut length = 0u32;
+        let _ = GetTokenInformation(token, TokenUser, None, 0, &mut length);
+        let mut buffer = vec![0u8; length as usize];
+        let ok = GetTokenInformation(token, TokenUser, Some(buffer.as_mut_ptr().cast()), length, &mut length);
+        let _ = CloseHandle(token);
+        ok?;
+        let user = &*(buffer.as_ptr().cast::<TOKEN_USER>());
+        let mut text = PWSTR::null();
+        ConvertSidToStringSidW(user.User.Sid, &mut text)?;
+        let sid = wide_to_string(text);
+        LocalFree(Some(HLOCAL(text.0.cast())));
+        Ok(sid)
+    }
+}
+
+/// A security descriptor that grants the pipe to the current user only, like Helios Core's.
+pub struct PipeSecurity {
+    descriptor: PSECURITY_DESCRIPTOR,
+    attributes: SECURITY_ATTRIBUTES,
+}
+
+// The descriptor is immutable after creation and only read by CreateNamedPipeW.
+unsafe impl Send for PipeSecurity {}
+unsafe impl Sync for PipeSecurity {}
+
+impl PipeSecurity {
+    pub fn current_user() -> io::Result<Self> {
+        let sddl = HSTRING::from(format!("D:P(A;;GA;;;{})", current_user_sid()?));
+        let mut descriptor = PSECURITY_DESCRIPTOR::default();
+        // SAFETY: `sddl` is NUL-terminated; the descriptor is freed in Drop.
+        unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(&sddl, SDDL_REVISION_1, &mut descriptor, None)? };
+        Ok(Self {
+            descriptor,
+            attributes: SECURITY_ATTRIBUTES {
+                nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: descriptor.0,
+                bInheritHandle: BOOL(0),
+            },
+        })
+    }
+
+    /// For `ServerOptions::create_with_security_attributes_raw`. Valid while `self` lives.
+    pub fn as_raw(&self) -> *mut c_void {
+        (&self.attributes as *const SECURITY_ATTRIBUTES).cast_mut().cast()
+    }
+}
+
+impl Drop for PipeSecurity {
+    fn drop(&mut self) {
+        // SAFETY: allocated by ConvertStringSecurityDescriptorToSecurityDescriptorW.
+        unsafe { LocalFree(Some(HLOCAL(self.descriptor.0))) };
+    }
+}
+
+/// Where `theme.json` and `shell-state.json` live: the hub's own data folder, so both read the same files.
+/// Inside the MSIX that is the package's LocalState. Unpackaged, it is the installed hub's LocalState when there is one,
+/// else `%LOCALAPPDATA%\HeliosLauncher`, the same fallback the hub uses. `--data-dir` or `HELIOS_DATA_DIR` overrides all.
+pub fn data_dir(explicit: Option<PathBuf>) -> PathBuf {
+    if let Some(dir) = explicit.or_else(|| std::env::var_os("HELIOS_DATA_DIR").map(PathBuf::from)) {
+        return dir;
+    }
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    if let Some(family) = package_family_name() {
+        return local.join("Packages").join(family).join("LocalState");
+    }
+    // Unpackaged (the usual case for the shell): share the installed hub's folder so both read one theme.json.
+    hub_local_state(&local.join("Packages")).unwrap_or_else(|| local.join("HeliosLauncher"))
+}
+
+/// The packaged hub's identity name; its family name adds `_<publisher hash>`.
+const HUB_PACKAGE_NAME: &str = "KB01111.HeliosLauncher_";
+
+/// `<Packages>\KB01111.HeliosLauncher_<hash>\LocalState` when the hub is installed (the first by name if a
+/// development and a release package are both present).
+fn hub_local_state(packages: &Path) -> Option<PathBuf> {
+    let mut found: Vec<PathBuf> = std::fs::read_dir(packages)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(HUB_PACKAGE_NAME))
+        .map(|entry| entry.path().join("LocalState"))
+        .filter(|state| state.is_dir())
+        .collect();
+    found.sort();
+    found.into_iter().next()
+}
+
+fn package_family_name() -> Option<String> {
+    let mut length = 0u32;
+    // SAFETY: the first call asks for the length; the second fills a buffer of that length.
+    unsafe {
+        let _ = GetCurrentPackageFamilyName(&mut length, None);
+        if length == 0 {
+            return None;
+        }
+        let mut buffer = vec![0u16; length as usize];
+        if GetCurrentPackageFamilyName(&mut length, Some(PWSTR(buffer.as_mut_ptr()))).is_err() {
+            return None;
+        }
+        Some(String::from_utf16_lossy(&buffer[..length.saturating_sub(1) as usize]))
+    }
+}
+
+pub fn hwnd_of(window: &gpui::Window) -> Option<HWND> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(HWND(handle.hwnd.get() as *mut c_void)),
+        _ => None,
+    }
+}
+
+/// Desktop mode keeps the shell out of Alt+Tab and the taskbar (it is the desktop, not an app) and squares its
+/// corners against the monitor edge; the preview window is an ordinary rounded app window. Both drop DWM's 1px
+/// accent border, which otherwise draws a light line around the glass.
+pub fn style_shell_window(hwnd: HWND, desktop: bool) {
+    // SAFETY: plain style and attribute updates on our own window.
+    unsafe {
+        let mut ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        if desktop {
+            ex = (ex | WS_EX_TOOLWINDOW.0) & !WS_EX_APPWINDOW.0;
+        } else {
+            ex = (ex | WS_EX_APPWINDOW.0) & !WS_EX_TOOLWINDOW.0;
+        }
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex as isize);
+        const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
+        let none = DWMWA_COLOR_NONE;
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, (&none as *const u32).cast(), 4);
+        let corners = if desktop { DWMWCP_DONOTROUND } else { DWMWCP_ROUND };
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corners as *const _ as *const c_void, 4);
+    }
+}
+
+/// Clicking the shell's quick controls must not pull focus from the window the user is working in.
+#[allow(dead_code)]
+pub fn set_no_activate(hwnd: HWND, enabled: bool) {
+    // SAFETY: style update on our own window.
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let ex = if enabled { ex | WS_EX_NOACTIVATE.0 } else { ex & !WS_EX_NOACTIVATE.0 };
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex as isize);
+    }
+}
+
+/// Opens a file, folder, URL, protocol or `shell:AppsFolder\…` target. `verb` is `None` for the default action
+/// or `Some("runas")` to run elevated (Windows shows its own consent prompt).
+pub fn shell_open(
+    target: &str,
+    verb: Option<&str>,
+    parameters: Option<&str>,
+    directory: Option<&Path>,
+) -> io::Result<()> {
+    let target = HSTRING::from(target);
+    let verb = verb.map(HSTRING::from);
+    let parameters = parameters.map(HSTRING::from);
+    let directory = directory.map(|d| HSTRING::from(d.as_os_str()));
+    let pcw = |s: &Option<HSTRING>| s.as_ref().map_or(PCWSTR::null(), |s| PCWSTR(s.as_ptr()));
+    // SAFETY: all strings outlive the call.
+    let result = unsafe { ShellExecuteW(None, pcw(&verb), &target, pcw(&parameters), pcw(&directory), SW_SHOWNORMAL) };
+    // ShellExecute reports success as a value above 32.
+    if result.0 as usize > 32 {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!("ShellExecute returned {}", result.0 as usize)))
+    }
+}
+
+/// Opens Settings in the WinUI 3 hub. Protocol activation starts the hub if it is closed, and the hub's
+/// single-instance redirect brings an open one forward, so this works with or without the pipe.
+pub fn open_hub_settings(page: Option<&str>) -> io::Result<()> {
+    let uri = match page {
+        Some(page) if page.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') => {
+            format!("helios-launcher://settings/{page}")
+        }
+        _ => "helios-launcher://settings".to_string(),
+    };
+    shell_open(&uri, None, None, None)
+}
+
+pub fn lock() -> io::Result<()> {
+    // SAFETY: no arguments.
+    unsafe { LockWorkStation().map_err(io::Error::other) }
+}
+
+/// Turns the displays off (they wake on input). Posted, so a slow monitor driver never stalls the shell.
+pub fn display_off(hwnd: HWND) {
+    // SAFETY: a standard system command to our own window, which passes it to DefWindowProc.
+    unsafe {
+        let _ = PostMessageW(Some(hwnd), WM_SYSCOMMAND, WPARAM(SC_MONITORPOWER as usize), LPARAM(2));
+    }
+}
+
+/// Local hour and minute.
+pub fn local_time() -> (u32, u32) {
+    // SAFETY: no arguments.
+    let now = unsafe { GetLocalTime() };
+    (u32::from(now.wHour), u32::from(now.wMinute))
+}
+
+/// Today's date in the user's language, for example `fredag, 4 december`.
+pub fn localized_date() -> String {
+    let mut buffer = [0u16; 128];
+    // SAFETY: a null locale name means the user default; the buffer length is passed with it.
+    let length = unsafe {
+        GetDateFormatEx(PCWSTR::null(), Default::default(), None, w!("dddd, d MMMM"), Some(&mut buffer), PCWSTR::null())
+    };
+    if length <= 1 {
+        return String::new();
+    }
+    String::from_utf16_lossy(&buffer[..length as usize - 1])
+}
+
+/// Whether the user's time format is 24-hour (`H` rather than `h`).
+pub fn uses_24_hour_clock() -> bool {
+    let mut buffer = [0u16; 80];
+    // SAFETY: as above.
+    let length = unsafe { GetLocaleInfoEx(PCWSTR::null(), LOCALE_STIMEFORMAT, Some(&mut buffer)) };
+    if length <= 1 {
+        return true;
+    }
+    String::from_utf16_lossy(&buffer[..length as usize - 1]).contains('H')
+}
+
+/// CPU busy share between two calls, and memory in use. One instance per sampler.
+#[derive(Default)]
+pub struct Vitals {
+    last: Option<(u64, u64)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VitalsSample {
+    pub cpu: f32,
+    pub memory: f32,
+    pub memory_used_gb: f32,
+    pub memory_total_gb: f32,
+}
+
+impl Vitals {
+    pub fn sample(&mut self) -> Option<VitalsSample> {
+        let (mut idle, mut kernel, mut user) = Default::default();
+        // SAFETY: out-pointers to locals.
+        unsafe { GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)).ok()? };
+        let ticks =
+            |t: windows::Win32::Foundation::FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+        let (idle, total) = (ticks(idle), ticks(kernel) + ticks(user)); // Kernel time includes idle time.
+        let cpu = match self.last.replace((idle, total)) {
+            Some((last_idle, last_total)) if total > last_total => {
+                1.0 - (idle - last_idle) as f32 / (total - last_total) as f32
+            }
+            _ => 0.0,
+        };
+        let mut memory = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+        // SAFETY: dwLength is set as the API requires.
+        unsafe { GlobalMemoryStatusEx(&mut memory).ok()? };
+        let gb = |bytes: u64| bytes as f32 / (1024.0 * 1024.0 * 1024.0);
+        Some(VitalsSample {
+            cpu: cpu.clamp(0.0, 1.0),
+            memory: memory.dwMemoryLoad as f32 / 100.0,
+            memory_used_gb: gb(memory.ullTotalPhys - memory.ullAvailPhys),
+            memory_total_gb: gb(memory.ullTotalPhys),
+        })
+    }
+}
+
+/// One top-level app window, as Alt+Tab would list it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskWindow {
+    pub hwnd: isize,
+    pub pid: u32,
+    pub exe: String,
+    pub app_id: Option<String>,
+    pub title: String,
+    pub focused: bool,
+    pub minimized: bool,
+}
+
+/// Visible, uncloaked, unowned windows with a title that are not tool windows, excluding this process.
+pub fn task_windows() -> Vec<TaskWindow> {
+    struct Scan {
+        own_pid: u32,
+        foreground: HWND,
+        found: Vec<TaskWindow>,
+    }
+    unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        // SAFETY: lparam is the &mut Scan passed to EnumWindows below, alive for the whole enumeration.
+        let scan = unsafe { &mut *(lparam.0 as *mut Scan) };
+        // SAFETY: read-only queries on a window handle Windows just gave us; a stale handle only fails them.
+        unsafe {
+            if !IsWindowVisible(hwnd).as_bool() || GetWindow(hwnd, GW_OWNER).is_ok_and(|o| !o.is_invalid()) {
+                return BOOL(1);
+            }
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            if ex & WS_EX_TOOLWINDOW.0 != 0 && ex & WS_EX_APPWINDOW.0 == 0 {
+                return BOOL(1);
+            }
+            let mut cloaked = 0u32;
+            if DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&mut cloaked as *mut u32).cast(), 4).is_ok() && cloaked != 0
+            {
+                return BOOL(1);
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid == scan.own_pid {
+                return BOOL(1);
+            }
+            let mut title = [0u16; 256];
+            let length = GetWindowTextW(hwnd, &mut title);
+            if length <= 0 {
+                return BOOL(1);
+            }
+            let Some((exe, app_id)) = process_identity(pid) else { return BOOL(1) };
+            let focused = GetAncestor(scan.foreground, GA_ROOTOWNER) == hwnd || scan.foreground == hwnd;
+            scan.found.push(TaskWindow {
+                hwnd: hwnd.0 as isize,
+                pid,
+                exe,
+                app_id,
+                title: String::from_utf16_lossy(&title[..length as usize]),
+                focused,
+                minimized: IsIconic(hwnd).as_bool(),
+            });
+        }
+        BOOL(1)
+    }
+    // SAFETY: the callback only touches `scan`, which outlives EnumWindows.
+    unsafe {
+        let mut scan = Scan { own_pid: GetCurrentProcessId(), foreground: GetForegroundWindow(), found: Vec::new() };
+        let _ = EnumWindows(Some(visit), LPARAM(&mut scan as *mut Scan as isize));
+        scan.found
+    }
+}
+
+impl TaskWindow {
+    /// Validate the stored HWND before using it, including after a coalesced window event.
+    pub fn live_handle(&self) -> Option<HWND> {
+        let hwnd = HWND(self.hwnd as *mut c_void);
+        let mut pid = 0;
+        // SAFETY: these queries accept stale window handles and fail for a destroyed window.
+        unsafe {
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            (pid == self.pid && IsWindowVisible(hwnd).as_bool()).then_some(hwnd)
+        }
+    }
+}
+
+/// Brings forward a dock window, restoring it if minimized.
+pub fn focus_task_window(window: &TaskWindow) {
+    let Some(hwnd) = window.live_handle() else { return };
+    // SAFETY: plain window management calls; a stale handle only makes them fail.
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(hwnd);
+    }
+}
+
+pub fn animations_enabled() -> bool {
+    let mut enabled = BOOL(1);
+    // SAFETY: SPI_GETCLIENTAREAANIMATION writes one BOOL to the supplied pointer.
+    unsafe {
+        let _ = SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&mut enabled as *mut BOOL).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        );
+    }
+    enabled.as_bool()
+}
+
+fn process_identity(pid: u32) -> Option<(String, Option<String>)> {
+    // SAFETY: limited query access; the handle is closed before returning.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buffer = [0u16; MAX_PATH as usize * 2];
+        let mut length = buffer.len() as u32;
+        let ok = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buffer.as_mut_ptr()), &mut length);
+        let mut app_id = [0u16; 256];
+        let mut app_id_len = app_id.len() as u32;
+        let app_id = (GetApplicationUserModelId(process, &mut app_id_len, Some(PWSTR(app_id.as_mut_ptr()))).0 == 0)
+            .then(|| String::from_utf16_lossy(&app_id[..app_id_len.saturating_sub(1) as usize]));
+        let _ = CloseHandle(process);
+        ok.ok()?;
+        Some((String::from_utf16_lossy(&buffer[..length as usize]), app_id))
+    }
+}
+
+/// A WinEvent hook for window show, hide, destroy and foreground changes, delivered on the installing thread's
+/// message loop (GPUI's), out of context so nothing is injected into other processes. The callback only pokes
+/// `notify`; the dock coalesces bursts and rescans once.
+pub struct WindowEvents {
+    hooks: Vec<HWINEVENTHOOK>,
+}
+
+static WINDOW_EVENT_SINK: std::sync::OnceLock<futures::channel::mpsc::UnboundedSender<()>> = std::sync::OnceLock::new();
+
+impl WindowEvents {
+    pub fn install(notify: futures::channel::mpsc::UnboundedSender<()>) -> Self {
+        let _ = WINDOW_EVENT_SINK.set(notify);
+        unsafe extern "system" fn on_event(
+            _hook: HWINEVENTHOOK,
+            _event: u32,
+            _hwnd: HWND,
+            id_object: i32,
+            id_child: i32,
+            _thread: u32,
+            _time: u32,
+        ) {
+            if id_object == OBJID_WINDOW.0
+                && id_child == 0
+                && let Some(sink) = WINDOW_EVENT_SINK.get()
+            {
+                let _ = sink.unbounded_send(());
+            }
+        }
+        // SAFETY: the callback is a plain function that only sends on a channel; hooks are removed in Drop.
+        let hooks = unsafe {
+            [
+                (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, WINEVENT_OUTOFCONTEXT),
+                (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS),
+                // DESTROY, SHOW and HIDE are consecutive. Ignore the shell's own object events.
+                (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS),
+            ]
+            .into_iter()
+            .map(|(min, max, flags)| SetWinEventHook(min, max, None, Some(on_event), 0, 0, flags))
+            .filter(|hook| !hook.is_invalid())
+            .collect()
+        };
+        const _: () =
+            assert!(EVENT_OBJECT_SHOW == EVENT_OBJECT_DESTROY + 1 && EVENT_OBJECT_HIDE == EVENT_OBJECT_SHOW + 1);
+        Self { hooks }
+    }
+}
+
+impl Drop for WindowEvents {
+    fn drop(&mut self) {
+        for hook in self.hooks.drain(..) {
+            // SAFETY: hooks installed above.
+            unsafe {
+                let _ = UnhookWinEvent(hook);
+            }
+        }
+    }
+}
+
+/// An entry of the Start menu's app list (`shell:AppsFolder`): Win32 shortcuts and packaged apps alike.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppEntry {
+    /// The AppsFolder parsing name: an AppUserModelID or a known-folder path. Launch with `shell:AppsFolder\{id}`.
+    pub id: String,
+    pub name: String,
+    /// The file a shortcut points at, when there is one (for Run as administrator and Open file location).
+    pub target: Option<String>,
+}
+
+impl AppEntry {
+    pub fn launch_uri(&self) -> String {
+        format!(r"shell:AppsFolder\{}", self.id)
+    }
+}
+
+/// Runs `work` on a fresh single-threaded COM apartment, as shell extensions expect.
+pub fn with_sta<T>(work: impl FnOnce() -> T) -> T {
+    // SAFETY: balanced with CoUninitialize when initialization succeeded.
+    let initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
+    let result = work();
+    if initialized {
+        // SAFETY: matches the successful CoInitializeEx above.
+        unsafe { CoUninitialize() };
+    }
+    result
+}
+
+/// Lists the apps folder. Call inside [`with_sta`] on a worker thread: it can take a few hundred milliseconds.
+pub fn list_apps() -> Vec<AppEntry> {
+    let mut apps = Vec::new();
+    // SAFETY: COM calls with owned interface pointers; strings are freed with CoTaskMemFree.
+    unsafe {
+        let Ok(folder) = SHGetKnownFolderItem::<IShellItem>(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None) else {
+            return apps;
+        };
+        let Ok(items) = folder.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems) else { return apps };
+        loop {
+            let mut batch: [Option<IShellItem>; 32] = Default::default();
+            let mut fetched = 0u32;
+            if items.Next(&mut batch, Some(&mut fetched)).is_err() || fetched == 0 {
+                break;
+            }
+            for item in batch.into_iter().take(fetched as usize).flatten() {
+                let read = |kind| {
+                    item.GetDisplayName(kind).ok().map(|text| {
+                        let value = wide_to_string(text);
+                        CoTaskMemFree(Some(text.0 as *const c_void));
+                        value
+                    })
+                };
+                let (Some(name), Some(id)) = (read(SIGDN_NORMALDISPLAY), read(SIGDN_PARENTRELATIVEPARSING)) else {
+                    continue;
+                };
+                let target = item.cast::<IShellItem2>().ok().and_then(|item| {
+                    let text = item.GetString(&PKEY_Link_TargetParsingPath).ok()?;
+                    let value = wide_to_string(text);
+                    CoTaskMemFree(Some(text.0 as *const c_void));
+                    (!value.is_empty()).then_some(value)
+                });
+                apps.push(AppEntry { id, name, target });
+            }
+        }
+    }
+    apps
+}
+
+/// A straight-alpha BGRA icon, `size`×`size` or smaller.
+pub struct IconPixels {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
+}
+
+/// The icon of a shell item (`shell:AppsFolder\…` or a file path), from the shell's own image factory, so
+/// packaged apps get their tile logo and Win32 apps their executable icon. Call inside [`with_sta`].
+pub fn shell_icon(parsing_name: &str, size: i32) -> Option<IconPixels> {
+    let name = HSTRING::from(parsing_name);
+    // SAFETY: COM calls with owned interfaces; the bitmap and DC are released before returning.
+    unsafe {
+        let factory: IShellItemImageFactory = SHCreateItemFromParsingName(&name, None).ok()?;
+        let bitmap = factory.GetImage(SIZE { cx: size, cy: size }, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK).ok()?;
+        let object = HGDIOBJ(bitmap.0);
+        let mut info = BITMAP::default();
+        let pixels = if GetObjectW(object, size_of::<BITMAP>() as i32, Some((&mut info as *mut BITMAP).cast())) == 0 {
+            None
+        } else {
+            let (width, height) = (info.bmWidth.unsigned_abs(), info.bmHeight.unsigned_abs());
+            let mut header = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: width as i32,
+                    biHeight: -(height as i32), // Top-down rows.
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bgra = vec![0u8; (width * height * 4) as usize];
+            let dc = CreateCompatibleDC(None);
+            let lines = GetDIBits(dc, bitmap, 0, height, Some(bgra.as_mut_ptr().cast()), &mut header, DIB_RGB_COLORS);
+            let _ = DeleteDC(dc);
+            (lines == height as i32).then(|| {
+                // Icons without an alpha channel come back fully transparent; treat them as opaque.
+                if bgra.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
+                    bgra.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 0xFF);
+                }
+                IconPixels { width, height, bgra }
+            })
+        };
+        let _ = DeleteObject(object);
+        pixels
+    }
+}
+
+#[cfg(test)]
+mod tests {
+
+    #[test]
+    fn finds_the_installed_hub_folder() {
+        let root = std::env::temp_dir().join(format!("helios-packages-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("Other.App_abc").join("LocalState")).unwrap();
+        assert_eq!(hub_local_state(&root), None);
+        std::fs::create_dir_all(root.join("KB01111.HeliosLauncher_xyz")).unwrap();
+        assert_eq!(hub_local_state(&root), None, "no LocalState yet");
+        std::fs::create_dir_all(root.join("KB01111.HeliosLauncher_xyz").join("LocalState")).unwrap();
+        assert_eq!(hub_local_state(&root), Some(root.join("KB01111.HeliosLauncher_xyz").join("LocalState")));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+    use super::*;
+
+    #[test]
+    fn reads_the_user_sid_and_builds_a_descriptor() {
+        assert!(current_user_sid().unwrap().starts_with("S-1-"));
+        assert!(!PipeSecurity::current_user().unwrap().as_raw().is_null());
+    }
+
+    #[test]
+    fn the_data_dir_honors_an_override() {
+        assert_eq!(data_dir(Some(PathBuf::from(r"C:\x"))), PathBuf::from(r"C:\x"));
+    }
+
+    #[test]
+    fn samples_vitals() {
+        let mut vitals = Vitals::default();
+        let first = vitals.sample().unwrap();
+        assert!(first.memory > 0.0 && first.memory <= 1.0 && first.memory_total_gb > 0.0);
+    }
+}

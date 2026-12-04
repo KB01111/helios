@@ -1,0 +1,16 @@
+[package]
+name = "helios-theme"
+description = "The theme.json design token contract shared by the Helios GPUI desktop shell and the WinUI 3 hub"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -300,11 +300,17 @@ public sealed class PaletteTests
         File.WriteAllText(Path.Combine(folder, "notes.txt"), "");
         try
         {
-            var search = Search(null, new PathProvider());
-            var all = await search.SearchAsync(folder + "\\", 10, CancellationToken.None);
-            Assert.Contains(all, result => result.Item.Id == "path:" + Path.Combine(folder, "projects"));
-            var filtered = await search.SearchAsync(Path.Combine(folder, "note"), 10, CancellationToken.None);
-            Assert.Equal("notes.txt", Assert.Single(filtered).Item.Title);
+            var provider = new PathProvider();
+            var all = await provider.QueryAsync(folder + "\\", CancellationToken.None);
+            Assert.Contains(all, item => item.Id == "path:" + Path.Combine(folder, "projects"));
+            var filtered = await provider.QueryAsync(Path.Combine(folder, "note"), CancellationToken.None);
+            var note = Assert.Single(filtered);
+            Assert.Equal("notes.txt", note.Title);
+
+            var search = new PaletteSearch([provider], () => new Dictionary<string, CommandUse>())
+            { ProviderDeadline = TimeSpan.FromSeconds(5) };
+            var results = await search.SearchAsync(Path.Combine(folder, "note"), 10, CancellationToken.None);
+            Assert.Equal(note, Assert.Single(results).Item);
         }
         finally
         {

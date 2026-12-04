@@ -1,0 +1,220 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/KB01111/helios-xbox/sdk/schemas/helios-theme.schema.json",
+  "title": "Helios desktop theme (theme.json), version 1",
+  "description": "Design tokens shared by the GPUI desktop shell and the WinUI hub. native/crates/helios-theme is the authority: every field has a default, unknown fields are rejected, and a file that does not parse leaves the previous theme on screen. The hub reads and writes only color.accent, color.accentBright and color.accentGlow.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1,
+      "default": 1
+    },
+    "name": {
+      "type": "string",
+      "maxLength": 64,
+      "default": "Midnight Glass"
+    },
+    "font": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Family names. Inter and JetBrains Mono ship with the shell; a family that is not installed falls back to them.",
+      "properties": {
+        "ui": {
+          "type": "string",
+          "default": "Inter"
+        },
+        "mono": {
+          "type": "string",
+          "default": "JetBrains Mono"
+        },
+        "monoFallback": {
+          "type": "string",
+          "default": "Cascadia Code"
+        }
+      }
+    },
+    "color": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Palette. Defaults are the dark blue galaxy theme (accent #3B82F6).",
+      "properties": {
+        "accent": {
+          "$ref": "#/$defs/color"
+        },
+        "accentBright": {
+          "$ref": "#/$defs/color"
+        },
+        "accentGlow": {
+          "$ref": "#/$defs/color"
+        },
+        "glassBase": {
+          "$ref": "#/$defs/color"
+        },
+        "glassElevated": {
+          "$ref": "#/$defs/color"
+        },
+        "tileRest": {
+          "$ref": "#/$defs/color"
+        },
+        "hairline": {
+          "$ref": "#/$defs/color"
+        },
+        "divider": {
+          "$ref": "#/$defs/color"
+        },
+        "catchlight": {
+          "$ref": "#/$defs/color"
+        },
+        "textPrimary": {
+          "$ref": "#/$defs/color"
+        },
+        "textSecondary": {
+          "$ref": "#/$defs/color"
+        },
+        "textBody": {
+          "$ref": "#/$defs/color"
+        },
+        "textDate": {
+          "$ref": "#/$defs/color"
+        },
+        "eyebrow": {
+          "$ref": "#/$defs/color"
+        },
+        "good": {
+          "$ref": "#/$defs/color"
+        },
+        "warn": {
+          "$ref": "#/$defs/color"
+        },
+        "bad": {
+          "$ref": "#/$defs/color"
+        },
+        "buttonFrom": {
+          "$ref": "#/$defs/color"
+        },
+        "buttonTo": {
+          "$ref": "#/$defs/color"
+        },
+        "sleep": {
+          "$ref": "#/$defs/color"
+        },
+        "wallpaperTop": {
+          "$ref": "#/$defs/color"
+        },
+        "wallpaperBottom": {
+          "$ref": "#/$defs/color"
+        }
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Logical pixels; GPUI scales them by the monitor's DPI.",
+      "properties": {
+        "cardRadius": {
+          "$ref": "#/$defs/size"
+        },
+        "cardPadding": {
+          "$ref": "#/$defs/size"
+        },
+        "cardGap": {
+          "$ref": "#/$defs/size"
+        },
+        "topBarHeight": {
+          "$ref": "#/$defs/size"
+        },
+        "dockHeight": {
+          "$ref": "#/$defs/size"
+        },
+        "dockBottomMargin": {
+          "$ref": "#/$defs/size"
+        },
+        "marginX": {
+          "$ref": "#/$defs/size"
+        },
+        "marginTop": {
+          "$ref": "#/$defs/size"
+        },
+        "dockClearance": {
+          "$ref": "#/$defs/size"
+        },
+        "railMinWidth": {
+          "$ref": "#/$defs/size"
+        },
+        "railMaxWidth": {
+          "$ref": "#/$defs/size"
+        },
+        "tileWidth": {
+          "$ref": "#/$defs/size"
+        },
+        "tileHeight": {
+          "$ref": "#/$defs/size"
+        },
+        "tileRadius": {
+          "$ref": "#/$defs/size"
+        },
+        "iconPlate": {
+          "$ref": "#/$defs/size"
+        },
+        "iconPlateRadius": {
+          "$ref": "#/$defs/size"
+        }
+      }
+    },
+    "type": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Type scale in logical pixels; *Tracking values are letter spacing in em.",
+      "properties": {
+        "clock": {
+          "$ref": "#/$defs/size"
+        },
+        "clockTracking": {
+          "type": "number"
+        },
+        "date": {
+          "$ref": "#/$defs/size"
+        },
+        "eyebrow": {
+          "$ref": "#/$defs/size"
+        },
+        "eyebrowTracking": {
+          "type": "number"
+        },
+        "cardTitle": {
+          "$ref": "#/$defs/size"
+        },
+        "headline": {
+          "$ref": "#/$defs/size"
+        },
+        "body": {
+          "$ref": "#/$defs/size"
+        },
+        "tileLabel": {
+          "$ref": "#/$defs/size"
+        },
+        "label": {
+          "$ref": "#/$defs/size"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "color": {
+      "type": "string",
+      "pattern": "^#([0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$",
+      "description": "#RRGGBB or #RRGGBBAA (straight alpha)."
+    },
+    "size": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1000
+    }
+  }
+}

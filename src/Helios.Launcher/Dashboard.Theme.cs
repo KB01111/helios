@@ -94,6 +94,8 @@ public sealed partial class Dashboard
         RenderAppearance();
         if (persist && _store is { } store)
             _ = SaveAccentRevisionAsync(store, theme);
+        if (persist)
+            WriteShellTheme(theme.Accent); // theme.json is shared with the GPUI desktop shell.
     }
 
     /// <summary>

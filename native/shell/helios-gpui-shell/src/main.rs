@@ -1,0 +1,180 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+//! `helios-gpui-shell`: the always-on Helios desktop.
+//!
+//! One frameless GPUI window (Direct3D 11 + DirectComposition) draws the top islands, the hero clock and app grid,
+//! the widget rail and the dock. Heavy configuration stays in the WinUI 3 hub, which runs only while open; the
+//! two talk over `\\.\pipe\helios-shell-ipc-<SID>` and share `theme.json`. See docs/architecture/gpui-shell.md.
+
+mod clock;
+mod fonts;
+mod icons;
+mod ipc;
+mod state;
+mod store;
+mod theme;
+mod views;
+mod win32;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures::StreamExt;
+use futures::channel::mpsc::unbounded;
+use gpui::{
+    App, AppContext, Bounds, KeyBinding, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, actions,
+    px, size,
+};
+use helios_theme::Theme;
+
+use crate::ipc::Inbound;
+use crate::theme::ThemeGlobal;
+
+actions!(helios_shell, [ToggleTelemetry, ToggleWindowed, OpenDrawer, CloseOverlay, Quit]);
+
+struct Args {
+    data_dir: Option<PathBuf>,
+    windowed: Option<bool>,
+}
+
+fn parse_args() -> Args {
+    let mut args = Args { data_dir: None, windowed: None };
+    let mut iter = std::env::args().skip(1);
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--data-dir" => args.data_dir = iter.next().map(PathBuf::from),
+            "--windowed" => args.windowed = Some(true),
+            "--desktop" => args.windowed = Some(false),
+            "--help" | "-h" => {
+                println!("helios-gpui-shell [--data-dir <folder>] [--windowed | --desktop]");
+                std::process::exit(0);
+            }
+            other => eprintln!("helios-gpui-shell: ignoring unknown argument {other}"),
+        }
+    }
+    args
+}
+
+fn load_theme(path: &std::path::Path) -> (Theme, Option<String>) {
+    if let Err(error) = Theme::ensure_file(path) {
+        return (Theme::default(), Some(error.to_string()));
+    }
+    match Theme::load(path) {
+        Ok(theme) => (theme, None),
+        Err(error) => (Theme::default(), Some(error.to_string())),
+    }
+}
+
+fn main() {
+    let args = parse_args();
+    let data_dir = win32::data_dir(args.data_dir);
+    let theme_path = data_dir.join(helios_theme::FILE_NAME);
+
+    let (inbound_tx, mut inbound) = unbounded::<Inbound>();
+    let pipe = win32::current_user_sid().map(|sid| helios_ipc::shell::shell_pipe_name(&sid));
+    let ipc = match pipe.and_then(|name| ipc::start(name, inbound_tx)) {
+        Ok(ipc) => Some(ipc),
+        Err(error) if error.raw_os_error() == Some(5) || error.raw_os_error() == Some(231) => {
+            // ERROR_ACCESS_DENIED / ERROR_PIPE_BUSY on a first instance: another shell owns the pipe.
+            eprintln!("helios-gpui-shell is already running for this user.");
+            return;
+        }
+        Err(error) => {
+            eprintln!("helios-gpui-shell: the hub link is unavailable ({error}); continuing without it.");
+            None
+        }
+    };
+
+    gpui_platform::application().with_assets(icons::Assets).run(move |cx: &mut App| {
+        let (theme, error) = load_theme(&theme_path);
+        fonts::register(cx);
+        let installed_fonts = cx.text_system().all_font_names();
+        cx.set_global(ThemeGlobal {
+            theme: Arc::new(theme::resolve_fonts(theme, &installed_fonts)),
+            installed_fonts,
+            path: theme_path.clone(),
+            error: error.map(Into::into),
+        });
+
+        let (store, window_events) = store::create(&data_dir, ipc, cx);
+        let windowed = args.windowed.unwrap_or(store.read(cx).state.windowed);
+        store.update(cx, |store, _| store.state.windowed = windowed);
+
+        // Hub messages.
+        let weak = store.downgrade();
+        cx.spawn(async move |cx| {
+            while let Some(message) = inbound.next().await {
+                let alive = weak.update(cx, |store, cx| match message {
+                    Inbound::Connected(session, client) => store.hub_connected(session, client, cx),
+                    Inbound::Disconnected(session) => store.hub_disconnected(session, cx),
+                    Inbound::Message(message) => views::apply_hub_message(store, message, cx),
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        // theme.json hot reload, debounced: editors write in bursts.
+        let (theme_tx, mut theme_changes) = unbounded::<()>();
+        let watcher = theme::watch(&theme_path, theme_tx).ok();
+        cx.spawn(async move |cx| {
+            let _watcher = watcher;
+            while theme_changes.next().await.is_some() {
+                cx.background_executor().timer(Duration::from_millis(120)).await;
+                while theme_changes.try_recv().is_ok() {}
+                cx.update(views::reload_theme);
+            }
+        })
+        .detach();
+
+        cx.bind_keys([
+            KeyBinding::new("ctrl-shift-f", ToggleTelemetry, None),
+            KeyBinding::new("f11", ToggleWindowed, None),
+            KeyBinding::new("ctrl-space", OpenDrawer, None),
+            KeyBinding::new("escape", CloseOverlay, None),
+        ]);
+
+        let display = cx.primary_display();
+        let display_bounds = display.as_ref().map(|d| d.bounds());
+        let preview = Bounds::centered(None, size(px(1600.), px(960.)), cx);
+        let window_bounds = match (windowed, display_bounds) {
+            (false, Some(bounds)) => WindowBounds::Fullscreen(bounds),
+            _ => WindowBounds::Windowed(preview),
+        };
+        let options = WindowOptions {
+            window_bounds: Some(window_bounds),
+            titlebar: Some(gpui::TitlebarOptions {
+                title: Some("Helios".into()),
+                appears_transparent: true,
+                traffic_light_position: None,
+            }),
+            kind: WindowKind::Normal,
+            window_background: WindowBackgroundAppearance::Opaque,
+            app_id: Some("helios-gpui-shell".into()),
+            window_min_size: Some(size(px(1100.), px(700.))),
+            // Idle discipline: when nothing animates GPUI presents nothing; while inactive, cap at ~30 fps.
+            inactive_frame_interval: Some(Duration::from_millis(33)),
+            ..Default::default()
+        };
+        let store_for_window = store.clone();
+        let window = cx.open_window(options, move |window, cx| {
+            let hwnd = win32::hwnd_of(window);
+            if let Some(hwnd) = hwnd {
+                win32::style_shell_window(hwnd, !windowed);
+            }
+            store_for_window.update(cx, |store, _| store.hwnd = hwnd);
+            cx.new(|cx| views::HomeView::new(store_for_window.clone(), window, cx))
+        });
+        if let Err(error) = window {
+            eprintln!("helios-gpui-shell: cannot open the window: {error}");
+            cx.quit();
+            return;
+        }
+        // Keep the WinEvent hooks alive for the life of the app.
+        std::mem::forget(window_events);
+
+        cx.on_action(|_: &Quit, cx| cx.quit());
+    });
+}
