@@ -259,6 +259,26 @@ internal static class Motion
         element.StartAnimation(pop);
     }
 
+    /// <summary>
+    /// A launch hop, like a dock icon answering a click: up, down, and a smaller second hop, landing where it started.
+    /// Drives Translation directly, so use it on an element nothing else translates.
+    /// </summary>
+    internal static void Hop(UIElement element, float height = 12)
+    {
+        element.Translation = Vector3.Zero;
+        if (!Enabled)
+            return;
+        var hop = Compositor.CreateVector3KeyFrameAnimation();
+        hop.Target = "Translation";
+        hop.InsertKeyFrame(0, Vector3.Zero);
+        hop.InsertKeyFrame(.28f, new Vector3(0, -height, 0), Decelerate);
+        hop.InsertKeyFrame(.56f, Vector3.Zero, EaseIn);
+        hop.InsertKeyFrame(.76f, new Vector3(0, -height * .35f, 0), Decelerate);
+        hop.InsertKeyFrame(1, Vector3.Zero, EaseIn);
+        hop.Duration = Ms(620);
+        element.StartAnimation(hop);
+    }
+
     /// <summary>Animates a composition object's property, for visuals and brushes that are not XAML elements.</summary>
     internal static void Scalar(CompositionObject target, string property, float to, double durationMs, CompositionEasingFunction? easing = null, double delayMs = 0)
     {

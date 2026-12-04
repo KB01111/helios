@@ -177,6 +177,7 @@ public sealed partial class Dashboard
         if (thumbnail is null)
         {
             MediaArt.Source = IslandArt.Source = DesktopMediaArt.Source = ControlMediaArt.Source = null;
+            DesktopMediaWash.Background = null;
             return;
         }
         try
@@ -187,14 +188,22 @@ public sealed partial class Dashboard
             if (!ReferenceEquals(thumbnail, _mediaArtSource))
                 return; // The track changed while this loaded.
             MediaArt.Source = IslandArt.Source = DesktopMediaArt.Source = ControlMediaArt.Source = bitmap;
+            // The cover washes the whole Now playing card; the scrim above it keeps the text readable.
+            DesktopMediaWash.Background = _highContrast ? null
+                : new Microsoft.UI.Xaml.Media.ImageBrush { ImageSource = bitmap, Stretch = Microsoft.UI.Xaml.Media.Stretch.UniformToFill };
             if (AnimationsEnabled)
+            {
                 Motion.Fade(IslandArt, 1, 240);
+                DesktopMediaWash.Opacity = 0;
+                Motion.Fade(DesktopMediaWash, .55f, 520);
+            }
         }
         catch (Exception error) when (error is System.Runtime.InteropServices.COMException or IOException or UnauthorizedAccessException)
         {
             if (!ReferenceEquals(thumbnail, _mediaArtSource))
                 return;
             MediaArt.Source = IslandArt.Source = DesktopMediaArt.Source = ControlMediaArt.Source = null;
+            DesktopMediaWash.Background = null;
         }
     }
 
@@ -343,8 +352,8 @@ public sealed partial class Dashboard
                 }
             }
             Replace(PluginBar, bar);
-            // The desktop's widget column holds them windowed; the full-screen shell shows them under Workspaces.
-            Panel host = _shellHome ? ShellWorkspaceWidgets : WorkspaceWidgets, other = _shellHome ? WorkspaceWidgets : ShellWorkspaceWidgets;
+            // The desktop's widget column holds them, in the shell (whose Work view is that desktop) and in a window.
+            Panel host = WorkspaceWidgets, other = ShellWorkspaceWidgets;
             Replace(other, []);
             other.Visibility = Visibility.Collapsed;
             Replace(host, workspace);

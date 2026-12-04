@@ -35,13 +35,16 @@ public sealed partial class Dashboard : Page
 
     private readonly LaunchRequest _launch;
 
-    internal Dashboard(MainWindow window, LaunchRequest launch, ConsoleTheme? savedTheme, bool desktopFullScreen)
+    internal Dashboard(MainWindow window, LaunchRequest launch, ConsoleTheme? savedTheme, bool desktopFullScreen, bool shellInWindow)
     {
         _window = window;
         _launch = launch;
+        _shellInWindow = shellInWindow;
+        // Until the saved preferences load, a change made early must not save the window switch back to its default.
+        _preferences = UiPreferences.Default with { ShellInWindow = shellInWindow };
         // Matches the window mode MainWindow applies next; FullScreenChanged corrects it if that differs.
-        _shellHome = Inspection.Shell || XboxMode.IsActive() == true
-            || (!Inspection.Enabled && (desktopFullScreen || launch.FromStartupTask || launch.FromGamingShell));
+        _shellHome = Inspection.Shell || UiPreferences.PresentsAsShell(XboxMode.IsActive() == true,
+            !Inspection.Enabled && (desktopFullScreen || launch.FromStartupTask || launch.FromGamingShell), shellInWindow);
         DesktopFullScreenPreference = desktopFullScreen;
         _xboxModeWasActive = XboxMode.IsActive() == true;
         CreateGraphics();
@@ -188,13 +191,13 @@ public sealed partial class Dashboard : Page
     }
 
     /// <summary>
-    /// Helios presents as the shell (Work and Play, dock, wallpaper, quick controls) whenever it fills the screen:
-    /// as the Xbox mode home, and full screen on the regular desktop, where it stands in for the Windows desktop.
-    /// A window on the desktop keeps the classic Home.
+    /// Helios presents as the shell (Work and Play, dock, wallpaper, quick controls) as the Xbox mode home, full screen
+    /// on the regular desktop, where it stands in for the Windows desktop, and, unless Settings > Desktop turns it off,
+    /// in a window on the Windows desktop too. With that switch off, a window keeps the classic Home.
     /// </summary>
     private void RefreshShellPresentation(bool force)
     {
-        bool shell = XboxMode.IsActive() == true || _window.IsFullScreen || Inspection.Shell;
+        bool shell = Inspection.Shell || UiPreferences.PresentsAsShell(XboxMode.IsActive() == true, _window.IsFullScreen, _shellInWindow);
         if (shell == _shellHome && !force)
             return;
         _shellHome = shell;
@@ -203,6 +206,7 @@ public sealed partial class Dashboard : Page
         ApplyHomeFocus();
         ApplyWorkspaceGraphics();
         RenderWorkspaces();
+        ApplyHomeSurface(); // Shows or hides the desktop, the dock and the quiet footer for the new presentation.
         RenderHomeTabs();
         if (_screen == Screen.Home)
         {
@@ -251,6 +255,7 @@ public sealed partial class Dashboard : Page
         Body.Padding = new Thickness(gutter, 8, gutter, 24);
         ProjectActions.Orientation = args.NewSize.Width < 620 ? Orientation.Vertical : Orientation.Horizontal;
         Footer.Padding = new Thickness(gutter, 8, gutter, narrow ? 10 : 16);
+        QuietDesktopFooter(); // Its reserved height follows the padding.
         LayoutSettings(narrow);
         PowerCard.Width = Math.Min(420, Math.Max(280, args.NewSize.Width - 32));
         BackdropHost.CenterPoint = new Vector3((float)args.NewSize.Width / 2, (float)args.NewSize.Height / 2, 0);

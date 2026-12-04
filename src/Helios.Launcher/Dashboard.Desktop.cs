@@ -32,6 +32,10 @@ public sealed partial class Dashboard
     private readonly StatsHistory _cpuHistory = new(SparkSamples);
     private readonly StatsHistory _netHistory = new(SparkSamples);
     private DateOnly _calendarDay;
+    private RingGauge _cpuRing = null!;
+    private RingGauge _memoryRing = null!;
+    private RingGauge _diskRing = null!;
+    private RingGauge _dayRing = null!;
     private string? _wallpaperAccentPath;
     private int _wallpaperAccentRequest;
 
@@ -62,7 +66,19 @@ public sealed partial class Dashboard
             _systemSample.Stop();
         };
         foreach (var button in new[] { DockStart, CompactProjectsButton, DockExplorer, DockSwitcher, DockLibrary })
-            AddDockHover(button);
+            WireDockButton(button);
+        _cpuRing = new RingGauge(64, 6, 14, warnAt: .9);
+        _memoryRing = new RingGauge(64, 6, 14, warnAt: .9);
+        _diskRing = new RingGauge(64, 6, 14, warnAt: .9);
+        _dayRing = new RingGauge(50, 5, 12);
+        CpuRingHost.Child = _cpuRing;
+        MemoryRingHost.Child = _memoryRing;
+        DiskRingHost.Child = _diskRing;
+        DayRingHost.Child = _dayRing;
+        foreach (var card in new FrameworkElement[] { DesktopNightCard, DesktopMediaCard, DesktopSystemCard, DesktopCalendarCard, DesktopRecentCard })
+            LiftOnHover(card);
+        // The dock rises out of the bottom edge and grows from its base.
+        Dock.SizeChanged += (_, args) => Dock.CenterPoint = new Vector3((float)args.NewSize.Width / 2, (float)args.NewSize.Height, 0);
         ApplyDesktopWidgets();
     }
 
@@ -81,6 +97,7 @@ public sealed partial class Dashboard
         PlaceProjectsPanel();
         UpdateClockVisibility();
         UpdateDock();
+        FitShellFooter();
     }
 
     /// <summary>
@@ -106,8 +123,20 @@ public sealed partial class Dashboard
         ProjectsPanel.MaxWidth = _shellHome ? double.PositiveInfinity : 760;
         ProjectsPanel.HorizontalAlignment = _shellHome ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
         ProjectsPanel.Margin = _shellHome ? new Thickness(0) : new Thickness(0, 10, 0, 10);
-        ProjectsPanel.Padding = _shellHome ? new Thickness(18, 16, 18, 16) : new Thickness(22, 16, 22, 20);
-        ProjectsPanel.CornerRadius = new CornerRadius(_shellHome ? 22 : 20);
+        ProjectsPanel.Padding = _shellHome ? new Thickness(18, 14, 18, 16) : new Thickness(22, 16, 22, 20);
+        ProjectsPanel.CornerRadius = new CornerRadius(20);
+        // On the desktop Projects is one of the widgets, so it wears their glass and their header.
+        ProjectsPanel.Background = ThemeBrush(_shellHome ? "HeliosWidgetFill" : "HeliosShellPanel");
+        ProjectsPanel.BorderBrush = ThemeBrush(_shellHome ? "HeliosWidgetEdge" : "HeliosShellEdge");
+        ProjectsGlyph.Visibility = Visible(_shellHome);
+        ProjectsLabel.FontSize = _shellHome ? 11 : 13;
+        ProjectsLabel.CharacterSpacing = _shellHome ? 140 : 160;
+        ProjectsLabel.Foreground = ThemeBrush(_shellHome ? "HeliosMuted" : "HeliosAccentText");
+        PinProjectButton.MinHeight = _shellHome ? 30 : 36;
+        PinProjectButton.Padding = _shellHome ? new Thickness(12, 0, 12, 0) : new Thickness(14, 6, 14, 6);
+        PinProjectButton.FontSize = _shellHome ? 12 : 14;
+        PinProjectButton.Margin = _shellHome ? new Thickness(0, -4, -6, -4) : new Thickness(0);
+        ProjectEmpty.FontSize = _shellHome ? 13 : 15;
         ProjectName.FontSize = _shellHome ? 22 : 30;
         ProjectCodingText.MaxWidth = compact ? 144 : _shellHome ? 96 : double.PositiveInfinity;
         // The secondary actions keep their icons and tooltips, and the coding app keeps its name.
@@ -213,18 +242,23 @@ public sealed partial class Dashboard
             return;
         _cpuHistory.Add(reading.CpuPercent);
         _netHistory.Add(reading.DownloadPerSecond + reading.UploadPerSecond);
-        CpuText.Text = $"{reading.CpuPercent:0}%";
         NetDownText.Text = "↓ " + ShellWidgets.RateLabel(reading.DownloadPerSecond);
         NetUpText.Text = "↑ " + ShellWidgets.RateLabel(reading.UploadPerSecond);
-        MemoryBar.Value = reading.MemoryTotal == 0 ? 0 : (double)reading.MemoryUsed / reading.MemoryTotal;
-        MemoryText.Text = $"{ShellWidgets.Bytes(reading.MemoryUsed)} / {ShellWidgets.Bytes(reading.MemoryTotal)}";
-        DiskBar.Value = reading.DiskTotal == 0 ? 0 : (double)reading.DiskUsed / reading.DiskTotal;
-        DiskText.Text = $"{ShellWidgets.Bytes(reading.DiskTotal - reading.DiskUsed)} free";
-        SystemUptime.Text = $"UP {ShellWidgets.Uptime(reading.Uptime).ToUpperInvariant()}";
-        DrawSpark(CpuSpark, CpuLine, CpuFill, _cpuHistory, ceiling: 100);
+        double memory = reading.MemoryTotal == 0 ? 0 : (double)reading.MemoryUsed / reading.MemoryTotal;
+        double disk = reading.DiskTotal == 0 ? 0 : (double)reading.DiskUsed / reading.DiskTotal;
+        _cpuRing.Set(reading.CpuPercent / 100, $"{reading.CpuPercent:0}%");
+        _memoryRing.Set(memory, $"{memory * 100:0}%");
+        _diskRing.Set(disk, $"{disk * 100:0}%");
+        string memoryDetail = $"{ShellWidgets.Bytes(reading.MemoryUsed)} / {ShellWidgets.Bytes(reading.MemoryTotal)}";
+        string diskFree = $"{ShellWidgets.Bytes(reading.DiskTotal - reading.DiskUsed)} free";
+        MemoryText.Text = "Memory";
+        DiskText.Text = "Disk";
+        ToolTipService.SetToolTip(MemoryRingHost, $"Memory: {memoryDetail}");
+        ToolTipService.SetToolTip(DiskRingHost, $"Disk: {diskFree}");
+        SystemUptime.Text = $"Up {ShellWidgets.Uptime(reading.Uptime)}";
         DrawSpark(NetSpark, NetLine, NetFill, _netHistory, ceiling: null);
         AutomationPropertiesHelper.SetName(DesktopSystemCard,
-            $"System: CPU {reading.CpuPercent:0} percent, memory {MemoryText.Text}, {DiskText.Text}");
+            $"System: CPU {reading.CpuPercent:0} percent, memory {memoryDetail}, disk {diskFree}");
     }
 
     private static void DrawSpark(FrameworkElement host, Microsoft.UI.Xaml.Shapes.Polyline line,
@@ -257,23 +291,26 @@ public sealed partial class Dashboard
     private void RenderCalendar(DateTime now)
     {
         var today = DateOnly.FromDateTime(now);
-        DayProgressBar.Value = ShellWidgets.DayProgress(now);
-        DayProgressText.Text = $"{(1 - ShellWidgets.DayProgress(now)) * 24:0.#} h left";
+        double left = 1 - ShellWidgets.DayProgress(now);
+        _dayRing.Set(left, $"{left * 24:0.#}h");
         if (today == _calendarDay)
             return;
         _calendarDay = today;
         var culture = System.Globalization.CultureInfo.CurrentCulture;
         var firstDay = culture.DateTimeFormat.FirstDayOfWeek;
+        CalendarDay.Text = now.Day.ToString(culture);
+        string weekday = now.ToString("dddd", culture);
+        CalendarWeekday.Text = weekday.Length > 0 ? char.ToUpper(weekday[0], culture) + weekday[1..] : weekday;
         CalendarTitle.Text = now.ToString("MMMM yyyy", culture);
         int week = culture.Calendar.GetWeekOfYear(now, culture.DateTimeFormat.CalendarWeekRule, firstDay);
-        CalendarWeek.Text = $"WEEK {week}";
+        CalendarWeek.Text = $"Week {week}";
         CalendarGrid.Children.Clear();
         CalendarGrid.ColumnDefinitions.Clear();
         CalendarGrid.RowDefinitions.Clear();
         for (int column = 0; column < 7; column++)
             CalendarGrid.ColumnDefinitions.Add(new ColumnDefinition());
         for (int row = 0; row < 7; row++)
-            CalendarGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(row == 0 ? 22 : 32) });
+            CalendarGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(row == 0 ? 22 : 30) });
         var headings = ShellWidgets.WeekdayHeadings(firstDay, culture);
         for (int column = 0; column < 7; column++)
             CalendarGrid.Children.Add(Cell(new TextBlock
@@ -296,7 +333,7 @@ public sealed partial class Dashboard
                 VerticalAlignment = VerticalAlignment.Center,
             };
             UIElement cell = day.IsToday
-                ? new Border { Width = 30, Height = 30, CornerRadius = new CornerRadius(15), Background = ThemeBrush("HeliosAccent"), Child = label }
+                ? new Border { Width = 28, Height = 28, CornerRadius = new CornerRadius(14), Background = ThemeBrush("HeliosAccent"), Child = label }
                 : label;
             CalendarGrid.Children.Add(Cell(cell, 1 + index / 7, index % 7));
         }
@@ -364,7 +401,7 @@ public sealed partial class Dashboard
         if (DesktopRecent.ItemsSource is not Tile[] tiles || !tiles.Select(tile => tile.Game).SequenceEqual(recent))
             DesktopRecent.ItemsSource = recent.Select(game => new Tile(game, RecentTileStyle)).ToArray();
         DesktopRecentCard.Visibility = Visible(recent.Count > 0);
-        DesktopRecentTitle.Text = recent.Any(game => game.LastLaunch is not null) ? "Jump back in" : "Your games";
+        DesktopRecentTitle.Text = recent.Any(game => game.LastLaunch is not null) ? "JUMP BACK IN" : "YOUR GAMES";
 
         static string CountLabel(int count, string noun) => count == 1 ? $"1 {noun}" : $"{count} {noun}s";
     }
@@ -418,8 +455,16 @@ public sealed partial class Dashboard
             return;
         var culture = System.Globalization.CultureInfo.CurrentCulture;
         string wake = now.Date.AddHours(ShellWidgets.WakeHour).ToString(_preferences.Clock24Hour ? "HH:mm" : "t", culture);
-        string rest = $"Sleep now and you still get {ShellWidgets.Duration(ShellWidgets.UntilWake(now))} before {wake}.";
+        // The wake time sits in the header, so the body only says how much sleep is left.
+        string rest = $"Sleep now and you still get {ShellWidgets.Duration(ShellWidgets.UntilWake(now))}.";
         NightHeadline.Text = ShellWidgets.NightHeadline(now);
+        NightWake.Text = $"Wake {wake}";
+        // The timeline: what is behind the dot is the night so far; the bright trail ahead is the sleep that is left.
+        double through = ShellWidgets.NightProgress(now);
+        NightPassed.Width = new GridLength(Math.Max(through, .0001), GridUnitType.Star);
+        NightLeft.Width = new GridLength(Math.Max(1 - through, .0001), GridUnitType.Star);
+        NightStart.Text = now.Date.AddHours(ShellWidgets.NightStartHour).ToString(_preferences.Clock24Hour ? "HH:mm" : "t", culture);
+        NightEnd.Text = wake;
         NightDetail.Text = _keepAwake ? rest + " Keep awake is on, so this PC will not sleep by itself." : rest;
         // Modern Standby PCs sleep by turning the display off, as the power menu does.
         bool standby = _modernStandby ??= Power.IsModernStandby();
@@ -435,6 +480,18 @@ public sealed partial class Dashboard
         else
             RunPower(PowerAction.Sleep, "Requesting sleep…");
     }
+
+    /// <summary>A card rises a few pixels under the pointer, like lifting a card off the desk.</summary>
+    private static void LiftOnHover(FrameworkElement card)
+    {
+        ShellTransitions.SmoothProperties(card, ShellTransitions.Smooth.Translation, 200);
+        card.PointerEntered += (_, _) => card.Translation = new Vector3(0, -3, 0);
+        card.PointerExited += (_, _) => card.Translation = Vector3.Zero;
+        card.PointerCanceled += (_, _) => card.Translation = Vector3.Zero;
+    }
+
+    private void SystemTaskManagerClicked(object sender, RoutedEventArgs args) =>
+        OpenSystemSurface(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "Taskmgr.exe"), "Task Manager");
 
     private void NightLockClicked(object sender, RoutedEventArgs args)
     {
@@ -582,6 +639,11 @@ public sealed partial class Dashboard
     {
         bool show = DesktopShowing && _ready;
         Dock.Visibility = Visible(show);
+        if (!show && (_dockPointer ?? _dockFocus) is not null)
+        {
+            _dockPointer = _dockFocus = null;
+            MagnifyDock();
+        }
         if (show && _windowActive && !_suspended)
         {
             RefreshDock();
@@ -676,6 +738,7 @@ public sealed partial class Dashboard
             && FocusManager.GetFocusedElement(XamlRoot) is not Button { Tag: DockGroup<TaskWindow> })
             refocus.Focus(FocusState.Programmatic);
         DockAppsDivider.Visibility = Visible(groups.Count > 0);
+        MagnifyDock(); // Re-centers the wave on the rebuilt row, dropping a hot button that closed.
     }
 
     /// <summary>The running-app dot: a short dash for one window, a wider one for several. Its scale animates.</summary>
@@ -722,8 +785,14 @@ public sealed partial class Dashboard
         };
         AutomationPropertiesHelper.SetName(button, $"{name}, open window");
         ToolTipService.SetToolTip(button, group.Windows.Count > 1 ? string.Join('\n', group.Windows.Select(w => w.Title)) : title);
-        AddDockHover(button);
-        button.Click += (_, _) => ActivateDockWindow(((DockGroup<TaskWindow>)button.Tag).Front);
+        WireDockButton(button);
+        button.Click += (_, _) =>
+        {
+            // The icon hops while its window comes forward; the running dot stays on the shelf.
+            Motion.Hop(icon, 10);
+            Motion.Hop(glyph, 10);
+            ActivateDockWindow(((DockGroup<TaskWindow>)button.Tag).Front);
+        };
         button.ContextRequested += (sender, args) =>
         {
             args.Handled = true;
@@ -778,18 +847,115 @@ public sealed partial class Dashboard
 
     private void DockStartClicked(object sender, RoutedEventArgs args) => OpenPalette();
 
-    private static void AddDockHover(Button button)
+    // ---- Dock magnification ----
+
+    // The dock button under the pointer, and the one with keyboard or controller focus. The pointer wins.
+    private Button? _dockPointer;
+    private Button? _dockFocus;
+
+    /// <summary>
+    /// Hover, focus and press feedback for a dock button. The artwork inside the button moves, never the button, so
+    /// its hit target and focus outline stay put and the pointer cannot slip off a lifted icon.
+    /// </summary>
+    private void WireDockButton(Button button)
     {
         if (button.Content is not FrameworkElement icon)
             return;
-
-        // Scale the artwork inside the button so its target and focus outline stay put.
-        ShellTransitions.SmoothProperties(icon, ShellTransitions.Smooth.Scale, 145);
+        ShellTransitions.SmoothProperties(icon, ShellTransitions.Smooth.Scale | ShellTransitions.Smooth.Translation, 170);
         icon.SizeChanged += (_, args) =>
             icon.CenterPoint = new Vector3((float)args.NewSize.Width / 2, (float)args.NewSize.Height / 2, 0);
-        button.PointerEntered += (_, _) => icon.Scale = new Vector3(1.1f, 1.1f, 1);
-        button.PointerExited += (_, _) => icon.Scale = Vector3.One;
-        button.PointerCanceled += (_, _) => icon.Scale = Vector3.One;
+        button.PointerEntered += (_, _) => SetDockPointer(button);
+        button.PointerExited += (_, _) => ClearDockPointer(button);
+        button.PointerCanceled += (_, _) => ClearDockPointer(button);
+        button.PointerCaptureLost += (_, _) => MagnifyDock();
+        button.GotFocus += (_, _) =>
+        {
+            // Keyboard and controller focus magnify like the pointer; a click's own focus is already covered by hover.
+            _dockFocus = button.FocusState is FocusState.Keyboard or FocusState.Programmatic ? button : null;
+            MagnifyDock();
+        };
+        button.LostFocus += (_, _) =>
+        {
+            if (_dockFocus == button)
+            {
+                _dockFocus = null;
+                MagnifyDock();
+            }
+        };
+        // Button marks presses handled, so listen for handled ones too: the icon sinks under the finger.
+        button.AddHandler(PointerPressedEvent, new PointerEventHandler((_, _) => icon.Scale = new Vector3(.9f, .9f, 1)), handledEventsToo: true);
+        button.AddHandler(PointerReleasedEvent, new PointerEventHandler((_, _) => MagnifyDock()), handledEventsToo: true);
+    }
+
+    private void SetDockPointer(Button button)
+    {
+        _dockPointer = button;
+        MagnifyDock();
+    }
+
+    private void ClearDockPointer(Button button)
+    {
+        if (_dockPointer != button)
+            return;
+        _dockPointer = null;
+        MagnifyDock();
+    }
+
+    /// <summary>The dock's buttons in the order they sit, across its fixed ends and scrolling middle.</summary>
+    private IEnumerable<Button> DockButtons()
+    {
+        yield return DockStart;
+        if (CompactProjectsButton.Visibility == Visibility.Visible)
+            yield return CompactProjectsButton;
+        foreach (var button in WorkspacePills.Children.OfType<Button>())
+            yield return button;
+        foreach (var button in DockApps.Children.OfType<Button>())
+            yield return button;
+        yield return DockExplorer;
+        yield return DockSwitcher;
+        yield return DockLibrary;
+    }
+
+    /// <summary>
+    /// Magnifies the dock around the hot button: it grows and rises, its neighbours lean in a little, and the rest stay
+    /// at rest. Implicit transitions animate every change, so sweeping across the dock rolls a wave along it. Without
+    /// layout motion only the hot icon grows, with no lift and no neighbours.
+    /// </summary>
+    private void MagnifyDock()
+    {
+        var hot = _dockPointer ?? _dockFocus;
+        bool wave = ShellTransitions.Active;
+        int at = -1, index = 0;
+        var buttons = DockButtons().ToList();
+        if (hot is not null)
+        {
+            at = buttons.IndexOf(hot);
+            if (at < 0)
+            {
+                // The hot button was rebuilt away (its app closed, the workspaces re-rendered): let it go.
+                _dockPointer = _dockPointer == hot ? null : _dockPointer;
+                _dockFocus = _dockFocus == hot ? null : _dockFocus;
+            }
+        }
+        foreach (var button in buttons)
+        {
+            if (button.Content is FrameworkElement icon)
+            {
+                int distance = at < 0 ? int.MaxValue : Math.Abs(index - at);
+                // A pill showing its name only swells a touch: scaled-up text reads as a glitch, not a lift.
+                bool labelled = icon is StackPanel { Children: [_, TextBlock { Visibility: Visibility.Visible }] };
+                (float scale, float lift) = distance switch
+                {
+                    0 when labelled => (1.04f, wave ? -2f : 0),
+                    0 => (1.16f, wave ? -4f : 0),
+                    1 when wave && !labelled => (1.06f, -1.5f),
+                    _ => (1f, 0f),
+                };
+                icon.Scale = new Vector3(scale, scale, 1);
+                icon.Translation = new Vector3(0, lift, 0);
+            }
+            index++;
+        }
     }
 
     private void DockSwitcherClicked(object sender, RoutedEventArgs args)
@@ -809,7 +975,13 @@ public sealed partial class Dashboard
             Motion.Stagger(VisibleWidgetsInViewport(),
                 new Vector3(12, 0, 0), stepMs: 24, durationMs: 260, startMs: startMs, limit: 5, fromOpacity: .72f);
         if (Dock.Visibility == Visibility.Visible)
-            Motion.Enter(Dock, new Vector3(0, 8, 0), 220, delayMs: startMs, fromOpacity: .72f);
+        {
+            // The dock rises from the bottom edge just after the icons start, growing from its base.
+            Motion.Enter(Dock, new Vector3(0, 22, 0), 420, delayMs: startMs + 60, fromOpacity: 0, fromScale: .94f);
+            // Its contents follow in a quick left-to-right ripple.
+            Motion.Stagger(DockButtons().Where(button => button.Visibility == Visibility.Visible),
+                new Vector3(0, 10, 0), stepMs: 18, durationMs: 320, startMs: startMs + 120, limit: 16, fromOpacity: 0);
+        }
     }
 
     private IEnumerable<UIElement> VisibleWidgetsInViewport()

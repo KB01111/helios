@@ -53,12 +53,15 @@ internal static class WidgetView
             case NodeKind.Card:
             {
                 var inner = new StackPanel { Spacing = 10 };
+                // The same edge-lit glass as the desktop's own widgets, so plugin cards sit in the column as equals.
                 var card = new Border
                 {
                     Child = inner,
-                    Padding = new Thickness(18, 16, 18, 16),
-                    CornerRadius = new CornerRadius(18),
-                    Background = Brush("HeliosCard"),
+                    Padding = new Thickness(18, 14, 18, 16),
+                    CornerRadius = new CornerRadius(20),
+                    Background = Brush("HeliosWidgetFill"),
+                    BorderBrush = Brush("HeliosWidgetEdge"),
+                    BorderThickness = new Thickness(1),
                     MinWidth = 260,
                 };
                 return (card, inner);

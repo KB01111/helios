@@ -10,6 +10,8 @@ public sealed partial class Dashboard
 {
     private bool _shellHome;
     private HomeFocus? _shellHomeView;
+    // Settings > Desktop > Use the Helios desktop in a window. Read before the first frame (MainWindow peeks it).
+    private bool _shellInWindow;
 
     private HomeFocus EffectiveHome => _shellHome ? _shellHomeView ?? _preferences.Home : _preferences.Home;
     private bool ShellWorkHome => _shellHome && EffectiveHome == HomeFocus.Work;
@@ -95,7 +97,10 @@ public sealed partial class Dashboard
         Grid.SetRow(Status, row);
         Grid.SetRow(Hints, row);
         XboxDock.Margin = new Thickness(0, 0, 0, dock ? 0 : 6);
-        Hints.Visibility = Visible(_theme.ShowHints && _size.Width >= 760);
+        // The desktop's key hints are for the couch: keyboard and mouse get a clean desktop under the dock.
+        Hints.Visibility = Visible(_theme.ShowHints && _size.Width >= 760
+            && (!DesktopShowing || _controllerInput && _controllerEnabled && _adaptiveHints));
+        QuietDesktopFooter();
         if (!dock)
         {
             Status.MaxWidth = double.PositiveInfinity;
@@ -111,6 +116,33 @@ public sealed partial class Dashboard
             Hints.Measure(unbounded);
             Hints.Visibility = Visible(Hints.DesiredSize.Width <= side);
         }
+    }
+
+    // The footer's everyday line (the library count, or loading). The desktop leaves it out: the dock is its bottom edge.
+    private string _routineStatus = "Loading library…";
+    private bool _statusWatched;
+
+    /// <summary>
+    /// On the desktop the floating dock is the bottom of the screen, so the footer keeps only what is worth reading:
+    /// messages (centered under the dock), and key hints once a controller is in use. Its height stays reserved, so
+    /// the dock never jumps when a message comes or goes.
+    /// </summary>
+    private void QuietDesktopFooter()
+    {
+        if (!_statusWatched)
+        {
+            _statusWatched = true;
+            Status.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => QuietDesktopFooter());
+        }
+        bool desktop = DesktopShowing;
+        Status.Visibility = Visible(!desktop || (Status.Text.Length > 0 && Status.Text != _routineStatus));
+        // Centered under the dock, unless controller hints hold the right-hand column.
+        bool centered = desktop && Hints.Visibility != Visibility.Visible;
+        Status.HorizontalAlignment = centered ? HorizontalAlignment.Center : HorizontalAlignment.Left;
+        Status.TextAlignment = centered ? TextAlignment.Center : TextAlignment.Left;
+        Grid.SetColumnSpan(Status, centered ? 2 : 1);
+        // Padding plus one line of status text, so a message appearing or going never changes the height.
+        Footer.MinHeight = desktop ? Footer.Padding.Top + Footer.Padding.Bottom + 22 : 0;
     }
 
     private void RenderActiveWorkspaceStatus()

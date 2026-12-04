@@ -266,6 +266,9 @@ public sealed partial class Dashboard
             commands.Add(Command("helios.xbox", "Enter Helios mode", "", "xbox mode", "shell", "full screen experience", "console"));
         if (!InHeliosMode)
             commands.Add(Command("helios.fullscreen", "Toggle full screen", "", "window", "f11"));
+        commands.Add(Command("helios.shell.window",
+            _preferences.ShellInWindow ? "Use the classic Home in a window" : "Use the Helios desktop in a window", "\uE7F4",
+            "skin", "shell", "desktop", "dock", "window", "classic"));
         foreach (var (page, glyph, label) in SettingsCategories)
             commands.Add(new PaletteItem($"helios.settings.{page.ToString().ToLowerInvariant()}", $"Settings: {label}", null,
                 PaletteCategory.Setting, glyph, ["settings", "preferences", label.ToLowerInvariant()]));
@@ -324,6 +327,7 @@ public sealed partial class Dashboard
             case "helios.desktop": ReturnToDesktop(); break;
             case "helios.xbox": await EnterHeliosModeAsync(); break;
             case "helios.fullscreen": ApplyFullScreen(!_window.IsFullScreen); break;
+            case "helios.shell.window": ApplyPreferences(_preferences with { ShellInWindow = !_preferences.ShellInWindow }, persist: true); break;
             case "helios.framerate": _frameRate.Toggle(); break;
             case "helios.workspace.new": Navigate(Screen.Home, MenuCue.Switch); NewWorkspace(); break;
             case "helios.workspaces.export": await ExportWorkspacesAsync(); break;

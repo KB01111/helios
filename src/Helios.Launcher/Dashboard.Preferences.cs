@@ -95,6 +95,12 @@ public sealed partial class Dashboard
             ApplyDesktopWidgets();
         if (previous.Bar != preferences.Bar)
             RenderShellLayout(); // Restyles the bar and moves the clock.
+        if (_shellInWindow != preferences.ShellInWindow)
+        {
+            // A window on the Windows desktop switches between the Helios desktop and the classic Home right away.
+            _shellInWindow = preferences.ShellInWindow;
+            RefreshShellPresentation(force: false);
+        }
         if (previous.MatchWallpaper != preferences.MatchWallpaper)
             ApplyWallpaperAccent();
         if (previous.Curve != preferences.Curve && persist)
@@ -372,6 +378,7 @@ public sealed partial class Dashboard
         WidgetCalendarToggle.IsOn = preferences.WidgetCalendar;
         WidgetGamesToggle.IsOn = preferences.WidgetGames;
         WidgetNightToggle.IsOn = preferences.WidgetNight;
+        ShellInWindowToggle.IsOn = preferences.ShellInWindow;
         MatchWallpaperToggle.IsOn = preferences.MatchWallpaper;
         LayoutMotionToggle.IsOn = preferences.LayoutMotion;
         ParallaxToggle.IsOn = preferences.Parallax;
@@ -419,6 +426,7 @@ public sealed partial class Dashboard
             _ when ReferenceEquals(sender, WidgetCalendarToggle) => p with { WidgetCalendar = WidgetCalendarToggle.IsOn },
             _ when ReferenceEquals(sender, WidgetGamesToggle) => p with { WidgetGames = WidgetGamesToggle.IsOn },
             _ when ReferenceEquals(sender, WidgetNightToggle) => p with { WidgetNight = WidgetNightToggle.IsOn },
+            _ when ReferenceEquals(sender, ShellInWindowToggle) => p with { ShellInWindow = ShellInWindowToggle.IsOn },
             _ when ReferenceEquals(sender, MatchWallpaperToggle) => p with { MatchWallpaper = MatchWallpaperToggle.IsOn },
             _ when ReferenceEquals(sender, LayoutMotionToggle) => p with { LayoutMotion = LayoutMotionToggle.IsOn },
             _ when ReferenceEquals(sender, ParallaxToggle) => p with { Parallax = ParallaxToggle.IsOn },

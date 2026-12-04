@@ -360,26 +360,46 @@
                              Settings > Desktop turns each one on or off. -->
                         <ScrollViewer x:Name="DesktopWidgetScroll" Grid.Column="1" Grid.RowSpan="2" Loaded="MenuScrollLoaded"
                                       HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Hidden">
-                            <StackPanel x:Name="DesktopWidgets" Spacing="14" Padding="0,4,0,8">
-                                <!-- Night card: from 21:00 to 05:00, how long a night's sleep is left and a way to take it. -->
-                                <Border x:Name="DesktopNightCard" Style="{StaticResource HeliosWidget}" Visibility="Collapsed">
-                                    <StackPanel Spacing="10">
-                                        <Grid>
-                                            <TextBlock Text="GOOD NIGHT" FontSize="12" FontWeight="SemiBold" CharacterSpacing="160"
-                                                       Foreground="{ThemeResource HeliosAccentText}" />
-                                            <FontIcon Glyph="&#xE708;" FontSize="16" HorizontalAlignment="Right" Foreground="{ThemeResource HeliosAccentText}" />
+                            <StackPanel x:Name="DesktopWidgets" Spacing="12" Padding="0,4,0,8">
+                                <!-- Every widget opens with the same header: an accent glyph, a quiet caps label and, on the
+                                     right, one fact or one action. Each card then has one hero: a sky, artwork, gauges, a date. -->
+                                <!-- Night card, 21:00 to 05:00: a night-sky card with the night as a timeline, from 9 PM to the
+                                     wake time. The glowing dot is now; what lies ahead of it is the sleep that is left. -->
+                                <Border x:Name="DesktopNightCard" Style="{StaticResource HeliosWidget}" Background="{ThemeResource HeliosNightFill}"
+                                        Visibility="Collapsed">
+                                    <StackPanel Spacing="8">
+                                        <Grid ColumnSpacing="8">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                            <FontIcon Glyph="&#xE708;" Style="{StaticResource HeliosWidgetGlyph}" Foreground="{ThemeResource HeliosNightGlow}" />
+                                            <TextBlock Grid.Column="1" Text="GOOD NIGHT" Style="{StaticResource HeliosWidgetLabel}" />
+                                            <TextBlock x:Name="NightWake" Grid.Column="2" Style="{StaticResource HeliosWidgetMeta}" />
                                         </Grid>
-                                        <TextBlock x:Name="NightHeadline" FontSize="22" FontWeight="SemiBold" TextWrapping="Wrap" />
-                                        <TextBlock x:Name="NightDetail" FontSize="13" Foreground="{ThemeResource HeliosMuted}" TextWrapping="Wrap" />
+                                        <TextBlock x:Name="NightHeadline" Style="{StaticResource HeliosWidgetHeadline}" />
+                                        <TextBlock x:Name="NightDetail" Style="{StaticResource HeliosWidgetBody}" />
+                                        <Grid x:Name="NightTimeline" Height="14" Margin="0,4,0,0" AutomationProperties.AccessibilityView="Raw">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition x:Name="NightPassed" Width="0.3*" /><ColumnDefinition x:Name="NightLeft" Width="0.7*" />
+                                            </Grid.ColumnDefinitions>
+                                            <Border Grid.ColumnSpan="2" Height="4" CornerRadius="2" Background="{ThemeResource HeliosChip}" VerticalAlignment="Center" />
+                                            <Border Grid.Column="1" Height="4" CornerRadius="2" Background="{ThemeResource HeliosNightTrail}" VerticalAlignment="Center" />
+                                            <Ellipse Grid.Column="1" Width="14" Height="14" HorizontalAlignment="Left" Margin="-7,0,0,0"
+                                                     Fill="{ThemeResource HeliosNightGlow}" Opacity=".35" />
+                                            <Ellipse Grid.Column="1" Width="8" Height="8" HorizontalAlignment="Left" Margin="-4,0,0,0"
+                                                     Fill="{ThemeResource HeliosNightGlow}" />
+                                        </Grid>
+                                        <Grid>
+                                            <TextBlock x:Name="NightStart" Style="{StaticResource HeliosWidgetMeta}" FontSize="11" />
+                                            <TextBlock x:Name="NightEnd" Style="{StaticResource HeliosWidgetMeta}" FontSize="11" HorizontalAlignment="Right" />
+                                        </Grid>
                                         <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
-                                            <Button x:Name="NightSleep" Style="{StaticResource HeliosAccentPill}" Padding="16,0" MinHeight="40"
+                                            <Button x:Name="NightSleep" Style="{StaticResource HeliosAccentPill}" Padding="16,0" MinHeight="36" FontSize="14"
                                                     Click="NightSleepClicked">
                                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                                     <FontIcon Glyph="&#xE708;" FontSize="13" />
                                                     <TextBlock x:Name="NightSleepText" Text="Sleep" />
                                                 </StackPanel>
                                             </Button>
-                                            <Button Style="{StaticResource HeliosPill}" Padding="16,0" MinHeight="40" Click="NightLockClicked"
+                                            <Button Style="{StaticResource HeliosPill}" Padding="16,0" MinHeight="36" FontSize="14" Click="NightLockClicked"
                                                     AutomationProperties.Name="Lock">
                                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                                     <FontIcon Glyph="&#xE72E;" FontSize="13" />
@@ -389,125 +409,140 @@
                                         </StackPanel>
                                     </StackPanel>
                                 </Border>
-                                <Border x:Name="DesktopMediaCard" Style="{StaticResource HeliosWidget}" Visibility="Collapsed">
-                                    <Grid ColumnSpacing="14" RowSpacing="12">
-                                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
-                                        <Border Width="84" Height="84" CornerRadius="14" Background="{ThemeResource HeliosChip}">
-                                            <Grid>
-                                                <FontIcon Glyph="&#xE8D6;" FontSize="24" Foreground="{ThemeResource HeliosMuted}" />
-                                                <Image x:Name="DesktopMediaArt" Stretch="UniformToFill" />
+
+                                <!-- Now playing: the cover art washes the whole card, under a scrim that keeps the text readable. -->
+                                <Border x:Name="DesktopMediaCard" Style="{StaticResource HeliosWidget}" Padding="0" Visibility="Collapsed">
+                                    <Grid>
+                                        <Border x:Name="DesktopMediaWash" CornerRadius="19" Opacity=".55" />
+                                        <Border CornerRadius="19" Background="{ThemeResource HeliosMediaScrim}" />
+                                        <StackPanel Spacing="12" Padding="18,14,18,16">
+                                            <Grid ColumnSpacing="8">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                                <FontIcon Glyph="&#xE8D6;" Style="{StaticResource HeliosWidgetGlyph}" />
+                                                <TextBlock x:Name="DesktopMediaSource" Grid.Column="1" Style="{StaticResource HeliosWidgetLabel}" />
+                                                <Button Grid.Column="2" Style="{StaticResource HeliosWidgetAction}" Click="MediaOpenAppClicked"
+                                                        AutomationProperties.Name="Open the player" ToolTipService.ToolTip="Open the player">
+                                                    <FontIcon Glyph="&#xE8A7;" FontSize="12" />
+                                                </Button>
                                             </Grid>
-                                        </Border>
-                                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-                                            <TextBlock x:Name="DesktopMediaSource" FontSize="11" FontWeight="SemiBold" CharacterSpacing="140"
-                                                       Foreground="{ThemeResource HeliosAccentText}" />
-                                            <TextBlock x:Name="DesktopMediaTitle" FontSize="17" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                                            <TextBlock x:Name="DesktopMediaArtist" FontSize="13" Foreground="{ThemeResource HeliosMuted}"
-                                                       TextTrimming="CharacterEllipsis" />
-                                        </StackPanel>
-                                        <ProgressBar x:Name="DesktopMediaProgress" Grid.Row="1" Grid.ColumnSpan="2" Minimum="0" Maximum="1"
-                                                     Visibility="Collapsed" />
-                                        <StackPanel Grid.Row="2" Grid.ColumnSpan="2" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
-                                            <Button x:Name="DesktopMediaPrevious" Style="{StaticResource HeliosPill}" Padding="16,0"
-                                                    Click="MediaPreviousClicked" AutomationProperties.Name="Previous track">
-                                                <FontIcon Glyph="&#xE892;" FontSize="13" />
-                                            </Button>
-                                            <Button x:Name="DesktopMediaPlayPause" Style="{StaticResource HeliosAccentPill}" Padding="22,0" MinHeight="44"
-                                                    Click="MediaPlayPauseClicked" AutomationProperties.Name="Play or pause">
-                                                <FontIcon x:Name="DesktopMediaPlayGlyph" Glyph="&#xE768;" FontSize="14" />
-                                            </Button>
-                                            <Button x:Name="DesktopMediaNext" Style="{StaticResource HeliosPill}" Padding="16,0"
-                                                    Click="MediaNextClicked" AutomationProperties.Name="Next track">
-                                                <FontIcon Glyph="&#xE893;" FontSize="13" />
-                                            </Button>
-                                            <Button Style="{StaticResource HeliosPill}" Padding="16,0" Click="MediaOpenAppClicked"
-                                                    AutomationProperties.Name="Open the player">
-                                                <FontIcon Glyph="&#xE8A7;" FontSize="13" />
-                                            </Button>
+                                            <Grid ColumnSpacing="14">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                                <Border Width="72" Height="72" CornerRadius="14" Background="{ThemeResource HeliosChip}"
+                                                        BorderBrush="{ThemeResource HeliosWidgetEdge}" BorderThickness="1">
+                                                    <Grid>
+                                                        <FontIcon Glyph="&#xE8D6;" FontSize="22" Foreground="{ThemeResource HeliosMuted}" />
+                                                        <Image x:Name="DesktopMediaArt" Stretch="UniformToFill" />
+                                                    </Grid>
+                                                </Border>
+                                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                                    <TextBlock x:Name="DesktopMediaTitle" FontSize="17" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock x:Name="DesktopMediaArtist" Style="{StaticResource HeliosWidgetBody}" TextWrapping="NoWrap"
+                                                               TextTrimming="CharacterEllipsis" />
+                                                </StackPanel>
+                                            </Grid>
+                                            <ProgressBar x:Name="DesktopMediaProgress" Minimum="0" Maximum="1" Visibility="Collapsed" />
+                                            <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
+                                                <Button x:Name="DesktopMediaPrevious" Style="{StaticResource HeliosPill}" Padding="14,0" MinHeight="36"
+                                                        Click="MediaPreviousClicked" AutomationProperties.Name="Previous track">
+                                                    <FontIcon Glyph="&#xE892;" FontSize="12" />
+                                                </Button>
+                                                <Button x:Name="DesktopMediaPlayPause" Style="{StaticResource HeliosAccentPill}" Padding="22,0" MinHeight="40"
+                                                        Click="MediaPlayPauseClicked" AutomationProperties.Name="Play or pause">
+                                                    <FontIcon x:Name="DesktopMediaPlayGlyph" Glyph="&#xE768;" FontSize="14" />
+                                                </Button>
+                                                <Button x:Name="DesktopMediaNext" Style="{StaticResource HeliosPill}" Padding="14,0" MinHeight="36"
+                                                        Click="MediaNextClicked" AutomationProperties.Name="Next track">
+                                                    <FontIcon Glyph="&#xE893;" FontSize="12" />
+                                                </Button>
+                                            </StackPanel>
                                         </StackPanel>
                                     </Grid>
                                 </Border>
 
-                                <!-- System monitor: sampled every two seconds, only while the desktop is on screen. -->
+                                <!-- System monitor, sampled every two seconds while the desktop is on screen: three ring gauges
+                                     (Graphics/RingGauge) that glide to each reading, and the network as a live trace. -->
                                 <Border x:Name="DesktopSystemCard" Style="{StaticResource HeliosWidget}" Visibility="Collapsed">
-                                    <StackPanel Spacing="12">
-                                        <Grid>
-                                            <TextBlock Text="SYSTEM" FontSize="12" FontWeight="SemiBold" CharacterSpacing="160"
-                                                       Foreground="{ThemeResource HeliosMuted}" />
-                                            <TextBlock x:Name="SystemUptime" FontSize="12" HorizontalAlignment="Right" Foreground="{ThemeResource HeliosMuted}" />
+                                    <StackPanel Spacing="14">
+                                        <Grid ColumnSpacing="8">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                            <FontIcon Glyph="&#xE9D9;" Style="{StaticResource HeliosWidgetGlyph}" />
+                                            <TextBlock Grid.Column="1" Text="SYSTEM" Style="{StaticResource HeliosWidgetLabel}" />
+                                            <TextBlock x:Name="SystemUptime" Grid.Column="2" Style="{StaticResource HeliosWidgetMeta}" />
+                                            <Button Grid.Column="3" Style="{StaticResource HeliosWidgetAction}" Click="SystemTaskManagerClicked"
+                                                    AutomationProperties.Name="Open Task Manager" ToolTipService.ToolTip="Task Manager">
+                                                <FontIcon Glyph="&#xE8A7;" FontSize="12" />
+                                            </Button>
                                         </Grid>
-                                        <Grid ColumnSpacing="12">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="64" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" />
-                                            </Grid.ColumnDefinitions>
-                                            <TextBlock Text="CPU" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                            <Grid x:Name="CpuSpark" Grid.Column="1" Height="30">
-                                                <Polygon x:Name="CpuFill" Fill="{ThemeResource HeliosAccent}" Opacity=".18" />
-                                                <Polyline x:Name="CpuLine" Stroke="{ThemeResource HeliosAccent}" StrokeThickness="2"
-                                                          StrokeLineJoin="Round" />
-                                            </Grid>
-                                            <TextBlock x:Name="CpuText" Grid.Column="2" FontWeight="SemiBold" MinWidth="44" TextAlignment="Right"
-                                                       VerticalAlignment="Center" />
-                                        </Grid>
-                                        <Grid ColumnSpacing="12">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="64" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" />
-                                            </Grid.ColumnDefinitions>
-                                            <TextBlock Text="Network" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                            <Grid x:Name="NetSpark" Grid.Column="1" Height="30">
-                                                <Polygon x:Name="NetFill" Fill="{ThemeResource HeliosAccent}" Opacity=".12" />
-                                                <Polyline x:Name="NetLine" Stroke="{ThemeResource HeliosAccent}" StrokeThickness="2"
-                                                          StrokeLineJoin="Round" Opacity=".8" />
-                                            </Grid>
-                                            <StackPanel Grid.Column="2" VerticalAlignment="Center" MinWidth="44">
-                                                <TextBlock x:Name="NetDownText" FontSize="12" TextAlignment="Right" />
-                                                <TextBlock x:Name="NetUpText" FontSize="12" TextAlignment="Right" Foreground="{ThemeResource HeliosMuted}" />
+                                        <Grid x:Name="SystemGauges" ColumnSpacing="8">
+                                            <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition /><ColumnDefinition /></Grid.ColumnDefinitions>
+                                            <StackPanel Spacing="6" HorizontalAlignment="Center">
+                                                <Border x:Name="CpuRingHost" HorizontalAlignment="Center" />
+                                                <TextBlock Text="CPU" Style="{StaticResource HeliosWidgetRowLabel}" HorizontalAlignment="Center" />
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="1" Spacing="6" HorizontalAlignment="Center">
+                                                <Border x:Name="MemoryRingHost" HorizontalAlignment="Center" />
+                                                <TextBlock x:Name="MemoryText" Style="{StaticResource HeliosWidgetRowLabel}" HorizontalAlignment="Center" />
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="2" Spacing="6" HorizontalAlignment="Center">
+                                                <Border x:Name="DiskRingHost" HorizontalAlignment="Center" />
+                                                <TextBlock x:Name="DiskText" Style="{StaticResource HeliosWidgetRowLabel}" HorizontalAlignment="Center" />
                                             </StackPanel>
                                         </Grid>
-                                        <Grid ColumnSpacing="12" RowSpacing="10">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="64" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" />
-                                            </Grid.ColumnDefinitions>
-                                            <Grid.RowDefinitions><RowDefinition /><RowDefinition /></Grid.RowDefinitions>
-                                            <TextBlock Text="Memory" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                            <ProgressBar x:Name="MemoryBar" Grid.Column="1" Minimum="0" Maximum="1" VerticalAlignment="Center" />
-                                            <TextBlock x:Name="MemoryText" Grid.Column="2" FontSize="12" TextAlignment="Right" VerticalAlignment="Center" />
-                                            <TextBlock Grid.Row="1" Text="Disk" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                            <ProgressBar x:Name="DiskBar" Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="1" VerticalAlignment="Center" />
-                                            <TextBlock x:Name="DiskText" Grid.Row="1" Grid.Column="2" FontSize="12" TextAlignment="Right" VerticalAlignment="Center" />
-                                        </Grid>
+                                        <Border Padding="12,8" CornerRadius="12" Background="{ThemeResource HeliosChip}">
+                                            <Grid ColumnSpacing="12">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                                <FontIcon Glyph="&#xE774;" FontSize="13" Foreground="{ThemeResource HeliosMuted}" VerticalAlignment="Center" />
+                                                <Grid x:Name="NetSpark" Grid.Column="1" Height="24">
+                                                    <Polygon x:Name="NetFill" Fill="{ThemeResource HeliosAccent}" Opacity=".16" />
+                                                    <Polyline x:Name="NetLine" Stroke="{ThemeResource HeliosAccent}" StrokeThickness="2"
+                                                              StrokeLineJoin="Round" />
+                                                </Grid>
+                                                <StackPanel Grid.Column="2" VerticalAlignment="Center" MinWidth="64">
+                                                    <TextBlock x:Name="NetDownText" FontSize="12" FontWeight="SemiBold" TextAlignment="Right" />
+                                                    <TextBlock x:Name="NetUpText" FontSize="11" TextAlignment="Right" Foreground="{ThemeResource HeliosMuted}" />
+                                                </StackPanel>
+                                            </Grid>
+                                        </Border>
                                     </StackPanel>
                                 </Border>
 
-                                <!-- The month, with today marked and how much of the day is left. -->
+                                <!-- Today first: the date large, the day's remaining hours as a ring, then the month. -->
                                 <Border x:Name="DesktopCalendarCard" Style="{StaticResource HeliosWidget}" Visibility="Collapsed">
                                     <ContentControl x:Name="DesktopCalendarFocus" IsTabStop="True" UseSystemFocusVisuals="True"
                                                     HorizontalContentAlignment="Stretch" GotFocus="DesktopCalendarFocused">
-                                        <StackPanel Spacing="10">
-                                            <Grid>
-                                                <TextBlock x:Name="CalendarTitle" FontSize="17" FontWeight="SemiBold" />
-                                                <TextBlock x:Name="CalendarWeek" FontSize="12" HorizontalAlignment="Right" VerticalAlignment="Center"
-                                                           Foreground="{ThemeResource HeliosMuted}" />
+                                        <StackPanel Spacing="12">
+                                            <Grid ColumnSpacing="8">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                                <FontIcon Glyph="&#xE787;" Style="{StaticResource HeliosWidgetGlyph}" />
+                                                <TextBlock Grid.Column="1" Text="CALENDAR" Style="{StaticResource HeliosWidgetLabel}" />
+                                                <TextBlock x:Name="CalendarWeek" Grid.Column="2" Style="{StaticResource HeliosWidgetMeta}" />
+                                            </Grid>
+                                            <Grid ColumnSpacing="14">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                                <TextBlock x:Name="CalendarDay" FontSize="46" FontWeight="SemiBold" LineHeight="48" CharacterSpacing="-20"
+                                                           VerticalAlignment="Center" OpticalMarginAlignment="TrimSideBearings" />
+                                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                                                    <TextBlock x:Name="CalendarWeekday" FontSize="16" FontWeight="SemiBold" />
+                                                    <TextBlock x:Name="CalendarTitle" Style="{StaticResource HeliosWidgetMeta}" FontSize="13" />
+                                                </StackPanel>
+                                                <StackPanel Grid.Column="2" Spacing="2" VerticalAlignment="Center">
+                                                    <Border x:Name="DayRingHost" HorizontalAlignment="Center" />
+                                                    <TextBlock Text="left today" Style="{StaticResource HeliosWidgetMeta}" FontSize="11" HorizontalAlignment="Center" />
+                                                </StackPanel>
                                             </Grid>
                                             <Grid x:Name="CalendarGrid" RowSpacing="2" />
-                                            <Grid ColumnSpacing="10">
-                                                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                                                <TextBlock Text="Today" FontSize="12" Foreground="{ThemeResource HeliosMuted}" VerticalAlignment="Center" />
-                                                <ProgressBar x:Name="DayProgressBar" Grid.Column="1" Minimum="0" Maximum="1" VerticalAlignment="Center" />
-                                                <TextBlock x:Name="DayProgressText" Grid.Column="2" FontSize="12" Foreground="{ThemeResource HeliosMuted}"
-                                                           VerticalAlignment="Center" />
-                                            </Grid>
                                         </StackPanel>
                                     </ContentControl>
                                 </Border>
 
                                 <Border x:Name="DesktopRecentCard" Style="{StaticResource HeliosWidget}" Visibility="Collapsed">
-                                    <StackPanel Spacing="10">
-                                        <Grid>
-                                            <TextBlock x:Name="DesktopRecentTitle" Text="Jump back in" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                            <Button Content="Games" Style="{StaticResource HeliosPill}" Padding="12,0" MinHeight="30" FontSize="13"
-                                                    HorizontalAlignment="Right" Click="LibraryClicked" AutomationProperties.Name="Open the game library" />
+                                    <StackPanel Spacing="12">
+                                        <Grid ColumnSpacing="8">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                            <FontIcon Glyph="&#xE7FC;" Style="{StaticResource HeliosWidgetGlyph}" />
+                                            <TextBlock x:Name="DesktopRecentTitle" Grid.Column="1" Text="JUMP BACK IN" Style="{StaticResource HeliosWidgetLabel}" />
+                                            <Button Grid.Column="2" Content="All games" Style="{StaticResource HeliosWidgetAction}" Padding="12,0"
+                                                    Click="LibraryClicked" AutomationProperties.Name="Open the game library" />
                                         </Grid>
                                         <ItemsRepeater x:Name="DesktopRecent" ItemTemplate="{StaticResource GameTile}">
                                             <ItemsRepeater.Layout>
@@ -529,12 +564,13 @@
                                     BorderBrush="{ThemeResource HeliosShellEdge}" BorderThickness="1" CornerRadius="20"
                                     MaxWidth="760" HorizontalAlignment="Left" Padding="22,16,22,20" Margin="0,10,0,10">
                                 <StackPanel Spacing="12">
-                                    <Grid ColumnSpacing="16">
-                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                                        <TextBlock Text="PROJECTS" FontSize="13" FontWeight="SemiBold" CharacterSpacing="160" VerticalAlignment="Center"
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                        <FontIcon x:Name="ProjectsGlyph" Glyph="&#xE8B7;" Style="{StaticResource HeliosWidgetGlyph}" Visibility="Collapsed" />
+                                        <TextBlock x:Name="ProjectsLabel" Grid.Column="1" Text="PROJECTS" FontSize="13" FontWeight="SemiBold" CharacterSpacing="160" VerticalAlignment="Center"
                                                    Foreground="{ThemeResource HeliosAccentText}" AutomationProperties.Name="Projects"
                                                    AutomationProperties.HeadingLevel="Level1" />
-                                        <Button x:Name="PinProjectButton" Grid.Column="1" Style="{StaticResource HeliosShellAction}" Padding="14,6" MinHeight="36"
+                                        <Button x:Name="PinProjectButton" Grid.Column="2" Style="{StaticResource HeliosShellAction}" Padding="14,6" MinHeight="36"
                                                 FontSize="14" Click="PinProjectClicked" IsEnabled="False" AutomationProperties.Name="Pin project">
                                             <StackPanel Orientation="Horizontal" Spacing="8"><FontIcon Glyph="&#xE718;" FontSize="13" /><TextBlock Text="Pin project" /></StackPanel>
                                         </Button>
@@ -826,6 +862,9 @@
                                     <TextBlock Text="Desktop" FontSize="22" FontWeight="SemiBold" />
                                     <TextBlock Text="What Home shows on the wallpaper. Widgets only update while the desktop is on screen, and stop while a game runs."
                                                TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
+                                    <ToggleSwitch x:Name="ShellInWindowToggle" Header="Use the Helios desktop in a window" Toggled="PreferenceToggled" />
+                                    <TextBlock Text="The bar, Work and Play, the dock and the wallpaper, also when Helios is a window on the Windows desktop. Full screen and Xbox mode always use them. Turn it off for the classic Home in a window."
+                                               TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
                                     <StackPanel x:Name="DesktopRows" Spacing="14" />
                                     <ToggleSwitch x:Name="WidgetMediaToggle" Header="Now playing" Toggled="PreferenceToggled" />
                                     <ToggleSwitch x:Name="WidgetSystemToggle" Header="System monitor (CPU, network, memory, disk)" Toggled="PreferenceToggled" />
@@ -1069,9 +1108,10 @@
                 </Grid>
             </ScrollViewer>
 
-            <!-- Dock (desktop Home only): search, workspaces as desktops, and the apps that have windows open. -->
-            <Border x:Name="Dock" Grid.Row="2" Visibility="Collapsed" HorizontalAlignment="Center" Margin="16,0,16,2"
-                    Padding="8" CornerRadius="24" Background="{ThemeResource HeliosPanel}" BorderBrush="{ThemeResource HeliosChip}"
+            <!-- Dock (desktop Home only): search, workspaces as desktops, and the apps that have windows open. The same
+                 glass as the bar's islands, floating over the wallpaper; icons magnify around the pointer or focus. -->
+            <Border x:Name="Dock" Grid.Row="2" Visibility="Collapsed" HorizontalAlignment="Center" Margin="16,0,16,6"
+                    Padding="8,6" CornerRadius="28" Background="{ThemeResource HeliosIslandFill}" BorderBrush="{ThemeResource HeliosChip}"
                     BorderThickness="1" XYFocusKeyboardNavigation="Enabled">
                 <!-- Search and the trailing buttons stay put; workspaces and open apps scroll between them. -->
                 <Grid ColumnSpacing="6">
@@ -1103,19 +1143,19 @@
                             </Button.Flyout>
                             <FontIcon Glyph="&#xE943;" FontSize="18" />
                         </Button>
-                        <Rectangle Width="1" Height="28" Fill="{ThemeResource HeliosChip}" VerticalAlignment="Center" Margin="4,0" />
+                        <Rectangle Width="1" Height="22" RadiusX=".5" RadiusY=".5" Fill="{ThemeResource HeliosChip}" VerticalAlignment="Center" Margin="4,0" />
                     </StackPanel>
                     <ScrollViewer x:Name="DockScroll" Grid.Column="1" Loaded="MenuScrollLoaded" HorizontalScrollMode="Enabled"
                                   HorizontalScrollBarVisibility="Hidden" VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
                         <StackPanel Orientation="Horizontal" Spacing="4">
                             <StackPanel x:Name="WorkspacePills" Orientation="Horizontal" Spacing="4" />
-                            <Rectangle x:Name="DockAppsDivider" Width="1" Height="28" Fill="{ThemeResource HeliosChip}" VerticalAlignment="Center"
-                                       Margin="6,0" Visibility="Collapsed" />
+                            <Rectangle x:Name="DockAppsDivider" Width="1" Height="22" RadiusX=".5" RadiusY=".5" Fill="{ThemeResource HeliosChip}"
+                                       VerticalAlignment="Center" Margin="6,0" Visibility="Collapsed" />
                             <StackPanel x:Name="DockApps" Orientation="Horizontal" Spacing="4" />
                         </StackPanel>
                     </ScrollViewer>
                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4">
-                        <Rectangle Width="1" Height="28" Fill="{ThemeResource HeliosChip}" VerticalAlignment="Center" Margin="4,0" />
+                        <Rectangle Width="1" Height="22" RadiusX=".5" RadiusY=".5" Fill="{ThemeResource HeliosChip}" VerticalAlignment="Center" Margin="4,0" />
                         <Button x:Name="DockExplorer" Style="{StaticResource HeliosDockButton}" Click="DockExplorerClicked"
                                 AutomationProperties.Name="File Explorer" ToolTipService.ToolTip="File Explorer">
                             <FontIcon Glyph="&#xEC50;" FontSize="18" />
