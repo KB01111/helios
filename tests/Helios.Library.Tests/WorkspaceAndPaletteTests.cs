@@ -304,7 +304,13 @@ public sealed class PaletteTests
             var all = await provider.QueryAsync(folder + "\\", CancellationToken.None);
             Assert.Contains(all, item => item.Id == "path:" + Path.Combine(folder, "projects"));
             var filtered = await provider.QueryAsync(Path.Combine(folder, "note"), CancellationToken.None);
-            Assert.Equal("notes.txt", Assert.Single(filtered).Title);
+            var note = Assert.Single(filtered);
+            Assert.Equal("notes.txt", note.Title);
+
+            var search = new PaletteSearch([provider], () => new Dictionary<string, CommandUse>())
+            { ProviderDeadline = TimeSpan.FromSeconds(5) };
+            var results = await search.SearchAsync(Path.Combine(folder, "note"), 10, CancellationToken.None);
+            Assert.Equal(note, Assert.Single(results).Item);
         }
         finally
         {

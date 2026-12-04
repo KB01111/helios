@@ -25,6 +25,7 @@ const PREVIEW_DELAY: Duration = Duration::from_millis(330);
 const WAVE_DURATION: Duration = Duration::from_millis(160);
 const PREVIEW_ENTER: Duration = Duration::from_millis(180);
 const PREVIEW_EXIT: Duration = Duration::from_millis(140);
+const MAX_PRESENT_FAILURES: u8 = 3;
 
 #[derive(Clone, Copy, Default)]
 struct Wave {
@@ -83,6 +84,7 @@ struct Card {
     icon: Option<Arc<RenderImage>>,
     running: bool,
     image: Option<LiveThumbnail>,
+    present_failures: u8,
 }
 
 struct Hover {
@@ -148,6 +150,7 @@ impl Card {
             icon: store.icons.get(&app.key).cloned().flatten(),
             running: !app.windows.is_empty(),
             image: source.and_then(|source| LiveThumbnail::open(window, source)),
+            present_failures: 0,
         }
     }
 }
@@ -300,13 +303,22 @@ impl Dock {
         let Some(hover) = self.hover.as_ref() else { return };
         let store = self.store.read(cx);
         let Some(app) = store.dock.get(hover.index).filter(|app| app.id() == hover.id) else { return };
-        let running = !app.windows.is_empty();
-        if preview.card.source != source_for(app) || preview.card.running != running {
+        if preview.card.source != source_for(app) {
             preview.card = Card::open(app, store, window);
+        } else {
+            let title = app.preview_window().map_or(&app.title, |window| &window.title);
+            preview.card.title.clone_from(title);
+            preview.card.running = !app.windows.is_empty();
         }
     }
 
-    fn render_card(&mut self, window: &Window, t: &helios_theme::Theme, reveal: f32) -> Option<AnyElement> {
+    fn render_card(
+        &mut self,
+        window: &mut Window,
+        t: &helios_theme::Theme,
+        reveal: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let preview = self.preview.as_mut()?;
         let card = &mut preview.card;
         let slot = preview.anchor;
@@ -325,8 +337,16 @@ impl Dock {
             let origin = point(left + (width - media.width) / 2., bottom - inset - media.height);
             image.present(Bounds::new(origin, media), window.scale_factor(), reveal)
         });
-        if !image_visible {
-            card.image = None;
+        if image_visible {
+            card.present_failures = 0;
+        } else if let Some(image) = &mut card.image {
+            card.present_failures += 1;
+            if card.present_failures == MAX_PRESENT_FAILURES || !preview.motion.visible {
+                card.image = None;
+            } else {
+                image.hide();
+                cx.on_next_frame(window, |_, _, cx| cx.notify());
+            }
         }
         let rim = hsla(t.color.hairline);
         let title = div()
@@ -512,6 +532,8 @@ impl Render for Dock {
                     });
                 div()
                     .id(id)
+                    .tab_index(0)
+                    .focus_visible(|s| s.rounded(px(6.)).border_1().border_color(accent_bright))
                     .relative()
                     .w(px(SLOT))
                     .h(px(46.))
@@ -620,7 +642,7 @@ impl Render for Dock {
                     .children(apps)
                     .on_children_prepainted(move |bounds, _, _| *slots.borrow_mut() = bounds),
             );
-        let card = self.render_card(window, &t, reveal);
+        let card = self.render_card(window, &t, reveal, cx);
         let shelf = div()
             .absolute()
             .left(px(4.))

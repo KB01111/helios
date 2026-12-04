@@ -48,6 +48,9 @@ impl TopBar {
                     let _ = store;
                     cx.notify();
                 }
+                StoreEvent::Drawer if store.read(cx).drawer.is_some() && this.power_menu.take().is_some() => {
+                    cx.notify();
+                }
                 StoreEvent::Windowed | StoreEvent::Telemetry | StoreEvent::Hub => cx.notify(),
                 _ => {}
             }),
@@ -163,6 +166,8 @@ impl TopBar {
 
         let power_anchor = div()
             .id("power")
+            .tab_index(0)
+            .focus_visible(|s| s.border_1().border_color(hsla(t.color.accent_bright)))
             .size(px(36.))
             .flex()
             .items_center()
@@ -179,6 +184,12 @@ impl TopBar {
                     cx.notify();
                 }),
             )
+            .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
+                if let gpui::ClickEvent::Keyboard(event) = event {
+                    this.power_menu = Some(MenuState::open(event.bounds.bottom_left(), window, cx));
+                    cx.notify();
+                }
+            }))
             .child(icon(glyph::POWER, 15., hsla(t.color.text_body)));
 
         let home_store = store.clone();

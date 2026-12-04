@@ -93,7 +93,7 @@ impl ShellState {
     }
 }
 
-fn same_folder(a: &str, b: &str) -> bool {
+pub(crate) fn same_folder(a: &str, b: &str) -> bool {
     let (a, b) = (normalize_folder(a), normalize_folder(b));
     a.eq_ignore_ascii_case(b)
         || (a.len() == 3

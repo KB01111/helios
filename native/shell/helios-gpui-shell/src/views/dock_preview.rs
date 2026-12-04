@@ -71,6 +71,15 @@ impl LiveThumbnail {
         size(px(width as f32), px(height as f32))
     }
 
+    pub fn hide(&mut self) {
+        if self.positioned.take().is_some() {
+            // SAFETY: the host is owned by this thumbnail and lives on the current thread.
+            unsafe {
+                let _ = ShowWindow(self.host, SW_HIDE);
+            }
+        }
+    }
+
     pub fn present(&mut self, slot: Bounds<Pixels>, scale: f32, visibility: f32) -> bool {
         let device = |logical: Pixels| (f32::from(logical) * scale).round() as i32;
         let mut origin = POINT { x: device(slot.left()), y: device(slot.top()) };

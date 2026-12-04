@@ -344,7 +344,7 @@ impl Drawer {
         cx.notify();
     }
 
-    fn on_key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let query = self.store.read(cx).drawer.as_ref().map(|d| d.query.clone()).unwrap_or_default();
         let keystroke = &event.keystroke;
         match keystroke.key.as_str() {
@@ -355,6 +355,14 @@ impl Drawer {
                         store.set_drawer(None, cx);
                     });
                 }
+            }
+            "f10" if keystroke.modifiers.shift => {
+                if let Some(app) = self.matches(cx).get(self.selected).cloned() {
+                    let origin = self.scroll.bounds_for_item(self.selected).map(|b| b.center()).unwrap_or_default();
+                    self.menu = Some((MenuState::open(origin, window, cx), app));
+                    cx.notify();
+                }
+                cx.stop_propagation();
             }
             "backspace" => {
                 let mut query = query;

@@ -215,9 +215,8 @@ impl Store {
                 }
                 store.apps = apps;
                 store.apps_loaded = true;
-                store.rebuild_dock();
+                store.update_dock(cx);
                 cx.emit(StoreEvent::Apps);
-                cx.emit(StoreEvent::Running);
             });
         })
         .detach();
@@ -339,6 +338,8 @@ impl Store {
 
     pub fn unpin_folder(&mut self, folder: &str, cx: &mut Context<Self>) {
         if self.state.unpin_folder(folder) {
+            self.projects.retain(|project| !state::same_folder(&project.path.to_string_lossy(), folder));
+            cx.emit(StoreEvent::Projects);
             self.save();
             self.read_projects(cx);
         }
@@ -384,8 +385,7 @@ impl Store {
             self.state.dock_apps.push(id.to_string());
         }
         self.save();
-        self.rebuild_dock();
-        cx.emit(StoreEvent::Running);
+        self.update_dock(cx);
     }
 
     pub fn set_drawer(&mut self, drawer: Option<Drawer>, cx: &mut Context<Self>) {
@@ -408,27 +408,40 @@ impl Store {
         let windows = win32::task_windows();
         if windows != self.windows {
             self.windows = windows;
-            if self.rebuild_dock() {
-                self.send(ShellMessage::RunningApps { apps: self.running_apps() });
-                cx.emit(StoreEvent::Running);
+            self.update_dock(cx);
+        }
+    }
+
+    fn update_dock(&mut self, cx: &mut Context<Self>) {
+        let previous = self.running_apps();
+        if self.rebuild_dock() {
+            let apps = self.running_apps();
+            if apps != previous {
+                self.send(ShellMessage::RunningApps { apps });
             }
+            cx.emit(StoreEvent::Running);
         }
     }
 
     fn running_apps(&self) -> Vec<RunningApp> {
-        let mut seen = HashSet::new();
-        self.dock
-            .iter()
-            .filter_map(|d| {
-                let exe = &d.windows.first()?.exe;
-                seen.insert(exe.to_ascii_lowercase()).then(|| RunningApp {
-                    path: exe.clone(),
-                    title: d.title.clone(),
-                    windows: d.windows.len() as u32,
-                    focused: d.focused,
-                })
-            })
-            .collect()
+        let mut indices = HashMap::<String, usize>::new();
+        let mut apps: Vec<RunningApp> = Vec::new();
+        for group in self.dock.iter() {
+            let Some(window) = group.windows.first() else { continue };
+            let index = *indices.entry(window.exe.to_lowercase()).or_insert(apps.len());
+            if let Some(app) = apps.get_mut(index) {
+                app.windows += group.windows.len() as u32;
+                app.focused |= group.focused;
+            } else {
+                apps.push(RunningApp {
+                    path: window.exe.clone(),
+                    title: group.title.clone(),
+                    windows: group.windows.len() as u32,
+                    focused: group.focused,
+                });
+            }
+        }
+        apps
     }
 
     fn app_for_window(&self, window: &TaskWindow) -> Option<&AppEntry> {
@@ -459,17 +472,13 @@ impl Store {
         let pinned = dock.len();
         for window in &self.windows {
             let key = window.app_id.as_deref().unwrap_or(&window.exe);
-            let mut matched = false;
-            for entry in dock.iter_mut().filter(|entry| {
+            if let Some(entry) = dock.iter_mut().find(|entry| {
                 entry.key.eq_ignore_ascii_case(key)
                     || (window.app_id.is_none()
                         && entry.pinned_exe.as_ref().is_some_and(|exe| exe.eq_ignore_ascii_case(&window.exe)))
             }) {
                 entry.windows.push(window.clone());
                 entry.focused |= window.focused;
-                matched = true;
-            }
-            if matched {
                 continue;
             }
             let app = self.app_for_window(window).cloned();

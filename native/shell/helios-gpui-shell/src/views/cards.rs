@@ -613,7 +613,7 @@ fn cpu_detail(sample: win32::VitalsSample) -> String {
 }
 
 fn memory_detail(sample: win32::VitalsSample) -> String {
-    format!("{:.1} / {:.0} GB", sample.memory_used_gb, sample.memory_total_gb)
+    format!("{:.1} / {:.0} GiB", sample.memory_used_gb, sample.memory_total_gb)
 }
 
 /// Lit segments on a dark track, like a hardware gauge. The top fifth lights amber.

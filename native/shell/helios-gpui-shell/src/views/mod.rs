@@ -224,6 +224,22 @@ impl Render for HomeView {
         ui.id("home")
             .key_context("HeliosShell")
             .track_focus(&self.focus)
+            .on_key_down(move |event, window, cx| {
+                let key = &event.keystroke;
+                if !drawer_open
+                    && key.key == "tab"
+                    && !key.modifiers.control
+                    && !key.modifiers.alt
+                    && !key.modifiers.platform
+                {
+                    if key.modifiers.shift {
+                        window.focus_prev(cx);
+                    } else {
+                        window.focus_next(cx);
+                    }
+                    cx.stop_propagation();
+                }
+            })
             .on_action(cx.listener(|this, _: &ToggleTelemetry, _, cx| {
                 this.store.update(cx, |store, cx| store.toggle_telemetry(cx));
             }))
