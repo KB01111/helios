@@ -127,6 +127,8 @@ public sealed partial class Dashboard
             return;
         ClosePalette(animate: false);
         CloseIsland(animate: false);
+        if (CompactWidgetsFlyout.IsOpen)
+            CompactWidgetsFlyout.Hide();
         _controlReturnFocus = FocusManager.GetFocusedElement(XamlRoot) as Control;
         _controlClosing = false;
         ControlLayer.IsHitTestVisible = true;
@@ -455,7 +457,12 @@ public sealed partial class Dashboard
             return;
         ControlMediaTitle.Text = media.Title;
         ControlMediaArtist.Text = media.Artist;
-        ControlMediaGlyph.Glyph = media.IsPlaying ? "" : "";
+        ControlMediaGlyph.Glyph = media.IsPlaying ? "\uE769" : "\uE768";
+        ControlMediaArtist.Visibility = Visible(media.Artist.Length > 0);
+        ControlMediaPlayPause.IsEnabled = media.CanPlayPause;
+        string name = media.IsPlaying ? "Pause" : "Play";
+        AutomationPropertiesHelper.SetName(ControlMediaPlayPause, name);
+        ToolTipService.SetToolTip(ControlMediaPlayPause, name);
     }
 
     // ---- Session ----

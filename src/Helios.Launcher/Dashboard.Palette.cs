@@ -60,6 +60,9 @@ public sealed partial class Dashboard
 
     private void OpenPalette()
     {
+        CloseIsland(animate: false);
+        if (CompactWidgetsFlyout.IsOpen)
+            CompactWidgetsFlyout.Hide();
         _paletteReturnFocus = FocusManager.GetFocusedElement(XamlRoot) as UIElement;
         _paletteClosing = false;
         _paletteOpenedAt = Stopwatch.GetTimestamp();

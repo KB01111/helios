@@ -26,28 +26,41 @@ public sealed partial class Dashboard
     private bool _refreshingWidgets;
     private readonly HashSet<string> _shownWidgets = [];
 
-    private bool IslandOpen => IslandLayer.Visibility == Visibility.Visible;
+    private DispatcherQueueTimer? _mediaClock;
+    private Button? _islandAnchor, _islandReturnFocus;
+    private int _islandTransition, _islandWidgetRequest, _mediaPillTransition;
+    private bool _islandWidgetsLoading, _mediaPillShown;
+
+    private bool IslandOpen => _islandAnchor is not null;
 
     private void InitializeBar()
     {
         _pluginRefresh = DispatcherQueue.CreateTimer();
         _pluginRefresh.IsRepeating = false;
         _pluginRefresh.Tick += (_, _) => _ = RefreshPluginWidgetsAsync();
-        IslandCard.SizeChanged += (_, args) => IslandCard.CenterPoint = new Vector3((float)args.NewSize.Width - 40, 0, 0);
+        _mediaClock = DispatcherQueue.CreateTimer();
+        _mediaClock.Interval = TimeSpan.FromMilliseconds(250);
+        _mediaClock.Tick += (_, _) => TickMediaClock();
+        foreach (var view in new[] { IslandMedia, DesktopMedia })
+        {
+            view.CommandRequested += command => _ = MediaCommandAsync(command);
+            view.SeekRequested += MediaSeekAsync;
+        }
         if (Inspection.Enabled)
             return; // Headless inspection stays independent of whatever is playing on this PC.
-        _media = new MediaSessions();
-        _media.Changed += () => DispatcherQueue.TryEnqueue(() =>
+        _media = new MediaSessions(DispatcherQueue);
+        _media.Changed += () =>
         {
             if (_windowActive)
                 RenderMedia();
             else
-                _mediaDirty = true; // Catch up when Helios comes back, not while a game runs.
-        });
+                _mediaDirty = true;
+        };
         _ = _media.StartAsync();
         _window.Closed += (_, _) =>
         {
             _pluginRefresh.Stop();
+            _mediaClock.Stop();
             _media.Dispose();
         };
     }
@@ -61,6 +74,7 @@ public sealed partial class Dashboard
             _mediaDirty = false;
             RenderMedia();
         }
+        UpdateMediaClock();
     }
 
     // ---- Bar style ----
@@ -88,7 +102,7 @@ public sealed partial class Dashboard
                 island.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent);
                 island.BorderThickness = new Thickness(0);
             }
-            foreach (var island in new[] { StatusButton, MediaPill })
+            foreach (var island in new[] { StatusButton, MediaPill, WidgetsPill })
             {
                 island.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent);
                 island.BorderThickness = new Thickness(0);
@@ -107,7 +121,7 @@ public sealed partial class Dashboard
                 island.ClearValue(Border.BackgroundProperty);
                 island.ClearValue(Border.BorderThicknessProperty);
             }
-            foreach (var island in new Control[] { StatusButton, MediaPill })
+            foreach (var island in new Control[] { StatusButton, MediaPill, WidgetsPill })
             {
                 island.ClearValue(Control.BackgroundProperty);
                 island.ClearValue(Control.BorderThicknessProperty);
@@ -118,170 +132,343 @@ public sealed partial class Dashboard
         UpdateClockVisibility();
         if (BarClockIsland.Visibility == Visibility.Visible && BarClockTime.Text.Length == 0)
             UpdateClock(); // First time shown: fill it now rather than on the next clock tick.
+        UpdateActivityRail();
+    }
+
+    private void UpdateActivityRail()
+    {
+        bool compact = _size.Width < (_shellHome ? 1340 : 1040);
+        bool activities = MediaPill.Visibility == Visibility.Visible || WidgetsPill.Visibility == Visibility.Visible || PluginBar.Children.Count > 0;
+        ActivityRail.Visibility = Visible(activities || BarClockIsland.Visibility == Visibility.Visible);
+        Grid.SetRow(ActivityRail, compact ? 1 : 0);
+        Grid.SetColumn(ActivityRail, compact ? 0 : 1);
+        Grid.SetColumnSpan(ActivityRail, compact ? 3 : 1);
+        ActivityRail.Margin = new Thickness(0, compact ? 6 : 0, 0, 0);
+        MediaPillText.Width = compact ? 174 : 150;
     }
 
     // ---- Media ----
+
+    private bool DesktopMediaVisible => DesktopShowing && DesktopMediaCard.Visibility == Visibility.Visible
+        && (DesktopWidgetScroll.Visibility == Visibility.Visible || CompactWidgetsFlyout.IsOpen);
 
     private void RenderMedia()
     {
         var media = _media?.Current;
         bool show = media is not null;
-        if (show != (MediaPill.Visibility == Visibility.Visible))
+        if (show != _mediaPillShown)
         {
+            _mediaPillShown = show;
+            int transition = ++_mediaPillTransition;
+            MediaPill.IsEnabled = show;
             if (show)
             {
                 MediaPill.Visibility = Visibility.Visible;
                 if (AnimationsEnabled)
-                    Motion.Enter(MediaPill, new Vector3(12, 0, 0), 360, fromOpacity: 0, fromScale: .9f);
+                    Motion.Enter(MediaPill, new Vector3(0, -4, 0), 210, fromOpacity: 0, fromScale: .96f);
+                else
+                    MediaPill.Opacity = 1;
             }
-            else if (AnimationsEnabled)
+            else if (AnimationsEnabled && ActivityRail.Visibility == Visibility.Visible)
             {
-                Motion.Exit(MediaPill, new Vector3(12, 0, 0), 200, () => MediaPill.Visibility = Visible(_media?.Current is not null));
+                Motion.Exit(MediaPill, new Vector3(0, -4, 0), 140, () =>
+                {
+                    if (transition == _mediaPillTransition)
+                    {
+                        MediaPill.Visibility = Visibility.Collapsed;
+                        UpdateActivityRail();
+                    }
+                });
             }
             else
             {
                 MediaPill.Visibility = Visibility.Collapsed;
             }
         }
+
+        if (media is not null)
+        {
+            MediaTitle.Text = media.Title;
+            MediaArtist.Text = media.Artist;
+            MediaArtist.Visibility = Visible(media.Artist.Length > 0);
+            string description = $"{media.StatusLabel}: {media.Title}{(media.Artist.Length > 0 ? $" by {media.Artist}" : "")}";
+            AutomationPropertiesHelper.SetName(MediaPill, $"{description}. Open media controls");
+            ToolTipService.SetToolTip(MediaPill, description);
+        }
+
+        IslandMedia.Render(media);
         RenderDesktopMedia(media);
-        var thumbnail = media?.Thumbnail;
-        if (!ReferenceEquals(thumbnail, _mediaArtSource))
+        RenderControlMedia(media);
+        if (!ReferenceEquals(media?.Thumbnail, _mediaArtSource))
         {
-            _mediaArtSource = thumbnail;
-            _ = LoadMediaArtAsync(thumbnail);
+            _mediaArtSource = media?.Thumbnail;
+            SetMediaArt(null);
+            if (_mediaArtSource is { } thumbnail)
+                _ = LoadMediaArtAsync(thumbnail);
         }
-        if (media is null)
+        if (IslandOpen)
         {
-            IslandMedia.Visibility = Visibility.Collapsed;
-            return;
+            if (_islandAnchor == MediaPill && !show && WidgetsPill.Visibility == Visibility.Visible)
+                _islandAnchor = _islandReturnFocus = WidgetsPill;
+            if (_islandAnchor == MediaPill && !show)
+                CloseIsland(animate: true);
+            else
+                RenderIslandContent();
         }
-        MediaTitle.Text = media.Title;
-        MediaArtist.Text = media.Artist;
-        MediaPillGlyph.Glyph = media.IsPlaying ? "" : "";
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(MediaPill,
-            $"{(media.IsPlaying ? "Playing" : "Paused")}: {media.Title}{(media.Artist.Length > 0 ? " by " + media.Artist : string.Empty)}. Open media controls");
-        IslandSource.Text = MediaSessions.DisplayName(media.SourceApp).ToUpperInvariant();
-        IslandTitle.Text = media.Title;
-        IslandArtist.Text = media.Artist;
-        IslandProgress.Visibility = Visible(media.Progress is not null);
-        IslandProgress.Value = media.Progress ?? 0;
-        MediaPlayGlyph.Glyph = media.IsPlaying ? "" : "";
-        MediaPlayPause.IsEnabled = media.CanPlayPause;
-        MediaNext.IsEnabled = media.CanNext;
-        MediaPrevious.IsEnabled = media.CanPrevious;
-        IslandMedia.Visibility = Visibility.Visible;
+        UpdateActivityRail();
+        UpdateMediaClock();
     }
 
-    private async Task LoadMediaArtAsync(IRandomAccessStreamReference? thumbnail)
+    private async Task LoadMediaArtAsync(IRandomAccessStreamReference thumbnail)
     {
-        if (thumbnail is null)
-        {
-            MediaArt.Source = IslandArt.Source = DesktopMediaArt.Source = ControlMediaArt.Source = null;
-            return;
-        }
         try
         {
             using var stream = await thumbnail.OpenReadAsync();
-            var bitmap = new BitmapImage { DecodePixelWidth = 144 };
+            var bitmap = new BitmapImage { DecodePixelWidth = 216 };
             await bitmap.SetSourceAsync(stream);
-            if (!ReferenceEquals(thumbnail, _mediaArtSource))
-                return; // The track changed while this loaded.
-            MediaArt.Source = IslandArt.Source = DesktopMediaArt.Source = ControlMediaArt.Source = bitmap;
-            if (AnimationsEnabled)
-                Motion.Fade(IslandArt, 1, 240);
+            if (!_closed && ReferenceEquals(thumbnail, _mediaArtSource))
+                SetMediaArt(bitmap);
         }
-        catch (Exception error) when (error is System.Runtime.InteropServices.COMException or IOException or UnauthorizedAccessException)
+        catch (Exception error) when (error is System.Runtime.InteropServices.COMException or IOException
+            or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
         {
-            if (!ReferenceEquals(thumbnail, _mediaArtSource))
-                return;
-            MediaArt.Source = IslandArt.Source = DesktopMediaArt.Source = ControlMediaArt.Source = null;
+            System.Diagnostics.Debug.WriteLine($"Media artwork unavailable: {error.Message}");
         }
     }
 
-    private async Task MediaToggleAsync()
+    private void SetMediaArt(BitmapImage? bitmap)
     {
-        if (_media is { } media && !await media.TogglePlayPauseAsync())
-            Status.Text = "The player did not accept play or pause.";
+        MediaArt.Source = ControlMediaArt.Source = bitmap;
+        MediaPillFallback.Visibility = ControlMediaFallback.Visibility = Visible(bitmap is null);
+        IslandMedia.SetArtwork(bitmap, AnimationsEnabled && IslandOpen);
+        DesktopMedia.SetArtwork(bitmap, AnimationsEnabled && DesktopMediaVisible);
     }
 
-    private void MediaPillClicked(object sender, RoutedEventArgs args) => OpenIsland();
+    private void UpdateMediaClock()
+    {
+        if (_mediaClock is not { } timer)
+            return;
+        bool tick = _windowActive && !_closed && !_suspended && (IslandOpen || DesktopMediaVisible)
+            && _media?.Current is { IsPlaying: true, Timeline: not null };
+        if (tick && !timer.IsRunning)
+            timer.Start();
+        else if (!tick && timer.IsRunning)
+            timer.Stop();
+        TickMediaClock();
+    }
+
+    private void TickMediaClock()
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (IslandOpen)
+            IslandMedia.UpdatePosition(now);
+        if (DesktopMediaVisible)
+            DesktopMedia.UpdatePosition(now);
+    }
+
+    private async Task MediaCommandAsync(MediaCommand command)
+    {
+        if (_media is not { Current: { } media } player)
+            return;
+        SetMediaError(null);
+        bool success = command switch
+        {
+            MediaCommand.PlayPause => await player.TogglePlayPauseAsync(),
+            MediaCommand.Previous => await player.PreviousAsync(),
+            MediaCommand.Next => await player.NextAsync(),
+            MediaCommand.Open => await MediaSessions.OpenPlayerAsync(media.SourceApp),
+            _ => false,
+        };
+        if (!success && player.Current?.TrackId == media.TrackId)
+            SetMediaError(command == MediaCommand.Open ? "Could not bring the player forward." : "The player did not accept that control.");
+        else if (success && command == MediaCommand.Open)
+            CloseIsland(animate: false);
+    }
+
+    private async Task<bool> MediaSeekAsync(long trackId, double position)
+    {
+        if (_media is not { Current.TrackId: var current } player || current != trackId)
+            return false;
+        SetMediaError(null);
+        bool accepted = await player.SeekAsync(trackId, position);
+        if (!accepted && player.Current?.TrackId == trackId)
+            SetMediaError("The player did not accept the new position.");
+        return accepted;
+    }
+
+    private void SetMediaError(string? error)
+    {
+        IslandMedia.ShowError(error);
+        DesktopMedia.ShowError(error);
+        if (error is not null)
+            Status.Text = error;
+    }
+
+    private Task MediaToggleAsync() => MediaCommandAsync(MediaCommand.PlayPause);
 
     private async void MediaPlayPauseClicked(object sender, RoutedEventArgs args) => await MediaToggleAsync();
 
-    private async void MediaNextClicked(object sender, RoutedEventArgs args)
-    {
-        if (_media is { } media)
-            await media.NextAsync();
-    }
-
-    private async void MediaPreviousClicked(object sender, RoutedEventArgs args)
-    {
-        if (_media is { } media)
-            await media.PreviousAsync();
-    }
-
-    private void MediaOpenAppClicked(object sender, RoutedEventArgs args)
-    {
-        CloseIsland(animate: false);
-        if (_media?.Current is not { } media || !MediaSessions.OpenPlayer(media.SourceApp))
-            Status.Text = "Could not bring the player forward.";
-    }
-
     // ---- Dynamic Island ----
 
-    private void OpenIsland()
+    private void MediaPillClicked(object sender, RoutedEventArgs args)
+    {
+        if (sender is Button anchor && anchor.IsEnabled)
+            OpenIsland(anchor);
+    }
+
+    private void OpenIsland(Button anchor)
     {
         if (IslandOpen)
         {
             CloseIsland(animate: true);
             return;
         }
-        RenderMedia();
+
+        _islandTransition++;
+        _islandAnchor = _islandReturnFocus = anchor;
+        MediaPillGlyph.Glyph = anchor == MediaPill ? "\uE70E" : "\uE70D";
         IslandLayer.Visibility = Visibility.Visible;
+        IslandLayer.IsHitTestVisible = true;
+        IslandLayer.LayoutUpdated += IslandLayoutUpdated;
+        _islandWidgetsLoading = WidgetsPill.Visibility == Visibility.Visible;
+        IslandWidgets.Children.Clear();
+        RenderIslandContent();
+        PositionIsland();
         PlayMenuSound(MenuCue.Open);
-        // The island grows out of the bar, from its top-right corner, on a spring.
         if (AnimationsEnabled)
+            Motion.Enter(IslandCard, new Vector3(0, -8, 0), 240, fromOpacity: 0, fromScale: .94f);
+        else
         {
-            Motion.Enter(IslandCard, new Vector3(0, -18, 0), 360, fromOpacity: 0, fromScale: .86f);
-            Motion.Stagger(((Panel)IslandCard.Child).Children, new Vector3(0, 8, 0), stepMs: 30, durationMs: 320, startMs: 60, limit: 6);
+            IslandCard.Opacity = 1;
+            IslandCard.Translation = Vector3.Zero;
+            IslandCard.Scale = Vector3.One;
         }
-        (MediaPlayPause.IsEnabled ? MediaPlayPause : (Control)MediaOpenApp).Focus(FocusState.Programmatic);
+        if (anchor != MediaPill || !IslandMedia.FocusTransport())
+            IslandClose.Focus(FocusState.Programmatic);
+        UpdateMediaClock();
         _ = RenderIslandWidgetsAsync();
     }
+
+    private void PositionIsland()
+    {
+        if (_islandAnchor is not { } anchor || IslandLayer.ActualWidth <= 0 || anchor.ActualWidth <= 0)
+            return;
+        var point = anchor.TransformToVisual(IslandLayer).TransformPoint(new global::Windows.Foundation.Point(anchor.ActualWidth / 2, anchor.ActualHeight));
+        const double inset = 12;
+        double width = Math.Clamp(IslandLayer.ActualWidth - inset * 2, 0, 400);
+        double x = Math.Clamp(point.X - width / 2, inset, Math.Max(inset, IslandLayer.ActualWidth - inset - width));
+        double y = point.Y + 7;
+        IslandCard.Width = width;
+        IslandCard.MaxHeight = Math.Max(0, IslandLayer.ActualHeight - y - inset);
+        IslandCard.Margin = new Thickness(x, y, 0, 0);
+        IslandCard.CenterPoint = new Vector3((float)(point.X - x), 0, 0);
+    }
+
+    private void IslandLayoutUpdated(object? sender, object args) => PositionIsland();
 
     private void CloseIsland(bool animate)
     {
         if (!IslandOpen)
+        {
+            if (!animate && IslandLayer.Visibility == Visibility.Visible)
+            {
+                _islandTransition++;
+                IslandLayer.Visibility = Visibility.Collapsed;
+            }
             return;
+        }
+
+        _islandAnchor = null;
+        MediaPillGlyph.Glyph = "\uE70D";
+        int transition = ++_islandTransition;
+        _islandWidgetRequest++;
+        IslandLayer.LayoutUpdated -= IslandLayoutUpdated;
+        IslandLayer.IsHitTestVisible = false;
+        IslandMedia.CancelSeek();
+        UpdateMediaClock();
+
+        if (_windowActive)
+        {
+            var target = _islandReturnFocus;
+            if (target is not { IsEnabled: true, Visibility: Visibility.Visible } || !target.Focus(FocusState.Programmatic))
+                RestoreFocus();
+        }
+        _islandReturnFocus = null;
+
         if (animate && AnimationsEnabled)
-            Motion.Exit(IslandCard, new Vector3(0, -12, 0), 180, () => IslandLayer.Visibility = Visibility.Collapsed);
+        {
+            Motion.Exit(IslandCard, new Vector3(0, -6, 0), 150, () =>
+            {
+                if (transition == _islandTransition)
+                    IslandLayer.Visibility = Visibility.Collapsed;
+            });
+        }
         else
+        {
             IslandLayer.Visibility = Visibility.Collapsed;
-        if (MediaPill.Visibility == Visibility.Visible)
-            MediaPill.Focus(FocusState.Programmatic);
+        }
     }
 
     private void IslandLayerTapped(object sender, TappedRoutedEventArgs args) => CloseIsland(animate: true);
 
     private void IslandCardTapped(object sender, TappedRoutedEventArgs args) => args.Handled = true;
 
+    private void IslandCloseClicked(object sender, RoutedEventArgs args) => CloseIsland(animate: true);
+
+    private void RenderIslandContent()
+    {
+        bool media = _media?.Current is not null;
+        bool widgets = IslandWidgets.Children.Count > 0;
+        bool focusedMedia = !media && IsInside(FocusManager.GetFocusedElement(XamlRoot) as DependencyObject, IslandMedia);
+        MediaPillGlyph.Glyph = _islandAnchor == MediaPill ? "\uE70E" : "\uE70D";
+        IslandHeading.Text = widgets || _islandAnchor == WidgetsPill ? "Live activities" : "Now playing";
+        IslandMedia.Visibility = Visible(media);
+        IslandWidgets.Visibility = Visible(widgets);
+        IslandWidgetDivider.Visibility = Visible(media && widgets);
+        IslandEmpty.Text = _islandWidgetsLoading ? "Loading activities…" : "No active widgets.";
+        IslandEmpty.Visibility = Visible(!media && !widgets);
+        if (focusedMedia)
+            IslandClose.Focus(FocusState.Programmatic);
+    }
+
     private async Task RenderIslandWidgetsAsync()
     {
-        IslandWidgets.Children.Clear();
-        if (!CoreRunning || !_lifecycle.Policy.AllowPlugins || _core is not { } core)
-            return;
-        foreach (var plugin in await PluginsFor("island"))
+        int request = ++_islandWidgetRequest;
+        var views = new List<FrameworkElement>();
+        if (CoreRunning && _lifecycle.Policy.AllowPlugins && _core is { } core)
         {
-            try
+            foreach (var plugin in _pluginList.Where(p => p.State is PluginState.Ready or PluginState.Running && p.Surfaces.Contains("island")))
             {
-                if (await core.RenderAsync(plugin, "island") is { } widget && IslandOpen)
-                    IslandWidgets.Children.Add(WidgetView.Build(widget, compact: false, action => _ = InvokePluginAsync(plugin, action)));
-            }
-            catch (Exception error) when (error is CoreException or CoreUnavailableException)
-            {
-                System.Diagnostics.Debug.WriteLine(error.Message);
+                try
+                {
+                    if (await core.RenderAsync(plugin.Id, "island") is { } widget)
+                    {
+                        string id = plugin.Id;
+                        views.Add(WidgetView.Build(widget, compact: false, action => _ = InvokePluginAsync(id, action)));
+                    }
+                }
+                catch (Exception error) when (error is CoreException or CoreUnavailableException or OperationCanceledException)
+                {
+                    System.Diagnostics.Debug.WriteLine(error.Message);
+                }
+                if (!IslandOpen || request != _islandWidgetRequest)
+                    return;
             }
         }
+        if (!IslandOpen || request != _islandWidgetRequest)
+            return;
+        _islandWidgetsLoading = false;
+        // An update must not remove the control a keyboard or controller is about to activate.
+        if (!IsInside(FocusManager.GetFocusedElement(XamlRoot) as DependencyObject, IslandWidgets))
+        {
+            bool firstWidgets = IslandWidgets.Children.Count == 0;
+            IslandWidgets.Children.Clear();
+            foreach (var view in views)
+                IslandWidgets.Children.Add(view);
+            if (firstWidgets && AnimationsEnabled)
+                Motion.Stagger(views, new Vector3(0, 5, 0), stepMs: 16, durationMs: 180, limit: 3, fromOpacity: .5f);
+        }
+        RenderIslandContent();
     }
 
     // ---- Plugin widgets in the bar and on the workspace ----
@@ -343,12 +530,21 @@ public sealed partial class Dashboard
                 }
             }
             Replace(PluginBar, bar);
+            WidgetsPill.Visibility = Visible(_pluginList.Any(p => p.State is PluginState.Ready or PluginState.Running && p.Surfaces.Contains("island")));
+            UpdateActivityRail();
             // The desktop's widget column holds them windowed; the full-screen shell shows them under Workspaces.
             Panel host = _shellHome ? ShellWorkspaceWidgets : WorkspaceWidgets, other = _shellHome ? WorkspaceWidgets : ShellWorkspaceWidgets;
             Replace(other, []);
             other.Visibility = Visibility.Collapsed;
             Replace(host, workspace);
             host.Visibility = Visible(workspace.Count > 0);
+            if (_islandAnchor == WidgetsPill && WidgetsPill.Visibility == Visibility.Collapsed)
+            {
+                if (_mediaPillShown)
+                    _islandAnchor = _islandReturnFocus = MediaPill;
+                else
+                    CloseIsland(animate: true);
+            }
             if (IslandOpen)
                 _ = RenderIslandWidgetsAsync();
             // Ask again only as often as a visible widget wants, and never while Helios is hidden.
@@ -361,6 +557,8 @@ public sealed partial class Dashboard
         catch (Exception error) when (error is CoreException or CoreUnavailableException or OperationCanceledException)
         {
             Replace(PluginBar, []);
+            WidgetsPill.Visibility = Visibility.Collapsed;
+            UpdateActivityRail();
             System.Diagnostics.Debug.WriteLine($"Plugin widgets unavailable: {error.Message}");
         }
         finally

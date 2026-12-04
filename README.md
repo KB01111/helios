@@ -55,7 +55,9 @@ Press **Ctrl+Space** or **Ctrl+P** anywhere in Helios. Type to find apps, games,
 
 ### Dynamic Bar and Dynamic Island
 
-The top bar shows live activities next to the clock: what is playing in any app that reports to Windows media controls (Spotify, browsers, Media Player and others), and widgets from plugins, such as a running focus session. Selecting the media pill expands the **Dynamic Island**, with artwork, progress, previous, play or pause, next, and a button that brings the player forward. Activities only appear while they have something to show.
+Select the media pill or **Live activities** in the top bar to open the **Dynamic Island** below it. The Island shows the current Windows media session and any active plugin widgets. Media controls include artwork, elapsed time, play or pause, track changes and opening the player. When the player supports seeking, drag the timeline or use Left and Right while it has focus. Press Esc or controller B to dismiss the Island.
+
+The desktop has the same media controls in its widget column. On narrower windows, use **Desktop widgets** in the dock to reach them, or select the media pill in the activity row.
 
 ### Plugins
 

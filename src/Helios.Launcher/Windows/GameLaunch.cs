@@ -95,7 +95,7 @@ internal static class GameLaunch
         return false;
     }
 
-    private static async Task ActivateAppAsync(string appId)
+    internal static async Task ActivateAppAsync(string appId)
     {
         string family = appId[..appId.IndexOf('!')];
         var manager = new PackageManager();

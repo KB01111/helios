@@ -1,186 +1,256 @@
 using System.Runtime.InteropServices;
+using Helios.Library;
+using Microsoft.UI.Dispatching;
 using Windows.Media.Control;
 using Windows.Storage.Streams;
+using PlaybackStatus = Windows.Media.Control.GlobalSystemMediaTransportControlsSessionPlaybackStatus;
 
 namespace Helios_Launcher.Windows;
 
-/// <summary>What is playing, as Windows reports it.</summary>
+/// <summary>One Windows media item with the capabilities and timeline of its current session.</summary>
 internal sealed record MediaSnapshot(
+    long TrackId,
     string Title,
     string Artist,
     string SourceApp,
-    bool IsPlaying,
+    PlaybackStatus Status,
     bool CanPlayPause,
     bool CanNext,
     bool CanPrevious,
-    double? Progress,
-    IRandomAccessStreamReference? Thumbnail);
+    MediaTimeline? Timeline,
+    IRandomAccessStreamReference? Thumbnail)
+{
+    internal bool IsPlaying => Status == PlaybackStatus.Playing;
 
-/// <summary>
-/// Helios Music's built-in provider: the Windows Global System Media Transport Controls session manager, which every
-/// player that integrates with the Windows media overlay reports to (Spotify, Apple Music, browsers, VLC, Media
-/// Player and others). Driven by Windows events, never polled. Stays in C# because it is a WinRT API.
-/// </summary>
-internal sealed partial class MediaSessions : IDisposable
+    internal string StatusLabel => Status switch
+    {
+        PlaybackStatus.Playing => "Playing",
+        PlaybackStatus.Paused => "Paused",
+        PlaybackStatus.Changing => "Loading",
+        PlaybackStatus.Stopped => "Stopped",
+        _ => "Ready",
+    };
+}
+
+/// <summary>Windows Global System Media Transport Controls. State and subscriptions belong to the UI dispatcher.</summary>
+internal sealed class MediaSessions(DispatcherQueue dispatcher) : IDisposable
 {
     private GlobalSystemMediaTransportControlsSessionManager? _manager;
     private GlobalSystemMediaTransportControlsSession? _session;
-    private int _version;
+    private Track? _track;
+    private long _trackId;
+    private int _metadataRequest;
     private bool _disposed;
 
-    /// <summary>Raised on a background thread whenever the session, track or playback state changes.</summary>
-    internal event Action? Changed;
+    private sealed record Track(string Title, string Artist, string Album, int Number, IRandomAccessStreamReference? Thumbnail);
 
-    internal bool Available => _manager is not null;
+    internal event Action? Changed;
 
     internal MediaSnapshot? Current { get; private set; }
 
-    /// <summary>Connects to the session manager. False when this Windows build or session does not provide it.</summary>
-    internal async Task<bool> StartAsync()
+    internal async Task StartAsync()
     {
         try
         {
-            _manager = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
+            var manager = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
+            if (_disposed)
+                return;
+            _manager = manager;
+            manager.CurrentSessionChanged += CurrentSessionChanged;
+            Attach();
         }
-        catch (Exception error) when (error is COMException or UnauthorizedAccessException or InvalidOperationException)
+        catch (Exception error) when (PlayerUnavailable(error))
         {
             System.Diagnostics.Debug.WriteLine($"Media sessions unavailable: {error.Message}");
-            return false;
         }
-        if (_disposed)
-            return false;
-        _manager.CurrentSessionChanged += (_, _) => _ = AttachAsync();
-        await AttachAsync();
-        return true;
     }
 
-    private async Task AttachAsync()
+    private void CurrentSessionChanged(GlobalSystemMediaTransportControlsSessionManager sender, CurrentSessionChangedEventArgs args)
+        => dispatcher.TryEnqueue(Attach);
+
+    private void Attach()
     {
-        if (_manager is null || _disposed)
+        if (_disposed || _manager is null)
             return;
-        var next = _manager.GetCurrentSession();
-        if (!ReferenceEquals(next, _session))
+        try
         {
-            if (_session is { } old)
-            {
-                old.MediaPropertiesChanged -= SessionChanged;
-                old.PlaybackInfoChanged -= SessionChanged;
-                old.TimelinePropertiesChanged -= SessionChanged;
-            }
+            var next = _manager.GetCurrentSession();
+            if (ReferenceEquals(next, _session))
+                return;
+            Detach();
             _session = next;
-            if (next is not null)
-            {
-                next.MediaPropertiesChanged += SessionChanged;
-                next.PlaybackInfoChanged += SessionChanged;
-                next.TimelinePropertiesChanged += SessionChanged;
-            }
+            _track = null;
+            Publish(null);
+            if (next is null)
+                return;
+            next.MediaPropertiesChanged += PropertiesChanged;
+            next.PlaybackInfoChanged += StateChanged;
+            next.TimelinePropertiesChanged += StateChanged;
+            _ = ReadTrackAsync(next);
         }
-        await RefreshAsync();
+        catch (Exception error) when (PlayerUnavailable(error))
+        {
+            System.Diagnostics.Debug.WriteLine(error.Message);
+        }
     }
 
-    private void SessionChanged(GlobalSystemMediaTransportControlsSession sender, object args) => _ = RefreshAsync();
+    private void PropertiesChanged(GlobalSystemMediaTransportControlsSession sender, MediaPropertiesChangedEventArgs args)
+        => dispatcher.TryEnqueue(() => { if (ReferenceEquals(sender, _session)) _ = ReadTrackAsync(sender); });
 
-    private async Task RefreshAsync()
+    private void StateChanged(GlobalSystemMediaTransportControlsSession sender, object args)
+        => dispatcher.TryEnqueue(() => { if (ReferenceEquals(sender, _session)) ReadState(); });
+
+    private async Task ReadTrackAsync(GlobalSystemMediaTransportControlsSession session)
     {
-        int version = Interlocked.Increment(ref _version);
-        var session = _session;
-        MediaSnapshot? snapshot = null;
-        if (session is not null)
+        int request = ++_metadataRequest;
+        try
         {
-            try
+            var properties = await session.TryGetMediaPropertiesAsync();
+            if (_disposed || !ReferenceEquals(session, _session) || request != _metadataRequest)
+                return;
+
+            var title = properties.Title?.Trim();
+            var artist = (string.IsNullOrWhiteSpace(properties.Artist) ? properties.AlbumArtist : properties.Artist)?.Trim() ?? "";
+            if (string.IsNullOrWhiteSpace(title))
             {
-                var properties = await session.TryGetMediaPropertiesAsync();
-                var playback = session.GetPlaybackInfo();
-                var timeline = session.GetTimelineProperties();
-                var controls = playback.Controls;
-                double? progress = null;
-                var length = timeline.EndTime - timeline.StartTime;
-                if (length > TimeSpan.FromSeconds(1) && controls.IsPlaybackPositionEnabled)
-                    progress = Math.Clamp((timeline.Position - timeline.StartTime) / length, 0, 1);
-                if (!string.IsNullOrWhiteSpace(properties.Title))
-                    snapshot = new MediaSnapshot(
-                        properties.Title.Trim(),
-                        string.IsNullOrWhiteSpace(properties.Artist) ? properties.AlbumArtist ?? string.Empty : properties.Artist,
-                        session.SourceAppUserModelId ?? string.Empty,
-                        playback.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing,
-                        controls.IsPlayPauseToggleEnabled || controls.IsPlayEnabled || controls.IsPauseEnabled,
-                        controls.IsNextEnabled,
-                        controls.IsPreviousEnabled,
-                        progress,
-                        properties.Thumbnail);
+                _track = null;
+                Publish(null);
+                return;
             }
-            catch (Exception error) when (error is COMException or InvalidOperationException or UnauthorizedAccessException)
-            {
-                // The player went away mid-read; the next event brings the new state.
-                System.Diagnostics.Debug.WriteLine(error.Message);
-            }
+            var next = new Track(title, artist, properties.AlbumTitle ?? "", properties.TrackNumber, properties.Thumbnail);
+            if (_track is not { } old || (old.Title, old.Artist, old.Album, old.Number) != (next.Title, next.Artist, next.Album, next.Number))
+                _trackId++;
+            _track = next;
+            ReadState();
         }
-        // Events can overlap; only the latest refresh wins.
-        if (version != Volatile.Read(ref _version) || _disposed)
+        catch (Exception error) when (PlayerUnavailable(error))
+        {
+            System.Diagnostics.Debug.WriteLine(error.Message);
+        }
+    }
+
+    private void ReadState()
+    {
+        if (_disposed || _session is not { } session || _track is not { } track)
+            return;
+        try
+        {
+            var playback = session.GetPlaybackInfo();
+            var controls = playback.Controls;
+            var status = playback.PlaybackStatus;
+            var timeline = session.GetTimelineProperties();
+            Publish(new MediaSnapshot(_trackId, track.Title, track.Artist, session.SourceAppUserModelId ?? "", status,
+                controls.IsPlayPauseToggleEnabled || (status == PlaybackStatus.Playing ? controls.IsPauseEnabled : controls.IsPlayEnabled),
+                controls.IsNextEnabled, controls.IsPreviousEnabled,
+                MediaTimeline.Create(timeline.StartTime, timeline.EndTime, timeline.Position, timeline.LastUpdatedTime,
+                    status == PlaybackStatus.Playing ? playback.PlaybackRate ?? 1 : 0,
+                    controls.IsPlaybackPositionEnabled, timeline.MinSeekTime, timeline.MaxSeekTime),
+                track.Thumbnail));
+        }
+        catch (Exception error) when (PlayerUnavailable(error))
+        {
+            System.Diagnostics.Debug.WriteLine(error.Message);
+        }
+    }
+
+    private void Publish(MediaSnapshot? snapshot)
+    {
+        if (snapshot == Current)
             return;
         Current = snapshot;
         Changed?.Invoke();
     }
 
-    internal Task<bool> TogglePlayPauseAsync() => Try(session => session.TryTogglePlayPauseAsync().AsTask());
+    internal Task<bool> TogglePlayPauseAsync() => Try(session =>
+    {
+        var info = session.GetPlaybackInfo();
+        if (info.Controls.IsPlayPauseToggleEnabled)
+            return session.TryTogglePlayPauseAsync().AsTask();
+        return info.PlaybackStatus == PlaybackStatus.Playing
+            ? info.Controls.IsPauseEnabled ? session.TryPauseAsync().AsTask() : Task.FromResult(false)
+            : info.Controls.IsPlayEnabled ? session.TryPlayAsync().AsTask() : Task.FromResult(false);
+    });
 
     internal Task<bool> NextAsync() => Try(session => session.TrySkipNextAsync().AsTask());
 
     internal Task<bool> PreviousAsync() => Try(session => session.TrySkipPreviousAsync().AsTask());
 
+    internal Task<bool> SeekAsync(long trackId, double seconds) =>
+        Current is { Timeline: { } timeline } media && media.TrackId == trackId && timeline.SeekPosition(seconds) is { } position
+            ? Try(session => session.TryChangePlaybackPositionAsync(position.Ticks).AsTask())
+            : Task.FromResult(false);
+
     private async Task<bool> Try(Func<GlobalSystemMediaTransportControlsSession, Task<bool>> action)
     {
-        if (_session is not { } session)
+        if (_session is not { } session || _disposed)
             return false;
         try
         {
             return await action(session);
         }
-        catch (Exception error) when (error is COMException or InvalidOperationException)
+        catch (Exception error) when (PlayerUnavailable(error))
         {
             return false;
         }
     }
 
-    /// <summary>A friendly player name from its app id: "Spotify.exe" → "Spotify", a package id → its name part.</summary>
+    private static bool PlayerUnavailable(Exception error) =>
+        error is COMException or InvalidOperationException or UnauthorizedAccessException;
+
+    /// <summary>A friendly player name from its app id.</summary>
     internal static string DisplayName(string appId)
     {
-        if (string.IsNullOrEmpty(appId))
-            return "Media";
-        string name = appId.Contains('!') ? appId[(appId.IndexOf('!') + 1)..] : appId;
+        string name = Path.GetFileName(appId);
         if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
             name = name[..^4];
-        if (appId.Contains('_') && appId.Contains('!'))
-            name = appId[..appId.IndexOf('_')].Split('.').Last();
-        return name.Length == 0 ? "Media" : name;
-    }
-
-    /// <summary>Brings the player forward: packaged apps by app id, desktop apps through their open window.</summary>
-    internal static bool OpenPlayer(string appId)
-    {
-        if (string.IsNullOrEmpty(appId))
-            return false;
         if (appId.Contains('!'))
         {
-            GameLaunch.Open("explorer.exe", null, $@"shell:AppsFolder\{appId}");
+            string package = appId.Split('!')[0].Split('_')[0];
+            name = package.Split('.').Last();
+        }
+        return string.IsNullOrWhiteSpace(name) ? "Media" : name;
+    }
+
+    /// <summary>Prefers the player's existing window, then uses its registered app id to activate a packaged player.</summary>
+    internal static async Task<bool> OpenPlayerAsync(string appId)
+    {
+        if (string.IsNullOrWhiteSpace(appId))
+            return false;
+        try
+        {
+            var window = TaskWindows.List(new HashSet<nint>(), limit: 64).FirstOrDefault(task =>
+                string.Equals(task.IconSource, $@"shell:AppsFolder\{appId}", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(Path.GetFileNameWithoutExtension(task.ProcessPath), Path.GetFileNameWithoutExtension(appId),
+                    StringComparison.OrdinalIgnoreCase));
+            if (window is not null && TaskWindows.Activate(window.Handle))
+                return true;
+            if (!appId.Contains('!'))
+                return false;
+            await GameLaunch.ActivateAppAsync(appId);
             return true;
         }
-        string exe = Path.GetFileName(appId);
-        var window = TaskWindows.List(new HashSet<nint>(), limit: 64)
-            .FirstOrDefault(task => string.Equals(Path.GetFileName(task.ProcessPath), exe, StringComparison.OrdinalIgnoreCase));
-        return window is not null && TaskWindows.Activate(window.Handle);
+        catch (Exception error) when (error is System.ComponentModel.Win32Exception || PlayerUnavailable(error))
+        {
+            return false;
+        }
+    }
+
+    private void Detach()
+    {
+        if (_session is not { } session)
+            return;
+        session.MediaPropertiesChanged -= PropertiesChanged;
+        session.PlaybackInfoChanged -= StateChanged;
+        session.TimelinePropertiesChanged -= StateChanged;
+        _session = null;
     }
 
     public void Dispose()
     {
         _disposed = true;
-        if (_session is { } session)
-        {
-            session.MediaPropertiesChanged -= SessionChanged;
-            session.PlaybackInfoChanged -= SessionChanged;
-            session.TimelinePropertiesChanged -= SessionChanged;
-        }
-        _session = null;
+        if (_manager is { } manager)
+            manager.CurrentSessionChanged -= CurrentSessionChanged;
+        Detach();
         _manager = null;
     }
 }

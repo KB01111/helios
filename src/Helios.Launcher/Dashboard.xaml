@@ -185,6 +185,7 @@
             <!-- Top bar: floating islands, like a desktop OS's system bar. Navigation on the left, live activities in the
                  middle, and the status island (network, volume, battery, time) on the right opens the Control Center. -->
             <Grid x:Name="Header" Padding="40,14,40,6" ColumnSpacing="12">
+                <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
@@ -209,7 +210,10 @@
                         </Grid>
                     </StackPanel>
                 </Border>
-                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" HorizontalAlignment="Center">
+                <ScrollViewer x:Name="ActivityRail" Grid.Column="1" VerticalAlignment="Center" Loaded="MenuScrollLoaded"
+                              HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Hidden" HorizontalContentAlignment="Center"
+                              VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
+                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" HorizontalAlignment="Center">
                 <!-- Center clock bar style (Settings > Desktop > Bar): the time and date in one island of their own. -->
                 <Border x:Name="BarClockIsland" Style="{StaticResource HeliosIsland}" Padding="22,0" MinHeight="54" Visibility="Collapsed"
                         VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw">
@@ -222,25 +226,31 @@
                 <!-- Dynamic Bar: live activities (media, plugin widgets) that only appear while they have something to show. -->
                 <StackPanel x:Name="BarActivities" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center"
                             HorizontalAlignment="Center">
-                    <Button x:Name="MediaPill" Style="{StaticResource HeliosIslandButton}" Padding="5,4,14,4" Visibility="Collapsed"
+                    <Button x:Name="MediaPill" Style="{StaticResource HeliosIslandButton}" Padding="5,4,13,4" MinHeight="46" Visibility="Collapsed"
                             Click="MediaPillClicked" AutomationProperties.Name="Now playing. Open media controls">
                         <StackPanel Orientation="Horizontal" Spacing="10">
                             <Border Width="34" Height="34" CornerRadius="17" Background="{ThemeResource HeliosChip}">
                                 <Grid>
-                                    <FontIcon Glyph="&#xE8D6;" FontSize="13" Foreground="{ThemeResource HeliosMuted}" />
+                                    <FontIcon x:Name="MediaPillFallback" Glyph="&#xE8D6;" FontSize="13" Foreground="{ThemeResource HeliosMuted}" />
                                     <Image x:Name="MediaArt" Stretch="UniformToFill" />
                                 </Grid>
                             </Border>
-                            <StackPanel VerticalAlignment="Center" MaxWidth="220">
+                            <StackPanel x:Name="MediaPillText" VerticalAlignment="Center" Width="150">
                                 <TextBlock x:Name="MediaTitle" FontSize="13" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
                                 <TextBlock x:Name="MediaArtist" FontSize="11" Foreground="{ThemeResource HeliosMuted}" TextTrimming="CharacterEllipsis" />
                             </StackPanel>
-                            <FontIcon x:Name="MediaPillGlyph" Glyph="&#xE769;" FontSize="12" VerticalAlignment="Center" />
+                            <FontIcon x:Name="MediaPillGlyph" Glyph="&#xE70D;" FontSize="12" VerticalAlignment="Center" />
                         </StackPanel>
                     </Button>
-                    <StackPanel x:Name="PluginBar" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" />
+                    <Button x:Name="WidgetsPill" Style="{StaticResource HeliosIslandButton}" MinHeight="42" MinWidth="42" Padding="0"
+                            Visibility="Collapsed" Click="MediaPillClicked" AutomationProperties.Name="Open live activities"
+                            ToolTipService.ToolTip="Live activities">
+                        <FontIcon Glyph="&#xECAA;" FontSize="16" />
+                    </Button>
+                    <StackPanel x:Name="PluginBar" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" />
                 </StackPanel>
-                </StackPanel>
+                    </StackPanel>
+                </ScrollViewer>
                 <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                     <Border x:Name="XboxBadge" Visibility="Collapsed" Padding="10,4" CornerRadius="12" VerticalAlignment="Center"
                             BorderThickness="1" BorderBrush="{ThemeResource HeliosAccent}">
@@ -308,7 +318,7 @@
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" /><ColumnDefinition x:Name="DesktopWidgetColumn" Width="380" />
                         </Grid.ColumnDefinitions>
-                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
 
                         <!-- The clock on the wallpaper itself, no card: large type is readable from the couch.
                              Settings > Desktop chooses the face. -->
@@ -332,11 +342,18 @@
                                 </StackPanel>
                             </Grid>
                             <TextBlock x:Name="DesktopDate" FontSize="22" Margin="4,0,0,0" />
-                            <TextBlock x:Name="DesktopWorkspaceLine" FontSize="14" Margin="4,6,0,0" Foreground="{ThemeResource HeliosMuted}" />
                         </StackPanel>
 
+                        <Grid Grid.Row="1" Margin="4,8,0,4" ColumnSpacing="14">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                            <TextBlock x:Name="DesktopAppsHeading" MaxWidth="220" TextTrimming="CharacterEllipsis" Text="Apps" FontSize="14" FontWeight="SemiBold"
+                                       AutomationProperties.HeadingLevel="Level2" />
+                            <TextBlock x:Name="DesktopWorkspaceLine" Grid.Column="1" FontSize="12" VerticalAlignment="Center" Foreground="{ThemeResource HeliosMuted}" />
+                            <Border Grid.Column="2" Height="1" VerticalAlignment="Center" Background="{ThemeResource HeliosShellEdge}" />
+                        </Grid>
+
                         <!-- Transparent, so right-clicking the empty desktop opens its menu. -->
-                        <Grid x:Name="DesktopSurface" Grid.Row="1" Background="Transparent" ContextRequested="DesktopContextRequested">
+                        <Grid x:Name="DesktopSurface" Grid.Row="2" Background="Transparent" ContextRequested="DesktopContextRequested">
                             <ScrollViewer x:Name="DesktopScroll" Loaded="MenuScrollLoaded" HorizontalScrollMode="Enabled"
                                           HorizontalScrollBarVisibility="Hidden" VerticalScrollMode="Disabled"
                                           VerticalScrollBarVisibility="Disabled" Margin="-10,0">
@@ -358,9 +375,13 @@
 
                         <!-- Widgets: what is playing, the machine, the month, games to jump back into, plugin widgets.
                              Settings > Desktop turns each one on or off. -->
-                        <ScrollViewer x:Name="DesktopWidgetScroll" Grid.Column="1" Grid.RowSpan="2" Loaded="MenuScrollLoaded"
+                        <ScrollViewer x:Name="DesktopWidgetScroll" Grid.Column="1" Grid.RowSpan="3" Loaded="MenuScrollLoaded"
                                       HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Hidden">
                             <StackPanel x:Name="DesktopWidgets" Spacing="14" Padding="0,4,0,8">
+                                <Border x:Name="DesktopMediaCard" Style="{StaticResource HeliosWidget}"
+                                        Background="{ThemeResource HeliosPanel}" Visibility="Collapsed">
+                                    <local:MediaPlayerView x:Name="DesktopMedia" />
+                                </Border>
                                 <!-- Night card: from 21:00 to 05:00, how long a night's sleep is left and a way to take it. -->
                                 <Border x:Name="DesktopNightCard" Style="{StaticResource HeliosWidget}" Visibility="Collapsed">
                                     <StackPanel Spacing="10">
@@ -388,45 +409,6 @@
                                             </Button>
                                         </StackPanel>
                                     </StackPanel>
-                                </Border>
-                                <Border x:Name="DesktopMediaCard" Style="{StaticResource HeliosWidget}" Visibility="Collapsed">
-                                    <Grid ColumnSpacing="14" RowSpacing="12">
-                                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
-                                        <Border Width="84" Height="84" CornerRadius="14" Background="{ThemeResource HeliosChip}">
-                                            <Grid>
-                                                <FontIcon Glyph="&#xE8D6;" FontSize="24" Foreground="{ThemeResource HeliosMuted}" />
-                                                <Image x:Name="DesktopMediaArt" Stretch="UniformToFill" />
-                                            </Grid>
-                                        </Border>
-                                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-                                            <TextBlock x:Name="DesktopMediaSource" FontSize="11" FontWeight="SemiBold" CharacterSpacing="140"
-                                                       Foreground="{ThemeResource HeliosAccentText}" />
-                                            <TextBlock x:Name="DesktopMediaTitle" FontSize="17" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                                            <TextBlock x:Name="DesktopMediaArtist" FontSize="13" Foreground="{ThemeResource HeliosMuted}"
-                                                       TextTrimming="CharacterEllipsis" />
-                                        </StackPanel>
-                                        <ProgressBar x:Name="DesktopMediaProgress" Grid.Row="1" Grid.ColumnSpan="2" Minimum="0" Maximum="1"
-                                                     Visibility="Collapsed" />
-                                        <StackPanel Grid.Row="2" Grid.ColumnSpan="2" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
-                                            <Button x:Name="DesktopMediaPrevious" Style="{StaticResource HeliosPill}" Padding="16,0"
-                                                    Click="MediaPreviousClicked" AutomationProperties.Name="Previous track">
-                                                <FontIcon Glyph="&#xE892;" FontSize="13" />
-                                            </Button>
-                                            <Button x:Name="DesktopMediaPlayPause" Style="{StaticResource HeliosAccentPill}" Padding="22,0" MinHeight="44"
-                                                    Click="MediaPlayPauseClicked" AutomationProperties.Name="Play or pause">
-                                                <FontIcon x:Name="DesktopMediaPlayGlyph" Glyph="&#xE768;" FontSize="14" />
-                                            </Button>
-                                            <Button x:Name="DesktopMediaNext" Style="{StaticResource HeliosPill}" Padding="16,0"
-                                                    Click="MediaNextClicked" AutomationProperties.Name="Next track">
-                                                <FontIcon Glyph="&#xE893;" FontSize="13" />
-                                            </Button>
-                                            <Button Style="{StaticResource HeliosPill}" Padding="16,0" Click="MediaOpenAppClicked"
-                                                    AutomationProperties.Name="Open the player">
-                                                <FontIcon Glyph="&#xE8A7;" FontSize="13" />
-                                            </Button>
-                                        </StackPanel>
-                                    </Grid>
                                 </Border>
 
                                 <!-- System monitor: sampled every two seconds, only while the desktop is on screen. -->
@@ -1084,24 +1066,21 @@
                                            HorizontalAlignment="Center" VerticalAlignment="Center" />
                             </Border>
                         </Button>
-                        <Button x:Name="CompactProjectsButton" Style="{StaticResource HeliosDockButton}" Visibility="Collapsed"
-                                AutomationProperties.Name="Projects" ToolTipService.ToolTip="Projects">
+                        <Button x:Name="CompactWidgetsButton" Style="{StaticResource HeliosDockButton}" Visibility="Collapsed"
+                                AutomationProperties.Name="Desktop widgets" ToolTipService.ToolTip="Desktop widgets">
                             <Button.Flyout>
-                                <Flyout x:Name="CompactProjectsFlyout" Placement="Top">
-                                    <Flyout.FlyoutPresenterStyle>
-                                        <Style TargetType="FlyoutPresenter">
-                                            <Setter Property="Padding" Value="0" />
-                                            <Setter Property="Background" Value="Transparent" />
-                                            <Setter Property="BorderThickness" Value="0" />
-                                        </Style>
-                                    </Flyout.FlyoutPresenterStyle>
-                                    <ScrollViewer x:Name="CompactProjectsScroll" HorizontalScrollBarVisibility="Disabled"
-                                                  VerticalScrollBarVisibility="Auto" XYFocusKeyboardNavigation="Enabled">
-                                        <StackPanel x:Name="CompactProjectsHost" />
-                                    </ScrollViewer>
+                                <Flyout x:Name="CompactWidgetsFlyout" Placement="Top" Opened="CompactWidgetsOpened" Closed="CompactWidgetsClosed">
+                                    <Grid RowSpacing="10">
+                                        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+                                        <TextBlock Text="Desktop widgets" FontWeight="SemiBold" FontSize="16" AutomationProperties.HeadingLevel="Level1" />
+                                        <ScrollViewer x:Name="CompactWidgetsScroll" Grid.Row="1" HorizontalScrollBarVisibility="Disabled"
+                                                      VerticalScrollBarVisibility="Auto" XYFocusKeyboardNavigation="Enabled" />
+                                        <TextBlock x:Name="CompactWidgetsEmpty" Grid.Row="1" Text="No widgets to show." Visibility="Collapsed"
+                                                   Foreground="{ThemeResource HeliosMuted}" />
+                                    </Grid>
                                 </Flyout>
                             </Button.Flyout>
-                            <FontIcon Glyph="&#xE943;" FontSize="18" />
+                            <FontIcon Glyph="&#xECAA;" FontSize="18" />
                         </Button>
                         <Rectangle Width="1" Height="28" Fill="{ThemeResource HeliosChip}" VerticalAlignment="Center" Margin="4,0" />
                     </StackPanel>
@@ -1210,42 +1189,36 @@
             </Border>
         </Grid>
 
-        <!-- Dynamic Island: grows out of the bar for media and plugin activities. Light dismiss. -->
+        <!-- Dynamic Island: a light-dismiss activity panel anchored below the pill that opened it. -->
         <Grid x:Name="IslandLayer" Visibility="Collapsed" Background="Transparent" Tapped="IslandLayerTapped">
-            <Border x:Name="IslandCard" Style="{StaticResource HeliosCardStyle}" Background="{ThemeResource HeliosPanel}"
-                    HorizontalAlignment="Right" VerticalAlignment="Top" Width="380" Margin="16,72,40,16" Padding="20,18"
-                    CornerRadius="28" Tapped="IslandCardTapped" TabFocusNavigation="Cycle">
-                <StackPanel Spacing="14">
-                    <StackPanel x:Name="IslandMedia" Spacing="12" Visibility="Collapsed">
-                        <Grid ColumnSpacing="14">
-                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                            <Border Width="72" Height="72" CornerRadius="14" Background="{ThemeResource HeliosChip}">
-                                <Image x:Name="IslandArt" Stretch="UniformToFill" />
-                            </Border>
-                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-                                <TextBlock x:Name="IslandSource" FontSize="11" FontWeight="SemiBold" CharacterSpacing="120" Foreground="{ThemeResource HeliosAccentText}" />
-                                <TextBlock x:Name="IslandTitle" FontSize="17" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                                <TextBlock x:Name="IslandArtist" FontSize="13" Foreground="{ThemeResource HeliosMuted}" TextTrimming="CharacterEllipsis" />
-                            </StackPanel>
-                        </Grid>
-                        <ProgressBar x:Name="IslandProgress" Minimum="0" Maximum="1" Visibility="Collapsed" />
-                        <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
-                            <Button x:Name="MediaPrevious" Style="{StaticResource HeliosPill}" Click="MediaPreviousClicked" AutomationProperties.Name="Previous track">
-                                <FontIcon Glyph="&#xE892;" FontSize="14" />
-                            </Button>
-                            <Button x:Name="MediaPlayPause" Style="{StaticResource HeliosAccentPill}" Click="MediaPlayPauseClicked" AutomationProperties.Name="Play or pause">
-                                <FontIcon x:Name="MediaPlayGlyph" Glyph="&#xE768;" FontSize="15" />
-                            </Button>
-                            <Button x:Name="MediaNext" Style="{StaticResource HeliosPill}" Click="MediaNextClicked" AutomationProperties.Name="Next track">
-                                <FontIcon Glyph="&#xE893;" FontSize="14" />
-                            </Button>
-                            <Button x:Name="MediaOpenApp" Style="{StaticResource HeliosPill}" Click="MediaOpenAppClicked" AutomationProperties.Name="Open the player">
-                                <FontIcon Glyph="&#xE8A7;" FontSize="14" />
-                            </Button>
+            <Border x:Name="IslandCard" Style="{StaticResource HeliosCardStyle}" Background="{ThemeResource HeliosBase}"
+                    BorderBrush="{ThemeResource HeliosShellEdge}" BorderThickness="1"
+                    HorizontalAlignment="Left" VerticalAlignment="Top" Width="400" CornerRadius="24"
+                    Padding="16,10,16,16" Tapped="IslandCardTapped" TabFocusNavigation="Cycle"
+                    XYFocusKeyboardNavigation="Enabled">
+                <Grid RowSpacing="8">
+                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                        <TextBlock x:Name="IslandHeading" Text="Now playing" FontSize="14" FontWeight="SemiBold"
+                                   Foreground="{ThemeResource HeliosMuted}" VerticalAlignment="Center"
+                                   AutomationProperties.HeadingLevel="Level1" />
+                        <Button x:Name="IslandClose" Grid.Column="1" Style="{StaticResource HeliosDockButton}"
+                                MinWidth="36" MinHeight="36" CornerRadius="18" Padding="0" Click="IslandCloseClicked"
+                                AutomationProperties.Name="Close Dynamic Island" ToolTipService.ToolTip="Close (Esc)">
+                            <FontIcon Glyph="&#xE711;" FontSize="12" />
+                        </Button>
+                    </Grid>
+                    <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                        <StackPanel Spacing="12" Padding="3,0,3,3">
+                            <local:MediaPlayerView x:Name="IslandMedia" Visibility="Collapsed" />
+                            <Border x:Name="IslandWidgetDivider" Height="1" Background="{ThemeResource HeliosChip}" Visibility="Collapsed" />
+                            <StackPanel x:Name="IslandWidgets" Spacing="8" Visibility="Collapsed" />
+                            <TextBlock x:Name="IslandEmpty" Visibility="Collapsed" TextWrapping="Wrap" FontSize="13"
+                                       Foreground="{ThemeResource HeliosMuted}" Margin="0,6,0,8" AutomationProperties.LiveSetting="Polite" />
                         </StackPanel>
-                    </StackPanel>
-                    <StackPanel x:Name="IslandWidgets" Spacing="12" />
-                </StackPanel>
+                    </ScrollViewer>
+                </Grid>
             </Border>
         </Grid>
 
@@ -1322,13 +1295,16 @@
                             <Grid ColumnSpacing="12">
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                                 <Border Width="52" Height="52" CornerRadius="12" Background="{ThemeResource HeliosChip}">
-                                    <Image x:Name="ControlMediaArt" Stretch="UniformToFill" />
+                                    <Grid AutomationProperties.AccessibilityView="Raw">
+                                        <FontIcon x:Name="ControlMediaFallback" Glyph="&#xE8D6;" FontSize="18" Foreground="{ThemeResource HeliosAccentText}" />
+                                        <Image x:Name="ControlMediaArt" Stretch="UniformToFill" />
+                                    </Grid>
                                 </Border>
                                 <StackPanel Grid.Column="1" VerticalAlignment="Center">
                                     <TextBlock x:Name="ControlMediaTitle" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
                                     <TextBlock x:Name="ControlMediaArtist" FontSize="12" Foreground="{ThemeResource HeliosMuted}" TextTrimming="CharacterEllipsis" />
                                 </StackPanel>
-                                <Button Grid.Column="2" Style="{StaticResource HeliosAccentPill}" Padding="0" MinWidth="44" MinHeight="44"
+                                <Button x:Name="ControlMediaPlayPause" Grid.Column="2" Style="{StaticResource HeliosAccentPill}" Padding="0" MinWidth="44" MinHeight="44"
                                         Click="MediaPlayPauseClicked" AutomationProperties.Name="Play or pause">
                                     <FontIcon x:Name="ControlMediaGlyph" Glyph="&#xE768;" FontSize="14" />
                                 </Button>

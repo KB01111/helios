@@ -113,6 +113,9 @@ public sealed partial class Dashboard : Page
             ClosePalette(animate: false);
             CloseIsland(animate: false);
             CloseControlCenter(animate: false);
+            if (CompactWidgetsFlyout.IsOpen)
+                CompactWidgetsFlyout.Hide();
+            UpdateMediaClock();
             StopPluginRefresh();
             UpdateDock(); // Stops reading windows while something else is in front.
             _scanCancellation?.Cancel();
@@ -270,6 +273,8 @@ public sealed partial class Dashboard : Page
         if (changed && cue is { } sound)
             PlayMenuSound(sound);
         var previous = _screen;
+        if (changed)
+            CloseIsland(animate: false);
         _screen = screen;
         if (screen != Screen.Settings)
             StopBluetoothScan();
@@ -334,7 +339,8 @@ public sealed partial class Dashboard : Page
 
         Control control = _screen switch
         {
-            Screen.Home when ShellWorkHome && UseCompactProjects && CompactProjectsButton.Visibility == Visibility.Visible && ActiveWorkspace?.ProjectRoot is not null => CompactProjectsButton,
+            Screen.Home when ShellWorkHome && CompactWidgetsButton.Visibility == Visibility.Visible
+                && ActiveWorkspace?.ProjectRoot is not null => CompactWidgetsButton,
             Screen.Home when ShellWorkHome && ActiveWorkspace?.ProjectRoot is not null => ProjectPills.Children.OfType<Button>()
                 .FirstOrDefault(button => (string?)button.Tag == _activeWorkspaceId) ?? DockStart,
             // While a Steam window is being verified, Resume is disabled and cannot take focus.
