@@ -573,9 +573,14 @@ impl VitalsCard {
         let sampler = cx.spawn_in(window, async move |this, cx| {
             let mut vitals = win32::Vitals::default();
             loop {
-                // Read only while the shell is the active window: behind a game it costs nothing.
-                let active = this.update_in(cx, |_, window, _| window.is_window_active()).unwrap_or(false);
-                if active {
+                // Read whenever the desktop can be seen, even under ordinary windows (it is the desktop, so it is
+                // rarely the active window). Under a maximized or full-screen app or game it costs nothing.
+                let visible = this
+                    .update_in(cx, |_, window, _| {
+                        crate::win32::hwnd_of(window).is_none_or(|hwnd| !win32::desktop_occluded(hwnd))
+                    })
+                    .unwrap_or(false);
+                if visible {
                     let sample = vitals.sample();
                     let changed = this.update(cx, |this, cx| {
                         let displayed = |sample: Option<win32::VitalsSample>| {

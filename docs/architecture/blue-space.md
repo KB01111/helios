@@ -63,3 +63,20 @@ telemetry and shortcut hints. The hub loads the shell's bundled font files.
 
 **Artwork color** lights only Play, the console Home and localized media/game accents. On the Work desktop the aurora
 and particles use the Blue Space palette (`BlueSpaceTokens.AmbientColors`).
+
+## Graphics restraint
+
+- **Calm Work desktop.** While the Work desktop shows, `GraphicsEngine` applies `GraphicsProfile.ForWorkDesktop()`:
+  no living background (zoom, pan, drifting aurora, light rays, sweeps), neutral saturation, no pointer light or
+  parallax on tiles, at most three still aurora pools and at most six particles. Blur, glass and shadows stay; they
+  are static and cost nothing per frame.
+- **Sparser particles everywhere.** Balanced draws 10 and Ultra 18, fainter and slower than before (rise in 48–150 s,
+  shallow twinkle).
+- **Occlusion.** The hub already stops every continuous effect when it loses the foreground. The GPUI shell paints
+  a static wallpaper and now samples its System widget only while the desktop can be seen: under a maximized or
+  full-screen window on its monitor, or while minimized, it reads nothing. `crate::occlusion` and
+  `DesktopFeel.Occluded` are the same rule, tested on both sides; the hub's game detection uses it too.
+- **Short transitions.** On the Work desktop, `Motion.Transition` holds UI transitions to 120–220 ms after the speed
+  preference (`DesktopFeel.TransitionMs`). Spring periods and delays are unaffected.
+- **Quiet desktop.** Menu sounds play in Play, the library and whenever a controller drives
+  (`DesktopFeel.MenuSounds`); the Work desktop is silent with a mouse and keyboard.

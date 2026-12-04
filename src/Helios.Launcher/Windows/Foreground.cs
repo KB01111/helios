@@ -31,9 +31,12 @@ internal static class Foreground
         {
             var m = info.Monitor;
             bounds = new RectInt32(m.Left, m.Top, m.Right - m.Left, m.Bottom - m.Top);
-            // Full screen and borderless games cover the whole monitor, taskbar included.
-            covers = GetWindowRect(window, out var rect) && rect.Left <= m.Left && rect.Top <= m.Top && rect.Right >= m.Right && rect.Bottom >= m.Bottom
-                && !IsDesktopWindow(window);
+            // Full screen and borderless games cover the whole monitor, taskbar included (the shared occlusion rule
+            // with the maximized case left out: a maximized editor is not a game).
+            var w = info.Work;
+            covers = GetWindowRect(window, out var rect) && !IsDesktopWindow(window)
+                && Helios.Library.DesktopFeel.Occluded((rect.Left, rect.Top, rect.Right, rect.Bottom), windowMaximized: false,
+                    (m.Left, m.Top, m.Right, m.Bottom), (w.Left, w.Top, w.Right, w.Bottom), desktopMinimized: false);
         }
         double scale = GetDpiForMonitor(monitor, 0, out uint dpi, out _) == 0 && dpi > 0 ? dpi / 96.0 : 1;
         return new ForegroundWindow(window, processId, path, title.ToString(), covers, bounds, scale);

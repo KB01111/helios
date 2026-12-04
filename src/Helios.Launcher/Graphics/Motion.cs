@@ -106,7 +106,7 @@ internal static class Motion
         opacity.Target = "Opacity";
         opacity.InsertKeyFrame(0, fromOpacity);
         opacity.InsertKeyFrame(1, 1, Decelerate);
-        opacity.Duration = Ms(durationMs * .75);
+        opacity.Duration = Transition(durationMs * .75);
         Delay(opacity, delayMs);
         element.StartAnimation(opacity);
 
@@ -116,7 +116,7 @@ internal static class Motion
             move.Target = "Translation";
             move.InsertKeyFrame(0, offset);
             move.InsertKeyFrame(1, Vector3.Zero, EaseOut);
-            move.Duration = Ms(durationMs);
+            move.Duration = Transition(durationMs);
             Delay(move, delayMs);
             element.StartAnimation(move);
         }
@@ -127,7 +127,7 @@ internal static class Motion
             scale.Target = "Scale";
             scale.InsertKeyFrame(0, new Vector3(fromScale, fromScale, 1));
             scale.InsertKeyFrame(1, Vector3.One, EaseOut);
-            scale.Duration = Ms(durationMs);
+            scale.Duration = Transition(durationMs);
             Delay(scale, delayMs);
             element.StartAnimation(scale);
         }
@@ -145,14 +145,14 @@ internal static class Motion
         var opacity = compositor.CreateScalarKeyFrameAnimation();
         opacity.Target = "Opacity";
         opacity.InsertKeyFrame(1, 0, EaseIn);
-        opacity.Duration = Ms(durationMs);
+        opacity.Duration = Transition(durationMs);
         element.StartAnimation(opacity);
         if (offset != Vector3.Zero)
         {
             var move = compositor.CreateVector3KeyFrameAnimation();
             move.Target = "Translation";
             move.InsertKeyFrame(1, offset, EaseIn);
-            move.Duration = Ms(durationMs);
+            move.Duration = Transition(durationMs);
             element.StartAnimation(move);
         }
         After(durationMs, completed);
@@ -202,7 +202,7 @@ internal static class Motion
         var opacity = Compositor.CreateScalarKeyFrameAnimation();
         opacity.Target = "Opacity";
         opacity.InsertKeyFrame(1, to, Decelerate);
-        opacity.Duration = Ms(durationMs);
+        opacity.Duration = Transition(durationMs);
         element.StartAnimation(opacity);
     }
 
@@ -241,7 +241,7 @@ internal static class Motion
         scale.Target = "Scale";
         scale.InsertKeyFrame(0, new Vector3(fromScale, fromScale, 1));
         scale.InsertKeyFrame(1, Vector3.One, EaseOut);
-        scale.Duration = Ms(durationMs);
+        scale.Duration = Transition(durationMs);
         element.StartAnimation(scale);
     }
 
@@ -255,7 +255,7 @@ internal static class Motion
         pop.InsertKeyFrame(0, Vector3.One);
         pop.InsertKeyFrame(.35f, new Vector3(peak, peak, 1), EaseOut);
         pop.InsertKeyFrame(1, Vector3.One, EaseInOut);
-        pop.Duration = Ms(420);
+        pop.Duration = Transition(420);
         element.StartAnimation(pop);
     }
 
@@ -275,7 +275,7 @@ internal static class Motion
         hop.InsertKeyFrame(.56f, Vector3.Zero, EaseIn);
         hop.InsertKeyFrame(.76f, new Vector3(0, -height * .35f, 0), Decelerate);
         hop.InsertKeyFrame(1, Vector3.Zero, EaseIn);
-        hop.Duration = Ms(620);
+        hop.Duration = Transition(620);
         element.StartAnimation(hop);
     }
 
@@ -284,7 +284,7 @@ internal static class Motion
     {
         var animation = Compositor.CreateScalarKeyFrameAnimation();
         animation.InsertKeyFrame(1, to, easing ?? EaseOut);
-        animation.Duration = Ms(durationMs);
+        animation.Duration = Transition(durationMs);
         Delay(animation, delayMs);
         target.StartAnimation(property, animation);
     }
@@ -310,6 +310,20 @@ internal static class Motion
 
     /// <summary>A duration in milliseconds, scaled by the Animation speed setting.</summary>
     internal static TimeSpan Ms(double milliseconds) => TimeSpan.FromMilliseconds(Math.Max(1, milliseconds * DurationScale));
+
+    /// <summary>
+    /// True while the Work desktop shows. Its UI transitions are held to 120–220 ms so the desktop answers instantly;
+    /// the console keeps its longer arrivals.
+    /// </summary>
+    internal static bool WorkDesktop { get; set; }
+
+    /// <summary>
+    /// The length of a UI transition (fades, moves, scales; not spring periods or delays): scaled by the Animation speed
+    /// setting and, on the Work desktop, held to <see cref="Helios.Library.DesktopFeel.MinTransitionMs"/>–
+    /// <see cref="Helios.Library.DesktopFeel.MaxTransitionMs"/>.
+    /// </summary>
+    internal static TimeSpan Transition(double milliseconds) =>
+        TimeSpan.FromMilliseconds(Helios.Library.DesktopFeel.TransitionMs(milliseconds, DurationScale, WorkDesktop));
 
     private static void Delay(KeyFrameAnimation animation, double delayMs)
     {

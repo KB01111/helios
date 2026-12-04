@@ -9,6 +9,7 @@ mod clock;
 mod fonts;
 mod icons;
 mod ipc;
+mod occlusion;
 mod state;
 mod store;
 mod theme;
