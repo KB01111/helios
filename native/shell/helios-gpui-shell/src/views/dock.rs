@@ -1,6 +1,4 @@
-//! The dock: one floating glass pill in four zones divided by hairlines. (1) the ✦ orb, the quick launcher;
-//! (2) All apps and a few non-duplicated utilities; (3) pinned and running apps, with a glowing pill under each
-//! running one; (4) `+` to pin more. Only the app artwork moves, so pointer targets stay fixed.
+//! Dock controls and app icons sit above a low shelf. Only the app artwork moves, so pointer targets stay fixed.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -10,14 +8,15 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Bounds, Context, Entity, FontWeight, ImageSource, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, WindowVisibility, anchored, deferred, div, img, point, px, size,
+    Subscription, Task, Window, WindowVisibility, anchored, deferred, div, img, linear_color_stop, linear_gradient,
+    point, px, size,
 };
 
 use super::Anchor;
 use super::dock_preview::LiveThumbnail;
 use super::widgets::{MenuItem, icon_button, render_menu, tooltip};
 use crate::store::{DockApp, Store, StoreEvent};
-use crate::theme::{ThemeGlobal, active_pill, chip, chip_hover, glass_shadow, glyph, hsla, icon, island, theme};
+use crate::theme::{ThemeGlobal, glass_shadow, glyph, hsla, icon, theme};
 use crate::win32;
 
 const SLOT: f32 = 50.;
@@ -240,8 +239,8 @@ impl Dock {
             .w(width)
             .bg(hsla(t.color.glass_elevated).opacity(1.))
             .border_1()
-            .border_color(hsla(t.color.accent_bright).opacity(0.24))
-            .rounded(px(18.))
+            .border_color(hsla(t.color.hairline))
+            .rounded(px(12.))
             .shadow(glass_shadow(t))
             .flex()
             .flex_col()
@@ -268,7 +267,7 @@ impl Dock {
 }
 
 fn divider(t: &helios_theme::Theme) -> impl IntoElement {
-    div().mx(px(8.)).w(px(1.)).h(px(28.)).bg(hsla(t.color.divider))
+    div().flex_none().mx(px(8.)).w(px(1.)).h(px(16.)).bg(hsla(t.color.divider))
 }
 
 impl Render for Dock {
@@ -316,18 +315,19 @@ impl Render for Dock {
             .child(icon(glyph::LOGO, 21., gpui::white()));
 
         let all_store = self.store.clone();
-        let all_apps = (if drawer_open { active_pill(&t) } else { chip(&t) })
+        let all_apps = div()
             .id("all-apps")
+            .flex_none()
             .h(px(40.))
-            .px(px(14.))
+            .px(px(8.))
             .flex()
             .items_center()
             .gap(px(8.))
             .text_size(px(13.))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(hsla(t.color.text_primary))
+            .text_color(if drawer_open { accent_bright } else { hsla(t.color.text_body) })
             .cursor_pointer()
-            .hover(chip_hover(&t))
+            .hover(move |style| style.text_color(accent_bright))
             .on_click(move |_, _, cx| {
                 all_store.update(cx, |s, cx| {
                     let next = if s.drawer.is_some() { None } else { Some(Default::default()) };
@@ -395,10 +395,7 @@ impl Render for Dock {
                     .w(px(SLOT))
                     .h(px(46.))
                     .flex_none()
-                    .rounded(px(12.))
                     .cursor_pointer()
-                    .when(entry.focused, |this| this.bg(gpui::white().opacity(0.08)))
-                    .hover(|s| s.bg(gpui::white().opacity(0.10)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.dismiss(cx);
                         this.store.update(cx, |s, cx| s.activate_dock(activate.as_ref(), cx));
@@ -417,20 +414,10 @@ impl Render for Dock {
                             div()
                                 .absolute()
                                 .bottom(px(1.))
-                                .left(px((SLOT - 12.) / 2.))
-                                .w(px(12.))
-                                .h(px(3.))
+                                .left(px((SLOT - 4.) / 2.))
+                                .size(px(4.))
                                 .rounded_full()
-                                .bg(if entry.focused { accent_bright } else { accent_bright.opacity(0.55) })
-                                .when(entry.focused, |this| {
-                                    this.shadow(vec![gpui::BoxShadow {
-                                        color: accent_bright.opacity(0.8),
-                                        offset: point(px(0.), px(0.)),
-                                        blur_radius: px(6.),
-                                        spread_radius: px(0.),
-                                        inset: false,
-                                    }])
-                                }),
+                                .bg(if entry.focused { accent_bright } else { hsla(t.color.text_secondary) }),
                         )
                     })
             })
@@ -478,7 +465,7 @@ impl Render for Dock {
         let slots = self.slots.clone();
         let rail = div()
             .id("dock-apps")
-            // The scroll surface has room for the lifted artwork above the glass.
+            // The scroll surface has room for the lifted artwork above the shelf.
             .h(px(t.metrics.dock_height + 24.))
             .mt(px(-24.))
             .pt(px(24.))
@@ -510,11 +497,29 @@ impl Render for Dock {
                     .on_children_prepainted(move |bounds, _, _| *slots.borrow_mut() = bounds),
             );
         let card = self.render_card(window, &t);
-        island(&t)
+        let shelf = div()
+            .absolute()
+            .left(px(4.))
+            .right(px(4.))
+            .bottom(px(((t.metrics.dock_height - 46.) / 2. - 6.).max(1.)))
+            .h(px(15.))
+            .rounded(px(5.))
+            .border_t_1()
+            .border_color(hsla(t.color.catchlight))
+            .bg(linear_gradient(
+                180.,
+                linear_color_stop(hsla(t.color.glass_elevated), 0.),
+                linear_color_stop(hsla(t.color.glass_base).opacity(0.65), 1.),
+            ));
+        div()
+            .relative()
+            .flex()
+            .items_center()
             .max_w((window.viewport_size().width - px(24.)).max(px(0.)))
             .h(px(t.metrics.dock_height))
             .px(px(10.))
             .gap(px(2.))
+            .child(shelf)
             .child(orb)
             .child(divider(&t))
             .child(div().flex().items_center().gap(px(6.)).child(all_apps).child(utilities))
