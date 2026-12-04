@@ -1,14 +1,13 @@
-//! The widget rail: a bounded scroll column of cards that ends above the dock (HomeView reserves the dock's
-//! height, margin and clearance), with a fade at the bottom edge when more cards wait below. Each card is its own
-//! entity with its own refresh cadence.
+//! The bodies of the larger desktop widgets: Projects, Night and System. Each is its own entity with its own refresh
+//! cadence; [`super::desktop::DesktopCanvas`] places them on the widget grid and they fill whatever slot they get.
 
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, AppContext, Context, ElementId, Entity, ExternalPaths, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, PathPromptOptions, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Task, Window, div, linear_color_stop, linear_gradient, point, px,
+    App, Context, ElementId, Entity, ExternalPaths, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, PathPromptOptions, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
+    Window, div, px,
 };
 
 use super::widgets::{icon_button, tooltip};
@@ -19,94 +18,8 @@ use crate::store::{Store, StoreEvent};
 use crate::theme::{
     Hue, ThemeGlobal, card, card_header, chip, chip_hover, glyph, hsla, icon, mono, readout, tabular, theme,
 };
+use crate::widget_grid::{Footprint, WidgetKind};
 use crate::win32;
-
-pub struct Rail {
-    store: Entity<Store>,
-    scroll: ScrollHandle,
-    projects: Entity<ProjectsCard>,
-    sleep: Entity<SleepCard>,
-    vitals: Entity<VitalsCard>,
-    night: bool,
-    _subscriptions: Vec<Subscription>,
-}
-
-impl Rail {
-    pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let scroll = ScrollHandle::new();
-        let subscriptions = vec![
-            cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
-            cx.subscribe(&store, |this, _, event, cx| {
-                if *event == StoreEvent::ResetView {
-                    this.scroll.set_offset(point(px(0.), px(0.)));
-                    cx.notify();
-                }
-            }),
-        ];
-        let sleep = cx.new(|cx| SleepCard::new(store.clone(), cx));
-        // The rail's own layout changes only when the night card appears or goes, not on its minute ticks.
-        let night = sleep.read(cx).is_night();
-        let subscriptions = subscriptions
-            .into_iter()
-            .chain([cx.observe(&sleep, |this: &mut Self, sleep, cx| {
-                let night = sleep.read(cx).is_night();
-                if night != this.night {
-                    this.night = night;
-                    cx.notify();
-                }
-            })])
-            .collect();
-        Self {
-            projects: cx.new(|cx| ProjectsCard::new(store.clone(), cx)),
-            vitals: cx.new(|cx| VitalsCard::new(window, cx)),
-            sleep,
-            store,
-            scroll,
-            night,
-            _subscriptions: subscriptions,
-        }
-    }
-}
-
-impl Render for Rail {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme(cx);
-        let max = self.scroll.max_offset().y;
-        let more_below = max > px(1.) && -self.scroll.offset().y < max - px(1.);
-        let night = self.night;
-        let _ = &self.store;
-        div()
-            .size_full()
-            .relative()
-            .child(
-                div()
-                    .id("rail")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
-                    .flex()
-                    .flex_col()
-                    .gap(px(t.metrics.card_gap))
-                    // Room for the fade, so the last card can scroll fully clear of it.
-                    .pb(px(24.))
-                    .child(self.projects.clone())
-                    .when(night, |this| this.child(self.sleep.clone()))
-                    .child(self.vitals.clone()),
-            )
-            .when(more_below, |this| {
-                this.child(
-                    div().absolute().left_0().right_0().bottom_0().h(px(44.)).rounded_b(px(t.metrics.card_radius)).bg(
-                        linear_gradient(
-                            180.,
-                            linear_color_stop(gpui::transparent_black(), 0.),
-                            linear_color_stop(hsla(t.color.wallpaper_bottom).opacity(0.92), 1.),
-                        ),
-                    ),
-                )
-            })
-    }
-}
 
 // Projects -------------------------------------------------------------------------------------------------------
 
@@ -117,7 +30,7 @@ pub struct ProjectsCard {
 }
 
 impl ProjectsCard {
-    fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
+    pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![
             cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
             cx.subscribe(&store, |_, _, event, cx| {
@@ -324,10 +237,12 @@ impl Render for ProjectsCard {
                 .flex()
                 .flex_col()
                 .items_center()
+                .flex_1()
+                .min_h_0()
+                .justify_center()
                 .gap(px(8.))
-                .py(px(22.))
-                .px(px(18.))
-                .rounded(px(14.))
+                .px(px(14.))
+                .rounded(px(t.metrics.control_radius + 2.))
                 .border_1()
                 .border_dashed()
                 .border_color(if dropping { hsla(t.color.accent_bright) } else { gpui::white().opacity(0.14) })
@@ -347,6 +262,10 @@ impl Render for ProjectsCard {
                 .into_any_element()
         } else {
             div()
+                .id("project-list")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
                 .flex()
                 .flex_col()
                 .gap(px(2.))
@@ -355,10 +274,8 @@ impl Render for ProjectsCard {
                 .into_any_element()
         };
         let drop_accent = hsla(t.color.accent_bright);
-        let rim = hsla(t.color.accent_bright).opacity(0.30);
         card(&t, Hue::Accent)
             .id("projects-card")
-            .hover(move |s| s.border_color(rim))
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.border_color(drop_accent))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.drop_paths(paths, cx)))
             .child(card_header(&t, glyph::FOLDER, "Projects", Hue::Accent, pin))
@@ -377,8 +294,9 @@ pub struct SleepCard {
 }
 
 impl SleepCard {
-    fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
+    pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
         let wake = clock::parse_hhmm(&store.read(cx).state.wake).unwrap_or(7 * 60);
+        let store_for_events = store.clone();
         let tick = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(until_next_minute()).await;
@@ -399,12 +317,15 @@ impl SleepCard {
             now: now_minute(),
             night: SleepWindow { wake, ..SleepWindow::default() },
             _tick: tick,
-            _subscriptions: vec![cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify())],
+            _subscriptions: vec![
+                cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
+                cx.subscribe(&store_for_events, |_, _, event, cx| {
+                    if *event == StoreEvent::Widgets {
+                        cx.notify();
+                    }
+                }),
+            ],
         }
-    }
-
-    pub fn is_night(&self) -> bool {
-        self.night.is_night(self.now)
     }
 }
 
@@ -412,151 +333,126 @@ impl Render for SleepCard {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let night = self.night;
-        let progress = night.progress(self.now);
-        let remaining = clock::format_duration(night.remaining(self.now));
+        let tonight = night.is_night(self.now);
+        let large =
+            self.store.read(cx).state.widgets.get(WidgetKind::Night).is_some_and(|w| w.size == Footprint::Large);
+        let progress = if tonight { night.progress(self.now) } else { 0. };
         let sleep = hsla(t.color.sleep);
-        let accent = hsla(t.color.accent_bright);
         let display_store = self.store.clone();
+        // A flat track: the night's hue up to now. The accent is kept for state, so the thumb is plain text color.
         let track = div()
             .relative()
-            .h(px(6.))
+            .h(px(4.))
             .w_full()
             .rounded_full()
             .bg(gpui::white().opacity(0.08))
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top_0()
-                    .h_full()
-                    .w(gpui::relative(progress))
-                    .rounded_full()
-                    .bg(linear_gradient(90., linear_color_stop(sleep, 0.), linear_color_stop(accent, 1.))),
-            )
-            .child(
-                // The thumb: centered on the progress point, with a soft halo.
-                div().absolute().top(px(-5.)).left(gpui::relative(progress)).child(
+            .child(div().absolute().left_0().top_0().h_full().w(gpui::relative(progress)).rounded_full().bg(sleep))
+            .when(tonight, |this| {
+                this.child(
                     div()
-                        .ml(px(-8.))
-                        .size(px(16.))
-                        .rounded_full()
-                        .bg(hsla(t.color.text_primary))
-                        .border_2()
-                        .border_color(accent)
-                        .shadow(vec![gpui::BoxShadow {
-                            color: accent.opacity(0.55),
-                            offset: point(px(0.), px(0.)),
-                            blur_radius: px(10.),
-                            spread_radius: px(2.),
-                            inset: false,
-                        }]),
-                ),
-            );
-        let primary = div()
-            .id("display-off")
-            .flex_1()
-            .h(px(40.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(8.))
-            .rounded_full()
-            // Night indigo into the accent: the one solid button on the rail, in the card's own hue.
-            .bg(linear_gradient(
-                90.,
-                linear_color_stop(hsla(t.color.sleep), 0.),
-                linear_color_stop(hsla(t.color.button_to), 1.),
-            ))
-            .shadow(vec![gpui::BoxShadow {
-                color: gpui::white().opacity(0.22),
-                offset: point(px(0.), px(1.)),
-                blur_radius: px(0.),
-                spread_radius: px(0.),
-                inset: true,
-            }])
-            .text_size(px(13.5))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(gpui::white())
-            .cursor_pointer()
-            .hover(|s| s.opacity(0.92))
-            .on_click(move |_, _, cx| {
-                if let Some(hwnd) = display_store.read(cx).hwnd {
-                    win32::display_off(hwnd);
-                }
-            })
-            .child(icon(glyph::DISPLAY, 13., gpui::white()))
-            .child("Display off");
-        let secondary = div()
-            .id("lock")
-            .flex_1()
-            .h(px(40.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(8.))
-            .rounded_full()
-            .bg(gpui::white().opacity(0.04))
-            .border_1()
-            .border_color(gpui::white().opacity(0.12))
-            .text_size(px(13.5))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(hsla(t.color.text_primary))
-            .cursor_pointer()
-            .hover(chip_hover(&t))
-            .on_click(|_, _, _| {
-                let _ = win32::lock();
-            })
-            .child(icon(glyph::LOCK, 13., hsla(t.color.text_primary)))
-            .child("Lock");
+                        .absolute()
+                        .top(px(-3.))
+                        .left(gpui::relative(progress))
+                        .child(div().ml(px(-5.)).size(px(10.)).rounded_full().bg(hsla(t.color.text_primary))),
+                )
+            });
+        let button = |id: &'static str, glyph: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .flex_1()
+                .h(px(28.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(6.))
+                .rounded(px(t.metrics.control_radius))
+                .bg(gpui::white().opacity(0.04))
+                .border_1()
+                .border_color(hsla(t.color.hairline))
+                .text_size(px(t.type_scale.label))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(hsla(t.color.text_primary))
+                .cursor_pointer()
+                .hover(chip_hover(&t))
+                .child(icon(glyph, 12., hsla(t.color.text_body)))
+                .child(label)
+        };
+        let headline = if tonight { night.headline(self.now) } else { "Bedtime" };
+        let detail = if tonight {
+            format!("{} of sleep left", clock::format_duration(night.remaining(self.now)))
+        } else {
+            format!("{} – {}", clock::format_hhmm(night.bedtime), clock::format_hhmm(night.wake))
+        };
         card(&t, Hue::Sleep)
             .child(card_header(
                 &t,
                 glyph::MOON,
-                "Good night",
+                if tonight { "Good night" } else { "Night" },
                 Hue::Sleep,
                 readout(&t, "Wake", clock::format_hhmm(night.wake), Hue::Sleep),
             ))
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap(px(4.))
+                    .items_baseline()
+                    .justify_between()
+                    .gap(px(8.))
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .text_size(px(t.type_scale.headline))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(hsla(t.color.text_primary))
-                            .child(night.headline(self.now)),
+                            .child(headline),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .text_size(px(t.type_scale.body))
-                            .text_color(hsla(t.color.text_body))
-                            .child("Sleep now and you still get\u{00A0}")
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(hsla(t.color.text_primary))
-                                    .child(remaining),
-                            )
-                            .child("."),
+                        mono(&t)
+                            .flex_none()
+                            .text_size(px(t.type_scale.label))
+                            .text_color(hsla(t.color.text_secondary))
+                            .child(detail),
                     ),
             )
-            .child(
-                div().flex().flex_col().gap(px(8.)).pt(px(6.)).child(track).child(
+            .when(large, |this| {
+                this.child(
+                    div()
+                        .text_size(px(t.type_scale.body))
+                        .line_height(px(19.))
+                        .text_color(hsla(t.color.text_body))
+                        .child(if tonight {
+                            "Turn the display off and the desktop waits for you, or lock it on your way out."
+                        } else {
+                            "This widget counts down the sleep you have left once bedtime comes."
+                        }),
+                )
+            })
+            .child(div().flex().flex_col().gap(px(4.)).child(track).when(large, |this| {
+                this.child(
                     div()
                         .flex()
                         .justify_between()
                         .font_features(tabular())
-                        .text_size(px(11.5))
+                        .text_size(px(11.))
                         .text_color(hsla(t.color.text_secondary))
                         .child(clock::format_hhmm(night.bedtime))
                         .child(clock::format_hhmm(night.wake)),
-                ),
+                )
+            }))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(button("display-off", glyph::DISPLAY, "Display off").on_click(move |_, _, cx| {
+                        if let Some(hwnd) = display_store.read(cx).hwnd {
+                            win32::display_off(hwnd);
+                        }
+                    }))
+                    .child(button("lock", glyph::LOCK, "Lock").on_click(|_, _, _| {
+                        let _ = win32::lock();
+                    })),
             )
-            .child(div().flex().gap(px(10.)).pt(px(4.)).child(primary).child(secondary))
     }
 }
 
@@ -569,7 +465,7 @@ pub struct VitalsCard {
 }
 
 impl VitalsCard {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let sampler = cx.spawn_in(window, async move |this, cx| {
             let mut vitals = win32::Vitals::default();
             loop {

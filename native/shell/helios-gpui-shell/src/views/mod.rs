@@ -5,9 +5,9 @@
 
 mod apps;
 mod cards;
+mod desktop;
 mod dock;
 mod dock_preview;
-mod hero;
 mod telemetry;
 mod top_bar;
 mod widgets;
@@ -160,9 +160,8 @@ pub struct HomeView {
     focus: FocusHandle,
     wallpaper: Entity<Wallpaper>,
     top_bar: Entity<top_bar::TopBar>,
-    hero: Entity<hero::HeroClock>,
     grid: Entity<apps::AppGrid>,
-    rail: Entity<cards::Rail>,
+    widgets: Entity<desktop::DesktopCanvas>,
     dock: Entity<dock::Dock>,
     drawer: Entity<apps::Drawer>,
     _subscriptions: Vec<Subscription>,
@@ -192,8 +191,7 @@ impl HomeView {
         Self {
             wallpaper: cx.new(Wallpaper::new),
             top_bar: cx.new(|cx| top_bar::TopBar::new(store.clone(), window, cx)),
-            hero: cx.new(|cx| hero::HeroClock::new(store.clone(), cx)),
-            rail: cx.new(|cx| cards::Rail::new(store.clone(), window, cx)),
+            widgets: cx.new(|cx| desktop::DesktopCanvas::new(store.clone(), window, cx)),
             dock: cx.new(|cx| dock::Dock::new(store.clone(), window, cx)),
             drawer: cx.new(|cx| apps::Drawer::new(store.clone(), cx)),
             grid,
@@ -204,9 +202,8 @@ impl HomeView {
     }
 }
 
-fn sized(width: f32, height: f32) -> StyleRefinement {
-    StyleRefinement::default().w(px(width)).h(px(height)).flex_none()
-}
+/// Space between the top bar and the desktop icons and widgets.
+const BODY_GAP: f32 = 16.;
 
 fn full() -> StyleRefinement {
     StyleRefinement::default().size_full()
@@ -217,7 +214,15 @@ impl Render for HomeView {
         let t = theme(cx);
         let m = t.metrics.clone();
         let viewport = window.viewport_size();
-        let rail_width = m.rail_width(f32::from(viewport.width));
+        // The widget canvas takes whole cells of the right-hand column and of the height left between the top bar
+        // and the dock; the store keeps its size so layout edits are checked against what is on screen.
+        let body_top = m.margin_top + m.top_bar_height + 8. + BODY_GAP;
+        let body_height = f32::from(viewport.height) - body_top - m.dock_reserve();
+        let cells = desktop::canvas_cells(&t, desktop::canvas_budget(&t, f32::from(viewport.width)), body_height);
+        if self.store.read(cx).widget_canvas != cells {
+            self.store.update(cx, |store, _| store.widget_canvas = cells);
+        }
+        let canvas_width = desktop::canvas_width(&t, cells.0);
         let drawer_open = self.store.read(cx).drawer.is_some();
         let mut ui = div().font_family(SharedString::from(t.font.ui.clone())).font_features(crate::theme::tabular());
         ui.text_style().font_fallbacks = Some(crate::theme::ui_fallbacks());
@@ -280,26 +285,20 @@ impl Render for HomeView {
                             .flex()
                             .flex_row()
                             .gap(px(32.))
-                            .pt(px(24.))
+                            .pt(px(BODY_GAP))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .min_h_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(28.))
-                                    .child(AnyView::from(self.hero.clone()).cached(sized(640., hero::HEIGHT)))
-                                    .child(
-                                        div().flex_1().min_h_0().child(AnyView::from(self.grid.clone()).cached(full())),
-                                    ),
+                                    .child(AnyView::from(self.grid.clone()).cached(full())),
                             )
                             .child(
                                 div()
-                                    .w(px(rail_width))
+                                    .w(px(canvas_width))
                                     .flex_none()
                                     .min_h_0()
-                                    .child(AnyView::from(self.rail.clone()).cached(full())),
+                                    .child(AnyView::from(self.widgets.clone()).cached(full())),
                             ),
                     ),
             )

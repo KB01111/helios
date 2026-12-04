@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use futures::channel::mpsc::UnboundedSender;
+use gpui::InteractiveElement as _;
 use gpui::{
     App, BoxShadow, Div, FontFallbacks, FontFeatures, FontWeight, Global, Hsla, IntoElement, ParentElement,
     SharedString, Styled, Svg, div, linear_color_stop, linear_gradient, point, px, svg,
@@ -228,9 +229,10 @@ pub fn widget_hover(t: &Theme) -> impl Fn(gpui::StyleRefinement) -> gpui::StyleR
     move |s| s.border_color(rim).bg(lifted)
 }
 
-/// A widget surface as wide as its column. `hue` is kept for callers; it colors only the header's icon well.
+/// A widget surface that fills its grid slot. `hue` is kept for callers; it colors only the header's icon well.
+/// Hovering brightens the hairline and lifts the glass a shade; widgets never scale or tilt.
 pub fn card(t: &Theme, _hue: Hue) -> Div {
-    widget_surface(t).w_full().flex_none()
+    widget_surface(t).size_full().overflow_hidden().hover(widget_hover(t))
 }
 
 /// The shared widget header: the icon in a tinted well, the title, `trailing` on the right.

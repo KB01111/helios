@@ -1,0 +1,802 @@
+//! The widget canvas: live widgets snapped to a grid of square cells on the desktop, beneath app windows. Each
+//! widget is its own entity with its own refresh cadence; the canvas only places them where
+//! [`WidgetLayout::arrange`](crate::widget_grid::WidgetLayout::arrange) says.
+//!
+//! Right-click a widget to resize, configure, pin or hide it; right-click the canvas (or use Edit) to enter Edit
+//! widgets mode, where widgets show as labeled outlines that drag onto free cells and hidden ones can be added back.
+
+use std::rc::Rc;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AnyView, App, AppContext, Context, DragMoveEvent, ElementId, Entity, FontWeight, ImageSource, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
+    Subscription, Task, Window, div, img, px,
+};
+use helios_ipc::shell::ShellMode;
+use helios_theme::Theme;
+
+use super::cards::{ProjectsCard, SleepCard, VitalsCard};
+use super::widgets::{MenuItem, MenuState, icon_button, render_menu, tooltip};
+use super::{now_minute, until_next_minute};
+use crate::clock::{self, Minute};
+use crate::store::{Store, StoreEvent};
+use crate::theme::{
+    Hue, ThemeGlobal, active_pill, card, card_header, chip, chip_hover, eyebrow, glyph, hsla, icon, mono,
+    popover_surface, theme,
+};
+use crate::widget_grid::{Footprint, Slot, WidgetKind};
+use crate::win32;
+
+/// Height of the strip above the grid: the Widgets label and Edit, or the Add widget chips and Done while editing.
+pub const HEADER: f32 = 28.;
+/// Space between the strip and the grid.
+pub const HEADER_GAP: f32 = 8.;
+
+/// The width the canvas may take on a `viewport_width` screen: about a third of the desktop, so the default layout
+/// (three columns) fits a 1600 px window and a wide screen gets a fourth column.
+pub fn canvas_budget(t: &Theme, viewport_width: f32) -> f32 {
+    let m = &t.metrics;
+    ((viewport_width - 2. * m.margin_x) * 0.34).max(m.rail_width(viewport_width))
+}
+
+/// The canvas's size in cells for the space it is given, and its size in pixels.
+pub fn canvas_cells(t: &Theme, width: f32, height: f32) -> (u8, u8) {
+    let m = &t.metrics;
+    let columns = m.widget_columns(width);
+    let rows =
+        ((height - HEADER - HEADER_GAP + m.card_gap) / (m.widget_cell + m.card_gap)).floor().clamp(1., 12.) as u8;
+    (columns, rows)
+}
+
+pub fn canvas_width(t: &Theme, columns: u8) -> f32 {
+    let m = &t.metrics;
+    f32::from(columns) * m.widget_cell + f32::from(columns.saturating_sub(1)) * m.card_gap
+}
+
+/// What a widget being dragged carries.
+#[derive(Clone)]
+struct DraggedWidget {
+    kind: WidgetKind,
+    size: Footprint,
+}
+
+/// The outline that follows the pointer while a widget is dragged.
+struct DragGhost {
+    title: SharedString,
+    width: f32,
+    height: f32,
+}
+
+impl Render for DragGhost {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        // Layer 2 while it floats, with the accent edge of the widget being moved.
+        popover_surface(&t)
+            .w(px(self.width))
+            .h(px(self.height))
+            .rounded(px(t.metrics.card_radius))
+            .opacity(0.9)
+            .border_color(hsla(t.color.accent_bright))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(t.type_scale.label))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(hsla(t.color.text_primary))
+            .child(self.title.clone())
+    }
+}
+
+enum MenuTarget {
+    Widget(WidgetKind),
+    Canvas,
+}
+
+pub struct DesktopCanvas {
+    store: Entity<Store>,
+    views: Vec<(WidgetKind, AnyView)>,
+    menu: Option<(MenuState, MenuTarget)>,
+    /// The top-left cell a dragged widget would land on, while one is dragged over the grid.
+    drop_cell: Option<(WidgetKind, u8, u8)>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl DesktopCanvas {
+    pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let views = vec![
+            (WidgetKind::Clock, AnyView::from(cx.new(|cx| ClockWidget::new(store.clone(), cx)))),
+            (WidgetKind::Workspace, AnyView::from(cx.new(|cx| WorkspaceWidget::new(store.clone(), cx)))),
+            (WidgetKind::Power, AnyView::from(cx.new(|cx| PowerWidget::new(store.clone(), cx)))),
+            (WidgetKind::Telemetry, AnyView::from(cx.new(|cx| VitalsCard::new(window, cx)))),
+            (WidgetKind::Night, AnyView::from(cx.new(|cx| SleepCard::new(store.clone(), cx)))),
+            (WidgetKind::Projects, AnyView::from(cx.new(|cx| ProjectsCard::new(store.clone(), cx)))),
+            (WidgetKind::QuickLaunch, AnyView::from(cx.new(|cx| QuickLaunchWidget::new(store.clone(), cx)))),
+        ];
+        let subscriptions = vec![
+            cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
+            cx.subscribe(&store, |this, _, event, cx| match event {
+                StoreEvent::Widgets => {
+                    if !this.store.read(cx).editing_widgets {
+                        this.drop_cell = None;
+                    }
+                    cx.notify();
+                }
+                StoreEvent::ResetView => {
+                    this.menu = None;
+                    cx.notify();
+                }
+                _ => {}
+            }),
+        ];
+        Self { store, views, menu: None, drop_cell: None, _subscriptions: subscriptions }
+    }
+
+    fn open_menu(
+        &mut self,
+        target: MenuTarget,
+        position: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.menu = Some((MenuState::open(position, window, cx), target));
+        cx.notify();
+    }
+
+    fn menu_items(&self, target: &MenuTarget, cx: &mut Context<Self>) -> Vec<MenuItem> {
+        let store = self.store.clone();
+        let editing = store.read(cx).editing_widgets;
+        let edit_item = {
+            let store = store.clone();
+            MenuItem::new(if editing { "Done editing" } else { "Edit widgets" }, move |_, cx| {
+                store.update(cx, |store, cx| store.set_editing_widgets(!editing, cx));
+            })
+        };
+        match *target {
+            MenuTarget::Canvas => {
+                let hidden = store.read(cx).state.widgets.hidden();
+                let mut items = vec![edit_item];
+                items.extend(hidden.into_iter().map(|kind| {
+                    let store = store.clone();
+                    MenuItem::new(format!("Add {}", kind.title()), move |_, cx| {
+                        store.update(cx, |store, cx| store.edit_widgets(cx, |layout, c, r| layout.show(kind, c, r)));
+                    })
+                }));
+                items
+            }
+            MenuTarget::Widget(kind) => {
+                let (layout, (columns, rows)) = {
+                    let store = store.read(cx);
+                    (store.state.widgets.clone(), store.widget_canvas)
+                };
+                let current = layout.get(kind).map(|w| w.size).unwrap_or(kind.default_footprint());
+                let pinned = layout.get(kind).is_some_and(|w| w.pinned);
+                let mut items: Vec<MenuItem> = kind
+                    .footprints()
+                    .iter()
+                    .copied()
+                    .filter(|_| kind.footprints().len() > 1)
+                    .map(|size| {
+                        let store = store.clone();
+                        let label = if size == current {
+                            format!("{} \u{2713}", size.label())
+                        } else {
+                            format!("Resize to {}", size.label().to_lowercase())
+                        };
+                        MenuItem::new(label, move |_, cx| {
+                            store.update(cx, |store, cx| store.edit_widgets(cx, |l, c, r| l.resize(kind, size, c, r)));
+                        })
+                        .enabled(size != current && layout.can_resize(kind, size, columns, rows))
+                    })
+                    .collect();
+                if let Some(configure) = configure_item(kind, &store) {
+                    items.push(configure);
+                }
+                let pin_store = store.clone();
+                items.push(MenuItem::new(if pinned { "Unpin" } else { "Pin in place" }, move |_, cx| {
+                    pin_store.update(cx, |store, cx| store.edit_widgets(cx, |l, c, r| l.toggle_pinned(kind, c, r)));
+                }));
+                let hide_store = store.clone();
+                items.push(MenuItem::new("Hide", move |_, cx| {
+                    hide_store.update(cx, |store, cx| store.edit_widgets(cx, |l, _, _| l.hide(kind)));
+                }));
+                items.push(edit_item);
+                items
+            }
+        }
+    }
+
+    fn drag_moved(&mut self, event: &DragMoveEvent<DraggedWidget>, cx: &mut Context<Self>) {
+        let t = theme(cx);
+        let step = t.metrics.widget_cell + t.metrics.card_gap;
+        let (columns, rows) = self.store.read(cx).widget_canvas;
+        let dragged = event.drag(cx).clone();
+        let grid_top = event.bounds.origin.y + px(HEADER + HEADER_GAP);
+        let x = f32::from(event.event.position.x - event.bounds.origin.x);
+        let y = f32::from(event.event.position.y - grid_top);
+        let target = if x < 0. || y < 0. {
+            None
+        } else {
+            let (span_c, span_r) = dragged.size.span();
+            let column = ((x / step) as u8).min(columns.saturating_sub(span_c));
+            let row = ((y / step) as u8).min(rows.saturating_sub(span_r));
+            Some((dragged.kind, column, row))
+        };
+        if target != self.drop_cell {
+            self.drop_cell = target;
+            cx.notify();
+        }
+    }
+
+    fn dropped(&mut self, dragged: &DraggedWidget, cx: &mut Context<Self>) {
+        if let Some((kind, column, row)) = self.drop_cell.take()
+            && kind == dragged.kind
+        {
+            self.store.update(cx, |store, cx| store.edit_widgets(cx, |l, c, r| l.move_widget(kind, column, row, c, r)));
+        }
+        cx.notify();
+    }
+
+    /// `unplaced` are shown widgets the canvas has no room for right now; they come back when it grows or space
+    /// is freed, and Edit mode names them so they never vanish silently.
+    fn header(&self, t: &Theme, editing: bool, hidden: Vec<WidgetKind>, unplaced: Vec<WidgetKind>) -> impl IntoElement {
+        let store = self.store.clone();
+        let done = {
+            let store = store.clone();
+            active_pill(t)
+                .id("widgets-done")
+                .h(px(24.))
+                .px(px(12.))
+                .flex()
+                .items_center()
+                .text_size(px(t.type_scale.label))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(hsla(t.color.text_primary))
+                .cursor_pointer()
+                .on_click(move |_, _, cx| store.update(cx, |store, cx| store.set_editing_widgets(false, cx)))
+                .child("Done")
+        };
+        let edit = {
+            let store = store.clone();
+            chip(t)
+                .id("widgets-edit")
+                .cursor_pointer()
+                .hover(chip_hover(t))
+                .tooltip(tooltip("Move, resize, add or hide widgets"))
+                .on_click(move |_, _, cx| store.update(cx, |store, cx| store.set_editing_widgets(true, cx)))
+                .child("Edit")
+        };
+        let waiting = unplaced.into_iter().map(|kind| {
+            chip(t)
+                .id(ElementId::Name(format!("waiting-{kind:?}").into()))
+                .text_color(hsla(t.color.text_secondary))
+                .tooltip(tooltip("No room on the canvas: make space, resize a widget or hide one"))
+                .child(format!("{} · no room", kind.title()))
+        });
+        let add_chips = hidden.into_iter().map(|kind| {
+            let store = store.clone();
+            chip(t)
+                .id(ElementId::Name(format!("add-{kind:?}").into()))
+                .cursor_pointer()
+                .hover(chip_hover(t))
+                .on_click(move |_, _, cx| {
+                    store.update(cx, |store, cx| store.edit_widgets(cx, |l, c, r| l.show(kind, c, r)));
+                })
+                .child(icon(glyph::ADD, 11., hsla(t.color.text_secondary)))
+                .child(kind.title())
+        });
+        div()
+            .h(px(HEADER))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .child(eyebrow(t, if editing { "EDIT WIDGETS" } else { "WIDGETS" }, t.type_scale.eyebrow))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .min_w_0()
+                    .overflow_hidden()
+                    .when(editing, |this| this.children(waiting).children(add_chips).child(done))
+                    .when(!editing, |this| this.child(edit)),
+            )
+    }
+}
+
+/// The Configure item for widgets that have settings or a place to manage what they show.
+fn configure_item(kind: WidgetKind, store: &Entity<Store>) -> Option<MenuItem> {
+    let store = store.clone();
+    Some(match kind {
+        WidgetKind::Clock => MenuItem::new("Date and time settings…", |_, _| {
+            let _ = win32::shell_open("ms-settings:dateandtime", None, None, None);
+        }),
+        WidgetKind::Power => MenuItem::new("Power settings…", |_, _| {
+            let _ = win32::shell_open("ms-settings:powersleep", None, None, None);
+        }),
+        WidgetKind::Telemetry => MenuItem::new("Open Task Manager", |_, _| {
+            let _ = win32::shell_open("taskmgr.exe", None, None, None);
+        }),
+        WidgetKind::QuickLaunch => MenuItem::new("Choose apps…", move |_, cx| {
+            store.update(cx, |store, cx| store.set_drawer(Some(Default::default()), cx));
+        }),
+        WidgetKind::Workspace | WidgetKind::Night => MenuItem::new("Configure in Settings…", move |_, cx| {
+            store.update(cx, |store, cx| store.open_settings(Some("desktop"), cx));
+        }),
+        WidgetKind::Projects => return None, // The card has its own Pin folder action.
+    })
+}
+
+impl Render for DesktopCanvas {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        let m = t.metrics.clone();
+        let (editing, (columns, rows), layout) = {
+            let store = self.store.read(cx);
+            (store.editing_widgets, store.widget_canvas, store.state.widgets.clone())
+        };
+        let slots = layout.arrange(columns, rows);
+        let step = m.widget_cell + m.card_gap;
+        let grid_height = f32::from(rows) * m.widget_cell + f32::from(rows.saturating_sub(1)) * m.card_gap;
+        let place = |slot: &Slot| {
+            let (w, h) = slot.size.pixels(m.widget_cell, m.card_gap);
+            div()
+                .absolute()
+                .left(px(f32::from(slot.column) * step))
+                .top(px(f32::from(slot.row) * step))
+                .w(px(w))
+                .h(px(h))
+        };
+
+        let widgets = slots.iter().map(|slot| {
+            let kind = slot.kind;
+            let id = ElementId::Name(format!("widget-{kind:?}").into());
+            let frame = place(slot).id(id).on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.open_menu(MenuTarget::Widget(kind), event.position, window, cx);
+                }),
+            );
+            if editing {
+                let (w, h) = slot.size.pixels(m.widget_cell, m.card_gap);
+                let dragged = DraggedWidget { kind, size: slot.size };
+                let title: SharedString = kind.title().into();
+                frame
+                    .rounded(px(m.card_radius))
+                    .bg(hsla(t.color.glass_base))
+                    .border_1()
+                    .border_dashed()
+                    .border_color(hsla(t.color.hairline_hover))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(4.))
+                    .when(!slot.pinned, |this| {
+                        this.cursor_grab().on_drag(dragged, move |_, _, _, cx| {
+                            cx.new(|_| DragGhost { title: title.clone(), width: w, height: h })
+                        })
+                    })
+                    .child(
+                        div()
+                            .text_size(px(t.type_scale.body))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(hsla(t.color.text_primary))
+                            .child(kind.title()),
+                    )
+                    .child(div().text_size(px(t.type_scale.label)).text_color(hsla(t.color.text_secondary)).child(
+                        if slot.pinned { format!("{} · pinned", slot.size.label()) } else { slot.size.label().into() },
+                    ))
+                    .into_any_element()
+            } else {
+                let view = self.views.iter().find(|(k, _)| *k == kind).map(|(_, view)| view.clone());
+                frame.children(view.map(|view| view.cached(StyleRefinement::default().size_full()))).into_any_element()
+            }
+        });
+        let widgets: Vec<_> = widgets.collect();
+
+        // Where a dragged widget would land: an accent outline when the spot is free, a red one when it is not.
+        let ghost = self.drop_cell.filter(|_| editing && cx.has_active_drag()).and_then(|(kind, column, row)| {
+            let size = layout.get(kind)?.size;
+            let mut trial = layout.clone();
+            let fits = trial.move_widget(kind, column, row, columns, rows)
+                || slots.iter().any(|s| s.kind == kind && (s.column, s.row) == (column, row));
+            let color = if fits { hsla(t.color.accent_bright) } else { hsla(t.color.bad) };
+            Some(
+                place(&Slot { kind, size, column, row, pinned: false })
+                    .rounded(px(m.card_radius))
+                    .border_2()
+                    .border_color(color)
+                    .bg(color.opacity(0.08)),
+            )
+        });
+
+        let menu = self.menu.as_ref().map(|(menu, target)| {
+            let items = self.menu_items(target, cx);
+            let entity = cx.entity().downgrade();
+            render_menu(&t, "widget-menu", menu, items, move |window, cx| {
+                let _ = entity.update(cx, |this, cx| {
+                    if let Some((menu, _)) = this.menu.take() {
+                        menu.restore_focus(window, cx);
+                    }
+                    cx.notify();
+                });
+            })
+        });
+
+        let unplaced: Vec<WidgetKind> = layout
+            .widgets
+            .iter()
+            .filter(|w| !w.hidden && !slots.iter().any(|s| s.kind == w.kind))
+            .map(|w| w.kind)
+            .collect();
+        let header = self.header(&t, editing, layout.hidden(), unplaced);
+        let _ = window;
+        div()
+            .id("widget-canvas")
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(px(HEADER_GAP))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                    this.open_menu(MenuTarget::Canvas, event.position, window, cx);
+                }),
+            )
+            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<DraggedWidget>, _, cx| this.drag_moved(event, cx)))
+            .on_drop(cx.listener(|this, dragged: &DraggedWidget, _, cx| this.dropped(dragged, cx)))
+            .child(header)
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .h(px(grid_height))
+                    .flex_none()
+                    .when(editing, |this| {
+                        // The empty cells, so the grid the widgets snap to is visible while editing.
+                        this.children((0..rows).flat_map(|row| (0..columns).map(move |column| (column, row))).map(
+                            |(column, row)| {
+                                place(&Slot {
+                                    kind: WidgetKind::Clock,
+                                    size: Footprint::Small,
+                                    column,
+                                    row,
+                                    pinned: false,
+                                })
+                                .rounded(px(m.card_radius))
+                                .border_1()
+                                .border_color(hsla(t.color.hairline))
+                            },
+                        ))
+                    })
+                    .children(widgets)
+                    .children(ghost),
+            )
+            .children(menu)
+    }
+}
+
+// Clock (small or medium) ------------------------------------------------------------------------------------------
+
+pub struct ClockWidget {
+    store: Entity<Store>,
+    now: Minute,
+    date: SharedString,
+    twenty_four_hour: bool,
+    _tick: Task<()>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl ClockWidget {
+    fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
+        let tick = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(until_next_minute()).await;
+                let refreshed = this.update(cx, |this, cx| {
+                    let now = now_minute();
+                    let date: SharedString = win32::localized_date().into();
+                    if now != this.now || date != this.date {
+                        this.now = now;
+                        this.date = date;
+                        cx.notify();
+                    }
+                });
+                if refreshed.is_err() {
+                    break;
+                }
+            }
+        });
+        let subscriptions = vec![
+            cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
+            cx.subscribe(&store, |_, _, event, cx| {
+                if *event == StoreEvent::Widgets {
+                    cx.notify();
+                }
+            }),
+        ];
+        Self {
+            store,
+            now: now_minute(),
+            date: win32::localized_date().into(),
+            twenty_four_hour: win32::uses_24_hour_clock(),
+            _tick: tick,
+            _subscriptions: subscriptions,
+        }
+    }
+}
+
+impl Render for ClockWidget {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        let medium =
+            self.store.read(cx).state.widgets.get(WidgetKind::Clock).is_some_and(|w| w.size == Footprint::Medium);
+        let time = mono(&t)
+            .text_size(px(t.type_scale.clock))
+            .line_height(px(t.type_scale.clock * 1.1))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(hsla(t.color.text_primary))
+            .child(clock::format_clock(self.now, self.twenty_four_hour));
+        let date = div()
+            .min_w_0()
+            .truncate()
+            .text_size(px(t.type_scale.date))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(hsla(t.color.text_body))
+            .child(self.date.clone());
+        card(&t, Hue::Accent)
+            .justify_between()
+            .child(eyebrow(&t, clock::eyebrow(self.now), t.type_scale.eyebrow))
+            .child(
+                div()
+                    .flex()
+                    .when(medium, |this| this.flex_row().items_end().justify_between().gap(px(12.)))
+                    .when(!medium, |this| this.flex_col().gap(px(2.)))
+                    .child(time)
+                    .child(date),
+            )
+    }
+}
+
+// Mode (small) -----------------------------------------------------------------------------------------------------
+
+const MODES: [(ShellMode, &str); 3] =
+    [(ShellMode::Work, "Work"), (ShellMode::Play, "Play"), (ShellMode::Games, "Games")];
+
+pub struct WorkspaceWidget {
+    store: Entity<Store>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl WorkspaceWidget {
+    fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
+        let subscriptions = vec![
+            cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
+            cx.subscribe(&store, |_, _, event, cx| {
+                if *event == StoreEvent::Mode {
+                    cx.notify();
+                }
+            }),
+        ];
+        Self { store, _subscriptions: subscriptions }
+    }
+}
+
+impl Render for WorkspaceWidget {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        let mode = self.store.read(cx).state.mode;
+        let label = MODES.iter().find(|(m, _)| *m == mode).map(|(_, l)| *l).unwrap_or("Work");
+        let pills = MODES.iter().enumerate().map(|(index, (segment, text))| {
+            let segment = *segment;
+            let store = self.store.clone();
+            let base = if segment == mode { active_pill(&t) } else { div().rounded(px(t.metrics.control_radius)) };
+            base.id(ElementId::NamedInteger("mode-pill".into(), index as u64))
+                .flex_1()
+                .h(px(24.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(11.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if segment == mode { hsla(t.color.text_primary) } else { hsla(t.color.text_secondary) })
+                .cursor_pointer()
+                .hover(|s| s.bg(gpui::white().opacity(0.06)))
+                .on_click(move |_, _, cx| store.update(cx, |store, cx| store.set_mode(segment, cx)))
+                .child(*text)
+        });
+        card(&t, Hue::Accent)
+            .justify_between()
+            .child(card_header(&t, glyph::HOME, "Mode", Hue::Accent, div()))
+            .child(
+                div()
+                    .text_size(px(t.type_scale.headline + 3.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(hsla(t.color.text_primary))
+                    .child(label),
+            )
+            .child(div().flex().gap(px(4.)).children(pills))
+    }
+}
+
+// Quick controls (small) -------------------------------------------------------------------------------------------
+
+pub struct PowerWidget {
+    store: Entity<Store>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl PowerWidget {
+    fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
+        Self { store, _subscriptions: vec![cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify())] }
+    }
+}
+
+impl Render for PowerWidget {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        let store = self.store.clone();
+        let tile = |id: &'static str, glyph: &'static str, label: &'static str, action: Rc<dyn Fn(&mut App)>| {
+            div()
+                .id(id)
+                .flex_1()
+                .h_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(4.))
+                .rounded(px(t.metrics.control_radius))
+                .bg(gpui::white().opacity(0.03))
+                .border_1()
+                .border_color(hsla(t.color.hairline))
+                .cursor_pointer()
+                .hover(chip_hover(&t))
+                .tooltip(tooltip(label))
+                .on_click(move |_, _, cx| action(cx))
+                .child(icon(glyph, 15., hsla(t.color.text_body)))
+        };
+        let row = |a, b| div().flex_1().flex().gap(px(6.)).child(a).child(b);
+        card(&t, Hue::Accent).child(card_header(&t, glyph::POWER, "Controls", Hue::Accent, div())).child(
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(row(
+                    tile(
+                        "qc-lock",
+                        glyph::LOCK,
+                        "Lock",
+                        Rc::new(|_| {
+                            let _ = win32::lock();
+                        }),
+                    ),
+                    tile(
+                        "qc-display",
+                        glyph::DISPLAY,
+                        "Turn off display",
+                        Rc::new(move |cx: &mut App| {
+                            if let Some(hwnd) = store.read(cx).hwnd {
+                                win32::display_off(hwnd);
+                            }
+                        }),
+                    ),
+                ))
+                .child(row(
+                    tile(
+                        "qc-sound",
+                        glyph::VOLUME,
+                        "Sound",
+                        Rc::new(|_| {
+                            let _ = win32::shell_open("ms-settings:sound", None, None, None);
+                        }),
+                    ),
+                    tile(
+                        "qc-network",
+                        glyph::WIFI,
+                        "Network",
+                        Rc::new(|_| {
+                            let _ = win32::shell_open("ms-availablenetworks:", None, None, None);
+                        }),
+                    ),
+                )),
+        )
+    }
+}
+
+// Quick launch (medium or large) -----------------------------------------------------------------------------------
+
+pub struct QuickLaunchWidget {
+    store: Entity<Store>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl QuickLaunchWidget {
+    fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
+        let subscriptions = vec![
+            cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
+            cx.subscribe(&store, |_, _, event, cx| {
+                if matches!(event, StoreEvent::Apps | StoreEvent::Icons | StoreEvent::Widgets | StoreEvent::Running) {
+                    cx.notify();
+                }
+            }),
+        ];
+        Self { store, _subscriptions: subscriptions }
+    }
+}
+
+impl Render for QuickLaunchWidget {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        let large =
+            self.store.read(cx).state.widgets.get(WidgetKind::QuickLaunch).is_none_or(|w| w.size == Footprint::Large);
+        let count = if large { 12 } else { 4 };
+        let apps = self.store.read(cx).quick_launch_apps(count);
+        let cells = apps.into_iter().enumerate().map(|(index, app)| {
+            let image = self.store.update(cx, |store, _| store.icon(&app.id, &app.launch_uri()));
+            let store = self.store.clone();
+            let launch = app.clone();
+            div()
+                .id(ElementId::NamedInteger("quick-app".into(), index as u64))
+                .w(gpui::relative(0.25))
+                .h(px(76.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(6.))
+                .rounded(px(t.metrics.control_radius))
+                .cursor_pointer()
+                .hover(|s| s.bg(gpui::white().opacity(0.06)))
+                .tooltip(tooltip(app.name.clone()))
+                .on_click(move |_, _, cx| store.update(cx, |store, cx| store.launch(&launch, false, cx)))
+                .child(
+                    div()
+                        .size(px(36.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(t.metrics.icon_plate_radius))
+                        .bg(hsla(t.color.glass_elevated))
+                        .border_1()
+                        .border_color(hsla(t.color.hairline))
+                        .map(|plate| match image {
+                            Some(image) => plate.child(img(ImageSource::Render(image)).size(px(24.))),
+                            None => plate.child(
+                                div()
+                                    .text_size(px(14.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(hsla(t.color.text_body))
+                                    .child(
+                                        app.name
+                                            .chars()
+                                            .next()
+                                            .map(|c| c.to_uppercase().to_string())
+                                            .unwrap_or_default(),
+                                    ),
+                            ),
+                        }),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .px(px(4.))
+                        .text_center()
+                        .truncate()
+                        .text_size(px(11.))
+                        .text_color(hsla(t.color.text_body))
+                        .child(app.name.clone()),
+                )
+        });
+        let drawer_store = self.store.clone();
+        let all = icon_button(&t, "quick-all", glyph::ALL_APPS, "All apps", move |_, cx| {
+            drawer_store.update(cx, |store, cx| store.set_drawer(Some(Default::default()), cx));
+        });
+        card(&t, Hue::Accent)
+            .child(card_header(&t, glyph::ALL_APPS, "Quick launch", Hue::Accent, all))
+            .child(div().flex().flex_wrap().content_start().children(cells))
+    }
+}

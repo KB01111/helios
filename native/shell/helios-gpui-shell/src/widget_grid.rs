@@ -1,0 +1,506 @@
+//! The desktop widget grid: which widgets sit where, at what footprint. Pure rules, no drawing, so they are tested
+//! here and the canvas view only lays out what [`WidgetLayout::arrange`] returns.
+//!
+//! A widget is small (1×1 cell), medium (2×1) or large (2×2). Positions are remembered in `shell-state.json`. The
+//! canvas has as many columns and rows as fit the screen; a widget whose remembered spot no longer fits (a smaller
+//! screen, a higher scale) flows to the first free spot, and one that finds no room is left out rather than clipped.
+
+use serde::{Deserialize, Serialize};
+
+/// Every widget the desktop offers. Each appears at most once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WidgetKind {
+    /// The time and date.
+    Clock,
+    /// The active mode (Work, Play, Games), switchable in place.
+    Workspace,
+    /// Lock, display off, sound and network.
+    Power,
+    /// CPU and memory, live.
+    Telemetry,
+    /// Good night: the sleep left and the wake time.
+    Night,
+    /// Pinned project folders with their git branches.
+    Projects,
+    /// A matrix of pinned apps.
+    QuickLaunch,
+}
+
+impl WidgetKind {
+    pub const ALL: [WidgetKind; 7] = [
+        WidgetKind::Clock,
+        WidgetKind::Workspace,
+        WidgetKind::Power,
+        WidgetKind::Telemetry,
+        WidgetKind::Night,
+        WidgetKind::Projects,
+        WidgetKind::QuickLaunch,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            WidgetKind::Clock => "Clock",
+            WidgetKind::Workspace => "Mode",
+            WidgetKind::Power => "Quick controls",
+            WidgetKind::Telemetry => "System",
+            WidgetKind::Night => "Good night",
+            WidgetKind::Projects => "Projects",
+            WidgetKind::QuickLaunch => "Quick launch",
+        }
+    }
+
+    /// The footprints this widget can take, smallest first. Every widget supports its default.
+    pub fn footprints(self) -> &'static [Footprint] {
+        match self {
+            WidgetKind::Clock => &[Footprint::Small, Footprint::Medium],
+            WidgetKind::Workspace | WidgetKind::Power => &[Footprint::Small],
+            WidgetKind::Telemetry | WidgetKind::Night => &[Footprint::Medium, Footprint::Large],
+            WidgetKind::Projects | WidgetKind::QuickLaunch => &[Footprint::Medium, Footprint::Large],
+        }
+    }
+
+    pub fn default_footprint(self) -> Footprint {
+        match self {
+            WidgetKind::Clock | WidgetKind::Workspace | WidgetKind::Power => Footprint::Small,
+            WidgetKind::Telemetry | WidgetKind::Night => Footprint::Medium,
+            WidgetKind::Projects | WidgetKind::QuickLaunch => Footprint::Large,
+        }
+    }
+
+    pub fn supports(self, size: Footprint) -> bool {
+        self.footprints().contains(&size)
+    }
+}
+
+/// A widget's size on the grid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Footprint {
+    /// 1×1: one glanceable value or control.
+    Small,
+    /// 2×1: a readout and two or three direct controls.
+    Medium,
+    /// 2×2: a small workspace app.
+    Large,
+}
+
+impl Footprint {
+    /// Columns and rows the footprint spans.
+    pub fn span(self) -> (u8, u8) {
+        match self {
+            Footprint::Small => (1, 1),
+            Footprint::Medium => (2, 1),
+            Footprint::Large => (2, 2),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Footprint::Small => "Small",
+            Footprint::Medium => "Medium",
+            Footprint::Large => "Large",
+        }
+    }
+
+    /// The footprint's size in logical pixels for a grid of `cell` px cells with `gap` px between them.
+    pub fn pixels(self, cell: f32, gap: f32) -> (f32, f32) {
+        let (columns, rows) = self.span();
+        let along = |n: u8| f32::from(n) * cell + f32::from(n.saturating_sub(1)) * gap;
+        (along(columns), along(rows))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlacedWidget {
+    pub kind: WidgetKind,
+    pub size: Footprint,
+    pub column: u8,
+    pub row: u8,
+    /// Pinned widgets stay where they are: dragging them does nothing until they are unpinned.
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub hidden: bool,
+}
+
+/// Where a widget is drawn on the current canvas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Slot {
+    pub kind: WidgetKind,
+    pub size: Footprint,
+    pub column: u8,
+    pub row: u8,
+    pub pinned: bool,
+}
+
+impl Slot {
+    fn rect(&self) -> Rect {
+        Rect::new(self.column, self.row, self.size)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Rect {
+    column: u8,
+    row: u8,
+    columns: u8,
+    rows: u8,
+}
+
+impl Rect {
+    fn new(column: u8, row: u8, size: Footprint) -> Self {
+        let (columns, rows) = size.span();
+        Self { column, row, columns, rows }
+    }
+
+    fn inside(&self, columns: u8, rows: u8) -> bool {
+        u16::from(self.column) + u16::from(self.columns) <= u16::from(columns)
+            && u16::from(self.row) + u16::from(self.rows) <= u16::from(rows)
+    }
+
+    fn overlaps(&self, other: &Rect) -> bool {
+        let end = |start: u8, length: u8| u16::from(start) + u16::from(length);
+        u16::from(self.column) < end(other.column, other.columns)
+            && u16::from(other.column) < end(self.column, self.columns)
+            && u16::from(self.row) < end(other.row, other.rows)
+            && u16::from(other.row) < end(self.row, self.rows)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WidgetLayout {
+    pub widgets: Vec<PlacedWidget>,
+}
+
+impl Default for WidgetLayout {
+    /// The first desktop: a clock, the mode and quick controls across the top, the System strip, then Projects and
+    /// Good night. Quick launch starts hidden: the desktop icons already launch apps.
+    fn default() -> Self {
+        let place = |kind: WidgetKind, column, row, hidden| PlacedWidget {
+            kind,
+            size: kind.default_footprint(),
+            column,
+            row,
+            pinned: false,
+            hidden,
+        };
+        Self {
+            widgets: vec![
+                place(WidgetKind::Clock, 0, 0, false),
+                place(WidgetKind::Workspace, 1, 0, false),
+                place(WidgetKind::Power, 2, 0, false),
+                place(WidgetKind::Telemetry, 0, 1, false),
+                place(WidgetKind::Projects, 0, 2, false),
+                place(WidgetKind::Night, 0, 4, false),
+                place(WidgetKind::QuickLaunch, 0, 5, true),
+            ],
+        }
+    }
+}
+
+impl WidgetLayout {
+    /// Repairs a layout read from disk: one entry per kind, supported footprints only, and every kind present
+    /// (new kinds from a newer Helios arrive hidden, so an update never rearranges someone's desktop).
+    pub fn sanitized(mut self) -> Self {
+        let mut seen = std::collections::BTreeSet::new();
+        self.widgets.retain(|widget| seen.insert(widget.kind));
+        for widget in &mut self.widgets {
+            if !widget.kind.supports(widget.size) {
+                widget.size = widget.kind.default_footprint();
+            }
+        }
+        for kind in WidgetKind::ALL {
+            if !seen.contains(&kind) {
+                self.widgets.push(PlacedWidget {
+                    kind,
+                    size: kind.default_footprint(),
+                    column: 0,
+                    row: u8::MAX,
+                    pinned: false,
+                    hidden: true,
+                });
+            }
+        }
+        self
+    }
+
+    pub fn get(&self, kind: WidgetKind) -> Option<&PlacedWidget> {
+        self.widgets.iter().find(|widget| widget.kind == kind)
+    }
+
+    fn get_mut(&mut self, kind: WidgetKind) -> Option<&mut PlacedWidget> {
+        self.widgets.iter_mut().find(|widget| widget.kind == kind)
+    }
+
+    /// Hidden widgets, offered by Add widget.
+    pub fn hidden(&self) -> Vec<WidgetKind> {
+        self.widgets.iter().filter(|widget| widget.hidden).map(|widget| widget.kind).collect()
+    }
+
+    /// Lays the visible widgets out on a `columns` × `rows` canvas. Widgets are placed in reading order of their
+    /// remembered spots; each keeps its spot when that is inside the canvas and free, otherwise it takes the first
+    /// free spot in reading order, and a widget with no room left is skipped. Every slot returned is inside the
+    /// canvas and no two overlap.
+    pub fn arrange(&self, columns: u8, rows: u8) -> Vec<Slot> {
+        let mut order: Vec<&PlacedWidget> = self.widgets.iter().filter(|widget| !widget.hidden).collect();
+        // Pinned widgets claim their spots first, so a moved neighbor can never push them away.
+        order.sort_by_key(|widget| (!widget.pinned, widget.row, widget.column));
+        let mut slots: Vec<Slot> = Vec::with_capacity(order.len());
+        for widget in order {
+            let wanted = Rect::new(widget.column, widget.row, widget.size);
+            let spot = if wanted.inside(columns, rows) && slots.iter().all(|slot| !slot.rect().overlaps(&wanted)) {
+                Some((widget.column, widget.row))
+            } else {
+                first_free(&slots, widget.size, columns, rows)
+            };
+            if let Some((column, row)) = spot {
+                slots.push(Slot { kind: widget.kind, size: widget.size, column, row, pinned: widget.pinned });
+            }
+        }
+        slots.sort_by_key(|slot| (slot.row, slot.column));
+        slots
+    }
+
+    /// Remembers the current arrangement, so moving one widget never shuffles the others on the next layout.
+    fn freeze(&mut self, columns: u8, rows: u8) {
+        for slot in self.arrange(columns, rows) {
+            if let Some(widget) = self.get_mut(slot.kind) {
+                widget.column = slot.column;
+                widget.row = slot.row;
+            }
+        }
+    }
+
+    /// Moves a widget so its top-left cell is (`column`, `row`). Refused for a pinned widget, a spot outside the
+    /// canvas, or one that would overlap another widget.
+    pub fn move_widget(&mut self, kind: WidgetKind, column: u8, row: u8, columns: u8, rows: u8) -> bool {
+        let slots = self.arrange(columns, rows);
+        let Some(current) = slots.iter().find(|slot| slot.kind == kind).copied() else { return false };
+        if current.pinned || (current.column, current.row) == (column, row) {
+            return false;
+        }
+        let wanted = Rect::new(column, row, current.size);
+        if !wanted.inside(columns, rows) || slots.iter().any(|slot| slot.kind != kind && slot.rect().overlaps(&wanted))
+        {
+            return false;
+        }
+        self.freeze(columns, rows);
+        let widget = self.get_mut(kind).expect("arranged widgets exist");
+        widget.column = column;
+        widget.row = row;
+        true
+    }
+
+    /// Whether `kind` could take `size` on this canvas: where it is, or anywhere free.
+    pub fn can_resize(&self, kind: WidgetKind, size: Footprint, columns: u8, rows: u8) -> bool {
+        self.resized_spot(kind, size, columns, rows).is_some()
+    }
+
+    fn resized_spot(&self, kind: WidgetKind, size: Footprint, columns: u8, rows: u8) -> Option<(u8, u8)> {
+        if !kind.supports(size) {
+            return None;
+        }
+        let slots = self.arrange(columns, rows);
+        let current = slots.iter().find(|slot| slot.kind == kind)?;
+        if current.size == size {
+            return None;
+        }
+        let others: Vec<Slot> = slots.iter().filter(|slot| slot.kind != kind).copied().collect();
+        let wanted = Rect::new(current.column, current.row, size);
+        if wanted.inside(columns, rows) && others.iter().all(|slot| !slot.rect().overlaps(&wanted)) {
+            Some((current.column, current.row))
+        } else {
+            first_free(&others, size, columns, rows)
+        }
+    }
+
+    /// Resizes a widget in place when the new footprint fits there, otherwise moves it to the first spot that fits.
+    pub fn resize(&mut self, kind: WidgetKind, size: Footprint, columns: u8, rows: u8) -> bool {
+        let Some((column, row)) = self.resized_spot(kind, size, columns, rows) else { return false };
+        self.freeze(columns, rows);
+        let widget = self.get_mut(kind).expect("arranged widgets exist");
+        widget.size = size;
+        widget.column = column;
+        widget.row = row;
+        true
+    }
+
+    pub fn hide(&mut self, kind: WidgetKind) -> bool {
+        match self.get_mut(kind) {
+            Some(widget) if !widget.hidden => {
+                widget.hidden = true;
+                widget.pinned = false;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Shows a hidden widget at the first free spot for its footprint (or its smallest one when that is all that
+    /// fits). Returns false when there is no room.
+    pub fn show(&mut self, kind: WidgetKind, columns: u8, rows: u8) -> bool {
+        if self.get(kind).is_none_or(|widget| !widget.hidden) {
+            return false;
+        }
+        let slots = self.arrange(columns, rows);
+        let preferred = self.get(kind).map(|widget| widget.size).unwrap_or(kind.default_footprint());
+        let candidates = std::iter::once(preferred).chain(kind.footprints().iter().copied());
+        let Some((size, (column, row))) =
+            candidates.filter_map(|size| first_free(&slots, size, columns, rows).map(|spot| (size, spot))).next()
+        else {
+            return false;
+        };
+        self.freeze(columns, rows);
+        let widget = self.get_mut(kind).expect("every kind is in a sanitized layout");
+        *widget = PlacedWidget { kind, size, column, row, pinned: false, hidden: false };
+        true
+    }
+
+    pub fn toggle_pinned(&mut self, kind: WidgetKind, columns: u8, rows: u8) -> bool {
+        if self.get(kind).is_none_or(|widget| widget.hidden) {
+            return false;
+        }
+        // Pin it where it is drawn now, not where it was once remembered.
+        self.freeze(columns, rows);
+        let widget = self.get_mut(kind).expect("checked above");
+        widget.pinned = !widget.pinned;
+        true
+    }
+}
+
+fn first_free(slots: &[Slot], size: Footprint, columns: u8, rows: u8) -> Option<(u8, u8)> {
+    (0..rows).flat_map(|row| (0..columns).map(move |column| (column, row))).find(|&(column, row)| {
+        let rect = Rect::new(column, row, size);
+        rect.inside(columns, rows) && slots.iter().all(|slot| !slot.rect().overlaps(&rect))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_valid(slots: &[Slot], columns: u8, rows: u8) {
+        for (i, a) in slots.iter().enumerate() {
+            assert!(a.rect().inside(columns, rows), "{a:?} is outside {columns}×{rows}");
+            for b in &slots[i + 1..] {
+                assert!(!a.rect().overlaps(&b.rect()), "{a:?} overlaps {b:?}");
+            }
+        }
+    }
+
+    fn spot(slots: &[Slot], kind: WidgetKind) -> Option<(u8, u8)> {
+        slots.iter().find(|slot| slot.kind == kind).map(|slot| (slot.column, slot.row))
+    }
+
+    #[test]
+    fn footprints_span_and_measure() {
+        assert_eq!(Footprint::Small.span(), (1, 1));
+        assert_eq!(Footprint::Medium.span(), (2, 1));
+        assert_eq!(Footprint::Large.span(), (2, 2));
+        assert_eq!(Footprint::Large.pixels(164., 12.), (340., 340.));
+        assert_eq!(Footprint::Medium.pixels(164., 12.), (340., 164.));
+        for kind in WidgetKind::ALL {
+            assert!(kind.supports(kind.default_footprint()), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn the_default_desktop_fits_three_columns_at_1080p() {
+        let layout = WidgetLayout::default().sanitized();
+        let slots = layout.arrange(3, 5);
+        assert_valid(&slots, 3, 5);
+        assert_eq!(slots.len(), 6, "every visible default widget fits");
+        assert_eq!(spot(&slots, WidgetKind::Clock), Some((0, 0)));
+        assert_eq!(spot(&slots, WidgetKind::Projects), Some((0, 2)));
+        assert_eq!(spot(&slots, WidgetKind::QuickLaunch), None, "hidden by default");
+    }
+
+    #[test]
+    fn widgets_flow_instead_of_clipping_on_small_canvases() {
+        let layout = WidgetLayout::default();
+        for (columns, rows) in [(2, 3), (2, 4), (3, 4), (2, 8), (4, 7), (8, 8)] {
+            let slots = layout.arrange(columns, rows);
+            assert_valid(&slots, columns, rows);
+        }
+        // Two columns: Power cannot keep column 2, so it flows to the first free cell.
+        let slots = layout.arrange(2, 8);
+        assert_eq!(spot(&slots, WidgetKind::Power), Some((0, 1)));
+        assert_eq!(slots.len(), 6);
+    }
+
+    #[test]
+    fn moves_snap_to_free_cells_only() {
+        let mut layout = WidgetLayout::default();
+        // Onto the free cell beside the System strip.
+        assert!(layout.move_widget(WidgetKind::Power, 2, 1, 3, 5));
+        assert_eq!(spot(&layout.arrange(3, 5), WidgetKind::Power), Some((2, 1)));
+        // Onto another widget, or off the canvas: refused.
+        assert!(!layout.move_widget(WidgetKind::Power, 0, 0, 3, 5));
+        assert!(!layout.move_widget(WidgetKind::Projects, 2, 2, 3, 5));
+        assert!(!layout.move_widget(WidgetKind::Power, 3, 0, 3, 5));
+    }
+
+    #[test]
+    fn pinned_widgets_hold_their_place() {
+        let mut layout = WidgetLayout::default();
+        assert!(layout.toggle_pinned(WidgetKind::Power, 3, 5));
+        assert!(!layout.move_widget(WidgetKind::Power, 2, 1, 3, 5));
+        assert!(layout.toggle_pinned(WidgetKind::Power, 3, 5));
+        assert!(layout.move_widget(WidgetKind::Power, 2, 1, 3, 5));
+    }
+
+    #[test]
+    fn resizing_grows_in_place_or_moves_to_room() {
+        let mut layout = WidgetLayout::default();
+        // System grows to large: Projects is below it, so it moves to the first 2×2 hole (below Good night).
+        assert!(!layout.can_resize(WidgetKind::Telemetry, Footprint::Large, 3, 6), "no 2×2 hole on six rows");
+        assert!(layout.can_resize(WidgetKind::Telemetry, Footprint::Large, 3, 7));
+        assert!(layout.resize(WidgetKind::Telemetry, Footprint::Large, 3, 7));
+        let slots = layout.arrange(3, 7);
+        assert_valid(&slots, 3, 7);
+        assert_eq!(spot(&slots, WidgetKind::Telemetry), Some((0, 5)));
+        assert_eq!(slots.iter().find(|s| s.kind == WidgetKind::Telemetry).unwrap().size, Footprint::Large);
+        // Shrinking back fits in place.
+        assert!(layout.resize(WidgetKind::Telemetry, Footprint::Medium, 3, 7));
+        assert_eq!(spot(&layout.arrange(3, 7), WidgetKind::Telemetry), Some((0, 5)));
+        // Unsupported footprints are refused.
+        assert!(!layout.can_resize(WidgetKind::Power, Footprint::Large, 3, 7));
+        assert!(!layout.resize(WidgetKind::Power, Footprint::Large, 3, 7));
+    }
+
+    #[test]
+    fn hide_and_show_find_room() {
+        let mut layout = WidgetLayout::default();
+        assert!(layout.hide(WidgetKind::Telemetry));
+        assert!(!layout.hide(WidgetKind::Telemetry));
+        assert!(layout.hidden().contains(&WidgetKind::Telemetry));
+        assert!(layout.show(WidgetKind::QuickLaunch, 3, 6));
+        let slots = layout.arrange(3, 6);
+        assert_valid(&slots, 3, 6);
+        assert!(spot(&slots, WidgetKind::QuickLaunch).is_some());
+        // A full canvas has no room for another widget.
+        let mut full = WidgetLayout::default();
+        assert!(!full.show(WidgetKind::QuickLaunch, 2, 2));
+    }
+
+    #[test]
+    fn sanitizing_repairs_files_from_other_versions() {
+        let json = r#"{ "widgets": [
+            { "kind": "clock", "size": "large", "column": 0, "row": 0 },
+            { "kind": "clock", "size": "small", "column": 1, "row": 0 },
+            { "kind": "power", "size": "small", "column": 2, "row": 0, "pinned": true }
+        ] }"#;
+        let layout: WidgetLayout = serde_json::from_str(json).unwrap();
+        let layout = layout.sanitized();
+        assert_eq!(layout.widgets.iter().filter(|w| w.kind == WidgetKind::Clock).count(), 1);
+        assert_eq!(layout.get(WidgetKind::Clock).unwrap().size, Footprint::Small, "large is not a clock size");
+        assert!(layout.get(WidgetKind::Power).unwrap().pinned);
+        assert_eq!(layout.widgets.len(), WidgetKind::ALL.len());
+        assert!(layout.get(WidgetKind::Projects).unwrap().hidden, "kinds the file did not know arrive hidden");
+        let round: WidgetLayout = serde_json::from_str(&serde_json::to_string(&layout).unwrap()).unwrap();
+        assert_eq!(round, layout);
+    }
+}

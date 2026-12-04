@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use helios_ipc::shell::ShellMode;
 use serde::{Deserialize, Serialize};
 
+use crate::widget_grid::WidgetLayout;
+
 pub const FILE_NAME: &str = "shell-state.json";
 const MAX_FILE_BYTES: u64 = 256 * 1024;
 pub const MAX_PINNED_FOLDERS: usize = 12;
@@ -24,6 +26,8 @@ pub struct ShellState {
     pub dock_apps: Vec<String>,
     /// `HH:MM`, the end of the Good night timeline.
     pub wake: String,
+    /// The desktop widgets: which show, where, and at what footprint.
+    pub widgets: WidgetLayout,
 }
 
 impl Default for ShellState {
@@ -36,6 +40,7 @@ impl Default for ShellState {
             pinned_folders: Vec::new(),
             dock_apps: Vec::new(),
             wake: "07:00".into(),
+            widgets: WidgetLayout::default(),
         }
     }
 }
@@ -48,7 +53,9 @@ impl ShellState {
             }
             serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
         };
-        read().unwrap_or_default()
+        let mut state = read().unwrap_or_default();
+        state.widgets = std::mem::take(&mut state.widgets).sanitized();
+        state
     }
 
     /// Writes through a temporary file, so a crash mid-write never leaves half a file.

@@ -14,6 +14,7 @@ mod state;
 mod store;
 mod theme;
 mod views;
+mod widget_grid;
 mod win32;
 
 use std::path::PathBuf;

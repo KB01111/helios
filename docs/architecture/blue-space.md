@@ -80,3 +80,28 @@ and particles use the Blue Space palette (`BlueSpaceTokens.AmbientColors`).
   preference (`DesktopFeel.TransitionMs`). Spring periods and delays are unaffected.
 - **Quiet desktop.** Menu sounds play in Play, the library and whenever a controller drives
   (`DesktopFeel.MenuSounds`); the Work desktop is silent with a mouse and keyboard.
+
+## Desktop widgets
+
+The hero banner and the scrolling card rail are gone. The right-hand side of the desktop is a canvas of square cells
+(`widgetCell` 164 px, `cardGap` 12 px) holding live widgets, each its own GPUI entity with its own refresh cadence.
+
+| Widget | Footprints | Interaction in place |
+| --- | --- | --- |
+| Clock | Small, Medium | Greeting, mono time, localized date |
+| Mode | Small | Work, Play and Games pills |
+| Controls | Small | Lock, Display off, Sound, Network |
+| System | Medium, Large | CPU and memory meters, Task Manager |
+| Night | Medium, Large | Sleep left, Display off, Lock |
+| Projects | Medium, Large | Pinned folders (scrolls), drop a folder to pin |
+| Quick launch | Medium, Large | Dock and desktop pins, All apps |
+
+- **Footprints:** Small 1×1, Medium 2×1, Large 2×2 cells. A widget offers only the sizes it supports.
+- **Right-click a widget:** resize, Configure (where there is something to configure), Pin in place / Unpin, Hide,
+  Edit widgets. Right-click the canvas to enter Edit widgets or add a hidden widget.
+- **Edit widgets:** widgets become labeled outlines over the visible cell grid. Drag one: an accent outline marks a
+  free landing spot and a red one a blocked spot. Pinned widgets stay put. Hidden widgets come back from the Add chips.
+- **Layout rules** live in `widget_grid.rs` (pure and tested): pinned widgets keep their cells first, the rest keep
+  theirs when free and otherwise take the first free spot in reading order. A widget never clips: if nothing fits,
+  it waits off the canvas. The layout is saved in `shell-state.json` (`widgets`).
+- **Hover:** the hairline brightens to `hairlineHover` and the glass lifts a shade. Widgets never scale or tilt.
