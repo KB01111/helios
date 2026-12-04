@@ -1,36 +1,269 @@
 //! The dock: one floating glass pill in four zones divided by hairlines. (1) the ✦ orb, the quick launcher;
 //! (2) All apps and a few non-duplicated utilities; (3) pinned and running apps, with a glowing pill under each
-//! running one; (4) `+` to pin more. It repaints only when the set of running apps or their focus changes.
+//! running one; (4) `+` to pin more. Only the app artwork moves, so pointer targets stay fixed.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Context, ElementId, Entity, FontWeight, ImageSource, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, div, img, point, px,
+    AnyElement, Bounds, Context, Entity, FontWeight, ImageSource, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Task, Window, WindowVisibility, anchored, deferred, div, img, point, px, size,
 };
 
 use super::Anchor;
+use super::dock_preview::LiveThumbnail;
 use super::widgets::{MenuItem, icon_button, render_menu, tooltip};
 use crate::store::{DockApp, Store, StoreEvent};
-use crate::theme::{ThemeGlobal, active_pill, chip, chip_hover, glyph, hsla, icon, island, theme};
+use crate::theme::{ThemeGlobal, active_pill, chip, chip_hover, glass_shadow, glyph, hsla, icon, island, theme};
 use crate::win32;
+
+const SLOT: f32 = 50.;
+const GAP: f32 = 4.;
+const PREVIEW_DELAY: Duration = Duration::from_millis(330);
+const WAVE_DURATION: Duration = Duration::from_millis(160);
+
+#[derive(Clone, Copy, Default)]
+struct Wave {
+    x: f32,
+    strength: f32,
+}
+
+impl Wave {
+    fn amount(self, index: usize) -> f32 {
+        let distance = (self.x - index as f32 * (SLOT + GAP)).abs();
+        let weight = (1. - distance / (2. * (SLOT + GAP))).max(0.);
+        self.strength * weight * weight
+    }
+}
+
+struct Motion {
+    from: Wave,
+    to: Wave,
+    started: Instant,
+    enabled: bool,
+}
+
+impl Motion {
+    fn sample(&self, now: Instant) -> (Wave, bool) {
+        let progress = now.duration_since(self.started).as_secs_f32() / WAVE_DURATION.as_secs_f32();
+        if !self.enabled || progress >= 1. {
+            return (self.to, false);
+        }
+        let eased = 1. - (1. - progress).powi(3);
+        (
+            Wave {
+                x: self.from.x + (self.to.x - self.from.x) * eased,
+                strength: self.from.strength + (self.to.strength - self.from.strength) * eased,
+            },
+            true,
+        )
+    }
+
+    fn retarget(&mut self, x: Option<f32>) {
+        let to = Wave { x: x.unwrap_or(self.to.x), strength: if x.is_some() && self.enabled { 1. } else { 0. } };
+        if to.x == self.to.x && to.strength == self.to.strength {
+            return;
+        }
+        let now = Instant::now();
+        let (mut from, _) = self.sample(now);
+        if from.strength == 0. {
+            from.x = to.x;
+        }
+        (self.from, self.to, self.started) = (from, to, now);
+    }
+}
+
+struct Card {
+    title: String,
+    running: bool,
+    image: Option<LiveThumbnail>,
+}
+
+struct Hover {
+    id: String,
+    index: usize,
+    source: Option<(isize, u32)>,
+    card: Option<Card>,
+}
+
+fn source_for(app: &DockApp) -> Option<(isize, u32)> {
+    app.preview_window().map(|window| (window.hwnd, window.pid))
+}
 
 pub struct Dock {
     store: Entity<Store>,
-    menu: Option<(Anchor, DockApp)>,
+    menu: Option<(Anchor, SharedString)>,
+    slots: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+    hover: Option<Hover>,
+    show_card: Option<Task<()>>,
+    motion: Motion,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Dock {
-    pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
+    pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![
-            cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
-            cx.subscribe(&store, |_, _, event, cx| {
+            cx.observe_global::<ThemeGlobal>(|this, cx| {
+                this.dismiss(cx);
+                cx.notify();
+            }),
+            cx.observe_window_bounds(window, |this, _, cx| this.dismiss(cx)),
+            cx.observe_window_visibility(window, |this, visibility, _, cx| {
+                if visibility != WindowVisibility::Visible {
+                    this.dismiss(cx);
+                }
+            }),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if !window.is_window_active() {
+                    this.dismiss(cx);
+                }
+            }),
+            cx.subscribe(&store, |this, store, event, cx| {
+                if matches!(event, StoreEvent::Drawer | StoreEvent::Windowed | StoreEvent::Mode | StoreEvent::ResetView)
+                {
+                    this.dismiss(cx);
+                }
+                if *event == StoreEvent::Running {
+                    let entries = &store.read(cx).dock;
+                    if this.menu.as_ref().is_some_and(|(_, id)| !entries.iter().any(|app| app.id() == id.as_ref())) {
+                        this.menu = None;
+                    }
+                    if this.hover.as_ref().is_some_and(|hover| {
+                        !entries
+                            .get(hover.index)
+                            .is_some_and(|app| app.id() == hover.id && source_for(app) == hover.source)
+                    }) {
+                        this.dismiss(cx);
+                    }
+                }
                 if matches!(event, StoreEvent::Running | StoreEvent::Icons | StoreEvent::Drawer) {
                     cx.notify();
                 }
             }),
         ];
-        Self { store, menu: None, _subscriptions: subscriptions }
+        Self {
+            store,
+            menu: None,
+            slots: Rc::default(),
+            hover: None,
+            show_card: None,
+            motion: Motion {
+                from: Wave::default(),
+                to: Wave::default(),
+                started: Instant::now() - WAVE_DURATION,
+                enabled: true,
+            },
+            _subscriptions: subscriptions,
+        }
+    }
+
+    pub fn dismiss(&mut self, cx: &mut Context<Self>) {
+        self.show_card = None;
+        if self.hover.take().is_some() || self.motion.to.strength > 0. {
+            self.motion.retarget(None);
+            cx.notify();
+        }
+    }
+
+    fn pointer_moved(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu.is_some() || self.store.read(cx).drawer.is_some() {
+            return;
+        }
+        let hit = {
+            let slots = self.slots.borrow();
+            slots.iter().position(|slot| slot.contains(&position)).and_then(|index| {
+                let app = self.store.read(cx).dock.get(index)?;
+                Some((index, app.id().to_owned(), source_for(app), f32::from(position.x - slots[0].center().x)))
+            })
+        };
+        let Some((index, id, source, x)) = hit else {
+            self.dismiss(cx);
+            return;
+        };
+        if self.hover.as_ref().is_none_or(|hover| hover.id != id) {
+            if self.hover.is_none() {
+                self.motion.enabled = win32::animations_enabled();
+            }
+            self.hover = Some(Hover { id, index, source, card: None });
+            self.show_card = Some(cx.spawn_in(window, async move |dock, cx| {
+                cx.background_executor().timer(PREVIEW_DELAY).await;
+                let _ = dock.update_in(cx, |this, window, cx| this.open_card(window, cx));
+            }));
+            cx.notify();
+        }
+        if self.motion.enabled && ((x - self.motion.to.x).abs() >= 0.5 || self.motion.to.strength == 0.) {
+            self.motion.retarget(Some(x));
+            cx.notify();
+        }
+    }
+
+    fn open_card(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(hover) = self.hover.as_mut() else { return };
+        let slots = self.slots.borrow();
+        if !window.is_window_hovered()
+            || !slots.get(hover.index).is_some_and(|slot| slot.contains(&window.mouse_position()))
+        {
+            return;
+        }
+        let Some(app) = self.store.read(cx).dock.get(hover.index).filter(|app| app.id() == hover.id) else { return };
+        let source = app.preview_window();
+        hover.card = Some(Card {
+            title: source.map_or_else(|| app.title.clone(), |window| window.title.clone()),
+            running: !app.windows.is_empty(),
+            image: source.and_then(|source| LiveThumbnail::open(window, source)),
+        });
+        cx.notify();
+    }
+
+    fn render_card(&mut self, window: &Window, t: &helios_theme::Theme) -> Option<AnyElement> {
+        let hover = self.hover.as_mut()?;
+        let card = hover.card.as_mut()?;
+        let slot = *self.slots.borrow().get(hover.index)?;
+        let viewport = window.viewport_size();
+        if viewport.width < px(32.) {
+            return None;
+        }
+        let width = px(if card.running { 304. } else { 190. }).min(viewport.width - px(16.));
+        let left = (slot.center().x - width / 2.).clamp(px(8.), viewport.width - width - px(8.));
+        let bottom = slot.top() - px(23.);
+        let media = Bounds::new(point(left + px(8.), bottom - px(172.)), size(width - px(16.), px(164.)));
+        let image_visible = card.image.as_mut().is_some_and(|image| image.present(media, window.scale_factor()));
+        if !image_visible {
+            card.image = None;
+        }
+        let title =
+            div().min_w_0().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).truncate().child(card.title.clone());
+        let content = div()
+            .w(width)
+            .bg(hsla(t.color.glass_elevated).opacity(1.))
+            .border_1()
+            .border_color(hsla(t.color.accent_bright).opacity(0.24))
+            .rounded(px(18.))
+            .shadow(glass_shadow(t))
+            .flex()
+            .flex_col()
+            .p(px(7.))
+            .child(div().h(px(28.)).px(px(5.)).flex().items_center().child(title))
+            .when(image_visible, |this| {
+                this.child(div().h(media.size.height).rounded(px(11.)).bg(hsla(t.color.wallpaper_top)))
+            })
+            .when(card.running && !image_visible, |this| {
+                this.child(
+                    div()
+                        .h(px(22.))
+                        .px(px(5.))
+                        .text_size(px(12.))
+                        .text_color(hsla(t.color.text_secondary))
+                        .child("Preview unavailable"),
+                )
+            });
+        Some(
+            deferred(anchored().anchor(gpui::Anchor::BottomLeft).position(point(left, bottom)).child(content))
+                .into_any_element(),
+        )
     }
 }
 
@@ -39,7 +272,14 @@ fn divider(t: &helios_theme::Theme) -> impl IntoElement {
 }
 
 impl Render for Dock {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.hover.is_some() && !window.is_window_hovered() {
+            self.dismiss(cx);
+        }
+        let (wave, animating) = self.motion.sample(Instant::now());
+        if animating {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
         let t = theme(cx);
         let accent = hsla(t.color.accent);
         let accent_bright = hsla(t.color.accent_bright);
@@ -119,46 +359,65 @@ impl Render for Dock {
             .enumerate()
             .map(|(index, entry)| {
                 let image = self.store.update(cx, |store, _| store.icon(&entry.key, &entry.icon_source));
-                let key = entry.key.clone();
-                let context = entry.clone();
-                let running = entry.windows > 0;
-                div()
-                    .id(ElementId::NamedInteger("dock-app".into(), index as u64))
-                    .relative()
-                    .size(px(44.))
-                    .flex_none()
+                let id = SharedString::from(entry.id().to_owned());
+                let activate = id.clone();
+                let context = id.clone();
+                let amount = wave.amount(index);
+                let artwork_size = px(32. + 16. * amount);
+                let artwork = div()
+                    .absolute()
+                    .bottom(px(9. + 10. * amount))
+                    .left(px(SLOT / 2.) - artwork_size / 2.)
+                    .size(artwork_size)
                     .flex()
                     .items_center()
                     .justify_center()
+                    .map(|this| match image {
+                        Some(image) => this.child(img(ImageSource::Render(image)).size_full()),
+                        None => this.rounded(px(9.)).bg(hsla(t.color.glass_elevated)).child(
+                            div()
+                                .text_size(px(17. + 6. * amount))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(accent_bright)
+                                .child(
+                                    entry
+                                        .title
+                                        .chars()
+                                        .next()
+                                        .map(|c| c.to_uppercase().to_string())
+                                        .unwrap_or_default(),
+                                ),
+                        ),
+                    });
+                div()
+                    .id(id)
+                    .relative()
+                    .w(px(SLOT))
+                    .h(px(46.))
+                    .flex_none()
                     .rounded(px(12.))
                     .cursor_pointer()
                     .when(entry.focused, |this| this.bg(gpui::white().opacity(0.08)))
-                    .hover(|s| s.top(px(-3.)).bg(gpui::white().opacity(0.10)))
-                    .tooltip(tooltip(entry.title.clone()))
+                    .hover(|s| s.bg(gpui::white().opacity(0.10)))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.store.update(cx, |s, cx| s.activate_dock(&key, cx));
+                        this.dismiss(cx);
+                        this.store.update(cx, |s, cx| s.activate_dock(activate.as_ref(), cx));
                     }))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            this.dismiss(cx);
                             this.menu = Some((event.position, context.clone()));
                             cx.notify();
                         }),
                     )
-                    .map(|this| match image {
-                        Some(image) => this.child(img(ImageSource::Render(image)).size(px(30.))),
-                        None => this.child(
-                            div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).text_color(accent_bright).child(
-                                entry.title.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default(),
-                            ),
-                        ),
-                    })
-                    .when(running, |this| {
+                    .child(artwork)
+                    .when(!entry.windows.is_empty(), |this| {
                         this.child(
                             div()
                                 .absolute()
-                                .bottom(px(-5.))
-                                .left(px(16.))
+                                .bottom(px(1.))
+                                .left(px((SLOT - 12.) / 2.))
                                 .w(px(12.))
                                 .h(px(3.))
                                 .rounded_full()
@@ -182,7 +441,8 @@ impl Render for Dock {
             add_store.update(cx, |s, cx| s.set_drawer(Some(Default::default()), cx))
         });
 
-        let menu = self.menu.as_ref().map(|(anchor, entry)| {
+        let menu = self.menu.as_ref().and_then(|(anchor, id)| {
+            let entry = entries.iter().find(|app| app.id() == id.as_ref())?;
             let entity = cx.entity().downgrade();
             let mut items = Vec::new();
             if let Some(app) = entry.app.clone() {
@@ -196,30 +456,100 @@ impl Render for Dock {
                     pin_store.update(cx, |s, cx| s.toggle_dock_app(&pin_app.id, cx))
                 }));
             }
-            if entry.windows > 0 {
-                let key = entry.key.clone();
-                items.push(MenuItem::new("Bring to front", move |_, _| win32::focus_app_window(&key)));
+            if !entry.windows.is_empty() {
+                let id = entry.id().to_owned();
+                let store = self.store.clone();
+                items.push(MenuItem::new("Bring to front", move |_, cx| {
+                    if let Some(window) =
+                        store.read(cx).dock.iter().find(|app| app.id() == id).and_then(|app| app.windows.first())
+                    {
+                        win32::focus_task_window(window);
+                    }
+                }));
             }
-            render_menu(&t, "dock-menu", *anchor, items, move |_, cx| {
+            Some(render_menu(&t, "dock-menu", *anchor, items, move |_, cx| {
                 let _ = entity.update(cx, |this, cx| {
                     this.menu = None;
                     cx.notify();
                 });
-            })
+            }))
         });
 
+        let slots = self.slots.clone();
+        let rail = div()
+            .id("dock-apps")
+            // The scroll surface has room for the lifted artwork above the glass.
+            .h(px(t.metrics.dock_height + 24.))
+            .mt(px(-24.))
+            .pt(px(24.))
+            .min_w_0()
+            .overflow_x_scroll()
+            .overflow_y_hidden()
+            .flex()
+            .items_center()
+            .on_hover(cx.listener(|this, hovered, _, cx| {
+                if !hovered {
+                    this.dismiss(cx);
+                }
+            }))
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
+                if event.pressed_button.is_none() {
+                    this.pointer_moved(event.position, window, cx);
+                } else {
+                    this.dismiss(cx);
+                }
+            }))
+            .on_scroll(cx.listener(|this, _, _, cx| this.dismiss(cx)))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(GAP))
+                    .children(apps)
+                    .on_children_prepainted(move |bounds, _, _| *slots.borrow_mut() = bounds),
+            );
+        let card = self.render_card(window, &t);
         island(&t)
+            .max_w((window.viewport_size().width - px(24.)).max(px(0.)))
             .h(px(t.metrics.dock_height))
             .px(px(10.))
             .gap(px(2.))
             .child(orb)
             .child(divider(&t))
             .child(div().flex().items_center().gap(px(6.)).child(all_apps).child(utilities))
-            .when(!entries.is_empty(), |this| {
-                this.child(divider(&t)).child(div().flex().items_center().gap(px(4.)).children(apps))
-            })
+            .when(!entries.is_empty(), |this| this.child(divider(&t)).child(rail))
             .child(divider(&t))
             .child(customize)
             .children(menu)
+            .children(card)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn magnification_peaks_at_the_pointer_and_falls_off_to_the_neighbors() {
+        let wave = Wave { x: 2. * (SLOT + GAP), strength: 1. };
+        assert!(wave.amount(2) > wave.amount(1));
+        assert_eq!(wave.amount(1), wave.amount(3));
+        assert!(wave.amount(1) > wave.amount(0));
+        assert_eq!(wave.amount(4), 0.);
+    }
+
+    #[test]
+    fn easing_settles_without_requesting_more_frames() {
+        let now = Instant::now();
+        let motion = Motion { from: Wave::default(), to: Wave { x: 0., strength: 1. }, started: now, enabled: true };
+        let (initial, animating) = motion.sample(now);
+        assert!(animating);
+        assert_eq!(initial.strength, 0.);
+        let (halfway, animating) = motion.sample(now + WAVE_DURATION / 2);
+        assert!(animating && halfway.strength > 0. && halfway.strength < 1.);
+        let (final_wave, animating) = motion.sample(now + WAVE_DURATION);
+        assert!(!animating);
+        assert_eq!(final_wave.strength, 1.);
     }
 }

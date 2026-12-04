@@ -87,6 +87,8 @@ The shell also keeps `shell-state.json` there. It holds the mode, whether the wi
   - Shell enumeration (AppsFolder), icon extraction and window scans run on worker threads.
   - Icons are extracted on an STA thread and cached as `RenderImage`s.
   - WinEvent hooks coalesce window changes into one rescan per 150 ms.
+  - Dock icons magnify around the pointer with fixed click targets. GPUI requests frames only while they are moving and respects the Windows animation setting.
+  - Hover over a running app for a live preview of its first available window. DWM composites one thumbnail into an owned window that leaves keyboard focus alone. Moving away releases the thumbnail. Helios shows the app name when a pinned app is closed and indicates when a running window cannot be previewed.
 - **Window:**
   - As the desktop it is fullscreen, frameless, `WS_EX_TOOLWINDOW` (not in Alt+Tab or the taskbar), with no DWM border and square corners.
   - F11 or the Helios mode pill toggles a windowed preview: 1600×960, rounded corners, in the taskbar.
