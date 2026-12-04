@@ -421,6 +421,7 @@ pub fn focus_task_window(window: &TaskWindow) {
 pub fn desktop_occluded(shell: HWND) -> bool {
     use windows::Win32::Foundation::RECT;
     use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+    use windows::Win32::UI::WindowsAndMessaging::GetClassNameW;
     let rect = |r: RECT| (r.left, r.top, r.right, r.bottom);
     // SAFETY: plain window queries; a stale or null handle only makes them fail.
     unsafe {
@@ -432,7 +433,15 @@ pub fn desktop_occluded(shell: HWND) -> bool {
         }
         let foreground = GetForegroundWindow();
         let mut window = RECT::default();
-        let other = !foreground.is_invalid() && foreground != shell && GetWindowRect(foreground, &mut window).is_ok();
+        let other = !foreground.is_invalid()
+            && foreground != shell
+            && {
+                let mut class = [0u16; 32];
+                let len = GetClassNameW(foreground, &mut class) as usize;
+                let class = &class[..len];
+                class != w!("Progman").as_wide() && class != w!("WorkerW").as_wide()
+            }
+            && GetWindowRect(foreground, &mut window).is_ok();
         crate::occlusion::occluded(
             other.then(|| rect(window)),
             other && IsZoomed(foreground).as_bool(),

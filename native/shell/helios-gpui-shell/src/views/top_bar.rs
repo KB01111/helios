@@ -79,8 +79,14 @@ impl TopBar {
                 cx.background_executor().timer(until_next_minute()).await;
                 let updated = this.update(cx, |this, cx| {
                     let (now, date, battery) = (now_minute(), win32::localized_date().into(), quick::battery());
-                    if now != this.now || date != this.date || battery != this.battery {
-                        (this.now, this.date, this.battery) = (now, date, battery);
+                    let twenty_four_hour = win32::uses_24_hour_clock();
+                    if now != this.now
+                        || date != this.date
+                        || battery != this.battery
+                        || twenty_four_hour != this.twenty_four_hour
+                    {
+                        (this.now, this.date, this.battery, this.twenty_four_hour) =
+                            (now, date, battery, twenty_four_hour);
                         cx.notify();
                     }
                 });
@@ -184,6 +190,8 @@ impl TopBar {
         let tint = hsla(t.color.text_body);
         div()
             .id("control-center-trigger")
+            .tab_index(0)
+            .focus_visible(|s| s.border_1().border_color(hsla(t.color.accent_bright)))
             .h(px(26.))
             .px(px(10.))
             .flex()

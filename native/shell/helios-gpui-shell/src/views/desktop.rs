@@ -291,17 +291,26 @@ impl DesktopCanvas {
             .items_center()
             .justify_between()
             .gap(px(8.))
-            .child(eyebrow(t, if editing { "EDIT WIDGETS" } else { "WIDGETS" }, t.type_scale.eyebrow))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .min_w_0()
-                    .overflow_hidden()
-                    .when(editing, |this| this.children(waiting).children(add_chips).child(done))
-                    .when(!editing, |this| this.child(edit)),
-            )
+            .child(div().flex_none().child(eyebrow(
+                t,
+                if editing { "EDIT WIDGETS" } else { "WIDGETS" },
+                t.type_scale.eyebrow,
+            )))
+            .when(editing, |this| {
+                this.child(
+                    div()
+                        .id("widget-edit-chips")
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .overflow_x_scroll()
+                        .children(waiting.chain(add_chips).map(|chip| chip.flex_none())),
+                )
+                .child(div().flex_none().child(done))
+            })
+            .when(!editing, |this| this.child(edit))
     }
 }
 

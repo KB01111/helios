@@ -81,7 +81,7 @@ internal sealed class GraphicsEngine
             return;
         WorkDesktop = workDesktop;
         Motion.WorkDesktop = workDesktop;
-        Refresh();
+        Refresh(refreshTransitions: true);
     }
 
     internal void SetSuspended(bool suspended)
@@ -92,11 +92,17 @@ internal sealed class GraphicsEngine
         SuspendedChanged?.Invoke();
     }
 
-    private void Refresh()
+    private void Refresh() => Refresh(refreshTransitions: false);
+
+    private void Refresh(bool refreshTransitions)
     {
         var next = Build();
         if (next == Profile)
+        {
+            if (refreshTransitions)
+                ShellTransitions.Refresh();
             return;
+        }
         Profile = next;
         Motion.Enabled = next.Motion;
         ShellTransitions.Refresh();

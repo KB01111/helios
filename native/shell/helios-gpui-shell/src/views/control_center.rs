@@ -5,6 +5,7 @@
 //! System values are read on background threads each time it opens (`crate::quick`), painted from the last known
 //! values meanwhile, and changed optimistically: a slider moves at once and the system catches up.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -25,6 +26,45 @@ pub const WIDTH: f32 = 348.;
 /// The width inside the panel's 12 px padding and 1 px border.
 const INNER: f32 = WIDTH - 2. * 12. - 2.;
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Generations {
+    refresh: u64,
+    edit: u64,
+}
+
+impl Generations {
+    fn begin_refresh(&mut self, writing: bool) -> Option<Self> {
+        self.refresh += 1;
+        // A read started during a write could return the old device state even after that write finishes.
+        (!writing).then_some(*self)
+    }
+}
+
+struct Writes<T> {
+    active: bool,
+    pending: VecDeque<T>,
+}
+
+impl<T> Default for Writes<T> {
+    fn default() -> Self {
+        Self { active: false, pending: VecDeque::new() }
+    }
+}
+
+enum AudioEdit {
+    Volume(f32),
+    Mute(bool),
+}
+
+impl AudioEdit {
+    fn apply(self) {
+        match self {
+            Self::Volume(volume) => quick::set_volume(volume),
+            Self::Mute(muted) => quick::set_muted(muted),
+        }
+    }
+}
+
 pub struct ControlCenter {
     store: Entity<Store>,
     focus: FocusHandle,
@@ -32,10 +72,15 @@ pub struct ControlCenter {
     /// When it last closed: a click on the trigger that closed it (as a click outside) must not reopen it.
     closed_at: Option<Instant>,
     audio: Option<Audio>,
+    audio_generation: Generations,
+    audio_writes: Writes<AudioEdit>,
     bluetooth: Option<bool>,
+    bluetooth_generation: Generations,
     bluetooth_busy: bool,
     battery: Option<Battery>,
     brightness: Option<u8>,
+    brightness_generation: Generations,
+    brightness_writes: Writes<u8>,
     g_helper: Option<PathBuf>,
     _subscriptions: Vec<Subscription>,
 }
@@ -61,10 +106,15 @@ impl ControlCenter {
             open,
             closed_at: None,
             audio: None,
+            audio_generation: Generations::default(),
+            audio_writes: Writes::default(),
             bluetooth: None,
+            bluetooth_generation: Generations::default(),
             bluetooth_busy: false,
             battery: quick::battery(),
             brightness: None,
+            brightness_generation: Generations::default(),
+            brightness_writes: Writes::default(),
             g_helper: None,
             _subscriptions: subscriptions,
         };
@@ -101,33 +151,45 @@ impl ControlCenter {
     /// others.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.battery = quick::battery();
-        let executor = cx.background_executor().clone();
-        cx.spawn(async move |this, cx| {
-            let audio = executor.spawn(async { quick::audio() }).await;
-            let _ = this.update(cx, |this, cx| {
-                this.audio = audio;
-                cx.notify();
-            });
-        })
-        .detach();
-        let executor = cx.background_executor().clone();
-        cx.spawn(async move |this, cx| {
-            let bluetooth = executor.spawn(async { quick::bluetooth() }).await;
-            let _ = this.update(cx, |this, cx| {
-                this.bluetooth = bluetooth;
-                cx.notify();
-            });
-        })
-        .detach();
-        let executor = cx.background_executor().clone();
-        cx.spawn(async move |this, cx| {
-            let brightness = executor.spawn(async { quick::brightness() }).await;
-            let _ = this.update(cx, |this, cx| {
-                this.brightness = brightness;
-                cx.notify();
-            });
-        })
-        .detach();
+        if let Some(generation) = self.audio_generation.begin_refresh(self.audio_writes.active) {
+            let executor = cx.background_executor().clone();
+            cx.spawn(async move |this, cx| {
+                let audio = executor.spawn(async { quick::audio() }).await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.audio_generation == generation {
+                        this.audio = audio;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        if let Some(generation) = self.bluetooth_generation.begin_refresh(self.bluetooth_busy) {
+            let executor = cx.background_executor().clone();
+            cx.spawn(async move |this, cx| {
+                let bluetooth = executor.spawn(async { quick::bluetooth() }).await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.bluetooth_generation == generation {
+                        this.bluetooth = bluetooth;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        if let Some(generation) = self.brightness_generation.begin_refresh(self.brightness_writes.active) {
+            let executor = cx.background_executor().clone();
+            cx.spawn(async move |this, cx| {
+                let brightness = executor.spawn(async { quick::brightness() }).await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.brightness_generation == generation {
+                        this.brightness = brightness;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
         let targets: Vec<String> = self.store.read(cx).apps.iter().filter_map(|app| app.target.clone()).collect();
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
@@ -142,6 +204,43 @@ impl ControlCenter {
         .detach();
     }
 
+    /// Runs one writer per queue. Only the UI thread touches pending edits, so finishing a write and
+    /// choosing the next one cannot race a new submission.
+    fn queue_write<T: Send + 'static>(
+        &mut self,
+        value: T,
+        queue: fn(&mut Self) -> &mut Writes<T>,
+        apply: fn(T),
+        latest_only: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let writes = queue(self);
+        if writes.active {
+            if latest_only {
+                writes.pending.clear();
+            }
+            writes.pending.push_back(value);
+            return;
+        }
+        writes.active = true;
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let mut value = value;
+            loop {
+                executor.spawn(async move { apply(value) }).await;
+                let next = this.update(cx, |this, _| {
+                    let writes = queue(this);
+                    let next = writes.pending.pop_front();
+                    writes.active = next.is_some();
+                    next
+                });
+                let Ok(Some(next)) = next else { break };
+                value = next;
+            }
+        })
+        .detach();
+    }
+
     fn set_volume(&mut self, volume: f32, cx: &mut Context<Self>) {
         let Some(audio) = self.audio.as_mut() else { return };
         if audio.volume == volume && !audio.muted {
@@ -149,7 +248,8 @@ impl ControlCenter {
         }
         audio.volume = volume;
         audio.muted = false;
-        cx.background_executor().spawn(async move { quick::set_volume(volume) }).detach();
+        self.audio_generation.edit += 1;
+        self.queue_write(AudioEdit::Volume(volume), |this| &mut this.audio_writes, AudioEdit::apply, false, cx);
         cx.notify();
     }
 
@@ -157,7 +257,8 @@ impl ControlCenter {
         let Some(audio) = self.audio.as_mut() else { return };
         audio.muted = !audio.muted;
         let muted = audio.muted;
-        cx.background_executor().spawn(async move { quick::set_muted(muted) }).detach();
+        self.audio_generation.edit += 1;
+        self.queue_write(AudioEdit::Mute(muted), |this| &mut this.audio_writes, AudioEdit::apply, false, cx);
         cx.notify();
     }
 
@@ -167,7 +268,8 @@ impl ControlCenter {
             return;
         }
         self.brightness = Some(percent);
-        cx.background_executor().spawn(async move { quick::set_brightness(percent) }).detach();
+        self.brightness_generation.edit += 1;
+        self.queue_write(percent, |this| &mut this.brightness_writes, quick::set_brightness, true, cx);
         cx.notify();
     }
 
@@ -179,6 +281,7 @@ impl ControlCenter {
         if self.bluetooth_busy {
             return;
         }
+        self.bluetooth_generation.edit += 1;
         self.bluetooth_busy = true;
         self.bluetooth = Some(!on);
         cx.notify();

@@ -294,7 +294,7 @@ impl WidgetLayout {
         true
     }
 
-    /// Whether `kind` could take `size` on this canvas: where it is, or anywhere free.
+    /// Whether `kind` could take `size` on this canvas: where it is, or anywhere free if unpinned.
     pub fn can_resize(&self, kind: WidgetKind, size: Footprint, columns: u8, rows: u8) -> bool {
         self.resized_spot(kind, size, columns, rows).is_some()
     }
@@ -312,12 +312,14 @@ impl WidgetLayout {
         let wanted = Rect::new(current.column, current.row, size);
         if wanted.inside(columns, rows) && others.iter().all(|slot| !slot.rect().overlaps(&wanted)) {
             Some((current.column, current.row))
+        } else if current.pinned {
+            None
         } else {
             first_free(&others, size, columns, rows)
         }
     }
 
-    /// Resizes a widget in place when the new footprint fits there, otherwise moves it to the first spot that fits.
+    /// Resizes a widget in place when the new footprint fits there, otherwise moves an unpinned widget to the first spot that fits.
     pub fn resize(&mut self, kind: WidgetKind, size: Footprint, columns: u8, rows: u8) -> bool {
         let Some((column, row)) = self.resized_spot(kind, size, columns, rows) else { return false };
         self.freeze(columns, rows);
@@ -450,6 +452,23 @@ mod tests {
         assert!(!layout.move_widget(WidgetKind::Power, 2, 1, 3, 5));
         assert!(layout.toggle_pinned(WidgetKind::Power, 3, 5));
         assert!(layout.move_widget(WidgetKind::Power, 2, 1, 3, 5));
+    }
+
+    #[test]
+    fn pinned_resize_fits_in_place_or_is_refused() {
+        let mut layout = WidgetLayout::default();
+        let kind = WidgetKind::Telemetry;
+        assert!(layout.toggle_pinned(kind, 3, 7));
+        let before = *layout.get(kind).unwrap();
+        assert!(!layout.can_resize(kind, Footprint::Large, 3, 7));
+        assert!(!layout.resize(kind, Footprint::Large, 3, 7));
+        assert_eq!(layout.get(kind), Some(&before));
+
+        assert!(layout.hide(WidgetKind::Projects));
+        assert!(layout.resize(kind, Footprint::Large, 3, 7));
+        let resized = layout.get(kind).unwrap();
+        assert_eq!((resized.column, resized.row), (before.column, before.row));
+        assert!(resized.pinned);
     }
 
     #[test]

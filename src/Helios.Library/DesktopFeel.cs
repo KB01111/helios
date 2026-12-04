@@ -46,10 +46,6 @@ public static class DesktopFeel
             return true;
         if (window is not { } w || w.Right <= w.Left || w.Bottom <= w.Top)
             return false;
-        // The window must be on the desktop's monitor: its center inside the monitor.
-        int cx = w.Left + (w.Right - w.Left) / 2, cy = w.Top + (w.Bottom - w.Top) / 2;
-        if (cx < monitor.Left || cx >= monitor.Right || cy < monitor.Top || cy >= monitor.Bottom)
-            return false;
         bool fullScreen = w.Left <= monitor.Left && w.Top <= monitor.Top && w.Right >= monitor.Right && w.Bottom >= monitor.Bottom;
         bool fillsWorkArea = w.Left <= workArea.Left && w.Top <= workArea.Top && w.Right >= workArea.Right && w.Bottom >= workArea.Bottom;
         return fullScreen || (windowMaximized && fillsWorkArea);

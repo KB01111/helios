@@ -66,6 +66,13 @@ public sealed class DesktopFeelTests
     }
 
     [Fact]
+    public void SpanningWindowCanCoverMonitorWithItsCenterElsewhere()
+    {
+        Assert.True(DesktopFeel.Occluded((0, 0, 6000, 1440), false, Monitor, Work, desktopMinimized: false));
+        Assert.True(DesktopFeel.Occluded((0, 0, 6000, 1392), true, Monitor, Work, desktopMinimized: false));
+    }
+
+    [Fact]
     public void NotOccluded_ByOrdinaryWindowsOrOtherMonitors()
     {
         Assert.False(DesktopFeel.Occluded((200, 200, 1400, 1000), false, Monitor, Work, desktopMinimized: false));

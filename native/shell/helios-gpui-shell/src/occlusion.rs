@@ -21,11 +21,6 @@ pub fn occluded(
     if right <= left || bottom <= top {
         return false;
     }
-    // The window must be on the desktop's monitor: its center inside it.
-    let (cx, cy) = (left + (right - left) / 2, top + (bottom - top) / 2);
-    if cx < monitor.0 || cx >= monitor.2 || cy < monitor.1 || cy >= monitor.3 {
-        return false;
-    }
     let covers = |r: Rect| left <= r.0 && top <= r.1 && right >= r.2 && bottom >= r.3;
     covers(monitor) || (window_maximized && covers(work_area))
 }
@@ -40,6 +35,12 @@ mod tests {
     #[test]
     fn a_full_screen_game_covers_the_desktop() {
         assert!(occluded(Some(MONITOR), false, MONITOR, WORK, false));
+    }
+
+    #[test]
+    fn a_spanning_window_can_cover_the_monitor_with_its_center_elsewhere() {
+        assert!(occluded(Some((0, 0, 6000, 1440)), false, MONITOR, WORK, false));
+        assert!(occluded(Some((0, 0, 6000, 1392)), true, MONITOR, WORK, false));
     }
 
     #[test]

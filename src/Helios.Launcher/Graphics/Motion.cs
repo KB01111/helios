@@ -141,21 +141,22 @@ internal static class Motion
             completed();
             return;
         }
+        var duration = Transition(durationMs);
         var compositor = Compositor;
         var opacity = compositor.CreateScalarKeyFrameAnimation();
         opacity.Target = "Opacity";
         opacity.InsertKeyFrame(1, 0, EaseIn);
-        opacity.Duration = Transition(durationMs);
+        opacity.Duration = duration;
         element.StartAnimation(opacity);
         if (offset != Vector3.Zero)
         {
             var move = compositor.CreateVector3KeyFrameAnimation();
             move.Target = "Translation";
             move.InsertKeyFrame(1, offset, EaseIn);
-            move.Duration = Transition(durationMs);
+            move.Duration = duration;
             element.StartAnimation(move);
         }
-        After(durationMs, completed);
+        After(duration, completed);
     }
 
     /// <summary>Staggers a set of elements in, a few dozen milliseconds apart, like a console shelf settling.</summary>
@@ -289,10 +290,12 @@ internal static class Motion
         target.StartAnimation(property, animation);
     }
 
-    internal static void After(double durationMs, Action action)
+    internal static void After(double durationMs, Action action) => After(Ms(durationMs), action);
+
+    private static void After(TimeSpan duration, Action action)
     {
         var timer = IdleTimers.Count > 0 ? IdleTimers.Pop() : DispatcherQueue.GetForCurrentThread().CreateTimer();
-        timer.Interval = Ms(durationMs);
+        timer.Interval = duration;
         timer.IsRepeating = false;
         void Tick(DispatcherQueueTimer sender, object _)
         {

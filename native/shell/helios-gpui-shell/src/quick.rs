@@ -157,12 +157,24 @@ mod imp {
         with_mta(|| Some(bluetooth_radio()?.State().ok()? == RadioState::On))
     }
 
-    /// Turns the Bluetooth radio on or off. Returns the state it ended in.
+    /// Returns the requested state once confirmed, or `None` on failure or timeout.
     pub fn set_bluetooth(on: bool) -> Option<bool> {
         with_mta(|| {
             let radio = bluetooth_radio()?;
-            let _ = radio.SetStateAsync(if on { RadioState::On } else { RadioState::Off }).ok()?.join();
-            Some(radio.State().ok()? == RadioState::On)
+            let requested = if on { RadioState::On } else { RadioState::Off };
+            if radio.SetStateAsync(requested).ok()?.join().ok()? != RadioAccessStatus::Allowed {
+                return None;
+            }
+            // Allowed means Windows accepted the request. The radio can still be transitioning.
+            for attempt in 0..=20 {
+                if attempt > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                if radio.State().ok()? == requested {
+                    return Some(on);
+                }
+            }
+            None
         })
     }
 
