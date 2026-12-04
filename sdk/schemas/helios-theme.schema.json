@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/KB01111/helios-xbox/sdk/schemas/helios-theme.schema.json",
-  "title": "Helios desktop theme (theme.json), version 1",
-  "description": "Design tokens shared by the GPUI desktop shell and the WinUI hub. native/crates/helios-theme is the authority: every field has a default, unknown fields are rejected, and a file that does not parse leaves the previous theme on screen. The hub reads and writes only color.accent, color.accentBright and color.accentGlow.",
+  "title": "Helios desktop theme (theme.json), version 1: Blue Space",
+  "description": "Design tokens shared by the GPUI desktop shell and the WinUI hub. This file and native/crates/helios-theme are the canonical token definition: every token below carries its default, the Rust crate's tests check Theme::default() against these defaults, and Helios.Library's BlueSpaceTokens is checked against them too. Unknown fields are rejected, and a file that does not parse leaves the previous theme on screen. The hub reads and writes only color.accent, color.accentBright and color.accentGlow.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -18,7 +18,7 @@
     "name": {
       "type": "string",
       "maxLength": 64,
-      "default": "Midnight Glass"
+      "default": "Blue Space"
     },
     "font": {
       "type": "object",
@@ -42,73 +42,119 @@
     "color": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Palette. Defaults are the dark blue galaxy theme (accent #3B82F6).",
+      "description": "Palette. Defaults are the Blue Space theme: obsidian-navy canvas, two glass layers with an ice-blue hairline, accent #3B82F6 kept for interactive state.",
       "properties": {
         "accent": {
-          "$ref": "#/$defs/color"
+          "$ref": "#/$defs/color",
+          "default": "#3B82F6",
+          "description": "Interactive accent: focus rings, the selected workspace pill, primary buttons. Never an idle glow."
         },
         "accentBright": {
-          "$ref": "#/$defs/color"
+          "$ref": "#/$defs/color",
+          "default": "#60A5FA"
         },
         "accentGlow": {
-          "$ref": "#/$defs/color"
+          "$ref": "#/$defs/color",
+          "default": "#3B82F647",
+          "description": "The focus halo, shown only while something has keyboard focus."
         },
         "glassBase": {
-          "$ref": "#/$defs/color"
+          "$ref": "#/$defs/color",
+          "default": "#0A1224A8",
+          "description": "Layer 1 glass: desktop widgets, the top bar and the dock."
         },
         "glassElevated": {
-          "$ref": "#/$defs/color"
+          "$ref": "#/$defs/color",
+          "default": "#0E172BEB",
+          "description": "Layer 2 glass: popovers, menus, dock previews, the command palette and Control Center."
         },
         "tileRest": {
-          "$ref": "#/$defs/color"
+          "$ref": "#/$defs/color",
+          "default": "#0F19306B"
         },
         "hairline": {
-          "$ref": "#/$defs/color"
+          "$ref": "#/$defs/color",
+          "default": "#C8DCFF1A",
+          "description": "The 1px specular hairline around glass."
+        },
+        "hairlineHover": {
+          "$ref": "#/$defs/color",
+          "default": "#C8DCFF38",
+          "description": "The hairline of a hovered widget or control."
         },
         "divider": {
-          "$ref": "#/$defs/color"
+          "$ref": "#/$defs/color",
+          "default": "#C8DCFF14"
         },
         "catchlight": {
-          "$ref": "#/$defs/color"
+          "$ref": "#/$defs/color",
+          "default": "#DCE8FF1A",
+          "description": "The 1px inner top-edge highlight."
+        },
+        "shadow": {
+          "$ref": "#/$defs/color",
+          "default": "#01030A8C",
+          "description": "The drop shadow under Layer 2 surfaces."
         },
         "textPrimary": {
-          "$ref": "#/$defs/color"
+          "$ref": "#/$defs/color",
+          "default": "#F1F5F9"
         },
         "textSecondary": {
-          "$ref": "#/$defs/color"
+          "$ref": "#/$defs/color",
+          "default": "#94A3B8"
         },
         "textBody": {
-          "$ref": "#/$defs/color"
+          "$ref": "#/$defs/color",
+          "default": "#CBD5E1"
         },
         "textDate": {
-          "$ref": "#/$defs/color"
+          "$ref": "#/$defs/color",
+          "default": "#E2E8F0"
         },
         "eyebrow": {
-          "$ref": "#/$defs/color"
+          "$ref": "#/$defs/color",
+          "default": "#94A3B8"
         },
         "good": {
-          "$ref": "#/$defs/color"
+          "$ref": "#/$defs/color",
+          "default": "#22D3EE",
+          "description": "Live telemetry and healthy state."
         },
         "warn": {
-          "$ref": "#/$defs/color"
+          "$ref": "#/$defs/color",
+          "default": "#F59E0B"
         },
         "bad": {
-          "$ref": "#/$defs/color"
+          "$ref": "#/$defs/color",
+          "default": "#EF4444"
         },
         "buttonFrom": {
-          "$ref": "#/$defs/color"
+          "$ref": "#/$defs/color",
+          "default": "#2563EB"
         },
         "buttonTo": {
-          "$ref": "#/$defs/color"
+          "$ref": "#/$defs/color",
+          "default": "#3B82F6"
         },
         "sleep": {
-          "$ref": "#/$defs/color"
+          "$ref": "#/$defs/color",
+          "default": "#6366F1"
         },
         "wallpaperTop": {
-          "$ref": "#/$defs/color"
+          "$ref": "#/$defs/color",
+          "default": "#070D1C",
+          "description": "Deep space: the upper sky and the canvas behind everything."
         },
         "wallpaperBottom": {
-          "$ref": "#/$defs/color"
+          "$ref": "#/$defs/color",
+          "default": "#03050C",
+          "description": "The lower sky, the darkest point (kept above the HDR black floor)."
+        },
+        "nebula": {
+          "$ref": "#/$defs/color",
+          "default": "#2B4C9B38",
+          "description": "The single restrained nebula falloff along the upper horizon."
         }
       }
     },
@@ -118,89 +164,133 @@
       "description": "Logical pixels; GPUI scales them by the monitor's DPI.",
       "properties": {
         "cardRadius": {
-          "$ref": "#/$defs/size"
+          "$ref": "#/$defs/size",
+          "default": 14,
+          "description": "Desktop widgets."
         },
         "cardPadding": {
-          "$ref": "#/$defs/size"
+          "$ref": "#/$defs/size",
+          "default": 14
         },
         "cardGap": {
-          "$ref": "#/$defs/size"
+          "$ref": "#/$defs/size",
+          "default": 12
+        },
+        "controlRadius": {
+          "$ref": "#/$defs/size",
+          "default": 8,
+          "description": "Buttons, chips and menu rows."
+        },
+        "popoverRadius": {
+          "$ref": "#/$defs/size",
+          "default": 16,
+          "description": "The floating dock and popovers."
+        },
+        "widgetCell": {
+          "$ref": "#/$defs/size",
+          "default": 164,
+          "description": "One cell of the desktop widget grid; a small (1x1) widget is one cell square."
         },
         "topBarHeight": {
-          "$ref": "#/$defs/size"
+          "$ref": "#/$defs/size",
+          "default": 32
         },
         "dockHeight": {
-          "$ref": "#/$defs/size"
+          "$ref": "#/$defs/size",
+          "default": 56
         },
         "dockBottomMargin": {
-          "$ref": "#/$defs/size"
+          "$ref": "#/$defs/size",
+          "default": 12
         },
         "marginX": {
-          "$ref": "#/$defs/size"
+          "$ref": "#/$defs/size",
+          "default": 20
         },
         "marginTop": {
-          "$ref": "#/$defs/size"
+          "$ref": "#/$defs/size",
+          "default": 16,
+          "description": "Space between the top bar and the desktop below it."
         },
         "dockClearance": {
-          "$ref": "#/$defs/size"
+          "$ref": "#/$defs/size",
+          "default": 16
         },
         "railMinWidth": {
-          "$ref": "#/$defs/size"
+          "$ref": "#/$defs/size",
+          "default": 340
         },
         "railMaxWidth": {
-          "$ref": "#/$defs/size"
+          "$ref": "#/$defs/size",
+          "default": 528
         },
         "tileWidth": {
-          "$ref": "#/$defs/size"
+          "$ref": "#/$defs/size",
+          "default": 92
         },
         "tileHeight": {
-          "$ref": "#/$defs/size"
+          "$ref": "#/$defs/size",
+          "default": 100
         },
         "tileRadius": {
-          "$ref": "#/$defs/size"
+          "$ref": "#/$defs/size",
+          "default": 12
         },
         "iconPlate": {
-          "$ref": "#/$defs/size"
+          "$ref": "#/$defs/size",
+          "default": 44
         },
         "iconPlateRadius": {
-          "$ref": "#/$defs/size"
+          "$ref": "#/$defs/size",
+          "default": 10
         }
       }
     },
     "type": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Type scale in logical pixels; *Tracking values are letter spacing in em.",
+      "description": "Desktop-native type scale in logical pixels (11-15 px for chrome); *Tracking values are letter spacing in em.",
       "properties": {
         "clock": {
-          "$ref": "#/$defs/size"
+          "$ref": "#/$defs/size",
+          "default": 34,
+          "description": "The clock widget's figures."
         },
         "clockTracking": {
-          "type": "number"
+          "type": "number",
+          "default": -0.02
         },
         "date": {
-          "$ref": "#/$defs/size"
+          "$ref": "#/$defs/size",
+          "default": 12
         },
         "eyebrow": {
-          "$ref": "#/$defs/size"
+          "$ref": "#/$defs/size",
+          "default": 11
         },
         "eyebrowTracking": {
-          "type": "number"
+          "type": "number",
+          "default": 0.08
         },
         "cardTitle": {
-          "$ref": "#/$defs/size"
+          "$ref": "#/$defs/size",
+          "default": 12
         },
         "headline": {
-          "$ref": "#/$defs/size"
+          "$ref": "#/$defs/size",
+          "default": 15
         },
         "body": {
-          "$ref": "#/$defs/size"
+          "$ref": "#/$defs/size",
+          "default": 13
         },
         "tileLabel": {
-          "$ref": "#/$defs/size"
+          "$ref": "#/$defs/size",
+          "default": 12
         },
         "label": {
-          "$ref": "#/$defs/size"
+          "$ref": "#/$defs/size",
+          "default": 12
         }
       }
     }

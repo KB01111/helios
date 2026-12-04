@@ -37,17 +37,20 @@ public sealed record ConsoleTheme(
     public const string FileExtension = ".helios-theme.json";
     private const int MaxJsonLength = 16 * 1024;
 
-    /// <summary>Dark blue: the Helios accent on deep navy surfaces.</summary>
-    public const string DefaultAccent = "#2563EB";
+    /// <summary>The Blue Space accent, shared with the GPUI shell's theme.json (<see cref="BlueSpaceTokens.Accent"/>).</summary>
+    public const string DefaultAccent = BlueSpaceTokens.Accent;
+
+    /// <summary>The default accent of revision 2, before the hub and the shell shared one accent.</summary>
+    public const string Revision2Accent = "#2563EB";
 
     /// <summary>
-    /// Bumped when the default accent changes, so an install that kept an older accent moves to the new one once
-    /// (<see cref="AdoptDefaultAccent"/>). Accents chosen after that are left alone.
+    /// Bumped when the default accent changes, so an install that kept an older default moves to the new one once
+    /// (<see cref="MigrateAccent"/>). Accents chosen by hand are left alone.
     /// </summary>
-    public const int AccentRevision = 2;
+    public const int AccentRevision = 3;
 
-    /// <summary>The shell's darkest surface (HeliosBase): deep navy. Accent text is checked for contrast against it.</summary>
-    public static (byte R, byte G, byte B) BaseSurface { get; } = (7, 12, 24);
+    /// <summary>The shell's darkest surface (HeliosBase): the Blue Space canvas. Accent text is checked for contrast against it.</summary>
+    public static (byte R, byte G, byte B) BaseSurface => BlueSpaceTokens.Canvas;
 
     public static ConsoleTheme Default { get; } = new("Midnight", HomeLayout.Shelves, DefaultAccent, TileShape.Landscape, CornerStyle.Round, BackdropStyle.GameArt);
 
@@ -68,6 +71,19 @@ public sealed record ConsoleTheme(
     /// The one-time move to the current default accent for a theme saved under an older revision. Layout, tiles,
     /// corners and background stay as they were; a preset whose accent changes becomes "Custom".
     /// </summary>
+    /// <summary>
+    /// The accent move for a theme saved under <paramref name="savedRevision"/> (null when none was saved). Revision 1
+    /// predates the blue default, so it adopts it (<see cref="AdoptDefaultAccent"/>). Revision 2 only moves a theme
+    /// still wearing that revision's default blue to the shared Blue Space accent; a hand-picked accent stays.
+    /// </summary>
+    public ConsoleTheme MigrateAccent(int? savedRevision) => savedRevision switch
+    {
+        >= AccentRevision => this,
+        2 when string.Equals(Accent, Revision2Accent, StringComparison.OrdinalIgnoreCase) => this with { Accent = DefaultAccent },
+        2 => this,
+        _ => AdoptDefaultAccent(),
+    };
+
     public ConsoleTheme AdoptDefaultAccent()
     {
         if (string.Equals(Accent, DefaultAccent, StringComparison.OrdinalIgnoreCase))

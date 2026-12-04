@@ -30,6 +30,9 @@
     <Content Include="Assets\WorkWallpaper.jpg" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\Wide310x150Logo.scale-200.png" />
     <Content Include="Assets\MenuSounds\*.wav" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Blue Space type: the GPUI shell's bundled Inter and JetBrains Mono (SIL OFL 1.1), so both shells render the same faces. -->
+    <Content Include="..\..\native\shell\helios-gpui-shell\assets\fonts\*.ttf" Link="Assets\Fonts\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\native\shell\helios-gpui-shell\assets\fonts\*-LICENSE.txt" Link="Assets\Fonts\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="CustomCapability.SCCD" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

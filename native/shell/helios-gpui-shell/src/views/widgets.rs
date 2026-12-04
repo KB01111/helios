@@ -12,7 +12,7 @@ use gpui::{
 use helios_theme::Theme;
 
 use super::{Action, Anchor};
-use crate::theme::{glass_shadow, hsla, icon, theme};
+use crate::theme::{hsla, icon, popover_shadow, theme};
 
 /// A floating label above the pointer, shown after a short delay.
 pub struct Tooltip(pub SharedString);
@@ -21,14 +21,14 @@ impl Render for Tooltip {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         div()
-            .px(px(10.))
-            .py(px(5.))
-            .rounded(px(8.))
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(t.metrics.control_radius))
             .bg(hsla(t.color.glass_elevated))
             .border_1()
-            .border_color(hsla(t.color.hairline))
-            .shadow(glass_shadow(&t))
-            .text_size(px(12.))
+            .border_color(hsla(t.color.hairline_hover))
+            .shadow(popover_shadow(&t))
+            .text_size(px(t.type_scale.label))
             .text_color(hsla(t.color.text_primary))
             .child(self.0.clone())
     }
@@ -104,12 +104,12 @@ pub fn render_menu(
         let close = close.clone();
         div()
             .id(ElementId::NamedInteger(SharedString::from("menu-item"), index as u64))
-            .h(px(32.))
-            .px(px(12.))
+            .h(px(28.))
+            .px(px(10.))
             .flex()
             .items_center()
-            .rounded(px(8.))
-            .text_size(px(13.))
+            .rounded(px(t.metrics.control_radius))
+            .text_size(px(t.type_scale.body))
             .text_color(if item.enabled {
                 hsla(t.color.text_primary)
             } else {
@@ -162,15 +162,15 @@ pub fn render_menu(
                     cx.stop_propagation();
                 })
                 .occlude()
-                .min_w(px(200.))
-                .p(px(6.))
+                .min_w(px(196.))
+                .p(px(5.))
                 .flex()
                 .flex_col()
-                .rounded(px(12.))
-                .bg(hsla(t.color.glass_elevated).opacity(0.98))
+                .rounded(px(t.metrics.popover_radius - 4.))
+                .bg(hsla(t.color.glass_elevated))
                 .border_1()
-                .border_color(hsla(t.color.hairline))
-                .shadow(glass_shadow(t))
+                .border_color(hsla(t.color.hairline_hover))
+                .shadow(popover_shadow(t))
                 .font_weight(FontWeight::MEDIUM)
                 .on_mouse_down_out(move |_, window, cx| outside(window, cx))
                 .children(rows),
@@ -190,7 +190,7 @@ impl EnabledHover for gpui::Stateful<gpui::Div> {
     }
 }
 
-/// A round 36×36 icon button with a soft hover fill and a tooltip.
+/// A 28×28 icon button with the control radius, a faint hover fill and a tooltip.
 pub fn icon_button(
     t: &Theme,
     id: impl Into<ElementId>,
@@ -198,20 +198,20 @@ pub fn icon_button(
     label: &'static str,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-    let hover_fill = hsla(t.color.accent).opacity(0.18);
+    let hover_fill = gpui::white().opacity(0.08);
     div()
         .id(id.into())
-        .size(px(36.))
+        .size(px(28.))
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .rounded_full()
+        .rounded(px(t.metrics.control_radius))
         .cursor_pointer()
         .hover(move |s| s.bg(hover_fill))
         .active(move |s| s.bg(hover_fill.opacity(0.4)))
         .tooltip(tooltip(label))
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(move |_, window, cx| on_click(window, cx))
-        .child(icon(glyph, 17., hsla(t.color.text_body)))
+        .child(icon(glyph, 15., hsla(t.color.text_body)))
 }

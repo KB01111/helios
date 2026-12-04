@@ -57,16 +57,33 @@ public sealed class ConsoleThemeTests
     }
 
     [Fact]
-    public void Default_IsDarkBlueWithReadableAccentText()
+    public void Default_IsTheSharedBlueSpaceAccentWithReadableText()
     {
-        Assert.Equal("#2563EB", ConsoleTheme.Default.Accent);
+        Assert.Equal("#3B82F6", ConsoleTheme.Default.Accent);
+        Assert.Equal(BlueSpaceTokens.Accent, ConsoleTheme.DefaultAccent);
+        Assert.Equal(ShellThemeFile.ShellDefaultAccent, ConsoleTheme.DefaultAccent);
         Assert.Same(ConsoleTheme.Default, ConsoleTheme.Presets[0]);
         Assert.Equal(ConsoleTheme.DefaultAccent, ConsoleTheme.AccentSwatches[0]);
         Assert.True(ConsoleTheme.TryParseColor(ConsoleTheme.DefaultAccent, out var blue));
-        // White text on the accent, and the accent itself is a visible UI color (3:1) on the navy base.
-        Assert.False(ConsoleTheme.PrefersDarkText(blue));
-        Assert.True(ConsoleTheme.ContrastRatio(blue, (255, 255, 255)) >= 4.5);
+        // The accent is bright enough that canvas-dark text reads on it, and it is a visible UI color (3:1) on the canvas.
+        Assert.True(ConsoleTheme.PrefersDarkText(blue));
+        Assert.True(ConsoleTheme.ContrastRatio(blue, BlueSpaceTokens.Canvas) >= 4.5);
         Assert.True(ConsoleTheme.ContrastRatio(blue, ConsoleTheme.BaseSurface) >= 3);
+        Assert.Equal(BlueSpaceTokens.Canvas, ConsoleTheme.BaseSurface);
+    }
+
+    [Fact]
+    public void MigrateAccent_MovesOnlyOldDefaults()
+    {
+        var revision2 = ConsoleTheme.Default with { Accent = ConsoleTheme.Revision2Accent, Layout = HomeLayout.Grid };
+        Assert.Equal(revision2 with { Accent = ConsoleTheme.DefaultAccent }, revision2.MigrateAccent(2));
+        // A hand-picked accent saved under revision 2 stays.
+        var tide = ConsoleTheme.Presets.First(preset => preset.Name == "Tide");
+        Assert.Same(tide, tide.MigrateAccent(2));
+        Assert.Same(tide, tide.MigrateAccent(ConsoleTheme.AccentRevision));
+        // Older installs (or none saved) adopt the default, as revision 2 did.
+        Assert.Equal(ConsoleTheme.DefaultAccent, tide.MigrateAccent(1).Accent);
+        Assert.Equal(ConsoleTheme.DefaultAccent, tide.MigrateAccent(null).Accent);
     }
 
     [Fact]

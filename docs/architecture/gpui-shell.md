@@ -58,7 +58,7 @@ Both sides skip frames with an unknown `type`, so either side can be updated fir
 One design-token file in the Helios data folder, read by both processes.
 
 - **Format:** documented for editors by `sdk/schemas/helios-theme.schema.json`. `native/crates/helios-theme` is the authority.
-- **Defaults:** every field has one. The defaults are the dark blue galaxy theme (accent `#3B82F6`, deep navy glass, Inter and JetBrains Mono).
+- **Defaults:** every field has one, documented in the schema. The defaults are the Blue Space theme (accent `#3B82F6`, obsidian-navy canvas, two glass layers with an ice-blue hairline, Inter and JetBrains Mono); see [blue-space.md](blue-space.md) for the layer rules and how the schema, the Rust crate and the hub are kept identical.
 - **Unknown fields** are rejected.
 - **Bad files:** a file that does not parse leaves the current theme on screen. The telemetry pill then says "theme.json not applied". Out-of-range metrics are clamped.
 - **Shell:** watches the file and debounces changes by 120 ms. A change re-renders every view once.

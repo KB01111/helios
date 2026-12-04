@@ -478,7 +478,7 @@ impl Render for SleepCard {
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(gpui::white())
             .cursor_pointer()
-            .hover(|s| s.shadow(crate::theme::glow(&t)))
+            .hover(|s| s.opacity(0.92))
             .on_click(move |_, _, cx| {
                 if let Some(hwnd) = display_store.read(cx).hwnd {
                     win32::display_off(hwnd);

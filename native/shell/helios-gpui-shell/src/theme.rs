@@ -81,63 +81,83 @@ pub fn mono(t: &Theme) -> Div {
     element
 }
 
-/// The 1px top catchlight, a faint inner bottom shade (glass has thickness) and a soft drop shadow that lifts it
-/// off the wallpaper.
+fn inset_line(color: Hsla, y: f32) -> BoxShadow {
+    BoxShadow { color, offset: point(px(0.), px(y)), blur_radius: px(0.), spread_radius: px(0.), inset: true }
+}
+
+/// Layer 1 (desktop widgets, the top bar, the dock): the 1px inner top catchlight and a short, soft contact shadow.
+/// Persistent surfaces sit on the wallpaper; they do not float above it.
 pub fn glass_shadow(t: &Theme) -> Vec<BoxShadow> {
     vec![
+        inset_line(hsla(t.color.catchlight), 1.),
         BoxShadow {
-            color: hsla(t.color.catchlight),
-            offset: point(px(0.), px(1.)),
-            blur_radius: px(0.),
-            spread_radius: px(0.),
-            inset: true,
-        },
-        BoxShadow {
-            color: gpui::black().opacity(0.28),
-            offset: point(px(0.), px(-1.)),
-            blur_radius: px(0.),
-            spread_radius: px(0.),
-            inset: true,
-        },
-        BoxShadow {
-            color: gpui::hsla(0.62, 0.6, 0.02, 0.50),
-            offset: point(px(0.), px(12.)),
-            blur_radius: px(32.),
-            spread_radius: px(-8.),
+            color: hsla(t.color.shadow).opacity(0.45),
+            offset: point(px(0.), px(4.)),
+            blur_radius: px(14.),
+            spread_radius: px(-6.),
             inset: false,
         },
     ]
 }
 
-/// The focus and selection halo.
+/// Layer 2 (popovers, menus, dock previews): the catchlight and a crisp drop shadow that separates the surface
+/// from whatever is under it.
+pub fn popover_shadow(t: &Theme) -> Vec<BoxShadow> {
+    vec![
+        inset_line(hsla(t.color.catchlight), 1.),
+        BoxShadow {
+            color: hsla(t.color.shadow),
+            offset: point(px(0.), px(10.)),
+            blur_radius: px(28.),
+            spread_radius: px(-6.),
+            inset: false,
+        },
+        BoxShadow {
+            color: hsla(t.color.shadow).opacity(0.5),
+            offset: point(px(0.), px(1.)),
+            blur_radius: px(2.),
+            spread_radius: px(0.),
+            inset: false,
+        },
+    ]
+}
+
+/// The focus halo: drawn only around the element that has keyboard focus, never on idle elements.
 pub fn glow(t: &Theme) -> Vec<BoxShadow> {
     vec![BoxShadow {
         color: hsla(t.color.accent_glow),
         offset: point(px(0.), px(0.)),
-        blur_radius: px(18.),
+        blur_radius: px(8.),
         spread_radius: px(1.),
         inset: false,
     }]
 }
 
-/// Glass that is lit from above: the elevated tint at the top fading to the base tint at the bottom.
+/// Layer 1 glass: the base tint, a shade lighter at the top edge where the catchlight sits.
 pub fn glass_fill(t: &Theme) -> gpui::Background {
-    linear_gradient(
-        180.,
-        linear_color_stop(hsla(t.color.glass_elevated).opacity(0.92), 0.),
-        linear_color_stop(hsla(t.color.glass_base), 1.),
-    )
+    let base = hsla(t.color.glass_base);
+    linear_gradient(180., linear_color_stop(mix(base, gpui::white(), 0.035), 0.), linear_color_stop(base, 1.))
 }
 
-/// Floating glass for the bar islands and the dock: full pill radius, lit from above, with a faint accent rim.
+/// Layer 2 glass: denser and flat, so text over busy windows stays readable.
+pub fn popover_surface(t: &Theme) -> Div {
+    div()
+        .bg(hsla(t.color.glass_elevated))
+        .border_1()
+        .border_color(hsla(t.color.hairline_hover))
+        .rounded(px(t.metrics.popover_radius))
+        .shadow(popover_shadow(t))
+}
+
+/// Floating Layer 1 glass for the dock: the popover radius, an ice hairline and the catchlight.
 pub fn island(t: &Theme) -> Div {
     div()
         .flex()
         .items_center()
-        .rounded_full()
+        .rounded(px(t.metrics.popover_radius))
         .bg(glass_fill(t))
         .border_1()
-        .border_color(hsla(t.color.accent_bright).opacity(0.10))
+        .border_color(hsla(t.color.hairline))
         .shadow(glass_shadow(t))
 }
 
@@ -148,14 +168,15 @@ pub fn mix(base: Hsla, tint: Hsla, amount: f32) -> Hsla {
     gpui::Rgba { r: lerp(a.r, b.r), g: lerp(a.g, b.g), b: lerp(a.b, b.b), a: a.a }.into()
 }
 
-/// Each card's identity color, so the rail reads as three instruments rather than three identical slabs.
+/// Each widget's identity color. It tints only the small icon well in the header; the glass itself stays neutral
+/// so the desktop reads as one surface family rather than a row of colored cards.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hue {
     /// Projects, and anything else that is about work: the theme accent.
     Accent,
     /// Good Night: the sleep indigo.
     Sleep,
-    /// System: the cyan of good health.
+    /// System: the cyan of live telemetry.
     Signal,
 }
 
@@ -169,111 +190,79 @@ impl Hue {
     }
 }
 
-/// The selected state of a pill (the active mode, Helios mode, an open drawer): a lit segment of solid glass with
-/// a small glowing bar at its foot, the sun on the horizon of the Helios mark.
+/// The selected state of a pill (the active workspace, an open drawer): a lit segment of the accent with an accent
+/// hairline. No outer bloom: the accent marks the state, it does not glow.
 pub fn active_pill(t: &Theme) -> Div {
     let accent = hsla(t.color.accent);
     let bright = hsla(t.color.accent_bright);
     let glass = hsla(t.color.glass_elevated).opacity(1.);
     div()
         .relative()
-        .rounded_full()
-        .bg(linear_gradient(
-            180.,
-            linear_color_stop(mix(glass, accent, 0.30), 0.),
-            linear_color_stop(mix(glass, accent, 0.08), 1.),
-        ))
+        .rounded(px(t.metrics.control_radius))
+        .bg(mix(glass, accent, 0.26))
         .border_1()
-        .border_color(bright.opacity(0.28))
-        .shadow(vec![
-            BoxShadow {
-                color: gpui::white().opacity(0.14),
-                offset: point(px(0.), px(1.)),
-                blur_radius: px(0.),
-                spread_radius: px(0.),
-                inset: true,
-            },
-            BoxShadow {
-                color: accent.opacity(0.28),
-                offset: point(px(0.), px(4.)),
-                blur_radius: px(14.),
-                spread_radius: px(-4.),
-                inset: false,
-            },
-        ])
-        .child(div().absolute().bottom(px(2.)).left_0().right_0().flex().justify_center().child(
-            div().w(px(14.)).h(px(2.)).rounded_full().bg(bright).shadow(vec![BoxShadow {
-                color: bright.opacity(0.9),
-                offset: point(px(0.), px(0.)),
-                blur_radius: px(6.),
-                spread_radius: px(0.),
-                inset: false,
-            }]),
-        ))
+        .border_color(bright.opacity(0.35))
+        .shadow(vec![inset_line(gpui::white().opacity(0.10), 1.)])
 }
 
-/// A widget card: glass lit from the top-left in the card's hue, with a rim light along the top edge that fades
-/// out to the right (sunrise on the rim), a hue-tinted hairline and the shared drop shadow.
-pub fn card(t: &Theme, hue: Hue) -> Div {
-    let tint = hue.color(t);
-    let radius = t.metrics.card_radius;
-    let mut shadow = glass_shadow(t);
-    shadow[0].color = tint.opacity(0.30); // The catchlight takes the hue too.
+/// A desktop widget's surface: Layer 1 glass with the widget radius, a 1px ice hairline and the catchlight. Hover
+/// brightens the hairline and lifts the surface a shade; nothing scales or tilts.
+pub fn widget_surface(t: &Theme) -> Div {
     div()
         .relative()
         .flex()
         .flex_col()
-        .w_full()
-        .flex_none()
-        .rounded(px(radius))
+        .rounded(px(t.metrics.card_radius))
         .p(px(t.metrics.card_padding))
-        .gap(px(14.))
-        .bg(linear_gradient(
-            160.,
-            linear_color_stop(mix(hsla(t.color.glass_elevated), tint, 0.16), 0.),
-            linear_color_stop(hsla(t.color.glass_base), 0.8),
-        ))
+        .gap(px(10.))
+        .bg(glass_fill(t))
         .border_1()
-        .border_color(tint.opacity(0.16))
-        .shadow(shadow)
-        .child(div().absolute().top(px(-1.)).left(px(radius)).right(px(radius * 6.)).h(px(1.)).bg(linear_gradient(
-            90.,
-            linear_color_stop(mix(gpui::white(), tint, 0.5), 0.),
-            linear_color_stop(tint.opacity(0.), 1.),
-        )))
+        .border_color(hsla(t.color.hairline))
+        .shadow(glass_shadow(t))
 }
 
-/// The shared card header: the icon in a tinted well, the title in sentence case, `trailing` on the right.
+/// The hover state of a widget: the hairline brightens and the glass lifts a shade.
+pub fn widget_hover(t: &Theme) -> impl Fn(gpui::StyleRefinement) -> gpui::StyleRefinement + 'static {
+    let rim = hsla(t.color.hairline_hover);
+    let lifted = mix(hsla(t.color.glass_base), gpui::white(), 0.05);
+    move |s| s.border_color(rim).bg(lifted)
+}
+
+/// A widget surface as wide as its column. `hue` is kept for callers; it colors only the header's icon well.
+pub fn card(t: &Theme, _hue: Hue) -> Div {
+    widget_surface(t).w_full().flex_none()
+}
+
+/// The shared widget header: the icon in a tinted well, the title, `trailing` on the right.
 pub fn card_header(t: &Theme, glyph: &'static str, title: &'static str, hue: Hue, trailing: impl IntoElement) -> Div {
     let tint = hue.color(t);
     div()
         .flex()
+        .flex_none()
         .items_center()
         .justify_between()
-        .h(px(30.))
+        .h(px(24.))
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(10.))
+                .gap(px(8.))
                 .child(
                     div()
                         .flex_none()
-                        .size(px(28.))
+                        .size(px(22.))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(px(9.))
+                        .rounded(px(6.))
                         .bg(tint.opacity(0.14))
-                        .border_1()
-                        .border_color(tint.opacity(0.30))
-                        .child(icon(glyph, 15., tint)),
+                        .child(icon(glyph, 12., tint)),
                 )
                 .child(
                     div()
-                        .text_size(px(t.type_scale.body + 1.5))
+                        .text_size(px(t.type_scale.card_title))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(hsla(t.color.text_primary))
+                        .text_color(hsla(t.color.text_body))
                         .child(title),
                 ),
         )
@@ -310,41 +299,34 @@ pub fn track(text: &str, em: f32) -> String {
     out
 }
 
-/// A quiet action pill (Pin folder, Task Manager, the app count): a ghost capsule that only takes the accent when
-/// it is pointed at, so the rail is not a wall of blue.
+/// A quiet action control (Pin folder, Task Manager): a ghost chip with a hairline that brightens when pointed
+/// at. The accent is kept for state, so hover does not wash it blue.
 pub fn chip(t: &Theme) -> Div {
     div()
         .flex()
         .flex_none()
         .items_center()
         .gap(px(6.))
-        .h(px(28.))
-        .px(px(12.))
-        .rounded_full()
-        .bg(gpui::white().opacity(0.04))
+        .h(px(24.))
+        .px(px(9.))
+        .rounded(px(t.metrics.control_radius))
+        .bg(gpui::white().opacity(0.03))
         .border_1()
-        .border_color(gpui::white().opacity(0.10))
-        .shadow(vec![BoxShadow {
-            color: gpui::white().opacity(0.06),
-            offset: point(px(0.), px(1.)),
-            blur_radius: px(0.),
-            spread_radius: px(0.),
-            inset: true,
-        }])
-        .text_size(px(12.))
+        .border_color(hsla(t.color.hairline))
+        .text_size(px(t.type_scale.label))
         .font_weight(FontWeight::MEDIUM)
         .text_color(hsla(t.color.text_body))
 }
 
-/// The hover state shared by interactive chips: the accent arrives as a wash, a rim and brighter text.
+/// The hover state shared by interactive chips: a brighter hairline, a faint lift and brighter text.
 pub fn chip_hover(t: &Theme) -> impl Fn(gpui::StyleRefinement) -> gpui::StyleRefinement + 'static {
-    let fill = hsla(t.color.accent).opacity(0.16);
-    let rim = hsla(t.color.accent_bright).opacity(0.45);
+    let fill = gpui::white().opacity(0.07);
+    let rim = hsla(t.color.hairline_hover);
     let text = hsla(t.color.text_primary);
     move |s| s.bg(fill).border_color(rim).text_color(text)
 }
 
-/// A read-only value, like an instrument readout: a muted label, then the value in mono on a tinted inset capsule
+/// A read-only value, like an instrument readout: a muted label, then the value in mono on a tinted inset
 /// (`Wake │ 07:00`).
 pub fn readout(t: &Theme, label: impl IntoElement, value: impl IntoElement, hue: Hue) -> Div {
     let tint = hue.color(t);
@@ -352,29 +334,27 @@ pub fn readout(t: &Theme, label: impl IntoElement, value: impl IntoElement, hue:
         .flex()
         .flex_none()
         .items_center()
-        .gap(px(8.))
-        .h(px(28.))
-        .pl(px(11.))
-        .pr(px(3.))
-        .rounded_full()
-        .bg(gpui::white().opacity(0.04))
+        .gap(px(6.))
+        .h(px(24.))
+        .pl(px(8.))
+        .pr(px(2.))
+        .rounded(px(t.metrics.control_radius))
+        .bg(gpui::white().opacity(0.03))
         .border_1()
-        .border_color(gpui::white().opacity(0.10))
-        .text_size(px(12.))
+        .border_color(hsla(t.color.hairline))
+        .text_size(px(t.type_scale.label))
         .font_weight(FontWeight::MEDIUM)
         .text_color(hsla(t.color.text_secondary))
         .child(label)
         .child(
             mono(t)
-                .h(px(22.))
-                .px(px(9.))
+                .h(px(18.))
+                .px(px(6.))
                 .flex()
                 .items_center()
-                .rounded_full()
-                .bg(tint.opacity(0.18))
-                .border_1()
-                .border_color(tint.opacity(0.30))
-                .text_size(px(12.))
+                .rounded(px(5.))
+                .bg(tint.opacity(0.14))
+                .text_size(px(11.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(hsla(t.color.text_primary))
                 .child(value),

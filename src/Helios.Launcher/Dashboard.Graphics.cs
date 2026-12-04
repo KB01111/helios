@@ -267,12 +267,12 @@ public sealed partial class Dashboard
     {
         int request = ++_ambientRequest;
         IReadOnlyList<(byte R, byte G, byte B)> colors = [];
-        if (_theme.Backdrop == BackdropStyle.GameArt && game?.Artwork is { } artwork)
+        if (!ShellWorkHome && _theme.Backdrop == BackdropStyle.GameArt && game?.Artwork is { } artwork)
             colors = await ArtworkColors.PaletteAsync(artwork);
         if (request != _ambientRequest)
             return; // Focus moved on while the art was sampled.
-        if (colors.Count == 0 && ConsoleTheme.TryParseColor(_theme.Accent, out var accent))
-            colors = [accent];
+        // On the Work desktop the aurora stays Blue Space; art colors only light Play and the console Home.
+        colors = BlueSpaceTokens.AmbientColors(ShellWorkHome, colors, _theme.Accent);
         var aurora = ArtworkPalette.Aurora(colors, 6);
         if (aurora.Count == 0)
             return;
@@ -287,7 +287,7 @@ public sealed partial class Dashboard
     }
 
     private global::Windows.UI.Color AccentColor() =>
-        ThemeBrush("HeliosAccent") is SolidColorBrush brush ? brush.Color : Microsoft.UI.ColorHelper.FromArgb(255, 37, 99, 235);
+        ThemeBrush("HeliosAccent") is SolidColorBrush brush ? brush.Color : Microsoft.UI.ColorHelper.FromArgb(255, 59, 130, 246);
 
     /// <summary>Frosted glass on the power card at Balanced and Ultra, when Windows Transparency effects are on.</summary>
     private void ApplyGlass()
