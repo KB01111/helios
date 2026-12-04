@@ -40,6 +40,8 @@ public sealed partial class Dashboard : Page
         _window = window;
         _launch = launch;
         _shellInWindow = shellInWindow;
+        // Until the saved preferences load, a change made early must not save the window switch back to its default.
+        _preferences = UiPreferences.Default with { ShellInWindow = shellInWindow };
         // Matches the window mode MainWindow applies next; FullScreenChanged corrects it if that differs.
         _shellHome = Inspection.Shell || UiPreferences.PresentsAsShell(XboxMode.IsActive() == true,
             !Inspection.Enabled && (desktopFullScreen || launch.FromStartupTask || launch.FromGamingShell), shellInWindow);
@@ -204,6 +206,7 @@ public sealed partial class Dashboard : Page
         ApplyHomeFocus();
         ApplyWorkspaceGraphics();
         RenderWorkspaces();
+        ApplyHomeSurface(); // Shows or hides the desktop, the dock and the quiet footer for the new presentation.
         RenderHomeTabs();
         if (_screen == Screen.Home)
         {
@@ -252,6 +255,7 @@ public sealed partial class Dashboard : Page
         Body.Padding = new Thickness(gutter, 8, gutter, 24);
         ProjectActions.Orientation = args.NewSize.Width < 620 ? Orientation.Vertical : Orientation.Horizontal;
         Footer.Padding = new Thickness(gutter, 8, gutter, narrow ? 10 : 16);
+        QuietDesktopFooter(); // Its reserved height follows the padding.
         LayoutSettings(narrow);
         PowerCard.Width = Math.Min(420, Math.Max(280, args.NewSize.Width - 32));
         BackdropHost.CenterPoint = new Vector3((float)args.NewSize.Width / 2, (float)args.NewSize.Height / 2, 0);

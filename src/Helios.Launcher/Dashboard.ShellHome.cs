@@ -98,7 +98,8 @@ public sealed partial class Dashboard
         Grid.SetRow(Hints, row);
         XboxDock.Margin = new Thickness(0, 0, 0, dock ? 0 : 6);
         // The desktop's key hints are for the couch: keyboard and mouse get a clean desktop under the dock.
-        Hints.Visibility = Visible(_theme.ShowHints && _size.Width >= 760 && (!DesktopShowing || _controllerInput && _controllerEnabled));
+        Hints.Visibility = Visible(_theme.ShowHints && _size.Width >= 760
+            && (!DesktopShowing || _controllerInput && _controllerEnabled && _adaptiveHints));
         QuietDesktopFooter();
         if (!dock)
         {
@@ -140,7 +141,8 @@ public sealed partial class Dashboard
         Status.HorizontalAlignment = centered ? HorizontalAlignment.Center : HorizontalAlignment.Left;
         Status.TextAlignment = centered ? TextAlignment.Center : TextAlignment.Left;
         Grid.SetColumnSpan(Status, centered ? 2 : 1);
-        Footer.MinHeight = desktop ? 30 : 0;
+        // Padding plus one line of status text, so a message appearing or going never changes the height.
+        Footer.MinHeight = desktop ? Footer.Padding.Top + Footer.Padding.Bottom + 22 : 0;
     }
 
     private void RenderActiveWorkspaceStatus()

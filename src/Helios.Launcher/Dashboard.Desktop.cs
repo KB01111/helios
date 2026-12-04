@@ -738,6 +738,7 @@ public sealed partial class Dashboard
             && FocusManager.GetFocusedElement(XamlRoot) is not Button { Tag: DockGroup<TaskWindow> })
             refocus.Focus(FocusState.Programmatic);
         DockAppsDivider.Visibility = Visible(groups.Count > 0);
+        MagnifyDock(); // Re-centers the wave on the rebuilt row, dropping a hot button that closed.
     }
 
     /// <summary>The running-app dot: a short dash for one window, a wider one for several. Its scale animates.</summary>
@@ -927,7 +928,15 @@ public sealed partial class Dashboard
         int at = -1, index = 0;
         var buttons = DockButtons().ToList();
         if (hot is not null)
+        {
             at = buttons.IndexOf(hot);
+            if (at < 0)
+            {
+                // The hot button was rebuilt away (its app closed, the workspaces re-rendered): let it go.
+                _dockPointer = _dockPointer == hot ? null : _dockPointer;
+                _dockFocus = _dockFocus == hot ? null : _dockFocus;
+            }
+        }
         foreach (var button in buttons)
         {
             if (button.Content is FrameworkElement icon)

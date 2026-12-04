@@ -109,6 +109,7 @@ public sealed partial class Dashboard
         RenderProjects();
         RenderWorkspaceShortcuts();
         RenderActiveWorkspaceStatus();
+        MagnifyDock(); // The pills were rebuilt: a hot pill that went away no longer holds the wave.
         if (AnimationsEnabled && (DesktopShowing || ShellWorkHome && _screen == Screen.Home))
             Motion.Stagger(pills.Children, new Vector3(0, 8, 0), stepMs: 26, durationMs: 360, limit: 12);
     }
