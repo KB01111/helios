@@ -164,7 +164,13 @@ cargo build --release
 .\target\release\helios-gpui-shell.exe --windowed   # or --desktop for full screen; F11 switches
 ~~~
 
-To set it up:
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:eb9d5ab1f56daa4bbeb8e9cd379586b84a13f06450563b591cdfd678badb6f8e -->
+
+To set up the shell, follow the steps below. Run the PowerShell startup registration command from the repository root.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 1. **Install the hub first** (the MSIX above). The shell finds the hub's data folder on its own, and both read the same `theme.json` there. Use `--data-dir <folder>` or `HELIOS_DATA_DIR` to point it elsewhere.
 2. **Start the shell at sign-in.** Put a shortcut to `helios-gpui-shell.exe --desktop` in `shell:startup`, or run:

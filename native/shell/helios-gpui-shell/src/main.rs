@@ -105,8 +105,8 @@ fn main() {
         cx.spawn(async move |cx| {
             while let Some(message) = inbound.next().await {
                 let alive = weak.update(cx, |store, cx| match message {
-                    Inbound::Connected(client) => store.hub_connected(client, cx),
-                    Inbound::Disconnected => store.hub_disconnected(cx),
+                    Inbound::Connected(session, client) => store.hub_connected(session, client, cx),
+                    Inbound::Disconnected(session) => store.hub_disconnected(session, cx),
                     Inbound::Message(message) => views::apply_hub_message(store, message, cx),
                 });
                 if alive.is_err() {

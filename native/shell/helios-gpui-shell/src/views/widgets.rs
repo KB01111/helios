@@ -1,10 +1,13 @@
 //! Small shared pieces: tooltips, context menus and icon buttons.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext, Context, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred, div, px,
+    AnyElement, App, AppContext, Context, ElementId, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred,
+    div, px,
 };
 use helios_theme::Theme;
 
@@ -54,19 +57,51 @@ impl MenuItem {
     }
 }
 
-/// A context menu at `anchor`, drawn above everything else. Choosing an item or clicking elsewhere calls `close`.
+pub struct MenuState {
+    anchor: Anchor,
+    focus: FocusHandle,
+    previous_focus: Option<FocusHandle>,
+    selected: Rc<Cell<Option<usize>>>,
+}
+
+impl MenuState {
+    pub fn open(anchor: Anchor, window: &mut Window, cx: &mut App) -> Self {
+        let menu = Self {
+            anchor,
+            focus: cx.focus_handle(),
+            previous_focus: window.focused(cx),
+            selected: Rc::new(Cell::new(None)),
+        };
+        window.focus(&menu.focus, cx);
+        menu
+    }
+
+    pub fn restore_focus(&self, window: &mut Window, cx: &mut App) {
+        if self.focus.is_focused(window) {
+            if let Some(previous) = &self.previous_focus {
+                window.focus(previous, cx);
+            } else {
+                window.blur(cx);
+            }
+        }
+    }
+}
+
+/// A context menu drawn above everything else. Choosing an item, Escape, or clicking outside closes it.
 pub fn render_menu(
     t: &Theme,
     id: impl Into<ElementId>,
-    anchor: Anchor,
+    menu: &MenuState,
     items: Vec<MenuItem>,
     close: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let close = Rc::new(close);
-    let id = id.into();
-    let rows = items.into_iter().enumerate().map(|(index, item)| {
+    let enabled: Vec<_> = items.iter().enumerate().filter(|(_, item)| item.enabled).map(|(i, _)| i).collect();
+    let selected = menu.selected.get().filter(|index| enabled.contains(index)).or_else(|| enabled.first().copied());
+    menu.selected.set(selected);
+    let selection = menu.selected.clone();
+    let rows = items.iter().cloned().enumerate().map(|(index, item)| {
         let close = close.clone();
-        let action = item.action.clone();
         div()
             .id(ElementId::NamedInteger(SharedString::from("menu-item"), index as u64))
             .h(px(32.))
@@ -80,20 +115,52 @@ pub fn render_menu(
             } else {
                 hsla(t.color.text_secondary).opacity(0.6)
             })
+            .when(item.enabled && selected == Some(index), |row| row.bg(hsla(t.color.accent).opacity(0.18)))
             .when_enabled(item.enabled, hsla(t.color.accent).opacity(0.22))
-            .on_click(move |_, window, cx| {
-                if item.enabled {
+            .when(item.enabled, |row| {
+                let action = item.action.clone();
+                row.on_click(move |_, window, cx| {
+                    close(window, cx);
                     action(window, cx);
-                }
-                close(window, cx);
+                })
             })
             .child(item.label.clone())
     });
+    let rows = rows.collect::<Vec<_>>();
     let outside = close.clone();
+    let escape = close.clone();
     deferred(
-        anchored().position(anchor).snap_to_window_with_margin(px(8.)).child(
+        anchored().position(menu.anchor).snap_to_window_with_margin(px(8.)).child(
             div()
                 .id(id)
+                .track_focus(&menu.focus)
+                .on_action(move |_: &crate::CloseOverlay, window, cx| {
+                    cx.stop_propagation();
+                    escape(window, cx);
+                })
+                .on_key_down(move |event, window, cx| {
+                    match event.keystroke.key.as_str() {
+                        key @ ("up" | "down") if !enabled.is_empty() => {
+                            let current = selection.get().and_then(|i| enabled.iter().position(|&n| n == i));
+                            let next = match (key, current) {
+                                ("up", Some(i)) => (i + enabled.len() - 1) % enabled.len(),
+                                ("down", Some(i)) => (i + 1) % enabled.len(),
+                                ("up", None) => enabled.len() - 1,
+                                _ => 0,
+                            };
+                            selection.set(Some(enabled[next]));
+                            window.refresh();
+                        }
+                        "enter" => {
+                            if let Some(item) = selection.get().and_then(|i| items.get(i)).filter(|i| i.enabled) {
+                                close(window, cx);
+                                (item.action)(window, cx);
+                            }
+                        }
+                        _ => {}
+                    }
+                    cx.stop_propagation();
+                })
                 .occlude()
                 .min_w(px(200.))
                 .p(px(6.))

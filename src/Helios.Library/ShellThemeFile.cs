@@ -21,8 +21,9 @@ public static class ShellThemeFile
     /// <summary>The accent (<c>#RRGGBB</c>) in the file, or null when the file is missing, unreadable or has none.</summary>
     public static string? ReadAccent(string path)
     {
-        var root = Load(path);
-        string? accent = (root?["color"]?["accent"] as JsonValue)?.TryGetValue(out string? text) == true ? text : null;
+        if (Load(path) is not JsonObject root || root["color"] is not JsonObject color)
+            return null;
+        string? accent = color["accent"] is JsonValue value && value.TryGetValue(out string? text) ? text : null;
         // theme.json allows #RRGGBBAA; the hub's accent is opaque.
         if (accent is { Length: 9 })
             accent = accent[..7];

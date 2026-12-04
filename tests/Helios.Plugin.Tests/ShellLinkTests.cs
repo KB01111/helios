@@ -33,11 +33,12 @@ public sealed class ShellLinkTests
 
         var received = new TaskCompletionSource<ShellLinkMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
         link.MessageReceived += message => received.TrySetResult(message);
-        // An unknown type and a garbage frame are skipped or passed through, never fatal.
+        // Malformed frames are skipped and a future string tag is passed through.
         await WriteAsync(server, "not json");
-        await WriteAsync(server, """{"type":"open_settings","page":"sound"}""");
+        await WriteAsync(server, """{"type":123}""");
+        await WriteAsync(server, """{"type":"future_settings","page":"sound"}""");
         var open = await received.Task.WaitAsync(Timeout);
-        Assert.Equal("open_settings", open.Type);
+        Assert.Equal("future_settings", open.Type);
         Assert.Equal("sound", open.Body.GetProperty("page").GetString());
 
         await link.SendThemeChangedAsync();
@@ -52,6 +53,8 @@ public sealed class ShellLinkTests
         server.Disconnect();
         await gone.Task.WaitAsync(Timeout);
         Assert.False(link.IsConnected);
+        // The maintenance loop can start waiting after the disconnect has already occurred.
+        await link.Completion.WaitAsync(Timeout);
     }
 
     [Fact]

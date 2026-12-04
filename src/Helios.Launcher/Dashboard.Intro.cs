@@ -158,7 +158,8 @@ public sealed partial class Dashboard
         {
             // The desktop shell names pages in kebab case (xbox-mode); the enum is XboxMode.
             string name = (launch.SettingsPage ?? string.Empty).Replace("-", string.Empty, StringComparison.Ordinal);
-            OpenSettingsPage(Enum.TryParse<SettingsPage>(name, ignoreCase: true, out var page) ? page : SettingsPage.XboxMode);
+            OpenSettingsPage(Enum.TryParse<SettingsPage>(name, ignoreCase: true, out var page) && Enum.IsDefined(page)
+                ? page : SettingsPage.XboxMode);
             return;
         }
         if (target == LaunchTarget.Library)

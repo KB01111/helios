@@ -82,6 +82,9 @@ public sealed class ShellLink : IAsyncDisposable
         return link;
     }
 
+    /// <summary>Completes when the reader stops, even if the connection closed before the caller could subscribe.</summary>
+    public Task Completion => _reader!;
+
     public bool IsConnected => Volatile.Read(ref _closed) == 0;
 
     public Task SendThemeChangedAsync(CancellationToken cancellation = default) =>
@@ -145,7 +148,8 @@ public sealed class ShellLink : IAsyncDisposable
             {
                 using var document = JsonDocument.Parse(body);
                 if (document.RootElement.ValueKind == JsonValueKind.Object
-                    && document.RootElement.TryGetProperty("type", out var type) && type.GetString() is { } tag)
+                    && document.RootElement.TryGetProperty("type", out var type)
+                    && type.ValueKind == JsonValueKind.String && type.GetString() is { } tag)
                     return new ShellLinkMessage(tag, document.RootElement.Clone());
             }
             catch (JsonException)

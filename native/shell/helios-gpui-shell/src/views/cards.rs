@@ -578,11 +578,12 @@ impl VitalsCard {
                 if active {
                     let sample = vitals.sample();
                     let changed = this.update(cx, |this, cx| {
-                        let rounded = |s: Option<win32::VitalsSample>| {
-                            s.map(|s| ((s.cpu * 100.0).round() as u32, (s.memory * 100.0).round() as u32))
+                        let displayed = |sample: Option<win32::VitalsSample>| {
+                            sample
+                                .map(|s| (cpu_detail(s), memory_detail(s), lit_segments(s.cpu), lit_segments(s.memory)))
                         };
-                        if rounded(this.sample) != rounded(sample) {
-                            this.sample = sample;
+                        let previous = std::mem::replace(&mut this.sample, sample);
+                        if displayed(previous) != displayed(sample) {
                             cx.notify();
                         }
                     });
@@ -601,11 +602,24 @@ impl VitalsCard {
     }
 }
 
+const METER_SEGMENTS: usize = 24;
+
+fn lit_segments(value: f32) -> usize {
+    (value.clamp(0.0, 1.0) * METER_SEGMENTS as f32).round() as usize
+}
+
+fn cpu_detail(sample: win32::VitalsSample) -> String {
+    format!("{:>3.0} %", sample.cpu * 100.0)
+}
+
+fn memory_detail(sample: win32::VitalsSample) -> String {
+    format!("{:.1} / {:.0} GB", sample.memory_used_gb, sample.memory_total_gb)
+}
+
 /// Lit segments on a dark track, like a hardware gauge. The top fifth lights amber.
 fn meter(t: &helios_theme::Theme, label: &'static str, value: f32, detail: SharedString) -> impl IntoElement {
-    const SEGMENTS: usize = 24;
-    const HOT: usize = SEGMENTS * 4 / 5;
-    let lit = (value.clamp(0.0, 1.0) * SEGMENTS as f32).round() as usize;
+    const HOT: usize = METER_SEGMENTS * 4 / 5;
+    let lit = lit_segments(value);
     let (signal, warn, off) = (Hue::Signal.color(t), hsla(t.color.warn), gpui::white().opacity(0.07));
     div()
         .flex()
@@ -619,7 +633,7 @@ fn meter(t: &helios_theme::Theme, label: &'static str, value: f32, detail: Share
                 .child(div().text_color(hsla(t.color.text_body)).child(label))
                 .child(mono(t).text_color(hsla(t.color.text_secondary)).child(detail)),
         )
-        .child(div().flex().gap(px(3.)).h(px(8.)).w_full().children((0..SEGMENTS).map(move |i| {
+        .child(div().flex().gap(px(3.)).h(px(8.)).w_full().children((0..METER_SEGMENTS).map(move |i| {
             let color = match (i < lit, i >= HOT) {
                 (false, _) => off,
                 (true, false) => signal.opacity(0.55 + 0.45 * i as f32 / HOT as f32),
@@ -647,13 +661,8 @@ impl Render for VitalsCard {
                 .flex()
                 .flex_col()
                 .gap(px(14.))
-                .child(meter(&t, "Processor", sample.cpu, format!("{:>3.0} %", sample.cpu * 100.0).into()))
-                .child(meter(
-                    &t,
-                    "Memory",
-                    sample.memory,
-                    format!("{:.1} / {:.0} GB", sample.memory_used_gb, sample.memory_total_gb).into(),
-                ))
+                .child(meter(&t, "Processor", sample.cpu, cpu_detail(sample).into()))
+                .child(meter(&t, "Memory", sample.memory, memory_detail(sample).into()))
                 .into_any_element(),
             None => div()
                 .text_size(px(12.5))

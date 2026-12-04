@@ -13,9 +13,8 @@ use gpui::{
     linear_gradient, point, px, size,
 };
 
-use super::Anchor;
 use super::dock_preview::LiveThumbnail;
-use super::widgets::{MenuItem, icon_button, render_menu, tooltip};
+use super::widgets::{MenuItem, MenuState, icon_button, render_menu, tooltip};
 use crate::store::{DockApp, Store, StoreEvent};
 use crate::theme::{ThemeGlobal, glass_shadow, glyph, hsla, icon, theme};
 use crate::win32;
@@ -155,7 +154,7 @@ impl Card {
 
 pub struct Dock {
     store: Entity<Store>,
-    menu: Option<(Anchor, SharedString)>,
+    menu: Option<(MenuState, SharedString)>,
     slots: Rc<RefCell<Vec<Bounds<Pixels>>>>,
     hover: Option<Hover>,
     preview: Option<Preview>,
@@ -189,9 +188,6 @@ impl Dock {
                 }
                 if *event == StoreEvent::Running {
                     let entries = &store.read(cx).dock;
-                    if this.menu.as_ref().is_some_and(|(_, id)| !entries.iter().any(|app| app.id() == id.as_ref())) {
-                        this.menu = None;
-                    }
                     if this
                         .hover
                         .as_ref()
@@ -404,6 +400,11 @@ impl Render for Dock {
         let accent_bright = hsla(t.color.accent_bright);
         let drawer_open = self.store.read(cx).drawer.is_some();
         let entries = self.store.read(cx).dock.clone();
+        if self.menu.as_ref().is_some_and(|(_, id)| !entries.iter().any(|app| app.id() == id.as_ref()))
+            && let Some((menu, _)) = self.menu.take()
+        {
+            menu.restore_focus(window, cx);
+        }
 
         let orb_store = self.store.clone();
         let orb = div()
@@ -522,9 +523,10 @@ impl Render for Dock {
                     }))
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                             this.dismiss(cx);
-                            this.menu = Some((event.position, context.clone()));
+                            let menu = MenuState::open(event.position, window, cx);
+                            this.menu = Some((menu, context.clone()));
                             cx.notify();
                         }),
                     )
@@ -548,7 +550,7 @@ impl Render for Dock {
             add_store.update(cx, |s, cx| s.set_drawer(Some(Default::default()), cx))
         });
 
-        let menu = self.menu.as_ref().and_then(|(anchor, id)| {
+        let menu = self.menu.as_ref().and_then(|(menu, id)| {
             let entry = entries.iter().find(|app| app.id() == id.as_ref())?;
             let entity = cx.entity().downgrade();
             let mut items = Vec::new();
@@ -574,9 +576,11 @@ impl Render for Dock {
                     }
                 }));
             }
-            Some(render_menu(&t, "dock-menu", *anchor, items, move |_, cx| {
+            Some(render_menu(&t, "dock-menu", menu, items, move |window, cx| {
                 let _ = entity.update(cx, |this, cx| {
-                    this.menu = None;
+                    if let Some((menu, _)) = this.menu.take() {
+                        menu.restore_focus(window, cx);
+                    }
                     cx.notify();
                 });
             }))

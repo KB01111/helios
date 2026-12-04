@@ -475,16 +475,16 @@ impl WindowEvents {
                 let _ = sink.unbounded_send(());
             }
         }
-        let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
         // SAFETY: the callback is a plain function that only sends on a channel; hooks are removed in Drop.
         let hooks = unsafe {
             [
-                (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
-                (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
-                (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE), // DESTROY, SHOW and HIDE are consecutive.
+                (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, WINEVENT_OUTOFCONTEXT),
+                (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS),
+                // DESTROY, SHOW and HIDE are consecutive. Ignore the shell's own object events.
+                (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS),
             ]
             .into_iter()
-            .map(|(min, max)| SetWinEventHook(min, max, None, Some(on_event), 0, 0, flags))
+            .map(|(min, max, flags)| SetWinEventHook(min, max, None, Some(on_event), 0, 0, flags))
             .filter(|hook| !hook.is_invalid())
             .collect()
         };

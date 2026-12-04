@@ -9,13 +9,16 @@ use gpui::{
 };
 use helios_theme::Theme;
 
-use super::widgets::{MenuItem, render_menu};
-use super::{Anchor, now_minute};
+use super::now_minute;
+use super::widgets::{MenuItem, MenuState, render_menu};
 use crate::store::{Store, StoreEvent};
 use crate::theme::{ThemeGlobal, eyebrow, glow, glyph, hsla, icon, island, theme};
 use crate::win32::AppEntry;
 
 const TILE_GAP: f32 = 14.;
+const DRAWER_WIDTH: f32 = 1040.;
+const DRAWER_PADDING: f32 = 24.;
+const DRAWER_BORDER: f32 = 1.;
 
 /// One tile. `selected` is keyboard focus (a crisp accent border and halo); hover lifts it 2px.
 fn tile(
@@ -82,7 +85,7 @@ fn tile(
 
 fn app_menu(store: &Entity<Store>, app: &AppEntry, cx: &App) -> Vec<MenuItem> {
     let state = &store.read(cx).state;
-    let on_desktop = state.pinned_apps.contains(&app.id);
+    let on_desktop = state.pinned_apps.as_ref().is_some_and(|pins| pins.contains(&app.id));
     let in_dock = state.dock_apps.contains(&app.id);
     let has_target = app.target.is_some();
     let (s1, s2, s3, s4, s5) = (store.clone(), store.clone(), store.clone(), store.clone(), store.clone());
@@ -132,19 +135,21 @@ pub struct AppGrid {
     scroll: ScrollHandle,
     selected: usize,
     columns: usize,
-    menu: Option<(Anchor, AppEntry)>,
+    menu: Option<(MenuState, AppEntry)>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl AppGrid {
-    pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
+    pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![
             cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
-            cx.subscribe(&store, |this, _, event, cx| match event {
+            cx.subscribe_in(&store, window, |this, _, event, window, cx| match event {
                 StoreEvent::Apps | StoreEvent::Icons => cx.notify(),
                 StoreEvent::ResetView => {
                     this.selected = 0;
-                    this.menu = None;
+                    if let Some((menu, _)) = this.menu.take() {
+                        menu.restore_focus(window, cx);
+                    }
                     this.scroll.set_offset(point(px(0.), px(0.)));
                     cx.notify();
                 }
@@ -174,7 +179,8 @@ impl AppGrid {
             "f10" if event.keystroke.modifiers.shift => {
                 if let Some(app) = apps.get(self.selected).cloned() {
                     let origin = self.scroll.bounds_for_item(self.selected).map(|b| b.center()).unwrap_or_default();
-                    self.menu = Some((origin, app));
+                    let menu = MenuState::open(origin, window, cx);
+                    self.menu = Some((menu, app));
                     cx.notify();
                 }
             }
@@ -230,19 +236,22 @@ impl Render for AppGrid {
                 }))
                 .on_mouse_down(
                     MouseButton::Right,
-                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                         this.selected = index;
-                        this.menu = Some((event.position, context.clone()));
+                        let menu = MenuState::open(event.position, window, cx);
+                        this.menu = Some((menu, context.clone()));
                         cx.notify();
                     }),
                 )
             })
             .collect::<Vec<_>>();
-        let menu = self.menu.as_ref().map(|(anchor, app)| {
+        let menu = self.menu.as_ref().map(|(menu, app)| {
             let entity = cx.entity().downgrade();
-            render_menu(&t, "tile-menu", *anchor, app_menu(&self.store, app, cx), move |_, cx| {
+            render_menu(&t, "tile-menu", menu, app_menu(&self.store, app, cx), move |window, cx| {
                 let _ = entity.update(cx, |this, cx| {
-                    this.menu = None;
+                    if let Some((menu, _)) = this.menu.take() {
+                        menu.restore_focus(window, cx);
+                    }
                     cx.notify();
                 });
             })
@@ -280,7 +289,8 @@ pub struct Drawer {
     focus: FocusHandle,
     scroll: ScrollHandle,
     selected: usize,
-    menu: Option<(Anchor, AppEntry)>,
+    columns: usize,
+    menu: Option<(MenuState, AppEntry)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -304,6 +314,7 @@ impl Drawer {
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             selected: 0,
+            columns: 1,
             menu: None,
             _subscriptions: subscriptions,
         }
@@ -351,7 +362,7 @@ impl Drawer {
                 self.set_query(query, cx);
             }
             key @ ("left" | "right" | "up" | "down" | "home" | "end") => {
-                let next = step(self.selected, self.matches(cx).len(), 8, key);
+                let next = step(self.selected, self.matches(cx).len(), self.columns, key);
                 if next != self.selected {
                     self.selected = next;
                     self.scroll.scroll_to_item(next);
@@ -384,6 +395,9 @@ impl Render for Drawer {
         let t = theme(cx);
         let query = self.store.read(cx).drawer.as_ref().map(|d| d.query.clone()).unwrap_or_default();
         let found = self.matches(cx);
+        let content_width =
+            DRAWER_WIDTH.min(f32::from(window.viewport_size().width)) - 2. * (DRAWER_PADDING + DRAWER_BORDER);
+        self.columns = (((content_width + TILE_GAP) / (t.metrics.tile_width + TILE_GAP)).floor() as usize).max(1);
         self.selected = self.selected.min(found.len().saturating_sub(1));
         let focused = self.focus.is_focused(window);
         let tiles = found
@@ -408,19 +422,22 @@ impl Render for Drawer {
                 }))
                 .on_mouse_down(
                     MouseButton::Right,
-                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                         this.selected = index;
-                        this.menu = Some((event.position, context.clone()));
+                        let menu = MenuState::open(event.position, window, cx);
+                        this.menu = Some((menu, context.clone()));
                         cx.notify();
                     }),
                 )
             })
             .collect::<Vec<_>>();
-        let menu = self.menu.as_ref().map(|(anchor, app)| {
+        let menu = self.menu.as_ref().map(|(menu, app)| {
             let entity = cx.entity().downgrade();
-            render_menu(&t, "drawer-menu", *anchor, app_menu(&self.store, app, cx), move |_, cx| {
+            render_menu(&t, "drawer-menu", menu, app_menu(&self.store, app, cx), move |window, cx| {
                 let _ = entity.update(cx, |this, cx| {
-                    this.menu = None;
+                    if let Some((menu, _)) = this.menu.take() {
+                        menu.restore_focus(window, cx);
+                    }
                     cx.notify();
                 });
             })
@@ -442,13 +459,13 @@ impl Render for Drawer {
                     .track_focus(&self.focus)
                     .on_key_down(cx.listener(Self::on_key))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .w(px(1040.))
+                    .w(px(DRAWER_WIDTH))
                     .max_w_full()
                     .h(gpui::relative(0.78))
                     .flex()
                     .flex_col()
                     .gap(px(16.))
-                    .p(px(24.))
+                    .p(px(DRAWER_PADDING))
                     .rounded(px(t.metrics.card_radius + 4.))
                     .bg(hsla(t.color.glass_elevated).opacity(0.96))
                     .border_1()
