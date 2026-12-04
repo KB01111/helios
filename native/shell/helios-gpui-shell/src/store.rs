@@ -1,7 +1,7 @@
 //! The shell's shared model. Views hold an `Entity<Store>` and subscribe to the [`StoreEvent`]s they draw, so a
 //! change repaints only the views that show it (the projects list never repaints the clock, and so on).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -37,6 +37,7 @@ pub struct DockApp {
     /// Icon and identity key: the executable path for running apps, the AppsFolder id for pinned ones.
     pub key: String,
     pub icon_source: String,
+    exe: Option<String>,
     pub title: String,
     pub windows: u32,
     pub focused: bool,
@@ -56,10 +57,12 @@ pub struct Store {
     pub icons: HashMap<String, Option<Arc<RenderImage>>>,
     icon_requests: UnboundedSender<(String, String)>,
     pub projects: Vec<Project>,
+    project_read: u64,
     pub dock: Vec<DockApp>,
     windows: Vec<TaskWindow>,
     pub drawer: Option<Drawer>,
     pub hub: Option<String>,
+    hub_sessions: BTreeMap<u64, String>,
     pub ipc: Option<ShellIpc>,
     pub hwnd: Option<HWND>,
     pub notice: Option<String>,
@@ -134,6 +137,7 @@ impl Store {
 
         let mut store = Self {
             projects: Vec::new(),
+            project_read: 0,
             state,
             state_path,
             apps: Vec::new(),
@@ -144,11 +148,12 @@ impl Store {
             windows: Vec::new(),
             drawer: None,
             hub: None,
+            hub_sessions: BTreeMap::new(),
             ipc,
             hwnd: None,
             notice: None,
         };
-        store.read_projects();
+        store.read_projects(cx);
         store.load_apps(cx);
         store
     }
@@ -171,21 +176,23 @@ impl Store {
             let Ok(mut apps) = receiver.await else { return };
             apps.retain(|app| !skip_app(&app.name));
             apps.sort_by_key(|app| app.name.to_lowercase());
-            apps.dedup_by(|a, b| a.name.eq_ignore_ascii_case(&b.name));
+            let mut ids = HashSet::new();
+            apps.retain(|app| ids.insert(app.id.clone()));
             let _ = this.update(cx, |store, cx| {
-                if store.state.pinned_apps.is_empty() {
-                    store.state.pinned_apps = STARTER_APPS
+                if store.state.pinned_apps.is_none() {
+                    let mut pins: Vec<_> = STARTER_APPS
                         .iter()
                         .filter_map(|name| apps.iter().find(|a| a.name.eq_ignore_ascii_case(name)))
                         .map(|a| a.id.clone())
                         .collect();
-                    if store.state.pinned_apps.len() < 8 {
+                    if pins.len() < 8 {
                         for app in apps.iter().take(16) {
-                            if !store.state.pinned_apps.contains(&app.id) {
-                                store.state.pinned_apps.push(app.id.clone());
+                            if !pins.contains(&app.id) {
+                                pins.push(app.id.clone());
                             }
                         }
                     }
+                    store.state.pinned_apps = Some(pins);
                     if store.state.dock_apps.is_empty() {
                         store.state.dock_apps = ["File Explorer", "Terminal"]
                             .iter()
@@ -210,7 +217,7 @@ impl Store {
     }
 
     pub fn desktop_apps(&self) -> Vec<AppEntry> {
-        self.state.pinned_apps.iter().filter_map(|id| self.app(id)).cloned().collect()
+        self.state.pinned_apps.as_deref().unwrap_or_default().iter().filter_map(|id| self.app(id)).cloned().collect()
     }
 
     /// The icon for `key`, asking the icon thread for it the first time.
@@ -269,38 +276,60 @@ impl Store {
         }
     }
 
-    pub fn hub_connected(&mut self, client: String, cx: &mut Context<Self>) {
+    pub fn hub_connected(&mut self, session: u64, client: String, cx: &mut Context<Self>) {
+        self.hub_sessions.insert(session, client.clone());
         self.hub = Some(client);
         self.send(ShellMessage::Mode { mode: self.state.mode });
         self.send(ShellMessage::RunningApps { apps: self.running_apps() });
         cx.emit(StoreEvent::Hub);
     }
 
-    pub fn hub_disconnected(&mut self, cx: &mut Context<Self>) {
-        self.hub = None;
-        cx.emit(StoreEvent::Hub);
+    pub fn hub_disconnected(&mut self, session: u64, cx: &mut Context<Self>) {
+        self.hub_sessions.remove(&session);
+        let hub = self.hub_sessions.last_key_value().map(|(_, client)| client.clone());
+        if self.hub != hub {
+            self.hub = hub;
+            cx.emit(StoreEvent::Hub);
+        }
     }
 
     // Projects ----------------------------------------------------------------------------------------------
 
-    pub fn read_projects(&mut self) {
-        let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
-        self.projects = self.state.pinned_folders.iter().map(|f| Project::read(f, home.as_deref())).collect();
+    fn read_projects(&mut self, cx: &mut Context<Self>) {
+        self.project_read += 1;
+        let generation = self.project_read;
+        let folders = self.state.pinned_folders.clone();
+        let requested = folders.clone();
+        let read = cx.background_spawn(async move {
+            let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+            folders.iter().map(|f| Project::read(f, home.as_deref())).collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let projects = read.await;
+            let _ = this.update(cx, |store, cx| {
+                if store.project_read == generation
+                    && store.state.pinned_folders == requested
+                    && store.projects != projects
+                {
+                    store.projects = projects;
+                    cx.emit(StoreEvent::Projects);
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn pin_folder(&mut self, folder: &str, cx: &mut Context<Self>) {
         if self.state.pin_folder(folder) {
             self.save();
-            self.read_projects();
-            cx.emit(StoreEvent::Projects);
+            self.read_projects(cx);
         }
     }
 
     pub fn unpin_folder(&mut self, folder: &str, cx: &mut Context<Self>) {
         if self.state.unpin_folder(folder) {
             self.save();
-            self.read_projects();
-            cx.emit(StoreEvent::Projects);
+            self.read_projects(cx);
         }
     }
 
@@ -376,10 +405,19 @@ impl Store {
     }
 
     fn running_apps(&self) -> Vec<RunningApp> {
+        let mut seen = HashSet::new();
         self.dock
             .iter()
             .filter(|d| d.windows > 0)
-            .map(|d| RunningApp { path: d.key.clone(), title: d.title.clone(), windows: d.windows, focused: d.focused })
+            .filter_map(|d| {
+                let exe = d.exe.as_ref()?;
+                seen.insert(exe.to_ascii_lowercase()).then(|| RunningApp {
+                    path: exe.clone(),
+                    title: d.title.clone(),
+                    windows: d.windows,
+                    focused: d.focused,
+                })
+            })
             .collect()
     }
 
@@ -393,7 +431,8 @@ impl Store {
         for id in &self.state.dock_apps {
             if let Some(app) = self.app(id) {
                 dock.push(DockApp {
-                    key: app.target.clone().unwrap_or_else(|| app.id.clone()),
+                    key: app.id.clone(),
+                    exe: app.target.clone(),
                     icon_source: app.launch_uri(),
                     title: app.name.clone(),
                     windows: 0,
@@ -403,14 +442,21 @@ impl Store {
             }
         }
         for window in &self.windows {
-            if let Some(entry) = dock.iter_mut().find(|d| d.key.eq_ignore_ascii_case(&window.exe)) {
+            let mut matched = false;
+            for entry in
+                dock.iter_mut().filter(|d| d.exe.as_ref().is_some_and(|exe| exe.eq_ignore_ascii_case(&window.exe)))
+            {
                 entry.windows += 1;
                 entry.focused |= window.focused;
+                matched = true;
+            }
+            if matched {
                 continue;
             }
             let app = self.app_for_exe(&window.exe).cloned();
             dock.push(DockApp {
                 key: window.exe.clone(),
+                exe: Some(window.exe.clone()),
                 icon_source: window.exe.clone(),
                 title: app.as_ref().map_or_else(|| window.title.clone(), |a| a.name.clone()),
                 windows: 1,
@@ -425,8 +471,8 @@ impl Store {
 
     pub fn activate_dock(&mut self, key: &str, cx: &mut Context<Self>) {
         let Some(entry) = self.dock.iter().find(|d| d.key == key).cloned() else { return };
-        if entry.windows > 0 {
-            win32::focus_app_window(&entry.key);
+        if let Some(exe) = entry.exe.as_deref().filter(|_| entry.windows > 0) {
+            win32::focus_app_window(exe);
         } else if let Some(app) = entry.app {
             self.launch(&app, false, cx);
         }

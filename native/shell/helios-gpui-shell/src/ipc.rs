@@ -10,19 +10,21 @@ use std::time::Duration;
 
 use futures::channel::mpsc::UnboundedSender;
 use helios_ipc::shell::{SHELL_PROTOCOL_VERSION, ShellMessage, read_shell_async, write_shell_async};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use tokio::sync::broadcast;
 
 use crate::win32::PipeSecurity;
 
+const INSTANCE_RETRY_DELAY: Duration = Duration::from_millis(250);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
 pub enum Inbound {
     /// A hub finished the handshake; the shell sends it the current state.
-    Connected(String),
+    Connected(u64, String),
     Message(ShellMessage),
-    Disconnected,
+    Disconnected(u64),
 }
 
 #[derive(Clone)]
@@ -55,27 +57,59 @@ pub fn start(name: String, inbound: UnboundedSender<Inbound>) -> io::Result<Shel
     std::thread::Builder::new().name("helios-shell-ipc".into()).spawn(move || {
         runtime.block_on(async move {
             let mut server = first;
+            let mut session = 0;
             loop {
-                if let Err(error) = server.connect().await {
-                    eprintln!("helios-gpui-shell: pipe connect failed: {error}");
-                }
-                let connected = server;
-                server = match create(&name, &security, false) {
-                    Ok(next) => next,
+                match server.connect().await {
+                    Ok(()) => {
+                        session += 1;
+                        tokio::spawn(serve(session, server, inbound.clone(), outbound.subscribe()));
+                    }
                     Err(error) => {
-                        eprintln!("helios-gpui-shell: cannot create the next pipe instance: {error}");
-                        return;
+                        eprintln!("helios-gpui-shell: pipe connect failed: {error}");
+                        // Reuse the instance after a failed connection if possible.
+                        if server.disconnect().is_ok() {
+                            tokio::time::sleep(INSTANCE_RETRY_DELAY).await;
+                            continue;
+                        }
+                        drop(server);
+                    }
+                }
+                let mut reported = false;
+                server = loop {
+                    match create(&name, &security, false) {
+                        Ok(next) => break next,
+                        Err(error) => {
+                            // Four sessions can fill every slot. Let them finish and retry;
+                            // additional clients see a busy pipe while all slots are in use.
+                            if !reported {
+                                eprintln!("helios-gpui-shell: cannot create the next pipe instance: {error}; retrying");
+                                reported = true;
+                            }
+                            tokio::time::sleep(INSTANCE_RETRY_DELAY).await;
+                        }
                     }
                 };
-                tokio::spawn(serve(connected, inbound.clone(), outbound.subscribe()));
             }
         });
     })?;
     Ok(ipc)
 }
 
+// Dropping a session on runtime shutdown must also clear its connected state.
+struct ConnectedSession<'a> {
+    id: u64,
+    inbound: &'a UnboundedSender<Inbound>,
+}
+
+impl Drop for ConnectedSession<'_> {
+    fn drop(&mut self) {
+        let _ = self.inbound.unbounded_send(Inbound::Disconnected(self.id));
+    }
+}
+
 async fn serve(
-    pipe: NamedPipeServer,
+    session: u64,
+    pipe: impl AsyncRead + AsyncWrite,
     inbound: UnboundedSender<Inbound>,
     mut outbound: broadcast::Receiver<ShellMessage>,
 ) {
@@ -88,23 +122,31 @@ async fn serve(
     if write_shell_async(&mut writer, &hello).await.is_err() {
         return;
     }
-    let _ = inbound.unbounded_send(Inbound::Connected(client));
-    loop {
-        tokio::select! {
-            message = read_shell_async(&mut reader) => match message {
+    if inbound.unbounded_send(Inbound::Connected(session, client)).is_err() {
+        return;
+    }
+    let _connected = ConnectedSession { id: session, inbound: &inbound };
+    // Race the lifetimes of the two loops. Neither future is canceled between frames,
+    // so a write can make progress without resetting a partially consumed read.
+    let receive = async {
+        loop {
+            match read_shell_async(&mut reader).await {
                 Ok(Some(ShellMessage::Hello { .. })) => {}
+                Ok(Some(ShellMessage::HubClosing)) => break,
                 Ok(Some(message)) => {
-                    let closing = message == ShellMessage::HubClosing;
-                    let _ = inbound.unbounded_send(Inbound::Message(message));
-                    if closing {
+                    if inbound.unbounded_send(Inbound::Message(message)).is_err() {
                         break;
                     }
                 }
                 // An unknown message type from a newer hub is skipped; the frame boundary is intact.
                 Err(helios_ipc::shell::ShellFrameError::Json(_)) => {}
                 Ok(None) | Err(_) => break,
-            },
-            message = outbound.recv() => match message {
+            }
+        }
+    };
+    let send = async {
+        loop {
+            match outbound.recv().await {
                 Ok(message) => {
                     if write_shell_async(&mut writer, &message).await.is_err() {
                         break;
@@ -112,8 +154,51 @@ async fn serve(
                 }
                 Err(broadcast::error::RecvError::Lagged(_)) => {}
                 Err(broadcast::error::RecvError::Closed) => break,
-            },
+            }
         }
+    };
+    tokio::select! {
+        () = receive => {}
+        () = send => {}
     }
-    let _ = inbound.unbounded_send(Inbound::Disconnected);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures::StreamExt;
+    use helios_ipc::shell::{ShellMode, encode_shell};
+    use tokio::io::{AsyncWriteExt, duplex};
+
+    #[tokio::test]
+    async fn outbound_frames_do_not_cancel_a_partial_read() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            // A small buffer forces each write to make progress on both sides before it completes.
+            let (mut client, pipe) = duplex(8);
+            let (inbound, mut events) = futures::channel::mpsc::unbounded();
+            let (outbound, broadcast) = broadcast::channel(4);
+            let server = tokio::spawn(serve(1, pipe, inbound, broadcast));
+
+            let hello = ShellMessage::Hello { protocol: SHELL_PROTOCOL_VERSION, client: "test".into() };
+            write_shell_async(&mut client, &hello).await.unwrap();
+            assert!(matches!(read_shell_async(&mut client).await.unwrap(), Some(ShellMessage::Hello { .. })));
+            assert!(matches!(events.next().await, Some(Inbound::Connected(1, _))));
+
+            let message = ShellMessage::Mode { mode: ShellMode::Work };
+            let frame = encode_shell(&message).unwrap();
+            for split in [2, 16] {
+                client.write_all(&frame[..split]).await.unwrap();
+                outbound.send(ShellMessage::ThemeChanged).unwrap();
+                assert_eq!(read_shell_async(&mut client).await.unwrap(), Some(ShellMessage::ThemeChanged));
+                client.write_all(&frame[split..]).await.unwrap();
+                assert!(matches!(events.next().await, Some(Inbound::Message(inbound)) if inbound == message));
+            }
+
+            server.abort();
+            assert!(server.await.unwrap_err().is_cancelled());
+            assert!(matches!(events.next().await, Some(Inbound::Disconnected(1))));
+        })
+        .await
+        .expect("the session makes progress in both directions");
+    }
 }

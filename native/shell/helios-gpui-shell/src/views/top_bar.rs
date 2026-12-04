@@ -12,9 +12,8 @@ use gpui::{
 };
 use helios_ipc::shell::ShellMode;
 
-use super::Anchor;
 use super::telemetry::{self, Telemetry};
-use super::widgets::{MenuItem, icon_button, render_menu, tooltip};
+use super::widgets::{MenuItem, MenuState, icon_button, render_menu, tooltip};
 use crate::store::{Store, StoreEvent};
 use crate::theme::{ThemeGlobal, active_pill, chip_hover, glyph, hsla, icon, island, theme};
 use crate::win32;
@@ -33,7 +32,7 @@ pub struct TopBar {
     /// The segment the indicator slides from, and a counter that restarts the slide animation.
     from_index: usize,
     transition: u64,
-    power_menu: Option<Anchor>,
+    power_menu: Option<MenuState>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -174,8 +173,9 @@ impl TopBar {
             .tooltip(tooltip("Power"))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                    this.power_menu = Some(event.position);
+                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                    let menu = MenuState::open(event.position, window, cx);
+                    this.power_menu = Some(menu);
                     cx.notify();
                 }),
             )
@@ -207,14 +207,14 @@ impl Render for TopBar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let telemetry_visible = self.store.read(cx).state.telemetry_visible;
-        let power_menu = self.power_menu.map(|anchor| {
+        let power_menu = self.power_menu.as_ref().map(|menu| {
             let store = self.store.clone();
             let lock_store = store.clone();
             let entity = cx.entity().downgrade();
             render_menu(
                 &t,
                 "power-menu",
-                anchor,
+                menu,
                 vec![
                     MenuItem::new("Lock", move |_, _| {
                         let _ = win32::lock();
@@ -230,9 +230,11 @@ impl Render for TopBar {
                         move |_, cx: &mut App| store.update(cx, |store, cx| store.open_settings(Some("xbox-mode"), cx))
                     }),
                 ],
-                move |_, cx| {
+                move |window, cx| {
                     let _ = entity.update(cx, |this, cx| {
-                        this.power_menu = None;
+                        if let Some(menu) = this.power_menu.take() {
+                            menu.restore_focus(window, cx);
+                        }
                         cx.notify();
                     });
                 },

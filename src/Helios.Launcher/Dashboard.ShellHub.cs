@@ -90,18 +90,16 @@ public sealed partial class Dashboard
             try
             {
                 link = await ShellLink.ConnectAsync(ShellConnectTimeout, cancellation).ConfigureAwait(false);
-                var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                link.Disconnected += _ => ended.TrySetResult();
                 link.MessageReceived += message => DispatcherQueue.TryEnqueue(() => OnShellMessage(message));
                 _shellLink = link;
-                await ended.Task.WaitAsync(cancellation).ConfigureAwait(false);
+                await link.Completion.WaitAsync(cancellation).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
             {
                 return;
             }
             catch (Exception error) when (error is IOException or TimeoutException or UnauthorizedAccessException
-                or InvalidOperationException or InvalidDataException)
+                or InvalidOperationException or InvalidDataException or OperationCanceledException)
             {
                 // The shell is not running (or is another version). Try again later.
             }

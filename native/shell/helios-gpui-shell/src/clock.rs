@@ -50,7 +50,7 @@ pub fn format_duration(minutes: u32) -> String {
 pub fn parse_hhmm(text: &str) -> Option<Minute> {
     let (h, m) = text.trim().split_once(':')?;
     let (h, m): (u32, u32) = (h.parse().ok()?, m.parse().ok()?);
-    (h < 24 && m < 60).then_some(h * 60 + m)
+    (h < 24 && m < 60).then(|| h * 60 + m)
 }
 
 /// The night the Good night card covers: from bedtime, across midnight, to the wake time.
@@ -160,6 +160,8 @@ mod tests {
         assert_eq!(format_duration(420), "7 h");
         assert_eq!(parse_hhmm("07:00"), Some(420));
         assert_eq!(parse_hhmm("24:00"), None);
+        assert_eq!(parse_hhmm("65535:00"), None);
+        assert_eq!(parse_hhmm("23:60"), None);
         assert_eq!(parse_hhmm("7"), None);
     }
 }

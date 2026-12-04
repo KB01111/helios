@@ -48,6 +48,17 @@ public sealed class ShellThemeFileTests : IDisposable
         Assert.Null(ShellThemeFile.ReadAccent(Path.Combine(_root, "missing.json")));
     }
 
+    [Theory]
+    [InlineData("[]")]
+    [InlineData("42")]
+    [InlineData("""{"color":[]}""")]
+    [InlineData("""{"color":"blue"}""")]
+    public void ReadAccent_ReturnsNullWhenThemeOrColorIsNotAnObject(string json)
+    {
+        File.WriteAllText(ThemePath, json);
+        Assert.Null(ShellThemeFile.ReadAccent(ThemePath));
+    }
+
     [Fact]
     public void ReadAccent_DropsAnAlphaChannel()
     {

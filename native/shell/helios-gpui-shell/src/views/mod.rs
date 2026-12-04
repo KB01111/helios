@@ -60,9 +60,11 @@ pub fn apply_hub_message(store: &mut Store, message: ShellMessage, cx: &mut Cont
         ShellMessage::Lock => {
             let _ = crate::win32::lock();
         }
-        ShellMessage::HubClosing => store.hub_disconnected(cx),
         // Shell → hub only, or handled by the pipe itself.
-        ShellMessage::Hello { .. } | ShellMessage::OpenSettings { .. } | ShellMessage::RunningApps { .. } => {}
+        ShellMessage::Hello { .. }
+        | ShellMessage::HubClosing
+        | ShellMessage::OpenSettings { .. }
+        | ShellMessage::RunningApps { .. } => {}
     }
 }
 
@@ -167,7 +169,7 @@ pub struct HomeView {
 impl HomeView {
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
-        let grid = cx.new(|cx| apps::AppGrid::new(store.clone(), cx));
+        let grid = cx.new(|cx| apps::AppGrid::new(store.clone(), window, cx));
         window.focus(&grid.read(cx).focus_handle(cx), cx);
         let subscriptions = vec![
             cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),

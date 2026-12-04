@@ -6,6 +6,7 @@
 //! `Helios.Library/ShellThemeFile.cs` reads and writes the accent from C#.
 
 use std::fmt;
+use std::io::{self, Write};
 use std::path::Path;
 
 use serde::de::{self, Deserializer};
@@ -299,7 +300,18 @@ impl Default for TypeScale {
 
 impl Theme {
     pub fn from_json(text: &str) -> Result<Self, ThemeError> {
-        let theme: Theme = serde_json::from_str(text)?;
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct ThemeDocument {
+            #[serde(rename = "$schema", default, deserialize_with = "read_schema_metadata")]
+            _schema: (),
+            #[serde(flatten)]
+            theme: Theme,
+        }
+        fn read_schema_metadata<'de, D: Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
+            String::deserialize(deserializer).map(drop)
+        }
+        let ThemeDocument { theme, .. } = serde_json::from_str(text)?;
         if theme.version > THEME_VERSION {
             return Err(ThemeError::NewerVersion(theme.version));
         }
@@ -317,13 +329,15 @@ impl Theme {
     /// Writes the default theme when no file exists yet, so there is something to edit. An existing file is left
     /// alone, even an invalid one: the user may be in the middle of editing it.
     pub fn ensure_file(path: &Path) -> Result<bool, ThemeError> {
-        if path.exists() {
-            return Ok(false);
-        }
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(path, Theme::default().to_json())?;
+        let mut file = match std::fs::File::create_new(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
+            Err(error) => return Err(error.into()),
+        };
+        file.write_all(Theme::default().to_json().as_bytes())?;
         Ok(true)
     }
 
@@ -366,10 +380,13 @@ impl Theme {
         fix(&mut t.body, dt.body, 10.0, 24.0);
         fix(&mut t.tile_label, dt.tile_label, 9.0, 20.0);
         fix(&mut t.label, dt.label, 9.0, 24.0);
-        for font in [&mut self.font.ui, &mut self.font.mono, &mut self.font.mono_fallback] {
-            font.truncate(64);
+        for text in [&mut self.font.ui, &mut self.font.mono, &mut self.font.mono_fallback, &mut self.name] {
+            let mut end = text.len().min(64);
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            text.truncate(end);
         }
-        self.name.truncate(64);
         self
     }
 }
@@ -488,6 +505,28 @@ mod tests {
     }
 
     #[test]
+    fn accepts_only_string_schema_metadata() {
+        assert_eq!(Theme::from_json(r#"{ "$schema": "./helios-theme.schema.json" }"#).unwrap(), Theme::default());
+        assert!(Theme::from_json(r#"{ "$schema": null }"#).is_err());
+        assert!(Theme::from_json(r#"{ "$schema": "./theme.json", "colour": {} }"#).is_err());
+    }
+
+    #[test]
+    fn bounds_theme_labels_without_splitting_utf8() {
+        let ascii = "a".repeat(70);
+        let prefix = "x".repeat(63);
+        let multibyte = format!("{prefix}é");
+        let json = serde_json::json!({
+            "name": multibyte, "font": { "ui": multibyte, "mono": ascii, "monoFallback": multibyte }
+        });
+        let theme = Theme::from_json(&json.to_string()).unwrap();
+        assert_eq!(theme.name, prefix);
+        assert_eq!(theme.font.ui, prefix);
+        assert_eq!(theme.font.mono, ascii[..64]);
+        assert_eq!(theme.font.mono_fallback, prefix);
+    }
+
+    #[test]
     fn ensure_file_writes_the_default_once() {
         let dir = std::env::temp_dir().join(format!("helios-theme-test-{}", std::process::id()));
         let path = dir.join(FILE_NAME);
@@ -495,7 +534,7 @@ mod tests {
         assert!(Theme::ensure_file(&path).unwrap());
         std::fs::write(&path, "{ not json").unwrap();
         assert!(!Theme::ensure_file(&path).unwrap());
-        assert!(Theme::load(&path).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not json");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

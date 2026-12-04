@@ -8,15 +8,14 @@ use gpui::{
     ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Window, div, img, point, px,
 };
 
-use super::Anchor;
-use super::widgets::{MenuItem, icon_button, render_menu, tooltip};
+use super::widgets::{MenuItem, MenuState, icon_button, render_menu, tooltip};
 use crate::store::{DockApp, Store, StoreEvent};
 use crate::theme::{ThemeGlobal, active_pill, chip, chip_hover, glyph, hsla, icon, island, theme};
 use crate::win32;
 
 pub struct Dock {
     store: Entity<Store>,
-    menu: Option<(Anchor, DockApp)>,
+    menu: Option<(MenuState, DockApp)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -140,8 +139,9 @@ impl Render for Dock {
                     }))
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                            this.menu = Some((event.position, context.clone()));
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            let menu = MenuState::open(event.position, window, cx);
+                            this.menu = Some((menu, context.clone()));
                             cx.notify();
                         }),
                     )
@@ -182,7 +182,7 @@ impl Render for Dock {
             add_store.update(cx, |s, cx| s.set_drawer(Some(Default::default()), cx))
         });
 
-        let menu = self.menu.as_ref().map(|(anchor, entry)| {
+        let menu = self.menu.as_ref().map(|(menu, entry)| {
             let entity = cx.entity().downgrade();
             let mut items = Vec::new();
             if let Some(app) = entry.app.clone() {
@@ -200,9 +200,11 @@ impl Render for Dock {
                 let key = entry.key.clone();
                 items.push(MenuItem::new("Bring to front", move |_, _| win32::focus_app_window(&key)));
             }
-            render_menu(&t, "dock-menu", *anchor, items, move |_, cx| {
+            render_menu(&t, "dock-menu", menu, items, move |window, cx| {
                 let _ = entity.update(cx, |this, cx| {
-                    this.menu = None;
+                    if let Some((menu, _)) = this.menu.take() {
+                        menu.restore_focus(window, cx);
+                    }
                     cx.notify();
                 });
             })

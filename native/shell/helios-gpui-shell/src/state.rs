@@ -16,8 +16,9 @@ pub struct ShellState {
     /// Desktop (frameless, the whole monitor) or a preview window.
     pub windowed: bool,
     pub telemetry_visible: bool,
-    /// App ids (`shell:AppsFolder` parsing names) on the desktop, in order. Empty until the first scan picks some.
-    pub pinned_apps: Vec<String>,
+    /// App ids (`shell:AppsFolder` parsing names) on the desktop, in order. None until the first scan picks some.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pinned_apps: Option<Vec<String>>,
     pub pinned_folders: Vec<String>,
     /// App ids pinned to the dock, before the apps that only have windows open.
     pub dock_apps: Vec<String>,
@@ -31,7 +32,7 @@ impl Default for ShellState {
             mode: ShellMode::Work,
             windowed: false,
             telemetry_visible: false,
-            pinned_apps: Vec::new(),
+            pinned_apps: None,
             pinned_folders: Vec::new(),
             dock_apps: Vec::new(),
             wake: "07:00".into(),
@@ -62,33 +63,56 @@ impl ShellState {
 
     /// Adds a folder once, newest first. Returns false when it was already pinned or the list is full.
     pub fn pin_folder(&mut self, folder: &str) -> bool {
-        let folder = folder.trim_end_matches(['\\', '/']).to_string();
+        let folder = normalize_folder(folder);
         if folder.is_empty()
-            || self.pinned_folders.iter().any(|f| f.eq_ignore_ascii_case(&folder))
+            || self.pinned_folders.iter().any(|f| same_folder(f, folder))
             || self.pinned_folders.len() >= MAX_PINNED_FOLDERS
         {
             return false;
         }
-        self.pinned_folders.insert(0, folder);
+        self.pinned_folders.insert(0, folder.to_string());
         true
     }
 
     pub fn unpin_folder(&mut self, folder: &str) -> bool {
-        let folder = folder.trim_end_matches(['\\', '/']);
+        let folder = normalize_folder(folder);
         let before = self.pinned_folders.len();
-        self.pinned_folders.retain(|f| !f.eq_ignore_ascii_case(folder));
+        self.pinned_folders.retain(|f| !same_folder(f, folder));
         before != self.pinned_folders.len()
     }
 
     pub fn toggle_app(&mut self, id: &str) -> bool {
-        if let Some(index) = self.pinned_apps.iter().position(|a| a == id) {
-            self.pinned_apps.remove(index);
+        let pins = self.pinned_apps.get_or_insert_with(Vec::new);
+        if let Some(index) = pins.iter().position(|a| a == id) {
+            pins.remove(index);
             false
         } else {
-            self.pinned_apps.push(id.to_string());
+            pins.push(id.to_string());
             true
         }
     }
+}
+
+fn same_folder(a: &str, b: &str) -> bool {
+    let (a, b) = (normalize_folder(a), normalize_folder(b));
+    a.eq_ignore_ascii_case(b)
+        || (a.len() == 3
+            && b.len() == 3
+            && a.ends_with(['\\', '/'])
+            && b.ends_with(['\\', '/'])
+            && a[..2].eq_ignore_ascii_case(&b[..2]))
+}
+
+/// Trim trailing separators without turning a drive root into a drive-relative path.
+fn normalize_folder(folder: &str) -> &str {
+    let trimmed = folder.trim_end_matches(['\\', '/']);
+    if let [drive, b':'] = trimmed.as_bytes()
+        && drive.is_ascii_alphabetic()
+        && trimmed.len() < folder.len()
+    {
+        return &folder[..3];
+    }
+    trimmed
 }
 
 /// A pinned folder as the Projects card shows it.
@@ -165,6 +189,31 @@ mod tests {
             state.pin_folder(&format!(r"C:\x\{i}"));
         }
         assert_eq!(state.pinned_folders.len(), MAX_PINNED_FOLDERS);
+    }
+
+    #[test]
+    fn keeps_drive_roots_absolute() {
+        let mut state = ShellState::default();
+        assert!(state.pin_folder(r"C:\"));
+        assert_eq!(state.pinned_folders, [r"C:\"]);
+        assert!(!state.pin_folder("c:/"));
+        assert!(state.unpin_folder("c:/"));
+        assert!(state.pin_folder("D://"));
+        assert_eq!(state.pinned_folders, ["D:/"]);
+    }
+
+    #[test]
+    fn saves_an_empty_pin_list_as_initialized() {
+        let dir = scratch("empty-pins");
+        let path = dir.join(FILE_NAME);
+        std::fs::write(&path, "{}").unwrap();
+        let mut state = ShellState::load(&path);
+        assert_eq!(state.pinned_apps, None);
+        assert!(state.toggle_app("app"));
+        assert!(!state.toggle_app("app"));
+        state.save(&path).unwrap();
+        assert_eq!(ShellState::load(&path).pinned_apps, Some(Vec::new()));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
