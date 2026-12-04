@@ -5,6 +5,7 @@
 
 mod apps;
 mod cards;
+mod control_center;
 mod desktop;
 mod dock;
 mod dock_preview;
@@ -202,9 +203,6 @@ impl HomeView {
     }
 }
 
-/// Space between the top bar and the desktop icons and widgets.
-const BODY_GAP: f32 = 16.;
-
 fn full() -> StyleRefinement {
     StyleRefinement::default().size_full()
 }
@@ -216,7 +214,7 @@ impl Render for HomeView {
         let viewport = window.viewport_size();
         // The widget canvas takes whole cells of the right-hand column and of the height left between the top bar
         // and the dock; the store keeps its size so layout edits are checked against what is on screen.
-        let body_top = m.margin_top + m.top_bar_height + 8. + BODY_GAP;
+        let body_top = m.top_bar_height + m.margin_top;
         let body_height = f32::from(viewport.height) - body_top - m.dock_reserve();
         let cells = desktop::canvas_cells(&t, desktop::canvas_budget(&t, f32::from(viewport.width)), body_height);
         if self.store.read(cx).widget_canvas != cells {
@@ -271,13 +269,9 @@ impl Render for HomeView {
                     .flex()
                     .flex_col()
                     .px(px(m.margin_x))
-                    .pt(px(m.margin_top))
+                    .pt(px(body_top))
                     // Explicit dock clearance: nothing in the body can reach under the dock.
                     .pb(px(m.dock_reserve()))
-                    .child(
-                        AnyView::from(self.top_bar.clone())
-                            .cached(StyleRefinement::default().w_full().h(px(m.top_bar_height + 8.)).flex_none()),
-                    )
                     .child(
                         div()
                             .flex_1()
@@ -285,7 +279,6 @@ impl Render for HomeView {
                             .flex()
                             .flex_row()
                             .gap(px(32.))
-                            .pt(px(BODY_GAP))
                             .child(
                                 div()
                                     .flex_1()
@@ -301,6 +294,16 @@ impl Render for HomeView {
                                     .child(AnyView::from(self.widgets.clone()).cached(full())),
                             ),
                     ),
+            )
+            .child(
+                // The menu bar: edge to edge along the top of the screen.
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(m.top_bar_height))
+                    .child(AnyView::from(self.top_bar.clone()).cached(StyleRefinement::default().size_full())),
             )
             .child(
                 div()

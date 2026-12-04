@@ -58,6 +58,17 @@ pub mod glyph {
     pub const BRANCH: &str = "icons/git-branch.svg";
     pub const FULL_SCREEN: &str = "icons/maximize-2.svg";
     pub const WINDOWED: &str = "icons/minimize-2.svg";
+    pub const BLUETOOTH: &str = "icons/bluetooth.svg";
+    pub const BATTERY: &str = "icons/battery.svg";
+    pub const BATTERY_CHARGING: &str = "icons/battery-charging.svg";
+    pub const BRIGHTNESS: &str = "icons/sun.svg";
+    pub const MUTED: &str = "icons/volume-x.svg";
+    /// G-Helper and other performance tools.
+    pub const GAUGE: &str = "icons/gauge.svg";
+    /// The Control Center trigger.
+    pub const CONTROLS: &str = "icons/sliders-horizontal.svg";
+    pub const MONITOR: &str = "icons/monitor.svg";
+    pub const PALETTE: &str = "icons/palette.svg";
 }
 
 pub fn ui_fallbacks() -> FontFallbacks {
@@ -82,7 +93,7 @@ pub fn mono(t: &Theme) -> Div {
     element
 }
 
-fn inset_line(color: Hsla, y: f32) -> BoxShadow {
+pub fn inset_line(color: Hsla, y: f32) -> BoxShadow {
     BoxShadow { color, offset: point(px(0.), px(y)), blur_radius: px(0.), spread_radius: px(0.), inset: true }
 }
 

@@ -105,3 +105,14 @@ The hero banner and the scrolling card rail are gone. The right-hand side of the
   theirs when free and otherwise take the first free spot in reading order. A widget never clips: if nothing fits,
   it waits off the canvas. The layout is saved in `shell-state.json` (`widgets`).
 - **Hover:** the hairline brightens to `hairlineHover` and the glass lifts a shade. Widgets never scale or tilt.
+
+## Desktop chrome
+
+- **Top bar:** a full-width 32 px rail of Layer 1 glass (hairline along the bottom, catchlight along the top), not
+  floating islands. The Helios menu and the workspace pills sit on the left, the clock and date in the center, and the
+  telemetry micro-readout, status icons and the Control Center trigger on the right.
+- **Control Center:** a Layer 2 popover from the status cluster with toggles, sound and brightness sliders and
+  Settings links. It closes on Escape, on a click outside, on Home and when the drawer opens.
+- **Dock:** a floating glass pill with the 16 px radius, running-app dots, restrained magnification and DWM live
+  previews. The orb is a flat accent disc with no idle glow.
+- **Desktop icons:** hover brightens the hairline and lifts the glass a shade; the accent ring marks selection only.

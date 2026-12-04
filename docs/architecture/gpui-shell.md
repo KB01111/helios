@@ -23,7 +23,7 @@ helios-gpui-shell.exe (always on, per user)                    Helios.Launcher.e
 ```
 
 - The shell starts at sign-in (see [the README](../../README.md#the-gpui-desktop-shell)) and is single-instance: the pipe is created with `first_pipe_instance`, so a second copy exits with "already running".
-- When the hub is running, Settings in the top bar sends `open_settings` over the pipe. When it is not, the shell activates `helios-launcher://settings[/page]`. The page name may contain only letters, digits and dashes. Windows starts the packaged hub, and its `LaunchRequest` opens that page once the intro has finished.
+- When the hub is running, Helios Settings (in the top bar's Helios menu or the Control Center) sends `open_settings` over the pipe. When it is not, the shell activates `helios-launcher://settings[/page]`. The page name may contain only letters, digits and dashes. Windows starts the packaged hub, and its `LaunchRequest` opens that page once the intro has finished.
 - Closing the hub sends `hub_closing`. The shell stays up and keeps the desktop.
 
 ## Protocol (version 1)
@@ -79,7 +79,7 @@ The shell also keeps `shell-state.json` there. It holds the mode, whether the wi
 
 ## Rendering and the frame budget
 
-- **One entity per region:** top bar, telemetry pill, grid, widget canvas (and one entity per widget: Clock, Mode, Controls, System, Night, Projects, Quick launch) and dock. Each subscribes only to the `StoreEvent`s it shows.
+- **One entity per region:** top bar, telemetry readout, Control Center, grid, widget canvas (and one entity per widget: Clock, Mode, Controls, System, Night, Projects, Quick launch) and dock. Each subscribes only to the `StoreEvent`s it shows.
   - The clock and the Good Night card wake on the minute boundary, not on a fast timer.
   - The vitals card samples every 2 s, and only while the window is active.
 - **Fixed-size regions** are wrapped in `AnyView::cached` with an explicit size. A clock tick repaints the Clock widget only; it does not lay out the grid or the canvas.
@@ -97,6 +97,7 @@ The shell also keeps `shell-state.json` there. It holds the mode, whether the wi
   - Ctrl+Shift+F shows the telemetry pill: fps, slowest frame and display rate from GPUI's own draw histograms. It leaves out its own repaints.
   - Set `HELIOS_SHELL_FRAME_LOG=1` to also print per-250 ms frame percentiles to stderr.
   - `HELIOS_SHELL_TIME=HH:MM` pins the clock for repeatable screenshots.
+  - `HELIOS_SHELL_OPEN=control-center` opens the Control Center at start, for screenshots.
 
 ## Look
 
@@ -114,7 +115,9 @@ The shell also keeps `shell-state.json` there. It holds the mode, whether the wi
 ## Layout rules
 
 - **Margins:** 24 px at the sides and 20 px at the top.
-- **Top bar:** 44 px high, in three islands (mode switcher, telemetry, system and power).
+- **Top bar:** one 32 px Layer 1 glass rail across the full width. Left: the Helios menu and the Work / Play / Games pills (the indicator slides in 180 ms). Center: the clock and date in mono figures. Right: the performance readout when shown, the status cluster (network, sound, battery) that opens the Control Center, and Power.
+- **Control Center** (`views/control_center.rs`, system side in `quick.rs`): Wi-Fi, a Bluetooth toggle (WinRT `Windows.Devices.Radios`), the Helios window mode and G-Helper on ASUS laptops (found running, from a Start menu shortcut or in the usual folders; opened from its own folder so a tray copy shows its window). Sound (Core Audio endpoint volume and mute) and brightness (WMI, built-in panels only) sliders, and links into Windows Settings. Values are read on worker threads each time it opens.
+- **Dock:** a floating Layer 1 glass pill with the popover radius (16 px), running dots under open apps (the focused one in the accent), and restrained magnification (at most 1.25× with a 4 px lift).
 - **Body:** the desktop icons on the left; the widget canvas on the right, as many whole 164 px cells (12 px gaps) as fit about a third of the width and the height above the dock.
 - **Dock clearance:** everything above the dock reserves `dockHeight + dockBottomMargin + dockClearance` (60 + 24 + 28 px), so no card or tile is ever drawn behind it. The grid scrolls inside that space; widgets that do not fit wait off the canvas (Edit mode names them) until there is room.
 - **Scaling:** all sizes are logical pixels, which GPUI scales by the monitor's DPI.

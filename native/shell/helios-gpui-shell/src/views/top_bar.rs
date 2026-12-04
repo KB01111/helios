@@ -1,6 +1,8 @@
-//! The top bar: three balanced islands. Left: the brand and the Work / Play / Games / Settings switcher. Center:
-//! the telemetry pill (its own entity, when shown). Right: quick status, a divider, then Home, Power, the Helios
-//! mode toggle and one Exit control.
+//! The top bar: one full-width Layer 1 glass rail, 32 px tall, like a desktop menu bar.
+//!
+//! Left: the Helios menu (the mark) and the Work / Play / Games pills. Center: the clock and date in mono figures.
+//! Right: the performance readout (when shown), the status cluster that opens the Control Center (network, sound,
+//! battery), and Power.
 
 use std::time::Duration;
 
@@ -8,17 +10,23 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Animation, AnimationExt, AnyView, App, AppContext, Context, ElementId, Entity, FontWeight, InteractiveElement,
     IntoElement, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
-    Subscription, Window, div, ease_out_quint, px,
+    Subscription, Task, Window, div, ease_out_quint, px,
 };
 use helios_ipc::shell::ShellMode;
 
+use super::control_center::ControlCenter;
 use super::telemetry::{self, Telemetry};
-use super::widgets::{MenuItem, MenuState, icon_button, render_menu, tooltip};
+use super::widgets::{MenuItem, MenuState, render_menu, tooltip};
+use super::{now_minute, until_next_minute};
+use crate::clock::{self, Minute};
+use crate::quick::{self, Battery};
 use crate::store::{Store, StoreEvent};
-use crate::theme::{ThemeGlobal, active_pill, chip_hover, glyph, hsla, icon, island, theme};
+use crate::theme::{ThemeGlobal, active_pill, glass_fill, glyph, hsla, icon, inset_line, mono, theme};
 use crate::win32;
 
-const SEGMENT_WIDTH: f32 = 78.;
+const SEGMENT_WIDTH: f32 = 64.;
+/// The mode indicator's slide, inside the 120–220 ms desktop range.
+const SLIDE: Duration = Duration::from_millis(180);
 const MODES: [(ShellMode, &str); 3] =
     [(ShellMode::Work, "Work"), (ShellMode::Play, "Play"), (ShellMode::Games, "Games")];
 
@@ -26,69 +34,105 @@ fn index_of(mode: ShellMode) -> usize {
     MODES.iter().position(|(m, _)| *m == mode).unwrap_or(0)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BarMenu {
+    Helios,
+    Power,
+}
+
 pub struct TopBar {
     store: Entity<Store>,
     telemetry: Entity<Telemetry>,
+    control_center: Entity<ControlCenter>,
     /// The segment the indicator slides from, and a counter that restarts the slide animation.
     from_index: usize,
     transition: u64,
-    power_menu: Option<MenuState>,
+    now: Minute,
+    date: SharedString,
+    twenty_four_hour: bool,
+    battery: Option<Battery>,
+    menu: Option<(MenuState, BarMenu)>,
+    _tick: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl TopBar {
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let from_index = index_of(store.read(cx).state.mode);
+        let control_center = cx.new(|cx| ControlCenter::new(store.clone(), cx));
         let subscriptions = vec![
             cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
+            cx.observe(&control_center, |_, _, cx| cx.notify()),
             cx.subscribe(&store, |this, store, event, cx| match event {
                 StoreEvent::Mode => {
-                    // Keep where the indicator was, so it slides from there.
                     this.transition += 1;
-                    let _ = store;
                     cx.notify();
                 }
-                StoreEvent::Drawer if store.read(cx).drawer.is_some() && this.power_menu.take().is_some() => {
-                    cx.notify();
-                }
+                StoreEvent::Drawer if store.read(cx).drawer.is_some() && this.menu.take().is_some() => cx.notify(),
                 StoreEvent::Windowed | StoreEvent::Telemetry | StoreEvent::Hub => cx.notify(),
                 _ => {}
             }),
         ];
+        // Once a minute, on the minute: the clock, the date and the battery.
+        let tick = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(until_next_minute()).await;
+                let updated = this.update(cx, |this, cx| {
+                    let (now, date, battery) = (now_minute(), win32::localized_date().into(), quick::battery());
+                    if now != this.now || date != this.date || battery != this.battery {
+                        (this.now, this.date, this.battery) = (now, date, battery);
+                        cx.notify();
+                    }
+                });
+                if updated.is_err() {
+                    break;
+                }
+            }
+        });
         Self {
             telemetry: cx.new(|cx| Telemetry::new(store.clone(), window, cx)),
+            control_center,
             store,
             from_index,
             transition: 0,
-            power_menu: None,
+            now: now_minute(),
+            date: win32::localized_date().into(),
+            twenty_four_hour: win32::uses_24_hour_clock(),
+            battery: quick::battery(),
+            menu: None,
+            _tick: tick,
             _subscriptions: subscriptions,
         }
     }
 
-    fn mode_island(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn open_menu(&mut self, kind: BarMenu, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = Some((MenuState::open(at, window, cx), kind));
+        cx.notify();
+    }
+
+    fn modes(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let mode = self.store.read(cx).state.mode;
         let to = index_of(mode);
         let from = std::mem::replace(&mut self.from_index, to);
         let (from_x, to_x) = (from as f32 * SEGMENT_WIDTH, to as f32 * SEGMENT_WIDTH);
         let indicator =
-            active_pill(&t).absolute().top(px(4.)).h(px(34.)).w(px(SEGMENT_WIDTH)).left(px(to_x)).with_animation(
+            active_pill(&t).absolute().top(px(2.)).h(px(22.)).w(px(SEGMENT_WIDTH)).left(px(to_x)).with_animation(
                 ElementId::NamedInteger("mode-indicator".into(), self.transition),
-                Animation::new(Duration::from_millis(if from == to { 1 } else { 320 })).with_easing(ease_out_quint()),
+                Animation::new(if from == to { Duration::from_millis(1) } else { SLIDE }).with_easing(ease_out_quint()),
                 move |this, delta| this.left(px(from_x + (to_x - from_x) * delta)),
             );
-
         let segments = MODES.iter().enumerate().map(|(index, (segment_mode, label))| {
             let active = index == to;
             let segment_mode = *segment_mode;
             div()
                 .id(ElementId::NamedInteger("mode".into(), index as u64))
                 .w(px(SEGMENT_WIDTH))
-                .h(px(42.))
+                .h(px(26.))
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(13.5))
+                .text_size(px(t.type_scale.label))
                 .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                 .text_color(if active { hsla(t.color.text_primary) } else { hsla(t.color.text_secondary) })
                 .cursor_pointer()
@@ -98,119 +142,162 @@ impl TopBar {
                 }))
                 .child(*label)
         });
-
-        let settings = div()
-            .id("settings")
-            .h(px(34.))
-            .px(px(14.))
-            .ml(px(2.))
-            .flex()
-            .items_center()
-            .gap(px(7.))
-            .rounded_full()
-            .text_size(px(13.5))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(hsla(t.color.text_secondary))
-            .cursor_pointer()
-            .hover(|s| s.bg(gpui::white().opacity(0.07)).text_color(hsla(t.color.text_primary)))
-            .tooltip(tooltip("Open Settings in the Helios hub"))
-            .on_click(cx.listener(|this, _, _, cx| this.store.update(cx, |store, cx| store.open_settings(None, cx))))
-            .child(icon(glyph::SETTINGS, 13., hsla(t.color.text_secondary)))
-            .child("Settings");
-
-        island(&t)
-            .h(px(t.metrics.top_bar_height))
-            .pl(px(14.))
-            .pr(px(5.))
-            .gap(px(6.))
-            .child(icon(glyph::LOGO, 19., hsla(t.color.accent_bright)))
-            .child(div().relative().flex().items_center().child(indicator).children(segments))
-            .child(div().w(px(1.)).h(px(20.)).bg(hsla(t.color.divider)))
-            .child(settings)
+        div().relative().flex().items_center().child(indicator).children(segments)
     }
 
-    fn system_island(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn clock(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
-        let windowed = self.store.read(cx).state.windowed;
-        let store = self.store.clone();
-        let mode_pill = (if windowed { div().rounded_full() } else { active_pill(&t) })
-            .id("helios-mode")
-            .h(px(30.))
-            .px(px(12.))
+        div()
+            .id("bar-clock")
+            .h(px(26.))
+            .px(px(10.))
             .flex()
             .items_center()
-            .gap(px(7.))
-            .rounded_full()
+            .gap(px(10.))
+            .rounded(px(t.metrics.control_radius))
             .cursor_pointer()
-            .text_size(px(12.5))
-            .font_weight(FontWeight::SEMIBOLD)
-            .when(!windowed, |this| this.text_color(hsla(t.color.text_primary)))
-            .when(windowed, |this| {
-                this.border_1().border_color(hsla(t.color.hairline)).text_color(hsla(t.color.text_secondary))
+            .hover(|s| s.bg(gpui::white().opacity(0.06)))
+            .tooltip(tooltip("Date and time settings"))
+            .on_click(|_, _, _| {
+                let _ = win32::shell_open("ms-settings:dateandtime", None, None, None);
             })
-            .hover(chip_hover(&t))
-            .tooltip(tooltip(if windowed {
-                "Fill the screen as the desktop (F11)"
-            } else {
-                "Show Helios in a window (F11)"
-            }))
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.store.update(cx, |store, cx| store.toggle_windowed(window, cx));
-            }))
-            .child(icon(
-                if windowed { glyph::FULL_SCREEN } else { glyph::WINDOWED },
-                13.,
-                if windowed { hsla(t.color.text_secondary) } else { hsla(t.color.accent_bright) },
-            ))
-            .child(if windowed { "Windowed" } else { "Helios mode" });
+            .child(
+                mono(&t)
+                    .text_size(px(t.type_scale.body))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(hsla(t.color.text_primary))
+                    .child(clock::format_clock(self.now, self.twenty_four_hour)),
+            )
+            .child(
+                div()
+                    .text_size(px(t.type_scale.label))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(hsla(t.color.text_secondary))
+                    .child(self.date.clone()),
+            )
+    }
 
-        let power_anchor = div()
-            .id("power")
+    /// Network, sound and battery as one button: the Control Center trigger.
+    fn status(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        let open = self.control_center.read(cx).is_open();
+        let tint = hsla(t.color.text_body);
+        div()
+            .id("control-center-trigger")
+            .h(px(26.))
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .rounded(px(t.metrics.control_radius))
+            .when(open, |this| this.bg(hsla(t.color.accent).opacity(0.22)))
+            .when(!open, |this| this.hover(|s| s.bg(gpui::white().opacity(0.06))))
+            .cursor_pointer()
+            .tooltip(tooltip("Control Center"))
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.control_center.update(cx, |center, cx| center.toggle(window, cx));
+            }))
+            .child(icon(glyph::WIFI, 14., tint))
+            .child(icon(glyph::VOLUME, 14., tint))
+            .children(self.battery.map(|battery| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .child(icon(if battery.charging { glyph::BATTERY_CHARGING } else { glyph::BATTERY }, 15., tint))
+                    .child(
+                        mono(&t)
+                            .text_size(px(11.))
+                            .text_color(hsla(t.color.text_body))
+                            .child(format!("{}%", battery.percent)),
+                    )
+            }))
+            .child(icon(glyph::CONTROLS, 14., tint))
+    }
+
+    fn bar_button(
+        &self,
+        t: &helios_theme::Theme,
+        id: &'static str,
+        label: &'static str,
+        kind: BarMenu,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let open = self.menu.as_ref().is_some_and(|(_, k)| *k == kind);
+        div()
+            .id(id)
             .tab_index(0)
             .focus_visible(|s| s.border_1().border_color(hsla(t.color.accent_bright)))
-            .size(px(36.))
+            .h(px(26.))
+            .min_w(px(28.))
+            .px(px(6.))
             .flex()
             .items_center()
             .justify_center()
-            .rounded_full()
+            .rounded(px(t.metrics.control_radius))
+            .when(open, |this| this.bg(hsla(t.color.accent).opacity(0.22)))
             .cursor_pointer()
-            .hover(|s| s.bg(gpui::white().opacity(0.08)))
-            .tooltip(tooltip("Power"))
+            .hover(|s| s.bg(gpui::white().opacity(0.06)))
+            .tooltip(tooltip(label))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
-                    let menu = MenuState::open(event.position, window, cx);
-                    this.power_menu = Some(menu);
-                    cx.notify();
+                cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                    this.open_menu(kind, event.position, window, cx);
                 }),
             )
-            .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
+            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                 if let gpui::ClickEvent::Keyboard(event) = event {
-                    this.power_menu = Some(MenuState::open(event.bounds.bottom_left(), window, cx));
-                    cx.notify();
+                    this.open_menu(kind, event.bounds.bottom_left(), window, cx);
                 }
             }))
-            .child(icon(glyph::POWER, 15., hsla(t.color.text_body)));
+    }
 
-        let home_store = store.clone();
-        let exit = icon_button(&t, "exit", glyph::CLOSE, "Exit the Helios desktop", |_, cx| cx.quit());
-        island(&t)
-            .h(px(t.metrics.top_bar_height))
-            .px(px(5.))
-            .gap(px(2.))
-            .child(icon_button(&t, "wifi", glyph::WIFI, "Network", |_, _| {
-                let _ = win32::shell_open("ms-availablenetworks:", None, None, None);
-            }))
-            .child(icon_button(&t, "volume", glyph::VOLUME, "Sound", |_, _| {
-                let _ = win32::shell_open("ms-settings:sound", None, None, None);
-            }))
-            .child(div().mx(px(6.)).w(px(1.)).h(px(20.)).bg(hsla(t.color.divider)))
-            .child(icon_button(&t, "home", glyph::HOME, "Home", move |_, cx| {
-                home_store.update(cx, |store, cx| store.reset_view(cx));
-            }))
-            .child(power_anchor)
-            .child(div().px(px(4.)).child(mode_pill))
-            .child(exit)
+    fn menu_items(&self, kind: BarMenu, cx: &mut Context<Self>) -> Vec<MenuItem> {
+        let store = self.store.clone();
+        match kind {
+            BarMenu::Helios => {
+                let (windowed, telemetry) = {
+                    let state = &store.read(cx).state;
+                    (state.windowed, state.telemetry_visible)
+                };
+                let settings = store.clone();
+                let window_mode = store.clone();
+                let readout = store.clone();
+                let home = store.clone();
+                vec![
+                    MenuItem::new("Helios Settings…", move |_, cx| {
+                        settings.update(cx, |store, cx| store.open_settings(None, cx));
+                    }),
+                    MenuItem::new("Home", move |_, cx| home.update(cx, |store, cx| store.reset_view(cx))),
+                    MenuItem::new(
+                        if telemetry { "Hide performance readout" } else { "Show performance readout" },
+                        move |_, cx| readout.update(cx, |store, cx| store.toggle_telemetry(cx)),
+                    ),
+                    MenuItem::new(
+                        if windowed { "Fill the screen (F11)" } else { "Show in a window (F11)" },
+                        move |window, cx| window_mode.update(cx, |store, cx| store.toggle_windowed(window, cx)),
+                    ),
+                    MenuItem::new("Exit the Helios desktop", |_, cx: &mut App| cx.quit()),
+                ]
+            }
+            BarMenu::Power => {
+                let display = store.clone();
+                vec![
+                    MenuItem::new("Lock", |_, _| {
+                        let _ = win32::lock();
+                    }),
+                    MenuItem::new("Turn off display", move |_, cx| {
+                        if let Some(hwnd) = display.read(cx).hwnd {
+                            win32::display_off(hwnd);
+                        }
+                    }),
+                    MenuItem::new("Power & battery settings…", |_, _| {
+                        let _ = win32::shell_open("ms-settings:powersleep", None, None, None);
+                    }),
+                ]
+            }
+        }
     }
 }
 
@@ -218,53 +305,61 @@ impl Render for TopBar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let telemetry_visible = self.store.read(cx).state.telemetry_visible;
-        let power_menu = self.power_menu.as_ref().map(|menu| {
-            let store = self.store.clone();
-            let lock_store = store.clone();
+        let menu = self.menu.as_ref().map(|(menu, kind)| {
+            let items = self.menu_items(*kind, cx);
             let entity = cx.entity().downgrade();
-            render_menu(
-                &t,
-                "power-menu",
-                menu,
-                vec![
-                    MenuItem::new("Lock", move |_, _| {
-                        let _ = win32::lock();
-                        let _ = &lock_store;
-                    }),
-                    MenuItem::new("Turn off display", move |_, cx| {
-                        if let Some(hwnd) = store.read(cx).hwnd {
-                            win32::display_off(hwnd);
-                        }
-                    }),
-                    MenuItem::new("Power options…", {
-                        let store = self.store.clone();
-                        move |_, cx: &mut App| store.update(cx, |store, cx| store.open_settings(Some("xbox-mode"), cx))
-                    }),
-                ],
-                move |window, cx| {
-                    let _ = entity.update(cx, |this, cx| {
-                        if let Some(menu) = this.power_menu.take() {
-                            menu.restore_focus(window, cx);
-                        }
-                        cx.notify();
-                    });
-                },
-            )
+            render_menu(&t, "bar-menu", menu, items, move |window, cx| {
+                let _ = entity.update(cx, |this, cx| {
+                    if let Some((menu, _)) = this.menu.take() {
+                        menu.restore_focus(window, cx);
+                    }
+                    cx.notify();
+                });
+            })
         });
+        let helios = self.bar_button(&t, "helios-menu", "Helios", BarMenu::Helios, cx).child(icon(
+            glyph::LOGO,
+            15.,
+            hsla(t.color.accent_bright),
+        ));
+        let power = self.bar_button(&t, "power", "Power", BarMenu::Power, cx).child(icon(
+            glyph::POWER,
+            14.,
+            hsla(t.color.text_body),
+        ));
+        let modes = self.modes(cx).into_any_element();
+        let clock = self.clock(cx).into_any_element();
+        let status = self.status(cx).into_any_element();
         div()
-            .size_full()
-            .flex()
-            .items_start()
-            .justify_between()
-            .child(self.mode_island(cx))
-            .child(div().flex().justify_center().when(telemetry_visible, |this| {
-                this.child(
-                    AnyView::from(self.telemetry.clone())
-                        .cached(StyleRefinement::default().w(px(telemetry::WIDTH)).h(px(t.metrics.top_bar_height))),
-                )
-            }))
-            .child(self.system_island(cx))
-            .children(power_menu)
             .id(SharedString::from("top-bar"))
+            .size_full()
+            .px(px(t.metrics.margin_x - 8.))
+            .flex()
+            .items_center()
+            // Layer 1 glass edge to edge: the hairline sits along the bottom, the catchlight along the top.
+            .bg(glass_fill(&t))
+            .border_b_1()
+            .border_color(hsla(t.color.hairline))
+            .shadow(vec![inset_line(hsla(t.color.catchlight), 1.)])
+            .child(div().flex_1().flex().items_center().gap(px(6.)).child(helios).child(modes))
+            .child(div().flex_none().child(clock))
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(4.))
+                    .when(telemetry_visible, |this| {
+                        this.child(
+                            AnyView::from(self.telemetry.clone())
+                                .cached(StyleRefinement::default().w(px(telemetry::WIDTH)).h(px(26.))),
+                        )
+                    })
+                    .child(status)
+                    .child(power),
+            )
+            .child(self.control_center.clone())
+            .children(menu)
     }
 }
