@@ -31,6 +31,23 @@ public sealed class UiPreferencesTests
     }
 
     [Fact]
+    public void TheHeliosDesktopIsUsedInAWindowByDefault()
+    {
+        Assert.True(UiPreferences.Default.ShellInWindow);
+        // Saved before the switch existed: the window picks up the Helios desktop too.
+        Assert.True(UiPreferences.FromJson("""{"sounds":true}""").ShellInWindow);
+        Assert.False(UiPreferences.FromJson("""{"shellInWindow":false}""").ShellInWindow);
+    }
+
+    [Theory]
+    [InlineData(true, false, false, true)] // Xbox mode is always the shell.
+    [InlineData(false, true, false, true)] // So is full screen on the Windows desktop.
+    [InlineData(false, false, true, true)] // A window wears the Helios desktop while the switch is on.
+    [InlineData(false, false, false, false)] // With it off, a window keeps the classic Home.
+    public void PresentsAsTheShellOutsideXboxMode(bool xboxMode, bool fullScreen, bool shellInWindow, bool expected) =>
+        Assert.Equal(expected, UiPreferences.PresentsAsShell(xboxMode, fullScreen, shellInWindow));
+
+    [Fact]
     public void NumbersAreClamped()
     {
         var preferences = UiPreferences.FromJson("""{"soundVolume":400,"backgroundBrightness":5}""");

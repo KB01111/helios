@@ -106,7 +106,8 @@ public sealed record UiPreferences(
     bool Parallax = true,
     bool LayoutMotion = true,
     BarStyle Bar = BarStyle.Islands,
-    bool WidgetNight = true)
+    bool WidgetNight = true,
+    bool ShellInWindow = true)
 {
     public const string SettingKey = "preferences";
     public const int MinBrightness = 40;
@@ -150,6 +151,14 @@ public sealed record UiPreferences(
         SoundVolume = Math.Clamp(SoundVolume, 0, 100),
         BackgroundBrightness = Math.Clamp(BackgroundBrightness, MinBrightness, MaxBrightness),
     };
+
+    /// <summary>
+    /// Whether Helios presents as the shell (the Helios desktop with its bar, Work and Play, the dock and the wallpaper)
+    /// rather than the classic app Home. Xbox mode and full screen always do; a window on the Windows desktop does too
+    /// unless <see cref="ShellInWindow"/> is off (Settings > Desktop > Use the Helios desktop in a window).
+    /// </summary>
+    public static bool PresentsAsShell(bool xboxModeActive, bool fullScreen, bool shellInWindow) =>
+        xboxModeActive || fullScreen || shellInWindow;
 
     /// <summary>Multiplies every animation duration and spring period.</summary>
     public double DurationScale => Speed switch

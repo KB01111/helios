@@ -10,7 +10,7 @@ How it is built, and why: [architecture](docs/architecture/README.md). Writing p
 
 ### The desktop
 
-In Xbox mode Helios is the shell: there is no taskbar and no Windows quick settings, so Home is a desktop of its own over your wallpaper (the theme's background: game art, a solid color or your own picture):
+In Xbox mode Helios is the shell: there is no taskbar and no Windows quick settings, so Home is a desktop of its own over your wallpaper (the theme's background: game art, a solid color or your own picture). The same desktop is what Helios shows full screen and in a window on the regular Windows desktop; **Settings → Desktop → Use the Helios desktop in a window** turns it off for windows, which then keep the classic Home:
 
 | Part | What it shows |
 | --- | --- |
@@ -19,7 +19,7 @@ In Xbox mode Helios is the shell: there is no taskbar and no Windows quick setti
 | **Icons** | The selected workspace's apps, folders, websites and commands, column by column like desktop icons. The desktop shows at most 48 available apps in **All apps**. Open **Games → Apps** to find the remaining apps. Select an icon to open it. |
 | **Widgets** | What is playing, with progress and controls; a system monitor with CPU and network graphs, memory, free disk space and uptime; the month with today marked and the hours left in the day; **Jump back in** with your recent games; **Good night**, from 9 PM to 5 AM, with how much sleep is left before 7:00 and buttons to sleep (or turn off the display) and lock; and the workspace's plugin widgets. **Settings → Desktop** turns each one on or off. |
 | **Welcome** | On first start, a short tour shows the buttons that open almost everything and lets you pick the bar, the clock and the widgets. Run **Welcome tour** from the command palette to see it again. |
-| **Dock** | **✦** opens the command palette. Your workspaces sit beside it as desktops, and the selected one shows its name. Next come the apps that have windows open, one icon per app with a dot for each, then **Switch apps** and **Games**. |
+| **Dock** | A glass bar floating over the wallpaper. **✦** opens the command palette. Your workspaces sit beside it as desktops, and the selected one shows its name. Next come the apps that have windows open, one icon per app with a dot for each, then **Switch apps** and **Games**. Icons swell under the pointer or keyboard focus, with their neighbors leaning in, and an app's icon hops as its window comes forward. Below the dock, the desktop shows only messages (key hints appear once you use a controller). |
 
 **Match the accent color to the wallpaper** (Settings → Desktop) retints the bar, the dock, focus and every highlight from the wallpaper's own color, kept readable on dark surfaces.
 
@@ -102,7 +102,7 @@ Press `Win+G`, or the controller’s Xbox button when it opens Game Bar, and cho
 
 ## Work and Play: the full-screen shell
 
-Whenever Helios fills the screen, as the Xbox mode home or full screen on the regular desktop (F11, or **Full screen on the desktop** under **Display and startup** in Settings), it presents as the shell and stands in for the Windows desktop: the island top bar, the Work and Play views and a dock over an original wallpaper. Work is the desktop described above (wall clock, icons, widgets and the dock), with **Projects** as its first widget. A window on the desktop keeps the Home chosen in Settings. Use **Work** or **Play** in the top bar. Home returns to the view you last used in the running session. **Settings → Appearance → Home** chooses the default at startup.
+As the Xbox mode home, full screen on the regular desktop (F11, or **Full screen on the desktop** under **Display and startup** in Settings) and, by default, in a window on the Windows desktop, Helios presents as the shell: the island top bar, the Work and Play views and a dock over an original wallpaper. Work is the desktop described above (wall clock, icons, widgets and the dock), with **Projects** as its first widget. Turn off **Settings → Desktop → Use the Helios desktop in a window** (or run **Use the classic Home in a window** from the command palette) for a window to keep the Home chosen in Settings instead; full screen and Xbox mode always use the shell. Use **Work** or **Play** in the top bar. Home returns to the view you last used in the running session. **Settings → Appearance → Home** chooses the default at startup.
 
 - **Work** is the desktop. The **Projects** widget lists pinned projects: choose **Pin project** and pick a drive-letter folder, then select a project to open its coding app, start a terminal there, run an installed coding tool from its root, or open the folder. **Change project folder** is in the project's context menu. The dock holds search, your workspaces, the apps with open windows, File Explorer, the window switcher and Games.
 - **Play** offers **Resume** when Helios identifies the live window for its tracked game. **Play again** starts the most recently played available game. **Browse games** opens the full library. Use **Switch apps** to return to a game when Windows prevents the direct foreground handoff.

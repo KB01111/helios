@@ -826,6 +826,9 @@
                                     <TextBlock Text="Desktop" FontSize="22" FontWeight="SemiBold" />
                                     <TextBlock Text="What Home shows on the wallpaper. Widgets only update while the desktop is on screen, and stop while a game runs."
                                                TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
+                                    <ToggleSwitch x:Name="ShellInWindowToggle" Header="Use the Helios desktop in a window" Toggled="PreferenceToggled" />
+                                    <TextBlock Text="The bar, Work and Play, the dock and the wallpaper, also when Helios is a window on the Windows desktop. Full screen and Xbox mode always use them. Turn it off for the classic Home in a window."
+                                               TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
                                     <StackPanel x:Name="DesktopRows" Spacing="14" />
                                     <ToggleSwitch x:Name="WidgetMediaToggle" Header="Now playing" Toggled="PreferenceToggled" />
                                     <ToggleSwitch x:Name="WidgetSystemToggle" Header="System monitor (CPU, network, memory, disk)" Toggled="PreferenceToggled" />
@@ -1069,9 +1072,10 @@
                 </Grid>
             </ScrollViewer>
 
-            <!-- Dock (desktop Home only): search, workspaces as desktops, and the apps that have windows open. -->
-            <Border x:Name="Dock" Grid.Row="2" Visibility="Collapsed" HorizontalAlignment="Center" Margin="16,0,16,2"
-                    Padding="8" CornerRadius="24" Background="{ThemeResource HeliosPanel}" BorderBrush="{ThemeResource HeliosChip}"
+            <!-- Dock (desktop Home only): search, workspaces as desktops, and the apps that have windows open. The same
+                 glass as the bar's islands, floating over the wallpaper; icons magnify around the pointer or focus. -->
+            <Border x:Name="Dock" Grid.Row="2" Visibility="Collapsed" HorizontalAlignment="Center" Margin="16,0,16,6"
+                    Padding="8,6" CornerRadius="28" Background="{ThemeResource HeliosIslandFill}" BorderBrush="{ThemeResource HeliosChip}"
                     BorderThickness="1" XYFocusKeyboardNavigation="Enabled">
                 <!-- Search and the trailing buttons stay put; workspaces and open apps scroll between them. -->
                 <Grid ColumnSpacing="6">
@@ -1103,19 +1107,19 @@
                             </Button.Flyout>
                             <FontIcon Glyph="&#xE943;" FontSize="18" />
                         </Button>
-                        <Rectangle Width="1" Height="28" Fill="{ThemeResource HeliosChip}" VerticalAlignment="Center" Margin="4,0" />
+                        <Rectangle Width="1" Height="22" RadiusX=".5" RadiusY=".5" Fill="{ThemeResource HeliosChip}" VerticalAlignment="Center" Margin="4,0" />
                     </StackPanel>
                     <ScrollViewer x:Name="DockScroll" Grid.Column="1" Loaded="MenuScrollLoaded" HorizontalScrollMode="Enabled"
                                   HorizontalScrollBarVisibility="Hidden" VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
                         <StackPanel Orientation="Horizontal" Spacing="4">
                             <StackPanel x:Name="WorkspacePills" Orientation="Horizontal" Spacing="4" />
-                            <Rectangle x:Name="DockAppsDivider" Width="1" Height="28" Fill="{ThemeResource HeliosChip}" VerticalAlignment="Center"
-                                       Margin="6,0" Visibility="Collapsed" />
+                            <Rectangle x:Name="DockAppsDivider" Width="1" Height="22" RadiusX=".5" RadiusY=".5" Fill="{ThemeResource HeliosChip}"
+                                       VerticalAlignment="Center" Margin="6,0" Visibility="Collapsed" />
                             <StackPanel x:Name="DockApps" Orientation="Horizontal" Spacing="4" />
                         </StackPanel>
                     </ScrollViewer>
                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4">
-                        <Rectangle Width="1" Height="28" Fill="{ThemeResource HeliosChip}" VerticalAlignment="Center" Margin="4,0" />
+                        <Rectangle Width="1" Height="22" RadiusX=".5" RadiusY=".5" Fill="{ThemeResource HeliosChip}" VerticalAlignment="Center" Margin="4,0" />
                         <Button x:Name="DockExplorer" Style="{StaticResource HeliosDockButton}" Click="DockExplorerClicked"
                                 AutomationProperties.Name="File Explorer" ToolTipService.ToolTip="File Explorer">
                             <FontIcon Glyph="&#xEC50;" FontSize="18" />

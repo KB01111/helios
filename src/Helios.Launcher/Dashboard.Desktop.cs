@@ -62,7 +62,9 @@ public sealed partial class Dashboard
             _systemSample.Stop();
         };
         foreach (var button in new[] { DockStart, CompactProjectsButton, DockExplorer, DockSwitcher, DockLibrary })
-            AddDockHover(button);
+            WireDockButton(button);
+        // The dock rises out of the bottom edge and grows from its base.
+        Dock.SizeChanged += (_, args) => Dock.CenterPoint = new Vector3((float)args.NewSize.Width / 2, (float)args.NewSize.Height, 0);
         ApplyDesktopWidgets();
     }
 
@@ -81,6 +83,7 @@ public sealed partial class Dashboard
         PlaceProjectsPanel();
         UpdateClockVisibility();
         UpdateDock();
+        FitShellFooter();
     }
 
     /// <summary>
@@ -582,6 +585,11 @@ public sealed partial class Dashboard
     {
         bool show = DesktopShowing && _ready;
         Dock.Visibility = Visible(show);
+        if (!show && (_dockPointer ?? _dockFocus) is not null)
+        {
+            _dockPointer = _dockFocus = null;
+            MagnifyDock();
+        }
         if (show && _windowActive && !_suspended)
         {
             RefreshDock();
@@ -722,8 +730,14 @@ public sealed partial class Dashboard
         };
         AutomationPropertiesHelper.SetName(button, $"{name}, open window");
         ToolTipService.SetToolTip(button, group.Windows.Count > 1 ? string.Join('\n', group.Windows.Select(w => w.Title)) : title);
-        AddDockHover(button);
-        button.Click += (_, _) => ActivateDockWindow(((DockGroup<TaskWindow>)button.Tag).Front);
+        WireDockButton(button);
+        button.Click += (_, _) =>
+        {
+            // The icon hops while its window comes forward; the running dot stays on the shelf.
+            Motion.Hop(icon, 10);
+            Motion.Hop(glyph, 10);
+            ActivateDockWindow(((DockGroup<TaskWindow>)button.Tag).Front);
+        };
         button.ContextRequested += (sender, args) =>
         {
             args.Handled = true;
@@ -778,18 +792,107 @@ public sealed partial class Dashboard
 
     private void DockStartClicked(object sender, RoutedEventArgs args) => OpenPalette();
 
-    private static void AddDockHover(Button button)
+    // ---- Dock magnification ----
+
+    // The dock button under the pointer, and the one with keyboard or controller focus. The pointer wins.
+    private Button? _dockPointer;
+    private Button? _dockFocus;
+
+    /// <summary>
+    /// Hover, focus and press feedback for a dock button. The artwork inside the button moves, never the button, so
+    /// its hit target and focus outline stay put and the pointer cannot slip off a lifted icon.
+    /// </summary>
+    private void WireDockButton(Button button)
     {
         if (button.Content is not FrameworkElement icon)
             return;
-
-        // Scale the artwork inside the button so its target and focus outline stay put.
-        ShellTransitions.SmoothProperties(icon, ShellTransitions.Smooth.Scale, 145);
+        ShellTransitions.SmoothProperties(icon, ShellTransitions.Smooth.Scale | ShellTransitions.Smooth.Translation, 170);
         icon.SizeChanged += (_, args) =>
             icon.CenterPoint = new Vector3((float)args.NewSize.Width / 2, (float)args.NewSize.Height / 2, 0);
-        button.PointerEntered += (_, _) => icon.Scale = new Vector3(1.1f, 1.1f, 1);
-        button.PointerExited += (_, _) => icon.Scale = Vector3.One;
-        button.PointerCanceled += (_, _) => icon.Scale = Vector3.One;
+        button.PointerEntered += (_, _) => SetDockPointer(button);
+        button.PointerExited += (_, _) => ClearDockPointer(button);
+        button.PointerCanceled += (_, _) => ClearDockPointer(button);
+        button.PointerCaptureLost += (_, _) => MagnifyDock();
+        button.GotFocus += (_, _) =>
+        {
+            // Keyboard and controller focus magnify like the pointer; a click's own focus is already covered by hover.
+            _dockFocus = button.FocusState is FocusState.Keyboard or FocusState.Programmatic ? button : null;
+            MagnifyDock();
+        };
+        button.LostFocus += (_, _) =>
+        {
+            if (_dockFocus == button)
+            {
+                _dockFocus = null;
+                MagnifyDock();
+            }
+        };
+        // Button marks presses handled, so listen for handled ones too: the icon sinks under the finger.
+        button.AddHandler(PointerPressedEvent, new PointerEventHandler((_, _) => icon.Scale = new Vector3(.9f, .9f, 1)), handledEventsToo: true);
+        button.AddHandler(PointerReleasedEvent, new PointerEventHandler((_, _) => MagnifyDock()), handledEventsToo: true);
+    }
+
+    private void SetDockPointer(Button button)
+    {
+        _dockPointer = button;
+        MagnifyDock();
+    }
+
+    private void ClearDockPointer(Button button)
+    {
+        if (_dockPointer != button)
+            return;
+        _dockPointer = null;
+        MagnifyDock();
+    }
+
+    /// <summary>The dock's buttons in the order they sit, across its fixed ends and scrolling middle.</summary>
+    private IEnumerable<Button> DockButtons()
+    {
+        yield return DockStart;
+        if (CompactProjectsButton.Visibility == Visibility.Visible)
+            yield return CompactProjectsButton;
+        foreach (var button in WorkspacePills.Children.OfType<Button>())
+            yield return button;
+        foreach (var button in DockApps.Children.OfType<Button>())
+            yield return button;
+        yield return DockExplorer;
+        yield return DockSwitcher;
+        yield return DockLibrary;
+    }
+
+    /// <summary>
+    /// Magnifies the dock around the hot button: it grows and rises, its neighbours lean in a little, and the rest stay
+    /// at rest. Implicit transitions animate every change, so sweeping across the dock rolls a wave along it. Without
+    /// layout motion only the hot icon grows, with no lift and no neighbours.
+    /// </summary>
+    private void MagnifyDock()
+    {
+        var hot = _dockPointer ?? _dockFocus;
+        bool wave = ShellTransitions.Active;
+        int at = -1, index = 0;
+        var buttons = DockButtons().ToList();
+        if (hot is not null)
+            at = buttons.IndexOf(hot);
+        foreach (var button in buttons)
+        {
+            if (button.Content is FrameworkElement icon)
+            {
+                int distance = at < 0 ? int.MaxValue : Math.Abs(index - at);
+                // A pill showing its name only swells a touch: scaled-up text reads as a glitch, not a lift.
+                bool labelled = icon is StackPanel { Children: [_, TextBlock { Visibility: Visibility.Visible }] };
+                (float scale, float lift) = distance switch
+                {
+                    0 when labelled => (1.04f, wave ? -2f : 0),
+                    0 => (1.16f, wave ? -4f : 0),
+                    1 when wave && !labelled => (1.06f, -1.5f),
+                    _ => (1f, 0f),
+                };
+                icon.Scale = new Vector3(scale, scale, 1);
+                icon.Translation = new Vector3(0, lift, 0);
+            }
+            index++;
+        }
     }
 
     private void DockSwitcherClicked(object sender, RoutedEventArgs args)
@@ -809,7 +912,13 @@ public sealed partial class Dashboard
             Motion.Stagger(VisibleWidgetsInViewport(),
                 new Vector3(12, 0, 0), stepMs: 24, durationMs: 260, startMs: startMs, limit: 5, fromOpacity: .72f);
         if (Dock.Visibility == Visibility.Visible)
-            Motion.Enter(Dock, new Vector3(0, 8, 0), 220, delayMs: startMs, fromOpacity: .72f);
+        {
+            // The dock rises from the bottom edge just after the icons start, growing from its base.
+            Motion.Enter(Dock, new Vector3(0, 22, 0), 420, delayMs: startMs + 60, fromOpacity: 0, fromScale: .94f);
+            // Its contents follow in a quick left-to-right ripple.
+            Motion.Stagger(DockButtons().Where(button => button.Visibility == Visibility.Visible),
+                new Vector3(0, 10, 0), stepMs: 18, durationMs: 320, startMs: startMs + 120, limit: 16, fromOpacity: 0);
+        }
     }
 
     private IEnumerable<UIElement> VisibleWidgetsInViewport()

@@ -43,10 +43,14 @@ public sealed partial class MainWindow : Window
             XboxMode.RecordObservedHome(DataDirectory);
 
         // Read the display mode and theme before the first frame, so Helios opens full screen in its own colors.
-        var early = LibraryStore.PeekSettings(Path.Combine(DataDirectory, "library.db"), "fullScreen", "theme", DesktopReplacement.SettingKey, "accentRevision");
+        var early = LibraryStore.PeekSettings(Path.Combine(DataDirectory, "library.db"), "fullScreen", "theme", DesktopReplacement.SettingKey,
+            "accentRevision", UiPreferences.SettingKey);
         bool desktopFullScreen = early.GetValueOrDefault("fullScreen") != "false"; // Full screen unless turned off.
+        // Whether a window on the desktop wears the Helios desktop too, so the first frame is already the right one.
+        bool shellInWindow = UiPreferences.FromJson(early.GetValueOrDefault(UiPreferences.SettingKey)).ShellInWindow;
         var dashboard = new Dashboard(this, launch,
-            Dashboard.SavedTheme(early.GetValueOrDefault("theme"), early.GetValueOrDefault("accentRevision"), out _), desktopFullScreen);
+            Dashboard.SavedTheme(early.GetValueOrDefault("theme"), early.GetValueOrDefault("accentRevision"), out _), desktopFullScreen,
+            shellInWindow);
         Content = dashboard;
 
         // The windowed size is what F11 or the Settings toggle returns to on the desktop.

@@ -102,6 +102,7 @@ public sealed partial class Dashboard
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(add, "New workspace");
         ToolTipService.SetToolTip(add, "New workspace");
         add.Click += (_, _) => NewWorkspace();
+        WireDockButton(add);
         pills.Children.Add(add);
         WorkspacesRow.Visibility = Visible(ShellWorkHome);
         PinProjectButton.IsEnabled = _store is not null;
@@ -125,18 +126,27 @@ public sealed partial class Dashboard
         };
         ToolTipService.SetToolTip(pill, id is null ? "All apps" : $"{name} (right-click for more)");
         StyleWorkspacePill(pill, id == _activeWorkspaceId, name);
+        WireDockButton(pill);
         pill.Click += (_, _) => SelectWorkspace(id, fromInput: true);
         if (id is not null)
             pill.ContextRequested += WorkspaceContextRequested;
         return pill;
     }
 
-    /// <summary>The selected desktop wears the accent and shows its name; the others are icons.</summary>
-    private static void StyleWorkspacePill(Button pill, bool selected, string name)
+    /// <summary>
+    /// The selected desktop sits in a soft wash of the accent and shows its name; the others are icons. The dock's
+    /// one solid accent stays the search button. High contrast keeps the system highlight pair for legibility.
+    /// </summary>
+    private void StyleWorkspacePill(Button pill, bool selected, string name)
     {
         StyleChip(pill, selected);
         if (!selected)
             pill.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        else if (!_highContrast)
+        {
+            pill.Background = ThemeBrush("HeliosAccentSoft");
+            pill.Foreground = ThemeBrush("TextFillColorPrimaryBrush");
+        }
         pill.Padding = new Thickness(selected ? 16 : 11, 0, selected ? 16 : 11, 0);
         if (pill.Content is StackPanel { Children: [_, TextBlock label] })
             label.Visibility = Visible(selected);

@@ -162,7 +162,8 @@ public sealed partial class Dashboard
         _refreshPending |= !applied;
         int available = _games.Count(game => game.IsAvailable && !game.IsApp);
         bool complete = applied && (!inventory.HasSteam || inventory.Steam.Complete) && inventory.Windows.Complete && inventory.Apps.Complete;
-        Status.Text = complete ? $"{available} available" : $"{available} available · Some sources could not finish scanning";
+        _routineStatus = $"{available} available";
+        Status.Text = complete ? _routineStatus : $"{available} available · Some sources could not finish scanning";
     }
 
     private async Task UpdateGamesAsync(LibraryStore store, Action write)

@@ -129,7 +129,7 @@ public sealed partial class Dashboard
         ParticleHost.Visibility = visibility;
     }
 
-    private enum AccentRole { Fill, Hover, Pressed, Text, OnAccent, Focus }
+    private enum AccentRole { Fill, Hover, Pressed, Text, OnAccent, Focus, Soft }
 
     /// <summary>
     /// Every brush in App.xaml's dark theme that wears the accent: Helios's own, and WinUI's lightweight-styling keys
@@ -138,7 +138,7 @@ public sealed partial class Dashboard
     private static readonly (string Key, AccentRole Role)[] AccentBrushKeys =
     [
         ("HeliosAccent", AccentRole.Fill), ("HeliosAccentSecondary", AccentRole.Hover), ("HeliosAccentTertiary", AccentRole.Pressed),
-        ("HeliosAccentText", AccentRole.Text), ("HeliosOnAccent", AccentRole.OnAccent),
+        ("HeliosAccentText", AccentRole.Text), ("HeliosOnAccent", AccentRole.OnAccent), ("HeliosAccentSoft", AccentRole.Soft),
         ("AccentFillColorDefaultBrush", AccentRole.Fill), ("AccentFillColorSecondaryBrush", AccentRole.Hover),
         ("AccentFillColorTertiaryBrush", AccentRole.Pressed), ("AccentTextFillColorPrimaryBrush", AccentRole.Text),
         ("TextOnAccentFillColorPrimaryBrush", AccentRole.OnAccent),
@@ -169,6 +169,7 @@ public sealed partial class Dashboard
         var fill = ColorHelper.FromArgb(255, rgb.R, rgb.G, rgb.B);
         var hover = ColorHelper.FromArgb(0xE6, rgb.R, rgb.G, rgb.B);
         var pressed = ColorHelper.FromArgb(0xCC, rgb.R, rgb.G, rgb.B);
+        var soft = ColorHelper.FromArgb(0x47, rgb.R, rgb.G, rgb.B);
         var readable = ColorHelper.FromArgb(255, text.R, text.G, text.B);
         var onAccent = ConsoleTheme.PrefersDarkText(rgb) ? ColorHelper.FromArgb(255, 7, 12, 24) : Colors.White;
         // The focus ring must stand out from the accent fill it often surrounds: the readable tint, lifted further.
@@ -184,6 +185,7 @@ public sealed partial class Dashboard
                     AccentRole.Text => readable,
                     AccentRole.OnAccent => onAccent,
                     AccentRole.Focus => focus,
+                    AccentRole.Soft => soft,
                     _ => fill,
                 });
             }
