@@ -1,17 +1,17 @@
 //! GPUI draws the preview card. A tiny owned HWND gives DWM a regular redirection surface for the live image,
 //! independently of the shell's DirectComposition swap chain.
 
-use gpui::{Bounds, Pixels, Window};
+use gpui::{Bounds, Pixels, Size, Window, px, size};
 use windows::Win32::Foundation::{HWND, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Dwm::{
-    DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_VISIBLE, DwmQueryThumbnailSourceSize,
+    DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE,
     DwmRegisterThumbnail, DwmUnregisterThumbnail, DwmUpdateThumbnailProperties,
 };
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, GetWindowDisplayAffinity, HWND_TOP, IsIconic, SW_HIDE, SWP_NOACTIVATE,
-    SWP_NOOWNERZORDER, SWP_SHOWWINDOW, SetWindowPos, ShowWindow, WDA_NONE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_POPUP,
+    CreateWindowExW, DestroyWindow, GetClientRect, GetWindowDisplayAffinity, HWND_TOP, IsIconic, SW_HIDE,
+    SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_SHOWWINDOW, SetWindowPos, ShowWindow, WDA_NONE, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::w;
 
@@ -21,7 +21,7 @@ pub struct LiveThumbnail {
     owner: HWND,
     host: HWND,
     thumbnail: Option<isize>,
-    source_size: SIZE,
+    client_size: SIZE,
     positioned: Option<RECT>,
 }
 
@@ -36,6 +36,13 @@ impl LiveThumbnail {
             if IsIconic(source).as_bool()
                 || (GetWindowDisplayAffinity(source, &mut affinity).is_ok() && affinity != WDA_NONE.0)
             {
+                return None;
+            }
+            // Fit to the same bounds that DWM uses in client-area-only mode.
+            let mut client = RECT::default();
+            GetClientRect(source, &mut client).ok()?;
+            let client_size = SIZE { cx: client.right, cy: client.bottom };
+            if client_size.cx <= 0 || client_size.cy <= 0 {
                 return None;
             }
             let host = CreateWindowExW(
@@ -53,12 +60,15 @@ impl LiveThumbnail {
                 None,
             )
             .ok()?;
-            let mut preview = Self { owner, host, thumbnail: None, source_size: SIZE::default(), positioned: None };
-            let thumbnail = DwmRegisterThumbnail(host, source).ok()?;
-            preview.thumbnail = Some(thumbnail);
-            preview.source_size = DwmQueryThumbnailSourceSize(thumbnail).ok()?;
-            (preview.source_size.cx > 0 && preview.source_size.cy > 0).then_some(preview)
+            let preview =
+                Self { owner, host, thumbnail: DwmRegisterThumbnail(host, source).ok(), client_size, positioned: None };
+            preview.thumbnail.is_some().then_some(preview)
         }
+    }
+
+    pub fn fitted_size(&self, maximum: Size<Pixels>) -> Size<Pixels> {
+        let (width, height) = fit(self.client_size, f32::from(maximum.width) as i32, f32::from(maximum.height) as i32);
+        size(px(width as f32), px(height as f32))
     }
 
     pub fn present(&mut self, slot: Bounds<Pixels>, scale: f32) -> bool {
@@ -75,7 +85,7 @@ impl LiveThumbnail {
             if !ClientToScreen(self.owner, &mut origin).as_bool() {
                 return false;
             }
-            let (image_width, image_height) = fit(self.source_size, width, height);
+            let (image_width, image_height) = fit(self.client_size, width, height);
             let left = origin.x + (width - image_width) / 2;
             let top = origin.y + (height - image_height) / 2;
             let bounds = RECT { left, top, right: left + image_width, bottom: top + image_height };
@@ -86,9 +96,10 @@ impl LiveThumbnail {
             if DwmUpdateThumbnailProperties(
                 thumbnail,
                 &DWM_THUMBNAIL_PROPERTIES {
-                    dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY,
+                    dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_SOURCECLIENTAREAONLY,
                     rcDestination: RECT { left: 0, top: 0, right: image_width, bottom: image_height },
                     fVisible: true.into(),
+                    fSourceClientAreaOnly: true.into(),
                     opacity: 255,
                     ..Default::default()
                 },

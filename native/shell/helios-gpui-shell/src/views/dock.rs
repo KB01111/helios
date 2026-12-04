@@ -2,14 +2,15 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Bounds, Context, Entity, FontWeight, ImageSource, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, WindowVisibility, anchored, deferred, div, img, linear_color_stop, linear_gradient,
-    point, px, size,
+    MouseDownEvent, ParentElement, Pixels, Point, Render, RenderImage, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Task, Window, WindowVisibility, anchored, deferred, div, img, linear_color_stop,
+    linear_gradient, point, px, size,
 };
 
 use super::Anchor;
@@ -77,6 +78,7 @@ impl Motion {
 
 struct Card {
     title: String,
+    icon: Option<Arc<RenderImage>>,
     running: bool,
     image: Option<LiveThumbnail>,
 }
@@ -207,10 +209,12 @@ impl Dock {
         {
             return;
         }
-        let Some(app) = self.store.read(cx).dock.get(hover.index).filter(|app| app.id() == hover.id) else { return };
+        let store = self.store.read(cx);
+        let Some(app) = store.dock.get(hover.index).filter(|app| app.id() == hover.id) else { return };
         let source = app.preview_window();
         hover.card = Some(Card {
             title: source.map_or_else(|| app.title.clone(), |window| window.title.clone()),
+            icon: store.icons.get(&app.key).cloned().flatten(),
             running: !app.windows.is_empty(),
             image: source.and_then(|source| LiveThumbnail::open(window, source)),
         });
@@ -225,40 +229,59 @@ impl Dock {
         if viewport.width < px(32.) {
             return None;
         }
-        let width = px(if card.running { 304. } else { 190. }).min(viewport.width - px(16.));
+        let max_width = px(320.).min(viewport.width - px(16.));
+        // The thumbnail HWND aligns with the frame's 1px border and 5px inner gutter.
+        let inset = px(6.);
+        let fitted = card.image.as_ref().map(|image| image.fitted_size(size(max_width - inset * 2., px(176.))));
+        let width = fitted.map_or(px(0.), |media| media.width + inset * 2.).max(px(190.).min(max_width));
         let left = (slot.center().x - width / 2.).clamp(px(8.), viewport.width - width - px(8.));
         let bottom = slot.top() - px(23.);
-        let media = Bounds::new(point(left + px(8.), bottom - px(172.)), size(width - px(16.), px(164.)));
-        let image_visible = card.image.as_mut().is_some_and(|image| image.present(media, window.scale_factor()));
+        let image_visible = card.image.as_mut().zip(fitted).is_some_and(|(image, media)| {
+            let origin = point(left + (width - media.width) / 2., bottom - inset - media.height);
+            image.present(Bounds::new(origin, media), window.scale_factor())
+        });
         if !image_visible {
             card.image = None;
         }
-        let title =
-            div().min_w_0().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).truncate().child(card.title.clone());
-        let content = div()
-            .w(width)
-            .bg(hsla(t.color.glass_elevated).opacity(1.))
-            .border_1()
-            .border_color(hsla(t.color.hairline))
-            .rounded(px(12.))
-            .shadow(glass_shadow(t))
+        let rim = hsla(t.color.hairline);
+        let title = div()
+            .h(px(32.))
             .flex()
-            .flex_col()
-            .p(px(7.))
-            .child(div().h(px(28.)).px(px(5.)).flex().items_center().child(title))
-            .when(image_visible, |this| {
-                this.child(div().h(media.size.height).rounded(px(11.)).bg(hsla(t.color.wallpaper_top)))
-            })
-            .when(card.running && !image_visible, |this| {
-                this.child(
-                    div()
-                        .h(px(22.))
-                        .px(px(5.))
-                        .text_size(px(12.))
-                        .text_color(hsla(t.color.text_secondary))
-                        .child("Preview unavailable"),
-                )
-            });
+            .items_center()
+            .gap(px(8.))
+            .px(px(10.))
+            .when(card.running, |this| this.border_b_1().border_color(rim))
+            .children(card.icon.clone().map(|icon| img(ImageSource::Render(icon)).size(px(16.)).flex_none()))
+            .child(div().min_w_0().truncate().child(card.title.clone()));
+        let content =
+            div()
+                .w(width)
+                .bg(hsla(t.color.glass_elevated).opacity(1.))
+                .text_color(hsla(t.color.text_primary))
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .border_1()
+                .border_color(rim)
+                .rounded(px(10.))
+                .shadow(glass_shadow(t))
+                .flex()
+                .flex_col()
+                .child(title)
+                .children(fitted.filter(|_| image_visible).map(|media| {
+                    div().m(px(5.)).h(media.height).rounded(px(4.)).bg(hsla(t.color.glass_base).opacity(1.))
+                }))
+                .when(card.running && !image_visible, |this| {
+                    this.child(
+                        div()
+                            .h(px(28.))
+                            .px(px(10.))
+                            .flex()
+                            .items_center()
+                            .text_size(px(12.))
+                            .text_color(hsla(t.color.text_secondary))
+                            .child("Preview unavailable"),
+                    )
+                });
         Some(
             deferred(anchored().anchor(gpui::Anchor::BottomLeft).position(point(left, bottom)).child(content))
                 .into_any_element(),
