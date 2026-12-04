@@ -105,8 +105,10 @@ public sealed partial class Dashboard
     internal static ConsoleTheme? SavedTheme(string? json, string? revision, out bool adopt)
     {
         var theme = ConsoleTheme.FromJson(json);
-        adopt = revision != ConsoleTheme.AccentRevision.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        return adopt ? theme?.AdoptDefaultAccent() : theme;
+        int? saved = int.TryParse(revision, System.Globalization.NumberStyles.Integer,
+            System.Globalization.CultureInfo.InvariantCulture, out int value) ? value : null;
+        adopt = saved != ConsoleTheme.AccentRevision;
+        return adopt ? theme?.MigrateAccent(saved) : theme;
     }
 
     private async Task SaveAccentRevisionAsync(LibraryStore store, ConsoleTheme? theme)
@@ -176,7 +178,8 @@ public sealed partial class Dashboard
         var pressed = ColorHelper.FromArgb(0xCC, rgb.R, rgb.G, rgb.B);
         var soft = ColorHelper.FromArgb(0x47, rgb.R, rgb.G, rgb.B);
         var readable = ColorHelper.FromArgb(255, text.R, text.G, text.B);
-        var onAccent = ConsoleTheme.PrefersDarkText(rgb) ? ColorHelper.FromArgb(255, 7, 12, 24) : Colors.White;
+        var canvas = BlueSpaceTokens.Canvas;
+        var onAccent = ConsoleTheme.PrefersDarkText(rgb) ? ColorHelper.FromArgb(255, canvas.R, canvas.G, canvas.B) : Colors.White;
         // The focus ring must stand out from the accent fill it often surrounds: the readable tint, lifted further.
         var focus = ColorHelper.FromArgb(255, Lighten(text.R), Lighten(text.G), Lighten(text.B));
         foreach (var dark in DarkDictionaries())
@@ -196,12 +199,7 @@ public sealed partial class Dashboard
             }
         }
 
-        // The widgets' corner glow is a pool of the accent mixed into their navy glass.
-        foreach (var dark in DarkDictionaries())
-            if (dark.TryGetValue("HeliosWidgetFill", out object? glow) && glow is RadialGradientBrush radial && radial.GradientStops.Count > 0)
-                radial.GradientStops[0].Color = ColorHelper.FromArgb(0xD2, Mix(17, rgb.R), Mix(27, rgb.G), Mix(48, rgb.B));
-
-        static byte Mix(byte navy, byte accent) => (byte)(navy + (accent - navy) * 0.22);
+        // Widget glass stays neutral Layer 1 glass: the accent marks state, it does not tint surfaces.
         static byte Lighten(byte value) => (byte)(value + (255 - value) * 0.2);
         static void SetColor(ResourceDictionary dictionary, string key, global::Windows.UI.Color color)
         {

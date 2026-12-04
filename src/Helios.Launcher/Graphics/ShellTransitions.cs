@@ -80,7 +80,7 @@ internal static class ShellTransitions
     internal static void SmoothProperties(UIElement element, Smooth properties, double durationMs = 240) =>
         Register(element, "smooth", (target, on) =>
         {
-            var duration = Motion.Ms(durationMs);
+            var duration = Motion.Transition(durationMs);
             if (properties.HasFlag(Smooth.Opacity))
                 target.OpacityTransition = on ? new ScalarTransition { Duration = duration } : null;
             if (properties.HasFlag(Smooth.Rotation))
@@ -242,7 +242,7 @@ internal static class ShellTransitions
             var offset = compositor.CreateVector3KeyFrameAnimation();
             offset.Target = "Offset";
             offset.InsertExpressionKeyFrame(1, "this.FinalValue", Motion.EaseOut);
-            offset.Duration = Motion.Ms(380);
+            offset.Duration = Motion.Transition(380);
             _layout = compositor.CreateImplicitAnimationCollection();
             _layout["Offset"] = offset;
             return _layout;
@@ -268,7 +268,7 @@ internal static class ShellTransitions
         animation.Target = target;
         animation.InsertKeyFrame(0, from);
         animation.InsertKeyFrame(1, to, easing);
-        animation.Duration = Motion.Ms(durationMs);
+        animation.Duration = Motion.Transition(durationMs);
         return animation;
     }
 
@@ -278,7 +278,7 @@ internal static class ShellTransitions
         animation.Target = target;
         animation.InsertKeyFrame(0, from);
         animation.InsertKeyFrame(1, to, easing);
-        animation.Duration = Motion.Ms(durationMs);
+        animation.Duration = Motion.Transition(durationMs);
         return animation;
     }
 }

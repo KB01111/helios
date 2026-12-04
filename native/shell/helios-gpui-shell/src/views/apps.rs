@@ -68,7 +68,8 @@ fn tile(
         .border_1()
         .border_color(hsla(t.color.hairline))
         .cursor_pointer()
-        .hover(move |s| s.top(px(-2.)).bg(hsla(t.color.glass_elevated)).border_color(accent.opacity(0.45)))
+        // Hover brightens the hairline and lifts the glass a shade; the accent is kept for selection.
+        .hover(move |s| s.bg(hsla(t.color.glass_elevated)).border_color(hsla(t.color.hairline_hover)))
         .when(selected, |this| this.border_2().border_color(accent).shadow(glow(t)))
         .child(plate)
         .child(

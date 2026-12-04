@@ -84,6 +84,8 @@ public sealed partial class Dashboard
         }
         RenderActiveWorkspaceStatus();
         FitShellFooter();
+        // The Work desktop is for coding and reading: a still background, short transitions, no console sounds.
+        _graphics.SetWorkDesktop(DesktopHome && _screen == Screen.Home);
     }
 
     /// <summary>

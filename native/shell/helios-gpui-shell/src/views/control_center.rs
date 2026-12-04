@@ -1,0 +1,654 @@
+//! The Control Center: a Layer 2 popover under the top bar's status cluster, like the macOS one. Toggles for
+//! Wi-Fi, Bluetooth, the Helios window mode and G-Helper, sliders for sound and the built-in display's brightness,
+//! and one-click links into Windows Settings.
+//!
+//! System values are read on background threads each time it opens (`crate::quick`), painted from the last known
+//! values meanwhile, and changed optimistically: a slider moves at once and the system catches up.
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    Anchor as Corner, Context, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    anchored, deferred, div, point, px,
+};
+
+use super::widgets::tooltip;
+use crate::quick::{self, Audio, Battery, SEGMENTS};
+use crate::store::{Store, StoreEvent};
+use crate::theme::{ThemeGlobal, chip_hover, glyph, hsla, icon, mono, popover_surface, theme};
+use crate::win32;
+
+pub const WIDTH: f32 = 348.;
+/// The width inside the panel's 12 px padding and 1 px border.
+const INNER: f32 = WIDTH - 2. * 12. - 2.;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Generations {
+    refresh: u64,
+    edit: u64,
+}
+
+impl Generations {
+    fn begin_refresh(&mut self, writing: bool) -> Option<Self> {
+        self.refresh += 1;
+        // A read started during a write could return the old device state even after that write finishes.
+        (!writing).then_some(*self)
+    }
+}
+
+struct Writes<T> {
+    active: bool,
+    pending: VecDeque<T>,
+}
+
+impl<T> Default for Writes<T> {
+    fn default() -> Self {
+        Self { active: false, pending: VecDeque::new() }
+    }
+}
+
+enum AudioEdit {
+    Volume(f32),
+    Mute(bool),
+}
+
+impl AudioEdit {
+    fn apply(self) {
+        match self {
+            Self::Volume(volume) => quick::set_volume(volume),
+            Self::Mute(muted) => quick::set_muted(muted),
+        }
+    }
+}
+
+pub struct ControlCenter {
+    store: Entity<Store>,
+    focus: FocusHandle,
+    open: bool,
+    /// When it last closed: a click on the trigger that closed it (as a click outside) must not reopen it.
+    closed_at: Option<Instant>,
+    audio: Option<Audio>,
+    audio_generation: Generations,
+    audio_writes: Writes<AudioEdit>,
+    bluetooth: Option<bool>,
+    bluetooth_generation: Generations,
+    bluetooth_busy: bool,
+    battery: Option<Battery>,
+    brightness: Option<u8>,
+    brightness_generation: Generations,
+    brightness_writes: Writes<u8>,
+    g_helper: Option<PathBuf>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl ControlCenter {
+    pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
+        let subscriptions = vec![
+            cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
+            cx.subscribe(&store, |this, _, event, cx| {
+                if matches!(event, StoreEvent::ResetView | StoreEvent::Drawer) && this.open {
+                    this.open = false;
+                    cx.notify();
+                } else if *event == StoreEvent::Windowed && this.open {
+                    cx.notify();
+                }
+            }),
+        ];
+        // `HELIOS_SHELL_OPEN=control-center` opens it at start, for screenshots and checks.
+        let open = std::env::var("HELIOS_SHELL_OPEN").is_ok_and(|v| v == "control-center");
+        let mut center = Self {
+            store,
+            focus: cx.focus_handle(),
+            open,
+            closed_at: None,
+            audio: None,
+            audio_generation: Generations::default(),
+            audio_writes: Writes::default(),
+            bluetooth: None,
+            bluetooth_generation: Generations::default(),
+            bluetooth_busy: false,
+            battery: quick::battery(),
+            brightness: None,
+            brightness_generation: Generations::default(),
+            brightness_writes: Writes::default(),
+            g_helper: None,
+            _subscriptions: subscriptions,
+        };
+        if open {
+            center.refresh(cx);
+        }
+        center
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open {
+            self.close(cx);
+        } else if self.closed_at.is_none_or(|at| at.elapsed() > Duration::from_millis(250)) {
+            self.open = true;
+            window.focus(&self.focus, cx);
+            self.refresh(cx);
+            cx.notify();
+        }
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        if self.open {
+            self.open = false;
+            self.closed_at = Some(Instant::now());
+            cx.notify();
+        }
+    }
+
+    /// Reads every system value again, each on its own worker so a slow one (WMI brightness) never holds up the
+    /// others.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.battery = quick::battery();
+        if let Some(generation) = self.audio_generation.begin_refresh(self.audio_writes.active) {
+            let executor = cx.background_executor().clone();
+            cx.spawn(async move |this, cx| {
+                let audio = executor.spawn(async { quick::audio() }).await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.audio_generation == generation {
+                        this.audio = audio;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        if let Some(generation) = self.bluetooth_generation.begin_refresh(self.bluetooth_busy) {
+            let executor = cx.background_executor().clone();
+            cx.spawn(async move |this, cx| {
+                let bluetooth = executor.spawn(async { quick::bluetooth() }).await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.bluetooth_generation == generation {
+                        this.bluetooth = bluetooth;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        if let Some(generation) = self.brightness_generation.begin_refresh(self.brightness_writes.active) {
+            let executor = cx.background_executor().clone();
+            cx.spawn(async move |this, cx| {
+                let brightness = executor.spawn(async { quick::brightness() }).await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.brightness_generation == generation {
+                        this.brightness = brightness;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        let targets: Vec<String> = self.store.read(cx).apps.iter().filter_map(|app| app.target.clone()).collect();
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let found = executor.spawn(async move { quick::find_g_helper(&targets) }).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.g_helper != found {
+                    this.g_helper = found;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Runs one writer per queue. Only the UI thread touches pending edits, so finishing a write and
+    /// choosing the next one cannot race a new submission.
+    fn queue_write<T: Send + 'static>(
+        &mut self,
+        value: T,
+        queue: fn(&mut Self) -> &mut Writes<T>,
+        apply: fn(T),
+        latest_only: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let writes = queue(self);
+        if writes.active {
+            if latest_only {
+                writes.pending.clear();
+            }
+            writes.pending.push_back(value);
+            return;
+        }
+        writes.active = true;
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let mut value = value;
+            loop {
+                executor.spawn(async move { apply(value) }).await;
+                let next = this.update(cx, |this, _| {
+                    let writes = queue(this);
+                    let next = writes.pending.pop_front();
+                    writes.active = next.is_some();
+                    next
+                });
+                let Ok(Some(next)) = next else { break };
+                value = next;
+            }
+        })
+        .detach();
+    }
+
+    fn set_volume(&mut self, volume: f32, cx: &mut Context<Self>) {
+        let Some(audio) = self.audio.as_mut() else { return };
+        if audio.volume == volume && !audio.muted {
+            return;
+        }
+        audio.volume = volume;
+        audio.muted = false;
+        self.audio_generation.edit += 1;
+        self.queue_write(AudioEdit::Volume(volume), |this| &mut this.audio_writes, AudioEdit::apply, false, cx);
+        cx.notify();
+    }
+
+    fn toggle_mute(&mut self, cx: &mut Context<Self>) {
+        let Some(audio) = self.audio.as_mut() else { return };
+        audio.muted = !audio.muted;
+        let muted = audio.muted;
+        self.audio_generation.edit += 1;
+        self.queue_write(AudioEdit::Mute(muted), |this| &mut this.audio_writes, AudioEdit::apply, false, cx);
+        cx.notify();
+    }
+
+    fn set_brightness(&mut self, value: f32, cx: &mut Context<Self>) {
+        let percent = (value * 100.).round() as u8;
+        if self.brightness == Some(percent) || self.brightness.is_none() {
+            return;
+        }
+        self.brightness = Some(percent);
+        self.brightness_generation.edit += 1;
+        self.queue_write(percent, |this| &mut this.brightness_writes, quick::set_brightness, true, cx);
+        cx.notify();
+    }
+
+    fn toggle_bluetooth(&mut self, cx: &mut Context<Self>) {
+        let Some(on) = self.bluetooth else {
+            let _ = win32::shell_open("ms-settings:bluetooth", None, None, None);
+            return;
+        };
+        if self.bluetooth_busy {
+            return;
+        }
+        self.bluetooth_generation.edit += 1;
+        self.bluetooth_busy = true;
+        self.bluetooth = Some(!on);
+        cx.notify();
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let state = executor.spawn(async move { quick::set_bluetooth(!on) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.bluetooth_busy = false;
+                this.bluetooth = state.or(Some(on));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+/// A toggle tile: an icon well, a label and a state line. `active` fills the well with the accent.
+fn tile(
+    t: &helios_theme::Theme,
+    id: &'static str,
+    glyph: &'static str,
+    label: &'static str,
+    state: impl Into<SharedString>,
+    active: bool,
+) -> gpui::Stateful<gpui::Div> {
+    let accent = hsla(t.color.accent);
+    div()
+        .id(id)
+        .w(px((INNER - 8.) / 2.))
+        .h(px(52.))
+        .px(px(10.))
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .rounded(px(t.metrics.control_radius + 2.))
+        .bg(gpui::white().opacity(0.04))
+        .border_1()
+        .border_color(hsla(t.color.hairline))
+        .cursor_pointer()
+        .hover(chip_hover(t))
+        .child(
+            div()
+                .flex_none()
+                .size(px(30.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(if active { accent } else { gpui::white().opacity(0.08) })
+                .child(icon(glyph, 14., if active { hsla(t.color.text_primary) } else { hsla(t.color.text_body) })),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .text_size(px(t.type_scale.label))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(hsla(t.color.text_primary))
+                        .child(label),
+                )
+                .child(
+                    div().truncate().text_size(px(11.)).text_color(hsla(t.color.text_secondary)).child(state.into()),
+                ),
+        )
+}
+
+/// A segmented slider: click or drag across the segments. `on_set` gets the new value (0–1).
+fn slider(
+    t: &helios_theme::Theme,
+    id: &'static str,
+    value: f32,
+    dimmed: bool,
+    on_set: impl Fn(f32, &mut Window, &mut gpui::App) + Clone + 'static,
+) -> impl IntoElement {
+    let lit = quick::lit_segments(value);
+    let on = if dimmed { hsla(t.color.text_secondary) } else { hsla(t.color.text_primary) };
+    div().flex_1().h(px(20.)).flex().items_center().gap(px(2.)).children((0..SEGMENTS).map(move |index| {
+        let set_down = on_set.clone();
+        let set_drag = on_set.clone();
+        let value = quick::segment_value(index);
+        div()
+            .id(ElementId::NamedInteger(id.into(), index as u64))
+            .flex_1()
+            .h_full()
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| set_down(value, window, cx))
+            .on_mouse_move(move |event, window, cx| {
+                if event.pressed_button == Some(MouseButton::Left) {
+                    set_drag(value, window, cx);
+                }
+            })
+            .child(div().w_full().h(px(6.)).rounded(px(2.)).bg(if index < lit {
+                on
+            } else {
+                gpui::white().opacity(0.10)
+            }))
+    }))
+}
+
+/// A Settings shortcut: icon over a short label.
+fn link(
+    t: &helios_theme::Theme,
+    id: &'static str,
+    glyph: &'static str,
+    label: &'static str,
+    target: &'static str,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .w(px((INNER - 12.) / 3.))
+        .h(px(52.))
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(5.))
+        .rounded(px(t.metrics.control_radius))
+        .cursor_pointer()
+        .hover(|s| s.bg(gpui::white().opacity(0.06)))
+        .tooltip(tooltip(format!("Open {label} settings")))
+        .on_click(move |_, _, _| {
+            let _ = win32::shell_open(target, None, None, None);
+        })
+        .child(icon(glyph, 15., hsla(t.color.text_body)))
+        .child(div().text_size(px(11.)).text_color(hsla(t.color.text_body)).child(label))
+}
+
+fn section(t: &helios_theme::Theme) -> gpui::Div {
+    div()
+        .p(px(10.))
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .rounded(px(t.metrics.control_radius + 4.))
+        .bg(gpui::white().opacity(0.03))
+        .border_1()
+        .border_color(hsla(t.color.hairline))
+}
+
+impl Render for ControlCenter {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.open {
+            return div().into_any_element();
+        }
+        let t = theme(cx);
+        let windowed = self.store.read(cx).state.windowed;
+        let entity = cx.entity();
+
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_size(px(t.type_scale.body))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(hsla(t.color.text_primary))
+                    .child("Control Center"),
+            )
+            .children(self.battery.map(|battery| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(icon(
+                        if battery.charging { glyph::BATTERY_CHARGING } else { glyph::BATTERY },
+                        15.,
+                        hsla(if battery.percent <= 15 && !battery.charging { t.color.warn } else { t.color.text_body }),
+                    ))
+                    .child(
+                        mono(&t)
+                            .text_size(px(t.type_scale.label))
+                            .text_color(hsla(t.color.text_body))
+                            .child(format!("{} %", battery.percent)),
+                    )
+            }));
+
+        let bluetooth_state = match (self.bluetooth, self.bluetooth_busy) {
+            (_, true) => "Switching…",
+            (Some(true), _) => "On",
+            (Some(false), _) => "Off",
+            (None, _) => "Settings",
+        };
+        let toggle_bluetooth = entity.clone();
+        let toggle_window = self.store.clone();
+        let mut tiles = vec![
+            tile(&t, "cc-wifi", glyph::WIFI, "Wi-Fi", "Networks", false)
+                .tooltip(tooltip("Choose a network"))
+                .on_click(|_, _, _| {
+                    let _ = win32::shell_open("ms-availablenetworks:", None, None, None);
+                })
+                .into_any_element(),
+            tile(&t, "cc-bluetooth", glyph::BLUETOOTH, "Bluetooth", bluetooth_state, self.bluetooth == Some(true))
+                .on_click(move |_, _, cx| toggle_bluetooth.update(cx, |this, cx| this.toggle_bluetooth(cx)))
+                .into_any_element(),
+            tile(
+                &t,
+                "cc-window",
+                if windowed { glyph::FULL_SCREEN } else { glyph::WINDOWED },
+                "Helios mode",
+                if windowed { "Windowed" } else { "Full screen" },
+                !windowed,
+            )
+            .on_click(move |_, window, cx| toggle_window.update(cx, |store, cx| store.toggle_windowed(window, cx)))
+            .into_any_element(),
+        ];
+        match self.g_helper.clone() {
+            Some(path) => tiles.push(
+                tile(&t, "cc-g-helper", glyph::GAUGE, "G-Helper", "Fans, power, GPU", false)
+                    .tooltip(tooltip(path.display().to_string()))
+                    .on_click(move |_, _, _| {
+                        let _ = quick::open_g_helper(&path);
+                    })
+                    .into_any_element(),
+            ),
+            None => tiles.push(
+                tile(&t, "cc-power", glyph::BATTERY, "Power", "Battery and sleep", false)
+                    .on_click(|_, _, _| {
+                        let _ = win32::shell_open("ms-settings:powersleep", None, None, None);
+                    })
+                    .into_any_element(),
+            ),
+        }
+
+        let mut sliders = section(&t);
+        if let Some(audio) = self.audio {
+            let mute = entity.clone();
+            let set = entity.clone();
+            sliders = sliders.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .id("cc-mute")
+                            .flex_none()
+                            .size(px(26.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(t.metrics.control_radius))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(gpui::white().opacity(0.08)))
+                            .tooltip(tooltip(if audio.muted { "Unmute" } else { "Mute" }))
+                            .on_click(move |_, _, cx| mute.update(cx, |this, cx| this.toggle_mute(cx)))
+                            .child(icon(
+                                if audio.muted { glyph::MUTED } else { glyph::VOLUME },
+                                15.,
+                                hsla(t.color.text_body),
+                            )),
+                    )
+                    .child(slider(&t, "cc-volume", audio.volume, audio.muted, move |value, _, cx| {
+                        set.update(cx, |this, cx| this.set_volume(value, cx));
+                    }))
+                    .child(
+                        mono(&t)
+                            .w(px(34.))
+                            .flex_none()
+                            .text_right()
+                            .text_size(px(11.))
+                            .text_color(hsla(t.color.text_secondary))
+                            .child(if audio.muted {
+                                "mute".to_string()
+                            } else {
+                                format!("{:.0}", audio.volume * 100.)
+                            }),
+                    ),
+            );
+        }
+        if let Some(percent) = self.brightness {
+            let set = entity.clone();
+            sliders = sliders.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(div().flex_none().size(px(26.)).flex().items_center().justify_center().child(icon(
+                        glyph::BRIGHTNESS,
+                        15.,
+                        hsla(t.color.text_body),
+                    )))
+                    .child(slider(&t, "cc-brightness", f32::from(percent) / 100., false, move |value, _, cx| {
+                        set.update(cx, |this, cx| this.set_brightness(value, cx));
+                    }))
+                    .child(
+                        mono(&t)
+                            .w(px(34.))
+                            .flex_none()
+                            .text_right()
+                            .text_size(px(11.))
+                            .text_color(hsla(t.color.text_secondary))
+                            .child(percent.to_string()),
+                    ),
+            );
+        }
+        let has_sliders = self.audio.is_some() || self.brightness.is_some();
+
+        let hub_store = self.store.clone();
+        let links = div()
+            .flex()
+            .flex_wrap()
+            .gap(px(6.))
+            .child(link(&t, "cc-settings", glyph::SETTINGS, "Settings", "ms-settings:"))
+            .child(link(&t, "cc-display", glyph::MONITOR, "Display", "ms-settings:display"))
+            .child(link(&t, "cc-sound", glyph::VOLUME, "Sound", "ms-settings:sound"))
+            .child(link(&t, "cc-devices", glyph::BLUETOOTH, "Devices", "ms-settings:bluetooth"))
+            .child(link(&t, "cc-battery", glyph::BATTERY, "Power", "ms-settings:powersleep"))
+            .child(link(&t, "cc-network", glyph::WIFI, "Network", "ms-settings:network"))
+            .child(link(&t, "cc-personalize", glyph::PALETTE, "Personalize", "ms-settings:personalization"))
+            .child(link(&t, "cc-apps", glyph::ALL_APPS, "Apps", "ms-settings:appsfeatures"))
+            .child(
+                div()
+                    .id("cc-helios")
+                    .w(px((INNER - 12.) / 3.))
+                    .h(px(52.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(5.))
+                    .rounded(px(t.metrics.control_radius))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(gpui::white().opacity(0.06)))
+                    .tooltip(tooltip("Open Settings in the Helios hub"))
+                    .on_click(move |_, _, cx| hub_store.update(cx, |store, cx| store.open_settings(None, cx)))
+                    .child(icon(glyph::LOGO, 15., hsla(t.color.accent_bright)))
+                    .child(div().text_size(px(11.)).text_color(hsla(t.color.text_body)).child("Helios")),
+            );
+
+        let close_outside = entity.clone();
+        let close_escape = entity.clone();
+        let viewport = window.viewport_size();
+        let m = &t.metrics;
+        deferred(
+            anchored()
+                .anchor(Corner::TopRight)
+                .position(point(viewport.width - px(m.margin_x - 8.), px(m.top_bar_height + 6.)))
+                .snap_to_window_with_margin(px(8.))
+                .child(
+                    popover_surface(&t)
+                        .id("control-center")
+                        .track_focus(&self.focus)
+                        .occlude()
+                        .w(px(WIDTH))
+                        .p(px(12.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.))
+                        .on_action(move |_: &crate::CloseOverlay, _, cx| {
+                            cx.stop_propagation();
+                            close_escape.update(cx, |this, cx| this.close(cx));
+                        })
+                        .on_mouse_down_out(move |_, _, cx| close_outside.update(cx, |this, cx| this.close(cx)))
+                        .child(header)
+                        .child(div().flex().flex_wrap().gap(px(8.)).children(tiles))
+                        .when(has_sliders, |this| this.child(sliders))
+                        .child(div().h(px(1.)).bg(hsla(t.color.divider)))
+                        .child(links),
+                ),
+        )
+        .with_priority(2)
+        .into_any_element()
+    }
+}

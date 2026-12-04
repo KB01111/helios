@@ -7,7 +7,8 @@ namespace Helios_Launcher.Graphics;
 
 /// <summary>
 /// Owns the graphics quality level, folds in the Windows accessibility settings, shares composition resources
-/// between effects, and suspends every continuous effect while a game has the foreground.
+/// between effects, calms the background on the Work desktop, and suspends every continuous effect while a game or a
+/// maximized window has the foreground.
 /// </summary>
 internal sealed class GraphicsEngine
 {
@@ -71,6 +72,18 @@ internal sealed class GraphicsEngine
         ShellTransitions.Refresh();
     }
 
+    /// <summary>True while the Work desktop shows: the calm profile applies and UI transitions stay short.</summary>
+    internal bool WorkDesktop { get; private set; }
+
+    internal void SetWorkDesktop(bool workDesktop)
+    {
+        if (workDesktop == WorkDesktop)
+            return;
+        WorkDesktop = workDesktop;
+        Motion.WorkDesktop = workDesktop;
+        Refresh(refreshTransitions: true);
+    }
+
     internal void SetSuspended(bool suspended)
     {
         if (suspended == Suspended)
@@ -79,11 +92,17 @@ internal sealed class GraphicsEngine
         SuspendedChanged?.Invoke();
     }
 
-    private void Refresh()
+    private void Refresh() => Refresh(refreshTransitions: false);
+
+    private void Refresh(bool refreshTransitions)
     {
         var next = Build();
         if (next == Profile)
+        {
+            if (refreshTransitions)
+                ShellTransitions.Refresh();
             return;
+        }
         Profile = next;
         Motion.Enabled = next.Motion;
         ShellTransitions.Refresh();
@@ -101,7 +120,8 @@ internal sealed class GraphicsEngine
         catch (System.Runtime.InteropServices.COMException)
         {
         }
-        return GraphicsProfile.For(Quality, animations, transparency).With(Preferences);
+        var profile = GraphicsProfile.For(Quality, animations, transparency).With(Preferences);
+        return WorkDesktop ? profile.ForWorkDesktop() : profile;
     }
 
     /// <summary>The soft specular highlight that follows the mouse across tiles. One brush serves every tile.</summary>

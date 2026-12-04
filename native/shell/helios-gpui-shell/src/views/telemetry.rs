@@ -11,9 +11,10 @@ use hdrhistogram::Histogram;
 use helios_theme::FrameHealth;
 
 use crate::store::{Store, StoreEvent};
-use crate::theme::{ThemeGlobal, hsla, island, mono, theme};
+use crate::theme::{ThemeGlobal, hsla, mono, theme};
 
-pub const WIDTH: f32 = 300.;
+/// Fixed, so a changing number never re-lays out the bar.
+pub const WIDTH: f32 = 236.;
 const SAMPLE: Duration = Duration::from_millis(250);
 /// Stats cover the last second, so one slow frame stays readable for a moment.
 const WINDOW: Duration = Duration::from_secs(1);
@@ -146,18 +147,23 @@ impl Render for Telemetry {
             None => format(&reading).into(),
         };
         let _ = &self.store;
-        island(&t)
+        // A micro-readout inside the top bar: no glass of its own, just a status dot and mono figures.
+        div()
+            .flex()
+            .items_center()
             .w(px(WIDTH))
-            .h(px(t.metrics.top_bar_height))
-            .px(px(16.))
-            .gap(px(9.))
-            .justify_center()
-            .child(div().flex_none().size(px(8.)).rounded_full().bg(hsla(if error.is_some() {
+            .h(px(26.))
+            .px(px(8.))
+            .gap(px(7.))
+            .justify_end()
+            .child(div().flex_none().size(px(6.)).rounded_full().bg(hsla(if error.is_some() {
                 t.color.warn
             } else {
                 health.color(&t.color)
             })))
-            .child(mono(&t).min_w_0().truncate().text_size(px(12.5)).text_color(hsla(t.color.text_body)).child(text))
+            .child(
+                mono(&t).min_w_0().truncate().text_size(px(11.)).text_color(hsla(t.color.text_secondary)).child(text),
+            )
     }
 }
 

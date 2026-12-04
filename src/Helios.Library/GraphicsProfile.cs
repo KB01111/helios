@@ -65,8 +65,30 @@ public sealed record GraphicsProfile(
             AuroraPools: 4, LightRays: animationsEnabled ? 3 : 0),
     };
 
-    public const int BalancedParticles = 16;
-    public const int UltraParticles = 34;
+    /// <summary>Particle counts, dialed back so the field reads as distant dust rather than snow.</summary>
+    public const int BalancedParticles = 10;
+    public const int UltraParticles = 18;
+
+    /// <summary>The most particles the Work desktop ever shows, at any quality.</summary>
+    public const int WorkDesktopParticles = 6;
+
+    /// <summary>
+    /// The calm profile for the Work desktop, where people code and read: the background stands still (no drifting
+    /// aurora, light rays, sweeps, zoom or pan), color grading is neutral, tiles do not tilt or follow the pointer,
+    /// and only a few slow particles remain. Blur, glass, shadows and live previews are kept: they are static.
+    /// </summary>
+    public GraphicsProfile ForWorkDesktop() => this with
+    {
+        Saturation = 1,
+        PointerLight = false,
+        Parallax = false,
+        AmbientMotion = false,
+        LivingBackground = false,
+        LightSweep = false,
+        LightRays = 0,
+        AuroraPools = Math.Min(AuroraPools, 3),
+        Particles = Math.Min(Particles, WorkDesktopParticles),
+    };
 
     /// <summary>
     /// Turns off the effects the person switched off in Settings. Preferences can only remove effects: they never

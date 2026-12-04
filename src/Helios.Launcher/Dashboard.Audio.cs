@@ -10,7 +10,9 @@ public sealed partial class Dashboard
 
     private void PlayMenuSound(MenuCue cue)
     {
-        if (_windowActive && !_closed && !IntroShowing)
+        // Console sounds belong to Play and controller use; the Work desktop is quiet with a mouse and keyboard.
+        if (_windowActive && !_closed && !IntroShowing
+            && Helios.Library.DesktopFeel.MenuSounds(DesktopHome && _screen == Screen.Home, _controllerInput))
             _menuSounds.Play(cue);
     }
 

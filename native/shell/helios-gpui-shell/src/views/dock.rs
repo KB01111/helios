@@ -9,14 +9,13 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Bounds, Context, Entity, FontWeight, ImageSource, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, ParentElement, Pixels, Point, Render, RenderImage, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Task, Window, WindowVisibility, anchored, deferred, div, img, linear_color_stop,
-    linear_gradient, point, px, size,
+    Styled, Subscription, Task, Window, WindowVisibility, anchored, deferred, div, img, point, px, size,
 };
 
 use super::dock_preview::LiveThumbnail;
 use super::widgets::{MenuItem, MenuState, icon_button, render_menu, tooltip};
 use crate::store::{DockApp, Store, StoreEvent};
-use crate::theme::{ThemeGlobal, glass_shadow, glyph, hsla, icon, theme};
+use crate::theme::{ThemeGlobal, glass_fill, glass_shadow, glyph, hsla, icon, theme};
 use crate::win32;
 
 const SLOT: f32 = 50.;
@@ -368,7 +367,7 @@ impl Dock {
                 .font_weight(FontWeight::MEDIUM)
                 .border_1()
                 .border_color(rim)
-                .rounded(px(10.))
+                .rounded(px(t.metrics.popover_radius - 4.))
                 .shadow(glass_shadow(t))
                 .flex()
                 .flex_col()
@@ -416,7 +415,6 @@ impl Render for Dock {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
         }
         let t = theme(cx);
-        let accent = hsla(t.color.accent);
         let accent_bright = hsla(t.color.accent_bright);
         let drawer_open = self.store.read(cx).drawer.is_some();
         let entries = self.store.read(cx).dock.clone();
@@ -440,15 +438,9 @@ impl Render for Dock {
                 gpui::linear_color_stop(accent_bright, 0.),
                 gpui::linear_color_stop(hsla(t.color.button_from), 1.),
             ))
-            .shadow(vec![gpui::BoxShadow {
-                color: accent.opacity(0.45),
-                offset: point(px(0.), px(0.)),
-                blur_radius: px(16.),
-                spread_radius: px(1.),
-                inset: false,
-            }])
+            // No idle bloom: the accent marks state, so the orb is a flat accent disc with a hairline.
             .border_1()
-            .border_color(accent_bright.opacity(0.7))
+            .border_color(gpui::white().opacity(0.18))
             .cursor_pointer()
             .hover(|s| s.border_color(gpui::white().opacity(0.8)))
             .tooltip(tooltip("Search apps (Ctrl+Space)"))
@@ -504,10 +496,11 @@ impl Render for Dock {
                 let activate = id.clone();
                 let context = id.clone();
                 let amount = wave.amount(index);
-                let artwork_size = px(32. + 16. * amount);
+                // Restrained magnification: at most 1.25× and a 4 px lift.
+                let artwork_size = px(32. + 8. * amount);
                 let artwork = div()
                     .absolute()
-                    .bottom(px(9. + 10. * amount))
+                    .bottom(px(9. + 4. * amount))
                     .left(px(SLOT / 2.) - artwork_size / 2.)
                     .size(artwork_size)
                     .flex()
@@ -517,7 +510,7 @@ impl Render for Dock {
                         Some(image) => this.child(img(ImageSource::Render(image)).size_full()),
                         None => this.rounded(px(9.)).bg(hsla(t.color.glass_elevated)).child(
                             div()
-                                .text_size(px(17. + 6. * amount))
+                                .text_size(px(17. + 3. * amount))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(accent_bright)
                                 .child(
@@ -643,20 +636,6 @@ impl Render for Dock {
                     .on_children_prepainted(move |bounds, _, _| *slots.borrow_mut() = bounds),
             );
         let card = self.render_card(window, &t, reveal, cx);
-        let shelf = div()
-            .absolute()
-            .left(px(4.))
-            .right(px(4.))
-            .bottom(px(((t.metrics.dock_height - 46.) / 2. - 6.).max(1.)))
-            .h(px(15.))
-            .rounded(px(5.))
-            .border_t_1()
-            .border_color(hsla(t.color.catchlight))
-            .bg(linear_gradient(
-                180.,
-                linear_color_stop(hsla(t.color.glass_elevated), 0.),
-                linear_color_stop(hsla(t.color.glass_base).opacity(0.65), 1.),
-            ));
         div()
             .relative()
             .flex()
@@ -665,7 +644,12 @@ impl Render for Dock {
             .h(px(t.metrics.dock_height))
             .px(px(10.))
             .gap(px(2.))
-            .child(shelf)
+            // A floating Layer 1 glass pill.
+            .rounded(px(t.metrics.popover_radius))
+            .bg(glass_fill(&t))
+            .border_1()
+            .border_color(hsla(t.color.hairline))
+            .shadow(glass_shadow(&t))
             .child(orb)
             .child(divider(&t))
             .child(div().flex().items_center().gap(px(6.)).child(all_apps).child(utilities))

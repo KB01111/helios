@@ -1,0 +1,309 @@
+//! The system side of the Control Center: the default speaker's volume and mute, the Bluetooth radio, the battery,
+//! the built-in display's brightness, and G-Helper (the ASUS laptop control app) when it is installed.
+//!
+//! Every call here may block (COM, WinRT, WMI), so the Control Center runs them on background threads and keeps
+//! the last known values for painting. The pure rules at the top are what the tests cover.
+
+use std::path::{Path, PathBuf};
+
+/// Number of segments in a Control Center slider. Each segment is a step of 1/20 (5 %).
+pub const SEGMENTS: usize = 20;
+
+/// The value a click on segment `index` (0-based) sets.
+pub fn segment_value(index: usize) -> f32 {
+    ((index + 1) as f32 / SEGMENTS as f32).clamp(0., 1.)
+}
+
+/// How many segments are lit for `value` (0–1), rounding to the nearest step so 5 % lights one segment.
+pub fn lit_segments(value: f32) -> usize {
+    ((value.clamp(0., 1.) * SEGMENTS as f32).round() as usize).min(SEGMENTS)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Battery {
+    pub percent: u8,
+    pub charging: bool,
+}
+
+/// Reads `SYSTEM_POWER_STATUS` fields: no battery (flag 128) or an unknown level (255) reads as none.
+pub fn battery_from(flag: u8, percent: u8, ac_line: u8) -> Option<Battery> {
+    if flag == 255 || flag & 128 != 0 || percent > 100 {
+        return None;
+    }
+    Some(Battery { percent, charging: ac_line == 1 || flag & 8 != 0 })
+}
+
+/// Whether `path` is G-Helper's executable (`GHelper.exe`, any case).
+pub fn is_g_helper(path: &Path) -> bool {
+    path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("GHelper.exe"))
+}
+
+/// Where G-Helper usually lives: it is a portable app, so the folders people unzip it into.
+pub fn g_helper_candidates(home: &Path, local: &Path, roaming: &Path, program_files: &Path) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    for base in [local, roaming, program_files] {
+        candidates.push(base.join("GHelper").join("GHelper.exe"));
+        candidates.push(base.join("G-Helper").join("GHelper.exe"));
+    }
+    for folder in ["Downloads", "Desktop", "Documents", "Apps", "Tools"] {
+        candidates.push(home.join(folder).join("GHelper.exe"));
+        candidates.push(home.join(folder).join("GHelper").join("GHelper.exe"));
+    }
+    candidates
+}
+
+#[cfg(windows)]
+pub use imp::*;
+
+#[cfg(windows)]
+mod imp {
+    use std::os::windows::process::CommandExt;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    use windows::Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState};
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+    use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender};
+    use windows::Win32::System::Com::{
+        CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+    };
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+    use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    };
+    use windows::core::PWSTR;
+
+    use super::{Battery, battery_from, g_helper_candidates, is_g_helper};
+
+    /// Runs `work` on this (worker) thread inside the multithreaded apartment.
+    fn with_mta<T>(work: impl FnOnce() -> T) -> T {
+        // SAFETY: balanced with CoUninitialize when initialization succeeded.
+        let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
+        let result = work();
+        if initialized {
+            // SAFETY: matches the successful CoInitializeEx above.
+            unsafe { CoUninitialize() };
+        }
+        result
+    }
+
+    fn endpoint() -> windows::core::Result<IAudioEndpointVolume> {
+        // SAFETY: plain COM activation of the default render endpoint.
+        unsafe {
+            let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            devices.GetDefaultAudioEndpoint(eRender, eConsole)?.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct Audio {
+        pub volume: f32,
+        pub muted: bool,
+    }
+
+    /// The default speaker's volume (0–1) and mute state; `None` when there is no output device.
+    pub fn audio() -> Option<Audio> {
+        with_mta(|| {
+            let endpoint = endpoint().ok()?;
+            // SAFETY: getters on a live interface.
+            unsafe {
+                Some(Audio {
+                    volume: endpoint.GetMasterVolumeLevelScalar().ok()?,
+                    muted: endpoint.GetMute().ok()?.as_bool(),
+                })
+            }
+        })
+    }
+
+    pub fn set_volume(volume: f32) {
+        with_mta(|| {
+            if let Ok(endpoint) = endpoint() {
+                // SAFETY: as above; a null event context means "not from a known client".
+                unsafe {
+                    let _ = endpoint.SetMasterVolumeLevelScalar(volume.clamp(0., 1.), std::ptr::null());
+                    if volume > 0. {
+                        let _ = endpoint.SetMute(false, std::ptr::null());
+                    }
+                }
+            }
+        });
+    }
+
+    pub fn set_muted(muted: bool) {
+        with_mta(|| {
+            if let Ok(endpoint) = endpoint() {
+                // SAFETY: as above.
+                unsafe {
+                    let _ = endpoint.SetMute(muted, std::ptr::null());
+                }
+            }
+        });
+    }
+
+    fn bluetooth_radio() -> Option<Radio> {
+        if Radio::RequestAccessAsync().ok()?.join().ok()? != RadioAccessStatus::Allowed {
+            return None;
+        }
+        let radios = Radio::GetRadiosAsync().ok()?.join().ok()?;
+        radios.into_iter().find(|radio| radio.Kind().is_ok_and(|kind| kind == RadioKind::Bluetooth))
+    }
+
+    /// Whether the Bluetooth radio is on; `None` when the PC has none (or Windows will not let us see it).
+    pub fn bluetooth() -> Option<bool> {
+        with_mta(|| Some(bluetooth_radio()?.State().ok()? == RadioState::On))
+    }
+
+    /// Returns the requested state once confirmed, or `None` on failure or timeout.
+    pub fn set_bluetooth(on: bool) -> Option<bool> {
+        with_mta(|| {
+            let radio = bluetooth_radio()?;
+            let requested = if on { RadioState::On } else { RadioState::Off };
+            if radio.SetStateAsync(requested).ok()?.join().ok()? != RadioAccessStatus::Allowed {
+                return None;
+            }
+            // Allowed means Windows accepted the request. The radio can still be transitioning.
+            for attempt in 0..=20 {
+                if attempt > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                if radio.State().ok()? == requested {
+                    return Some(on);
+                }
+            }
+            None
+        })
+    }
+
+    pub fn battery() -> Option<Battery> {
+        let mut status = SYSTEM_POWER_STATUS::default();
+        // SAFETY: fills a caller-owned struct.
+        unsafe { GetSystemPowerStatus(&mut status).ok()? };
+        battery_from(status.BatteryFlag, status.BatteryLifePercent, status.ACLineStatus)
+    }
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    /// The built-in panel's brightness (0–100) through WMI; `None` on desktops and external-only displays.
+    pub fn brightness() -> Option<u8> {
+        let output = Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness -ErrorAction Stop | Select-Object -First 1).CurrentBrightness",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .ok()?;
+        String::from_utf8_lossy(&output.stdout).trim().parse::<u8>().ok().filter(|v| *v <= 100)
+    }
+
+    pub fn set_brightness(percent: u8) {
+        let script = format!(
+            "Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods | Invoke-CimMethod -MethodName WmiSetBrightness -Arguments @{{Timeout=1; Brightness={}}} | Out-Null",
+            percent.min(100)
+        );
+        let _ = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
+
+    fn running_g_helper() -> Option<PathBuf> {
+        // SAFETY: a process snapshot walked with a correctly sized entry; handles are closed.
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+            let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+            let mut found = None;
+            let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
+            while more {
+                let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+                let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
+                if name.eq_ignore_ascii_case("GHelper.exe")
+                    && let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, entry.th32ProcessID)
+                {
+                    let mut buffer = [0u16; 1024];
+                    let mut length = buffer.len() as u32;
+                    let ok = QueryFullProcessImageNameW(
+                        process,
+                        PROCESS_NAME_WIN32,
+                        PWSTR(buffer.as_mut_ptr()),
+                        &mut length,
+                    );
+                    let _ = CloseHandle(process);
+                    if ok.is_ok() {
+                        found = Some(PathBuf::from(String::from_utf16_lossy(&buffer[..length as usize])));
+                        break;
+                    }
+                }
+                more = Process32NextW(snapshot, &mut entry).is_ok();
+            }
+            let _ = CloseHandle(snapshot);
+            found
+        }
+    }
+
+    /// Finds G-Helper: the running copy first, then a Start menu entry that points at it, then the usual folders.
+    pub fn find_g_helper(shortcut_targets: &[String]) -> Option<PathBuf> {
+        if let Some(path) = running_g_helper() {
+            return Some(path);
+        }
+        if let Some(target) = shortcut_targets.iter().map(PathBuf::from).find(|p| is_g_helper(p) && p.is_file()) {
+            return Some(target);
+        }
+        let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
+        let home = var("USERPROFILE")?;
+        let local = var("LOCALAPPDATA").unwrap_or_else(|| home.join("AppData").join("Local"));
+        let roaming = var("APPDATA").unwrap_or_else(|| home.join("AppData").join("Roaming"));
+        let program_files = var("ProgramFiles").unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
+        g_helper_candidates(&home, &local, &roaming, &program_files).into_iter().find(|p| p.is_file())
+    }
+
+    /// Opens G-Helper's window. Started from its own folder, a new copy tells a running one (even an elevated one
+    /// started at sign-in) to exit and shows its settings, so this works whether or not it is in the tray.
+    pub fn open_g_helper(path: &Path) -> std::io::Result<()> {
+        crate::win32::shell_open(&path.to_string_lossy(), None, None, path.parent())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn segments_step_in_fives() {
+        assert_eq!(segment_value(0), 0.05);
+        assert_eq!(segment_value(SEGMENTS - 1), 1.0);
+        assert_eq!(lit_segments(0.0), 0);
+        assert_eq!(lit_segments(0.05), 1);
+        assert_eq!(lit_segments(0.52), 10);
+        assert_eq!(lit_segments(1.4), SEGMENTS);
+        for index in 0..SEGMENTS {
+            assert_eq!(lit_segments(segment_value(index)), index + 1);
+        }
+    }
+
+    #[test]
+    fn battery_status_is_read_carefully() {
+        assert_eq!(battery_from(1, 80, 0), Some(Battery { percent: 80, charging: false }));
+        assert_eq!(battery_from(8, 40, 1), Some(Battery { percent: 40, charging: true }));
+        assert_eq!(battery_from(128, 255, 1), None, "no system battery");
+        assert_eq!(battery_from(255, 255, 255), None, "unknown status");
+        assert_eq!(battery_from(0, 255, 1), None, "unknown level");
+    }
+
+    #[test]
+    fn g_helper_is_found_by_file_name() {
+        assert!(is_g_helper(Path::new(r"C:\Users\me\Downloads\GHelper.exe")));
+        assert!(is_g_helper(Path::new(r"D:\tools\ghelper.EXE")));
+        assert!(!is_g_helper(Path::new(r"C:\Program Files\Helper\Helper.exe")));
+        let candidates = g_helper_candidates(Path::new("H"), Path::new("L"), Path::new("R"), Path::new("P"));
+        assert!(candidates.contains(&Path::new("H").join("Downloads").join("GHelper.exe")));
+        assert!(candidates.contains(&Path::new("L").join("GHelper").join("GHelper.exe")));
+        assert!(candidates.iter().all(|p| is_g_helper(p)));
+    }
+}

@@ -30,6 +30,8 @@ pub enum StoreEvent {
     /// Home: close overlays and scroll back to the top.
     ResetView,
     Hub,
+    /// The widget layout or the Edit widgets mode changed.
+    Widgets,
 }
 
 /// A dock entry: an app with open windows, or a pinned one.
@@ -77,6 +79,10 @@ pub struct Store {
     pub ipc: Option<ShellIpc>,
     pub hwnd: Option<HWND>,
     pub notice: Option<String>,
+    /// Edit widgets mode: widgets can be dragged, and hidden ones added.
+    pub editing_widgets: bool,
+    /// The widget canvas's size in cells, as last laid out. Layout edits are checked against it.
+    pub widget_canvas: (u8, u8),
 }
 
 impl EventEmitter<StoreEvent> for Store {}
@@ -163,6 +169,8 @@ impl Store {
             ipc,
             hwnd: None,
             notice: None,
+            editing_widgets: false,
+            widget_canvas: (3, 5),
         };
         store.read_projects(cx);
         store.load_apps(cx);
@@ -228,6 +236,17 @@ impl Store {
 
     pub fn desktop_apps(&self) -> Vec<AppEntry> {
         self.state.pinned_apps.as_deref().unwrap_or_default().iter().filter_map(|id| self.app(id)).cloned().collect()
+    }
+
+    /// Apps for the Quick launch widget: the dock's pins first, then the desktop's, without repeats.
+    pub fn quick_launch_apps(&self, count: usize) -> Vec<AppEntry> {
+        let mut ids: Vec<&String> = Vec::new();
+        for id in self.state.dock_apps.iter().chain(self.state.pinned_apps.as_deref().unwrap_or_default()) {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        ids.into_iter().filter_map(|id| self.app(id)).take(count).cloned().collect()
     }
 
     /// The icon for `key`, asking the icon thread for it the first time.
@@ -395,7 +414,32 @@ impl Store {
         }
     }
 
+    // Desktop widgets ---------------------------------------------------------------------------------------------
+
+    pub fn set_editing_widgets(&mut self, editing: bool, cx: &mut Context<Self>) {
+        if self.editing_widgets != editing {
+            self.editing_widgets = editing;
+            cx.emit(StoreEvent::Widgets);
+        }
+    }
+
+    /// Applies one layout edit against the canvas as it is laid out now; saves and repaints only when it changed.
+    pub fn edit_widgets(
+        &mut self,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut crate::widget_grid::WidgetLayout, u8, u8) -> bool,
+    ) -> bool {
+        let (columns, rows) = self.widget_canvas;
+        if !edit(&mut self.state.widgets, columns, rows) {
+            return false;
+        }
+        self.save();
+        cx.emit(StoreEvent::Widgets);
+        true
+    }
+
     pub fn reset_view(&mut self, cx: &mut Context<Self>) {
+        self.set_editing_widgets(false, cx);
         self.set_drawer(None, cx);
         self.set_mode(ShellMode::Work, cx);
         cx.emit(StoreEvent::ResetView);

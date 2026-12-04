@@ -5,9 +5,10 @@
 
 mod apps;
 mod cards;
+mod control_center;
+mod desktop;
 mod dock;
 mod dock_preview;
-mod hero;
 mod telemetry;
 mod top_bar;
 mod widgets;
@@ -85,8 +86,9 @@ pub fn reload_theme(cx: &mut App) {
     }
 }
 
-/// The night-sky wallpaper: a deep vertical gradient with a fixed scatter of stars. Its own entity, cached, so
-/// it is painted once and reused until the theme or the window size changes.
+/// The Blue Space wallpaper: an obsidian-navy sky, one restrained nebula falloff along the upper horizon and a
+/// sparse, dim scatter of stars. Its own entity, cached, so it is painted once and reused until the theme or the
+/// window size changes. Nothing on it moves, so it costs nothing while windows cover it.
 pub struct Wallpaper {
     _theme: Subscription,
 }
@@ -97,9 +99,12 @@ impl Wallpaper {
     }
 }
 
+/// How many stars the wallpaper scatters. Few and dim: the sky is depth, not decoration.
+pub const STAR_COUNT: u32 = 72;
+
 /// Deterministic star field: positions in 0–1 and a brightness, from a small integer hash.
 fn stars() -> impl Iterator<Item = (f32, f32, f32)> {
-    (0u32..140).map(|i| {
+    (0u32..STAR_COUNT).map(|i| {
         let hash = |seed: u32| {
             let mut x = i.wrapping_mul(0x9E37_79B9) ^ seed;
             x ^= x >> 15;
@@ -108,7 +113,7 @@ fn stars() -> impl Iterator<Item = (f32, f32, f32)> {
             (x & 0xFFFF) as f32 / 65535.0
         };
         let y = hash(0xA5A5) * hash(0x1234).max(0.35); // Denser near the top of the sky.
-        (hash(0x5EED), y, 0.25 + 0.75 * hash(0xBEEF))
+        (hash(0x5EED), y, 0.2 + 0.5 * hash(0xBEEF))
     })
 }
 
@@ -116,7 +121,7 @@ impl Render for Wallpaper {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let star = hsla(t.color.text_primary);
-        let glow = hsla(t.color.accent).opacity(0.10);
+        let nebula = hsla(t.color.nebula);
         div()
             .size_full()
             .bg(linear_gradient(
@@ -128,24 +133,21 @@ impl Render for Wallpaper {
                 canvas(
                     |_, _, _| (),
                     move |bounds, _, window, _| {
-                        // A low horizon glow, then the stars.
-                        let horizon = gpui::Bounds::new(
-                            point(bounds.origin.x, bounds.origin.y + bounds.size.height * 0.62),
-                            size(bounds.size.width, bounds.size.height * 0.38),
-                        );
-                        window.paint_quad(gpui::fill(horizon, gpui::transparent_black()).background(linear_gradient(
+                        // The nebula: one luminance falloff from the upper horizon, gone by mid-screen.
+                        let upper = gpui::Bounds::new(bounds.origin, size(bounds.size.width, bounds.size.height * 0.5));
+                        window.paint_quad(gpui::fill(upper, gpui::transparent_black()).background(linear_gradient(
                             180.,
-                            linear_color_stop(gpui::transparent_black(), 0.),
-                            linear_color_stop(glow, 1.),
+                            linear_color_stop(nebula, 0.),
+                            linear_color_stop(nebula.opacity(0.), 1.),
                         )));
                         for (x, y, brightness) in stars() {
-                            let side = if brightness > 0.92 { 2.0 } else { 1.2 };
+                            let side = if brightness > 0.66 { 1.6 } else { 1.0 };
                             let origin = point(
                                 bounds.origin.x + bounds.size.width * x,
                                 bounds.origin.y + bounds.size.height * y * 0.7,
                             );
                             let dot = gpui::Bounds::new(origin, size(px(side), px(side)));
-                            window.paint_quad(gpui::fill(dot, star.opacity(brightness * 0.75)).corner_radii(px(side)));
+                            window.paint_quad(gpui::fill(dot, star.opacity(brightness * 0.6)).corner_radii(px(side)));
                         }
                     },
                 )
@@ -159,9 +161,8 @@ pub struct HomeView {
     focus: FocusHandle,
     wallpaper: Entity<Wallpaper>,
     top_bar: Entity<top_bar::TopBar>,
-    hero: Entity<hero::HeroClock>,
     grid: Entity<apps::AppGrid>,
-    rail: Entity<cards::Rail>,
+    widgets: Entity<desktop::DesktopCanvas>,
     dock: Entity<dock::Dock>,
     drawer: Entity<apps::Drawer>,
     _subscriptions: Vec<Subscription>,
@@ -191,8 +192,7 @@ impl HomeView {
         Self {
             wallpaper: cx.new(Wallpaper::new),
             top_bar: cx.new(|cx| top_bar::TopBar::new(store.clone(), window, cx)),
-            hero: cx.new(|cx| hero::HeroClock::new(store.clone(), cx)),
-            rail: cx.new(|cx| cards::Rail::new(store.clone(), window, cx)),
+            widgets: cx.new(|cx| desktop::DesktopCanvas::new(store.clone(), window, cx)),
             dock: cx.new(|cx| dock::Dock::new(store.clone(), window, cx)),
             drawer: cx.new(|cx| apps::Drawer::new(store.clone(), cx)),
             grid,
@@ -201,10 +201,6 @@ impl HomeView {
             _subscriptions: subscriptions,
         }
     }
-}
-
-fn sized(width: f32, height: f32) -> StyleRefinement {
-    StyleRefinement::default().w(px(width)).h(px(height)).flex_none()
 }
 
 fn full() -> StyleRefinement {
@@ -216,7 +212,15 @@ impl Render for HomeView {
         let t = theme(cx);
         let m = t.metrics.clone();
         let viewport = window.viewport_size();
-        let rail_width = m.rail_width(f32::from(viewport.width));
+        // The widget canvas takes whole cells of the right-hand column and of the height left between the top bar
+        // and the dock; the store keeps its size so layout edits are checked against what is on screen.
+        let body_top = m.top_bar_height + m.margin_top;
+        let body_height = f32::from(viewport.height) - body_top - m.dock_reserve();
+        let cells = desktop::canvas_cells(&t, desktop::canvas_budget(&t, f32::from(viewport.width)), body_height);
+        if self.store.read(cx).widget_canvas != cells {
+            self.store.update(cx, |store, _| store.widget_canvas = cells);
+        }
+        let canvas_width = desktop::canvas_width(&t, cells.0);
         let drawer_open = self.store.read(cx).drawer.is_some();
         let mut ui = div().font_family(SharedString::from(t.font.ui.clone())).font_features(crate::theme::tabular());
         ui.text_style().font_fallbacks = Some(crate::theme::ui_fallbacks());
@@ -265,13 +269,9 @@ impl Render for HomeView {
                     .flex()
                     .flex_col()
                     .px(px(m.margin_x))
-                    .pt(px(m.margin_top))
+                    .pt(px(body_top))
                     // Explicit dock clearance: nothing in the body can reach under the dock.
                     .pb(px(m.dock_reserve()))
-                    .child(
-                        AnyView::from(self.top_bar.clone())
-                            .cached(StyleRefinement::default().w_full().h(px(m.top_bar_height + 8.)).flex_none()),
-                    )
                     .child(
                         div()
                             .flex_1()
@@ -279,28 +279,31 @@ impl Render for HomeView {
                             .flex()
                             .flex_row()
                             .gap(px(32.))
-                            .pt(px(24.))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .min_h_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(28.))
-                                    .child(AnyView::from(self.hero.clone()).cached(sized(640., hero::HEIGHT)))
-                                    .child(
-                                        div().flex_1().min_h_0().child(AnyView::from(self.grid.clone()).cached(full())),
-                                    ),
+                                    .child(AnyView::from(self.grid.clone()).cached(full())),
                             )
                             .child(
                                 div()
-                                    .w(px(rail_width))
+                                    .w(px(canvas_width))
                                     .flex_none()
                                     .min_h_0()
-                                    .child(AnyView::from(self.rail.clone()).cached(full())),
+                                    .child(AnyView::from(self.widgets.clone()).cached(full())),
                             ),
                     ),
+            )
+            .child(
+                // The menu bar: edge to edge along the top of the screen.
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(m.top_bar_height))
+                    .child(AnyView::from(self.top_bar.clone()).cached(StyleRefinement::default().size_full())),
             )
             .child(
                 div()

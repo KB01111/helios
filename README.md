@@ -154,7 +154,7 @@ Drag a window onto another one to swap them, or onto another monitor to move it 
 
 ## The GPUI desktop shell
 
-`helios-gpui-shell` is an always-on desktop drawn with GPUI, Zed's GPU UI framework, in its own small native process. It shows the island top bar (Work, Play and Games; a telemetry pill; network, sound, Home, Power and the Helios mode toggle), a wall clock with your apps, a widget rail (Projects, Good Night and System), and a dock (the Helios orb, All apps, utilities, and pinned and running apps). The WinUI app becomes the hub: **Settings** in the shell's top bar opens it on the right page, and closing it leaves the desktop running. When nothing changes on screen, the shell draws no frames. The design is in [docs/architecture/gpui-shell.md](docs/architecture/gpui-shell.md).
+`helios-gpui-shell` is an always-on desktop drawn with GPUI, Zed's GPU UI framework, in its own small native process. It shows a slim menu bar (the Helios menu, Work, Play and Games, the clock, a performance readout, and a status cluster that opens the Control Center: Wi-Fi, Bluetooth, sound and brightness sliders, G-Helper on ASUS laptops and Settings shortcuts), your apps, a grid of desktop widgets (Clock, Mode, Controls, System, Night, Projects and Quick launch) that you move, resize, pin and hide from their right-click menu or Edit widgets, and a dock (the Helios orb, All apps, utilities, and pinned and running apps). The WinUI app becomes the hub: **Settings** in the shell's top bar opens it on the right page, and closing it leaves the desktop running. When nothing changes on screen, the shell draws no frames. The design is in [docs/architecture/gpui-shell.md](docs/architecture/gpui-shell.md).
 
 Build it and run it in a window:
 

@@ -1,13 +1,13 @@
 # The GPUI desktop shell
 
-`native/shell/helios-gpui-shell` is the always-on Helios desktop: the top bar, the hero clock and app grid, the widget rail and the dock, drawn with [GPUI](https://crates.io/crates/gpui-fast) (`gpui-fast` 0.1.20, Zed's GPU UI framework, DirectX 11 on Windows). The WinUI 3 app (`src/Helios.Launcher`) becomes the hub: it opens on demand for Settings and the game library, and the desktop no longer depends on it running.
+`native/shell/helios-gpui-shell` is the always-on Helios desktop: the top bar, the desktop icons, the widget canvas and the dock, drawn with [GPUI](https://crates.io/crates/gpui-fast) (`gpui-fast` 0.1.20, Zed's GPU UI framework, DirectX 11 on Windows). The WinUI 3 app (`src/Helios.Launcher`) becomes the hub: it opens on demand for Settings and the game library, and the desktop no longer depends on it running.
 
 ## Why a second renderer now
 
 [Decision 1 in the architecture record](README.md#3-decisions) kept WinUI 3 as the only renderer. That still holds for plugins: plugin UI stays declarative and never renders. The desktop itself is the exception, for three reasons.
 
 - **The desktop is on screen all day.** A XAML page that hosts the desktop keeps the .NET runtime, the XAML tree and the compositor resident. GPUI redraws only the entities that call `notify()`, so an idle desktop draws no frames. The telemetry pill shows "idle · 0 redraws".
-- **Frame budget.** At 240 Hz a frame has 4.16 ms. GPUI lays out and paints in one Rust pass with no garbage collector, and `AnyView::cached` reuses whole subtrees (the top bar, hero, grid, rail and dock) when nothing in them changed.
+- **Frame budget.** At 240 Hz a frame has 4.16 ms. GPUI lays out and paints in one Rust pass with no garbage collector, and `AnyView::cached` reuses whole subtrees (the top bar, grid, widget canvas, each widget and the dock) when nothing in them changed.
 - **Isolation.** A hub crash, update or restart no longer takes the desktop with it. The shell is one small native process (about 16 MB on disk in release).
 
 What stays in C#: Settings, the game library, Xbox mode integration, the overlay and everything WinRT-heavy. The shell does not reimplement them; it asks the hub.
@@ -16,14 +16,14 @@ What stays in C#: Settings, the game library, Xbox mode integration, the overlay
 
 ```text
 helios-gpui-shell.exe (always on, per user)                    Helios.Launcher.exe (on demand)
-  GPUI window: top bar · hero · grid · rail · dock               Settings, library, Xbox mode
+  GPUI window: top bar · grid · widgets · dock                  Settings, library, Xbox mode
   pipe server  \\.\pipe\helios-shell-ipc-<SID>  ◄── ShellLink ── Dashboard.ShellHub.cs (connects when running)
   watches theme.json  ◄──────────── shared file ─────────────►  watches and writes the accent
   no hub? opens helios-launcher://settings/<page>  ───────────►  LaunchRequest → Settings page
 ```
 
 - The shell starts at sign-in (see [the README](../../README.md#the-gpui-desktop-shell)) and is single-instance: the pipe is created with `first_pipe_instance`, so a second copy exits with "already running".
-- When the hub is running, Settings in the top bar sends `open_settings` over the pipe. When it is not, the shell activates `helios-launcher://settings[/page]`. The page name may contain only letters, digits and dashes. Windows starts the packaged hub, and its `LaunchRequest` opens that page once the intro has finished.
+- When the hub is running, Helios Settings (in the top bar's Helios menu or the Control Center) sends `open_settings` over the pipe. When it is not, the shell activates `helios-launcher://settings[/page]`. The page name may contain only letters, digits and dashes. Windows starts the packaged hub, and its `LaunchRequest` opens that page once the intro has finished.
 - Closing the hub sends `hub_closing`. The shell stays up and keeps the desktop.
 
 ## Protocol (version 1)
@@ -58,7 +58,7 @@ Both sides skip frames with an unknown `type`, so either side can be updated fir
 One design-token file in the Helios data folder, read by both processes.
 
 - **Format:** documented for editors by `sdk/schemas/helios-theme.schema.json`. `native/crates/helios-theme` is the authority.
-- **Defaults:** every field has one. The defaults are the dark blue galaxy theme (accent `#3B82F6`, deep navy glass, Inter and JetBrains Mono).
+- **Defaults:** every field has one, documented in the schema. The defaults are the Blue Space theme (accent `#3B82F6`, obsidian-navy canvas, two glass layers with an ice-blue hairline, Inter and JetBrains Mono); see [blue-space.md](blue-space.md) for the layer rules and how the schema, the Rust crate and the hub are kept identical.
 - **Unknown fields** are rejected.
 - **Bad files:** a file that does not parse leaves the current theme on screen. The telemetry pill then says "theme.json not applied". Out-of-range metrics are clamped.
 - **Shell:** watches the file and debounces changes by 120 ms. A change re-renders every view once.
@@ -79,10 +79,10 @@ The shell also keeps `shell-state.json` there. It holds the mode, whether the wi
 
 ## Rendering and the frame budget
 
-- **One entity per region:** top bar, telemetry pill, hero, grid, rail (Projects, Good Night, System cards) and dock. Each subscribes only to the `StoreEvent`s it shows.
+- **One entity per region:** top bar, telemetry readout, Control Center, grid, widget canvas (and one entity per widget: Clock, Mode, Controls, System, Night, Projects, Quick launch) and dock. Each subscribes only to the `StoreEvent`s it shows.
   - The clock and the Good Night card wake on the minute boundary, not on a fast timer.
   - The vitals card samples every 2 s, and only while the window is active.
-- **Fixed-size regions** are wrapped in `AnyView::cached` with an explicit size. A repaint of the hero does not lay out the grid.
+- **Fixed-size regions** are wrapped in `AnyView::cached` with an explicit size. A clock tick repaints the Clock widget only; it does not lay out the grid or the canvas.
 - **Background threads:**
   - Shell enumeration (AppsFolder), icon extraction and window scans run on worker threads.
   - Icons are extracted on an STA thread and cached as `RenderImage`s.
@@ -97,6 +97,7 @@ The shell also keeps `shell-state.json` there. It holds the mode, whether the wi
   - Ctrl+Shift+F shows the telemetry pill: fps, slowest frame and display rate from GPUI's own draw histograms. It leaves out its own repaints.
   - Set `HELIOS_SHELL_FRAME_LOG=1` to also print per-250 ms frame percentiles to stderr.
   - `HELIOS_SHELL_TIME=HH:MM` pins the clock for repeatable screenshots.
+  - `HELIOS_SHELL_OPEN=control-center` opens the Control Center at start, for screenshots.
 
 ## Look
 
@@ -114,7 +115,9 @@ The shell also keeps `shell-state.json` there. It holds the mode, whether the wi
 ## Layout rules
 
 - **Margins:** 24 px at the sides and 20 px at the top.
-- **Top bar:** 44 px high, in three islands (mode switcher, telemetry, system and power).
-- **Body:** the hero and grid on the left; the rail on the right at 22 % of the width, clamped to 380–410 px.
-- **Dock clearance:** everything above the dock reserves `dockHeight + dockBottomMargin + dockClearance` (60 + 24 + 28 px), so no card or tile is ever drawn behind it. The grid and the rail scroll inside that space. The rail shows a fade at the bottom when there is more below.
+- **Top bar:** one 32 px Layer 1 glass rail across the full width. Left: the Helios menu and the Work / Play / Games pills (the indicator slides in 180 ms). Center: the clock and date in mono figures. Right: the performance readout when shown, the status cluster (network, sound, battery) that opens the Control Center, and Power.
+- **Control Center** (`views/control_center.rs`, system side in `quick.rs`): Wi-Fi, a Bluetooth toggle (WinRT `Windows.Devices.Radios`), the Helios window mode and G-Helper on ASUS laptops (found running, from a Start menu shortcut or in the usual folders; opened from its own folder so a tray copy shows its window). Sound (Core Audio endpoint volume and mute) and brightness (WMI, built-in panels only) sliders, and links into Windows Settings. Values are read on worker threads each time it opens.
+- **Dock:** a floating Layer 1 glass pill with the popover radius (16 px), running dots under open apps (the focused one in the accent), and restrained magnification (at most 1.25× with a 4 px lift).
+- **Body:** the desktop icons on the left; the widget canvas on the right, as many whole 164 px cells (12 px gaps) as fit about a third of the width and the height above the dock.
+- **Dock clearance:** everything above the dock reserves `dockHeight + dockBottomMargin + dockClearance` (60 + 24 + 28 px), so no card or tile is ever drawn behind it. The grid scrolls inside that space; widgets that do not fit wait off the canvas (Edit mode names them) until there is room.
 - **Scaling:** all sizes are logical pixels, which GPUI scales by the monitor's DPI.

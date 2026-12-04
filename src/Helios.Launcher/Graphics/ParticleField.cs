@@ -7,7 +7,7 @@ using WinColor = Windows.UI.Color;
 namespace Helios_Launcher.Graphics;
 
 /// <summary>
-/// Slowly rising motes of light behind the dashboard, in three depth layers: large, faint, out-of-focus bokeh in front,
+/// Slowly rising motes of light behind the dashboard (sparse and faint: Blue Space dust, not snow), in three depth layers: large, faint, out-of-focus bokeh in front,
 /// small bright glints far away. The shapes are drawn once with Win2D; every particle is a sprite that masks one shared
 /// color brush, so retinting the whole field to the focused game's color is a single compositor animation. Each mote
 /// rises, sways and twinkles on its own looping keyframes, with no per-frame work on the UI thread. The field stops
@@ -70,7 +70,7 @@ internal sealed class ParticleField
         animation.Duration = TimeSpan.FromMilliseconds(1200);
         brush.StartAnimation("Color", animation);
 
-        static byte Lift(byte value) => (byte)(value + (255 - value) * .45);
+        static byte Lift(byte value) => (byte)(value + (255 - value) * .3);
     }
 
     private void Rebuild(bool force)
@@ -110,17 +110,18 @@ internal sealed class ParticleField
                 1 => Range(random, 26, 60),
                 _ => Range(random, 8, 18),
             };
+            // Faint and slow: distant dust in deep space, never something that pulls the eye off the work.
             float opacity = depth switch
             {
-                0 => Range(random, .07f, .16f),
-                1 => Range(random, .16f, .3f),
-                _ => Range(random, .35f, .7f),
+                0 => Range(random, .04f, .09f),
+                1 => Range(random, .09f, .18f),
+                _ => Range(random, .2f, .42f),
             };
             double rise = depth switch
             {
-                0 => Range(random, 26, 38),
-                1 => Range(random, 38, 56),
-                _ => Range(random, 60, 90),
+                0 => Range(random, 48, 66),
+                1 => Range(random, 66, 92),
+                _ => Range(random, 100, 150),
             };
             var sprite = compositor.CreateSpriteVisual();
             sprite.Brush = depth == 2 ? _glint : _bokeh;
@@ -153,21 +154,21 @@ internal sealed class ParticleField
         sprite.StartAnimation("Offset.Y", climb);
 
         // A slow sideways sway, like dust in warm air.
-        float sway = Range(random, 14, 46) * (random.Next(2) == 0 ? -1 : 1);
+        float sway = Range(random, 8, 24) * (random.Next(2) == 0 ? -1 : 1);
         var drift = compositor.CreateScalarKeyFrameAnimation();
         drift.InsertKeyFrame(0, x);
         drift.InsertKeyFrame(.5f, x + sway, Motion.EaseInOut);
         drift.InsertKeyFrame(1, x, Motion.EaseInOut);
-        drift.Duration = TimeSpan.FromSeconds(Range(random, 9, 17));
+        drift.Duration = TimeSpan.FromSeconds(Range(random, 14, 26));
         drift.IterationBehavior = AnimationIterationBehavior.Forever;
         sprite.StartAnimation("Offset.X", drift);
 
-        // Twinkle between full and a third of the mote's brightness.
+        // A slow, shallow twinkle: down to about two thirds of the mote's brightness.
         var twinkle = compositor.CreateScalarKeyFrameAnimation();
         twinkle.InsertKeyFrame(0, opacity);
-        twinkle.InsertKeyFrame(.5f, opacity * .35f, Motion.EaseInOut);
+        twinkle.InsertKeyFrame(.5f, opacity * .65f, Motion.EaseInOut);
         twinkle.InsertKeyFrame(1, opacity, Motion.EaseInOut);
-        twinkle.Duration = TimeSpan.FromSeconds(Range(random, 3.5, 8));
+        twinkle.Duration = TimeSpan.FromSeconds(Range(random, 6, 12));
         twinkle.DelayTime = TimeSpan.FromSeconds(Range(random, 0, 3));
         twinkle.IterationBehavior = AnimationIterationBehavior.Forever;
         sprite.StartAnimation("Opacity", twinkle);

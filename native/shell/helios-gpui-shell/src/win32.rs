@@ -42,8 +42,8 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
     EVENT_SYSTEM_MINIMIZESTART, EnumWindows, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetForegroundWindow,
-    GetWindow, GetWindowLongPtrW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, OBJID_WINDOW,
-    PostMessageW, SC_MONITORPOWER, SPI_GETCLIENTAREAANIMATION, SW_RESTORE, SW_SHOWNORMAL,
+    GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    IsZoomed, OBJID_WINDOW, PostMessageW, SC_MONITORPOWER, SPI_GETCLIENTAREAANIMATION, SW_RESTORE, SW_SHOWNORMAL,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetForegroundWindow, SetWindowLongPtrW, ShowWindowAsync,
     SystemParametersInfoW, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_SYSCOMMAND, WS_EX_APPWINDOW,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
@@ -413,6 +413,42 @@ pub fn focus_task_window(window: &TaskWindow) {
             let _ = ShowWindowAsync(hwnd, SW_RESTORE);
         }
         let _ = SetForegroundWindow(hwnd);
+    }
+}
+
+/// True when the shell's desktop cannot be seen: it is minimized, or the foreground window is maximized or full
+/// screen on the shell's monitor (see `crate::occlusion`). Cheap: a handful of window queries.
+pub fn desktop_occluded(shell: HWND) -> bool {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+    use windows::Win32::UI::WindowsAndMessaging::GetClassNameW;
+    let rect = |r: RECT| (r.left, r.top, r.right, r.bottom);
+    // SAFETY: plain window queries; a stale or null handle only makes them fail.
+    unsafe {
+        let minimized = IsIconic(shell).as_bool();
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let monitor = MonitorFromWindow(shell, MONITOR_DEFAULTTONEAREST);
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return minimized;
+        }
+        let foreground = GetForegroundWindow();
+        let mut window = RECT::default();
+        let other = !foreground.is_invalid()
+            && foreground != shell
+            && {
+                let mut class = [0u16; 32];
+                let len = GetClassNameW(foreground, &mut class) as usize;
+                let class = &class[..len];
+                class != w!("Progman").as_wide() && class != w!("WorkerW").as_wide()
+            }
+            && GetWindowRect(foreground, &mut window).is_ok();
+        crate::occlusion::occluded(
+            other.then(|| rect(window)),
+            other && IsZoomed(foreground).as_bool(),
+            rect(info.rcMonitor),
+            rect(info.rcWork),
+            minimized,
+        )
     }
 }
 
