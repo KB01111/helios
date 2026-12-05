@@ -167,9 +167,10 @@ public sealed partial class Dashboard
             ShowShellHome(HomeFocus.Play, fromDesktop: true);
             return;
         }
-        RestoreRequestedHome();
         if (target == LaunchTarget.Library)
             ShowAllGames();
+        else
+            RestoreRequestedHome();
         Navigate(target == LaunchTarget.Library ? Screen.Library : Screen.Home);
     }
 

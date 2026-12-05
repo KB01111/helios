@@ -46,5 +46,21 @@ public sealed class ShellProjectFileTests : IDisposable
         Assert.False(app.GetProperty("acceptsFolder").GetBoolean());
     }
 
+    [Theory]
+    [InlineData("Editor.lnk")]
+    [InlineData("terminal:codex")]
+    public void ProjectSnapshotCarriesFolderAwareCodingTargets(string target)
+    {
+        if (target.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
+            target = Path.Combine(_directory, target);
+
+        ShellProjectFile.Write(_directory, [], new GameEntry("coding", "Editor", GameSource.App, target));
+
+        using var json = JsonDocument.Parse(File.ReadAllText(Path.Combine(_directory, ShellProjectFile.FileName)));
+        var app = json.RootElement.GetProperty("codingApp");
+        Assert.Equal(target, app.GetProperty("target").GetString());
+        Assert.True(app.GetProperty("acceptsFolder").GetBoolean());
+    }
+
     public void Dispose() => Directory.Delete(_directory, recursive: true);
 }

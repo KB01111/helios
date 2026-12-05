@@ -7,7 +7,7 @@ namespace Helios_Launcher;
 
 /// <summary>
 /// Helios mode: from Helios on the Windows desktop, one switch (the bar's Helios mode button, Ctrl+Shift+M, the
-/// palette or Settings → Xbox mode) replaces the Windows UI with Helios. Where Windows has Xbox mode, Helios becomes its
+/// palette or Settings → Gaming Mode) replaces the Windows UI with Helios. Where Windows has Xbox mode, Helios becomes its
 /// home for the session and asks Windows for it, so Explorer's taskbar and desktop really go away and Windows applies
 /// its background-process limits; elsewhere Helios covers the screen as the shell. Return to Windows undoes exactly
 /// that, whichever way Xbox mode ends (Helios's button, Win+F11, Game Bar), and Helios steps aside: windowed,
@@ -198,7 +198,7 @@ public sealed partial class Dashboard
             {
                 // Still Xbox mode until the restart; the next start finds the session stale and restores the home.
                 _restartRequired = true;
-                Status.Text = "Windows returns to the desktop after a restart. Use Restart now in Settings → Xbox mode.";
+                Status.Text = "Windows returns to the desktop after a restart. Use Restart now in Settings → Gaming Mode.";
             }
             else if (!XboxMode.Notifies)
                 XboxModeChanged(); // Otherwise Windows' notification finishes the job, as it does for Win+F11.

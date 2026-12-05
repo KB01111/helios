@@ -60,7 +60,7 @@ pub struct TopBar {
 impl TopBar {
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let from_index = index_of(store.read(cx).state.mode);
-        let control_center_trigger = cx.focus_handle();
+        let control_center_trigger = cx.focus_handle().tab_stop(true);
         let control_center = cx.new(|cx| ControlCenter::new(store.clone(), control_center_trigger.clone(), cx));
         let subscriptions = vec![
             cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),

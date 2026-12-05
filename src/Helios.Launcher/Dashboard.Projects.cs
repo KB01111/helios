@@ -85,7 +85,7 @@ public sealed partial class Dashboard
 
     private async Task SetProjectFolderAsync(string? workspaceId = null)
     {
-        if (_store is null || await PickWorkspaceFolderAsync() is not { } folder || _closed)
+        if (!_shellProjectsLoaded || await PickWorkspaceFolderAsync() is not { } folder || _closed)
             return;
 
         if (Workspace.NormalizeProjectRoot(folder.Path) is not { } root)
@@ -115,7 +115,7 @@ public sealed partial class Dashboard
         }
 
         var project = ShellProjectFile.CreateProject(_workspaces, root, folder.DisplayName);
-        SaveWorkspaces([.. _workspaces, project]);
+        _ = SaveWorkspaces([.. _workspaces, project]);
         SelectWorkspace(project.Id, fromInput: true);
         FocusProjectPill(project.Id);
     }

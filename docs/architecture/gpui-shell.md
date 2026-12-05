@@ -78,7 +78,7 @@ Data folder:
 
 The shell keeps its mode, window presentation, telemetry toggle, pinned apps, dock apps, widgets, and sleep window in `shell-state.json`.
 
-The hub owns workspace projects in SQLite. It imports old GPUI folder pins once and writes an atomic `shell-projects.json` projection whenever the workspace list or effective coding app changes. GPUI reads that file even with the hub closed. Folder drops and unpins go back to the hub on the same-user pipe. When needed, the shell opens the hub first and sends the edit after its handshake.
+The hub owns workspace projects in SQLite. It imports old GPUI folder pins once and writes an atomic `shell-projects.json` projection whenever the workspace list or effective coding app changes. GPUI reads that file even with the hub closed. Folder drops and unpins go back to the hub on the same-user pipe. When needed, the shell opens the hub first and sends the edit after its handshake. It keeps edits in order and replays unconfirmed edits after reconnecting. The hub acknowledges an edit after SQLite commits it and sends rejections back to the desktop.
 
 ## Rendering and the frame budget
 

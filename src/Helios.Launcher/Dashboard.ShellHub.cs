@@ -23,7 +23,8 @@ public sealed partial class Dashboard
     private FileSystemWatcher? _shellThemeWatcher;
     private ShellLink? _shellLink;
     private bool _shellProjectsLoaded;
-    private readonly Queue<(string Path, bool Pin)> _pendingShellProjects = new();
+    private readonly Queue<ShellProjectEdit> _pendingShellProjects = new();
+    private sealed record ShellProjectEdit(ShellLink Link, ulong? RequestId, string Root, bool Pin);
 
     private string ShellThemePath => Path.Combine(_window.DataDirectory, ShellThemeFile.FileName);
 
@@ -112,9 +113,12 @@ public sealed partial class Dashboard
             ShellLink? link = null;
             try
             {
+                var connected = new TaskCompletionSource<ShellLink>(TaskCreationOptions.RunContinuationsAsynchronously);
                 link = await ShellLink.ConnectAsync(ShellConnectTimeout, cancellation,
-                    receive: message => DispatcherQueue.TryEnqueue(() => OnShellMessage(message))).ConfigureAwait(false);
+                    receive: message => DispatcherQueue.TryEnqueue(async () => OnShellMessage(await connected.Task, message)))
+                    .ConfigureAwait(false);
                 _shellLink = link;
+                connected.SetResult(link);
                 await link.Completion.WaitAsync(cancellation).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
@@ -146,7 +150,7 @@ public sealed partial class Dashboard
         }
     }
 
-    private void OnShellMessage(ShellLinkMessage message)
+    private void OnShellMessage(ShellLink link, ShellLinkMessage message)
     {
         if (_closed)
             return;
@@ -162,29 +166,69 @@ public sealed partial class Dashboard
                 break;
             case "pin_folder":
             case "unpin_folder":
-                if (message.Body.TryGetProperty("path", out var path) && path.ValueKind == JsonValueKind.String
-                    && Workspace.NormalizeProjectRoot(path.GetString()) is { } root)
+                ulong? requestId = message.Body.TryGetProperty("request_id", out var id)
+                    && id.ValueKind == JsonValueKind.Number && id.TryGetUInt64(out ulong valueId) ? valueId : null;
+                if (!message.Body.TryGetProperty("path", out var path) || path.ValueKind != JsonValueKind.String
+                    || Workspace.NormalizeProjectRoot(path.GetString()) is not { } root)
                 {
-                    bool pin = message.Type == "pin_folder";
-                    if (_shellProjectsLoaded)
-                        ApplyShellProjectEdit(root, pin);
-                    else if (_pendingShellProjects.Count < 32)
-                        _pendingShellProjects.Enqueue((root, pin));
+                    _ = ReplyToProjectEditAsync(link, requestId, "Choose a project folder on a Windows drive.");
+                    break;
                 }
+
+                var edit = new ShellProjectEdit(link, requestId, root, message.Type == "pin_folder");
+                if (_shellProjectsLoaded)
+                    _ = ApplyShellProjectEditAsync(edit);
+                else if (_pendingShellProjects.Count < 32)
+                    _pendingShellProjects.Enqueue(edit);
+                else
+                    _ = ReplyToProjectEditAsync(link, requestId,
+                        "Helios Launcher is busy loading projects. Try the project edit again.", retryable: true);
                 break;
         }
     }
 
-    private void ApplyShellProjectEdit(string root, bool pin)
+    private async Task ApplyShellProjectEditAsync(ShellProjectEdit edit)
     {
-        bool matches(Workspace workspace) => string.Equals(workspace.ProjectRoot, root, StringComparison.OrdinalIgnoreCase);
-        bool exists = _workspaces.Any(matches);
-        if (exists == pin)
+        // An edit queued during initialization can be replayed by a new connection.
+        if (_store is not { } store || !edit.Link.IsConnected)
             return;
-        if (pin)
-            SaveWorkspaces([.. _workspaces, ShellProjectFile.CreateProject(_workspaces, root)]);
+
+        bool matches(Workspace workspace) =>
+            string.Equals(workspace.ProjectRoot, edit.Root, StringComparison.OrdinalIgnoreCase);
+        bool saved;
+        if (_workspaces.Any(matches) == edit.Pin)
+        {
+            // In-memory changes are optimistic. A duplicate of an unsaved edit must still reach SQLite.
+            saved = await SaveWorkspaceSnapshotAsync(store, _workspaces,
+                persisted => persisted.Any(matches) == edit.Pin);
+        }
+        else if (edit.Pin)
+        {
+            saved = await SaveWorkspaces([.. _workspaces, ShellProjectFile.CreateProject(_workspaces, edit.Root)]);
+        }
         else
-            SaveWorkspaces(_workspaces.Select(workspace => matches(workspace) ? workspace with { ProjectRoot = null } : workspace).ToArray());
+        {
+            saved = await SaveWorkspaces(_workspaces.Select(workspace =>
+                matches(workspace) ? workspace with { ProjectRoot = null } : workspace).ToArray());
+        }
+
+        await ReplyToProjectEditAsync(edit.Link, edit.RequestId,
+            saved ? null : "Could not save the project edit in Helios Launcher. Try again.", retryable: !saved);
+    }
+
+    private Task ReplyToProjectEditAsync(ShellLink link, ulong? requestId, string? error, bool retryable = false)
+    {
+        if (error is not null && !_closed)
+            Status.Text = error;
+        if (requestId is not { } id)
+            return Task.CompletedTask; // Older shells do not expect a reply.
+        return SendToShellAsync(token => link.SendAsync(writer =>
+        {
+            writer.WriteString("type", "project_edit_result");
+            writer.WriteNumber("request_id", id);
+            writer.WriteString("error", error);
+            writer.WriteBoolean("retryable", retryable);
+        }, token));
     }
 
     private void PublishShellProjects()

@@ -32,7 +32,7 @@ public static class ShellProjectFile
             }
             return workspaces.Count == current.Count ? current : workspaces;
         }
-        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException or JsonException)
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
         {
             return current;
         }
@@ -53,7 +53,9 @@ public static class ShellProjectFile
         bool packaged = target is not null && GameEntry.IsValidTarget(GameSource.Windows, target);
         bool fileTarget = target is not null && Path.IsPathFullyQualified(target)
             && GameEntry.IsValidTarget(GameSource.App, target);
-        bool executable = fileTarget && target!.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
+        bool terminal = target is not null && ProductivityApps.TerminalCommand(target) is not null;
+        bool acceptsFolder = terminal || (fileTarget && (target!.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+            || target.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)));
         string path = Path.Combine(directory, FileName);
         string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
@@ -74,12 +76,12 @@ public static class ShellProjectFile
                     writer.WriteEndObject();
                 }
                 writer.WriteEndArray();
-                if (codingApp is not null && (packaged || fileTarget))
+                if (codingApp is not null && (packaged || fileTarget || terminal))
                 {
                     writer.WriteStartObject("codingApp");
                     writer.WriteString("name", codingApp.Title);
                     writer.WriteString("target", packaged ? @"shell:AppsFolder\" + target : target);
-                    writer.WriteBoolean("acceptsFolder", executable);
+                    writer.WriteBoolean("acceptsFolder", acceptsFolder);
                     writer.WriteEndObject();
                 }
                 writer.WriteEndObject();

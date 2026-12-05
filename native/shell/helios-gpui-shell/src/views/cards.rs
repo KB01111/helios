@@ -13,7 +13,7 @@ use gpui::{
 use super::widgets::{icon_button, tooltip};
 use super::{now_minute, until_next_minute};
 use crate::clock::{self, Minute, SleepWindow};
-use crate::state::Project;
+use crate::state::{CodingApp, Project};
 use crate::store::{Store, StoreEvent};
 use crate::theme::{
     Hue, ThemeGlobal, card, card_header, chip, chip_hover, glyph, hsla, icon, mono, readout, tabular, theme,
@@ -78,6 +78,39 @@ fn open_terminal(folder: &std::path::Path) {
     }
 }
 
+fn open_project_coding_app(app: &CodingApp, folder: &std::path::Path) -> std::io::Result<()> {
+    if let Some(tool) = app.target.strip_prefix("terminal:") {
+        // Mirror ProductivityApps.TerminalTools. Never pass arbitrary snapshot text to PowerShell.
+        let arguments = match tool {
+            "codex" => "-NoLogo -NoProfile -NoExit -Command codex",
+            "claude" => "-NoLogo -NoProfile -NoExit -Command claude",
+            "opencode" => "-NoLogo -NoProfile -NoExit -Command opencode",
+            "gemini" => "-NoLogo -NoProfile -NoExit -Command gemini",
+            "aider" => "-NoLogo -NoProfile -NoExit -Command aider",
+            _ => return Err(std::io::Error::other("Unknown terminal tool")),
+        };
+        let mut system = [0; 260];
+        // SAFETY: system is writable for the duration of the call.
+        let len = unsafe { windows::Win32::System::SystemInformation::GetSystemDirectoryW(Some(&mut system)) } as usize;
+        if len == 0 || len >= system.len() {
+            return Err(std::io::Error::other("Could not find Windows PowerShell"));
+        }
+        let powershell = format!(r"{}\WindowsPowerShell\v1.0\powershell.exe", String::from_utf16_lossy(&system[..len]));
+        win32::shell_open(&powershell, None, Some(arguments), Some(folder))
+    } else if !app.accepts_folder {
+        win32::shell_open(&app.target, None, None, None)
+    } else if std::path::Path::new(&app.target).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("lnk")) {
+        // Let the shell resolve the shortcut and keep its launch settings. Quote the folder argument
+        // and double trailing backslashes so a drive root's backslash cannot escape the closing quote.
+        let path = folder.to_string_lossy();
+        let trailing = path.len() - path.trim_end_matches('\\').len();
+        let arguments = format!("\"{path}{}\"", "\\".repeat(trailing));
+        win32::shell_open(&app.target, None, Some(&arguments), Some(folder))
+    } else {
+        std::process::Command::new(&app.target).arg(folder).current_dir(folder).spawn().map(|_| ())
+    }
+}
+
 fn project_row(
     t: &helios_theme::Theme,
     index: usize,
@@ -89,6 +122,7 @@ fn project_row(
     let (explorer, terminal, ide, unpin) =
         (project.path.clone(), project.path.clone(), project.path.clone(), project.path.clone());
     let unpin_store = store.clone();
+    let coding_store = store.clone();
     let ide_label =
         coding.as_ref().map_or_else(|| "Choose a coding app in Launcher".into(), |app| format!("Open {}", app.name));
     div()
@@ -194,15 +228,17 @@ fn project_row(
                     ElementId::NamedInteger("ide".into(), index as u64),
                     glyph::CODE,
                     ide_label,
-                    move |_, _| {
-                        if let Some(app) = &coding {
-                            if app.accepts_folder {
-                                let _ = std::process::Command::new(&app.target).arg(&ide).current_dir(&ide).spawn();
-                            } else {
-                                let _ = win32::shell_open(&app.target, None, None, None);
-                            }
+                    move |_, cx| {
+                        let result = if let Some(app) = &coding {
+                            open_project_coding_app(app, &ide)
                         } else {
-                            let _ = win32::open_hub_settings(Some("apps"));
+                            win32::open_hub_settings(Some("apps"))
+                        };
+                        if let Err(error) = result {
+                            coding_store.update(cx, |store, cx| {
+                                store.notice = Some(format!("Could not open the coding app: {error}"));
+                                cx.emit(StoreEvent::Hub);
+                            });
                         }
                     },
                 ))

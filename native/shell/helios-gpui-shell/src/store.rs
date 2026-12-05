@@ -1,7 +1,7 @@
 //! The shell's shared model. Views hold an `Entity<Store>` and subscribe to the [`StoreEvent`]s they draw, so a
 //! change repaints only the views that show it (the projects list never repaints the clock, and so on).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -73,7 +73,9 @@ pub struct Store {
     project_read: u64,
     shared_projects_loaded: bool,
     pub coding_app: Option<CodingApp>,
-    pending_projects: Vec<ShellMessage>,
+    pending_projects: VecDeque<(u64, String, bool)>,
+    next_project_edit: u64,
+    project_edit_session: Option<u64>,
     pub dock: Rc<[DockApp]>,
     windows: Vec<TaskWindow>,
     pub drawer: Option<Drawer>,
@@ -157,7 +159,9 @@ impl Store {
             project_read: 0,
             shared_projects_loaded: false,
             coding_app: None,
-            pending_projects: Vec::new(),
+            pending_projects: VecDeque::new(),
+            next_project_edit: 0,
+            project_edit_session: None,
             state,
             state_path,
             apps: Vec::new(),
@@ -333,16 +337,20 @@ impl Store {
         self.hub = Some(client);
         self.send(ShellMessage::Mode { mode: self.state.mode });
         self.send(ShellMessage::RunningApps { apps: self.running_apps() });
-        if matches!(self.hub.as_deref(), Some("helios-hub")) {
-            for edit in std::mem::take(&mut self.pending_projects) {
-                self.send(edit);
-            }
+        if self.hub.as_deref() == Some("helios-hub") {
+            self.send_pending_project(session);
         }
         cx.emit(StoreEvent::Hub);
     }
 
     pub fn hub_disconnected(&mut self, session: u64, cx: &mut Context<Self>) {
         self.hub_sessions.remove(&session);
+        if self.project_edit_session == Some(session) {
+            self.project_edit_session = None;
+            if let Some(session) = self.project_hub_session() {
+                self.send_pending_project(session);
+            }
+        }
         let hub = self.hub_sessions.last_key_value().map(|(_, client)| client.clone());
         if self.hub != hub {
             self.hub = hub;
@@ -392,27 +400,83 @@ impl Store {
         .detach();
     }
 
+    fn project_hub_session(&self) -> Option<u64> {
+        self.hub_sessions.iter().rev().find_map(|(&id, client)| (client == "helios-hub").then_some(id))
+    }
+
+    fn send_pending_project(&mut self, session: u64) {
+        if self.project_edit_session.is_some() {
+            return;
+        }
+        let Some((id, path, pin)) = self.pending_projects.front() else { return };
+        // Broadcast is only a handoff to the pipe task. Keep the oldest edit until the hub replies,
+        // and send one at a time so reconnect cannot reorder pin/unpin pairs.
+        self.project_edit_session = Some(session);
+        let request_id = Some(*id);
+        let path = path.clone();
+        if let Some(ipc) = &self.ipc {
+            let edit = if *pin {
+                ShellMessage::PinFolder { path, request_id }
+            } else {
+                ShellMessage::UnpinFolder { path, request_id }
+            };
+            ipc.send_to(session, edit);
+        }
+    }
+
+    pub fn project_edit_result(
+        &mut self,
+        session: u64,
+        id: u64,
+        error: Option<String>,
+        retryable: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.project_edit_session != Some(session) || self.pending_projects.front().map(|edit| edit.0) != Some(id) {
+            return;
+        }
+        self.project_edit_session = None;
+        let retry = error.is_some() && retryable;
+        if error.is_some() {
+            self.notice = error;
+            cx.emit(StoreEvent::Hub);
+        }
+        if !retry {
+            self.pending_projects.pop_front();
+            self.send_pending_project(session);
+        }
+    }
+
     pub fn edit_project(&mut self, folder: &str, pin: bool, cx: &mut Context<Self>) {
-        let edit = if pin {
-            ShellMessage::PinFolder { path: folder.into() }
-        } else {
-            ShellMessage::UnpinFolder { path: folder.into() }
-        };
-        if self.hub_sessions.values().any(|client| client == "helios-hub") {
-            self.send(edit);
-        } else if self.ipc.is_none() {
+        if self.ipc.is_none() {
             self.notice = Some("The Helios Launcher connection is unavailable.".into());
             cx.emit(StoreEvent::Hub);
-        } else if self.pending_projects.len() >= 32 {
-            self.notice = Some("Waiting for Helios Launcher to apply the project changes.".into());
+            return;
+        }
+        if folder.encode_utf16().count() > 1024 {
+            self.notice = Some("Choose a project folder on a Windows drive with a shorter path.".into());
             cx.emit(StoreEvent::Hub);
-        } else {
-            if let Err(error) = win32::shell_open("helios-launcher://home", None, None, None) {
-                self.notice = Some(format!("Could not open Helios Launcher: {error}"));
+            return;
+        }
+        if self.notice.take().is_some() {
+            cx.emit(StoreEvent::Hub);
+        }
+        let duplicate =
+            self.pending_projects.back().is_some_and(|(_, path, queued_pin)| path == folder && *queued_pin == pin);
+        if !duplicate {
+            if self.pending_projects.len() >= 32 {
+                self.notice = Some("Waiting for Helios Launcher to apply the project changes.".into());
                 cx.emit(StoreEvent::Hub);
-                return;
+            } else {
+                self.next_project_edit += 1;
+                self.pending_projects.push_back((self.next_project_edit, folder.into(), pin));
             }
-            self.pending_projects.push(edit);
+        }
+        if let Some(session) = self.project_hub_session() {
+            self.send_pending_project(session);
+        } else if let Err(error) = win32::shell_open("helios-launcher://home", None, None, None) {
+            self.notice = Some(format!("Could not open Helios Launcher: {error}"));
+            cx.emit(StoreEvent::Hub);
         }
     }
 

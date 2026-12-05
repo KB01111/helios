@@ -258,7 +258,7 @@ public sealed partial class Dashboard
         commands.Add(Command("helios.welcome", "Welcome tour", "\uE897", "tour", "keys", "shortcuts", "help", "bar style", "onboarding"));
         commands.Add(Command("helios.quick-controls", "Control Center", "", "quick settings", "audio", "volume", "wi-fi", "bluetooth", "display", "power"));
         // Pinned projects live on the full-screen shell's Work view (Xbox mode, or Helios full screen on the desktop).
-        if (_shellHome && _store is not null)
+        if (_shellHome && _shellProjectsLoaded)
             commands.Add(Command("helios.project.pin", "Pin project", "", "folder", "project", "workspace"));
         if (InHeliosMode)
             commands.Add(Command("helios.desktop", "Return to Windows", "", "exit", "leave", "desktop", "xbox mode", "helios mode"));
@@ -271,7 +271,9 @@ public sealed partial class Dashboard
             "skin", "shell", "desktop", "dock", "window", "classic"));
         foreach (var (page, glyph, label) in SettingsCategories)
             commands.Add(new PaletteItem($"helios.settings.{page.ToString().ToLowerInvariant()}", $"Settings: {label}", null,
-                PaletteCategory.Setting, glyph, ["settings", "preferences", label.ToLowerInvariant()]));
+                PaletteCategory.Setting, glyph, page == SettingsPage.XboxMode
+                    ? ["settings", "preferences", label.ToLowerInvariant(), "xbox mode"]
+                    : ["settings", "preferences", label.ToLowerInvariant()]));
         foreach (var preset in ConsoleTheme.Presets)
             commands.Add(new PaletteItem($"helios.theme.{preset.Name.ToLowerInvariant()}", $"Theme: {preset.Name}", null,
                 PaletteCategory.Setting, "", ["theme", "appearance", "color"]));
@@ -312,7 +314,7 @@ public sealed partial class Dashboard
         }
         switch (id)
         {
-            case "helios.home": Navigate(Screen.Home, MenuCue.Switch); break;
+            case "helios.home": RestoreRequestedHome(); Navigate(Screen.Home, MenuCue.Switch); break;
             case "helios.gaming": ShowAllGames(); Navigate(Screen.Library, MenuCue.Switch); break;
             case "helios.apps": ManageAppsClicked(this, new RoutedEventArgs()); break;
             case "helios.coding": await OpenCodingAppAsync(); break;

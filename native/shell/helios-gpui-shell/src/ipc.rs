@@ -23,19 +23,24 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 pub enum Inbound {
     /// A hub finished the handshake; the shell sends it the current state.
     Connected(u64, String),
-    Message(ShellMessage),
+    Message(u64, ShellMessage),
     Disconnected(u64),
 }
 
+type Outbound = (Option<u64>, ShellMessage);
+
 #[derive(Clone)]
 pub struct ShellIpc {
-    outbound: broadcast::Sender<ShellMessage>,
+    outbound: broadcast::Sender<Outbound>,
 }
 
 impl ShellIpc {
     /// Sends to every connected hub. Nothing happens when none is connected.
     pub fn send(&self, message: ShellMessage) {
-        let _ = self.outbound.send(message);
+        let _ = self.outbound.send((None, message));
+    }
+    pub fn send_to(&self, session: u64, message: ShellMessage) {
+        let _ = self.outbound.send((Some(session), message));
     }
 }
 
@@ -111,7 +116,7 @@ async fn serve(
     session: u64,
     pipe: impl AsyncRead + AsyncWrite,
     inbound: UnboundedSender<Inbound>,
-    mut outbound: broadcast::Receiver<ShellMessage>,
+    mut outbound: broadcast::Receiver<Outbound>,
 ) {
     let (mut reader, mut writer) = tokio::io::split(pipe);
     let client = match tokio::time::timeout(HELLO_TIMEOUT, read_shell_async(&mut reader)).await {
@@ -134,7 +139,7 @@ async fn serve(
                 Ok(Some(ShellMessage::Hello { .. })) => {}
                 Ok(Some(ShellMessage::HubClosing)) => break,
                 Ok(Some(message)) => {
-                    if inbound.unbounded_send(Inbound::Message(message)).is_err() {
+                    if inbound.unbounded_send(Inbound::Message(session, message)).is_err() {
                         break;
                     }
                 }
@@ -147,13 +152,14 @@ async fn serve(
     let send = async {
         loop {
             match outbound.recv().await {
-                Ok(message) => {
+                Ok((target, message)) if target.is_none_or(|id| id == session) => {
                     if write_shell_async(&mut writer, &message).await.is_err() {
                         break;
                     }
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => {}
-                Err(broadcast::error::RecvError::Closed) => break,
+                Ok(_) => {}
+                // Reconnect and replay if a buffered project edit may have been dropped.
+                Err(_) => break,
             }
         }
     };
@@ -188,10 +194,11 @@ mod tests {
             let frame = encode_shell(&message).unwrap();
             for split in [2, 16] {
                 client.write_all(&frame[..split]).await.unwrap();
-                outbound.send(ShellMessage::ThemeChanged).unwrap();
+                outbound.send((Some(2), ShellMessage::DisplayOff)).unwrap();
+                outbound.send((Some(1), ShellMessage::ThemeChanged)).unwrap();
                 assert_eq!(read_shell_async(&mut client).await.unwrap(), Some(ShellMessage::ThemeChanged));
                 client.write_all(&frame[split..]).await.unwrap();
-                assert!(matches!(events.next().await, Some(Inbound::Message(inbound)) if inbound == message));
+                assert!(matches!(events.next().await, Some(Inbound::Message(1, inbound)) if inbound == message));
             }
 
             server.abort();

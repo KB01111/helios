@@ -167,6 +167,6 @@ public sealed partial class Dashboard
         if (_shellHome)
             ShowShellHome(view);
         else
-            ApplyPreferences(_preferences with { Home = view }, persist: true);
+            ApplyPreferences(_preferences with { Home = view }, persist: true, selectHome: true);
     }
 }

@@ -73,6 +73,7 @@ pub struct ControlCenter {
     /// When it last closed: a click on the trigger that closed it (as a click outside) must not reopen it.
     closed_at: Option<Instant>,
     audio: Option<Audio>,
+    audio_unconfirmed: bool,
     audio_generation: Generations,
     audio_writes: Writes<AudioEdit>,
     bluetooth: Option<bool>,
@@ -108,6 +109,7 @@ impl ControlCenter {
             open,
             closed_at: None,
             audio: None,
+            audio_unconfirmed: false,
             audio_generation: Generations::default(),
             audio_writes: Writes::default(),
             bluetooth: None,
@@ -154,19 +156,7 @@ impl ControlCenter {
     /// others.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.battery = quick::battery();
-        if let Some(generation) = self.audio_generation.begin_refresh(self.audio_writes.active) {
-            let executor = cx.background_executor().clone();
-            cx.spawn(async move |this, cx| {
-                let audio = executor.spawn(async { quick::audio() }).await;
-                let _ = this.update(cx, |this, cx| {
-                    if this.audio_generation == generation {
-                        this.audio = audio;
-                        cx.notify();
-                    }
-                });
-            })
-            .detach();
-        }
+        self.refresh_audio(cx);
         if let Some(generation) = self.bluetooth_generation.begin_refresh(self.bluetooth_busy) {
             let executor = cx.background_executor().clone();
             cx.spawn(async move |this, cx| {
@@ -207,6 +197,34 @@ impl ControlCenter {
         .detach();
     }
 
+    fn refresh_audio(&mut self, cx: &mut Context<Self>) {
+        if let Some(generation) = self.audio_generation.begin_refresh(self.audio_writes.active) {
+            let executor = cx.background_executor().clone();
+            cx.spawn(async move |this, cx| {
+                let audio = executor.spawn(async { quick::audio() }).await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.audio_generation == generation {
+                        if audio.is_some() || !this.audio_unconfirmed {
+                            this.audio = audio;
+                            this.audio_unconfirmed = false;
+                        }
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    fn confirm_audio(&mut self, confirmed: Option<Audio>, cx: &mut Context<Self>) {
+        self.audio_unconfirmed = confirmed.is_none();
+        if let Some(audio) = confirmed {
+            self.audio = Some(audio);
+        } else {
+            self.refresh_audio(cx);
+        }
+    }
+
     /// Runs one writer per queue. Only the UI thread touches pending edits, so finishing a write and
     /// choosing the next one cannot race a new submission.
     fn queue_write<T: Send + 'static, R: Send + 'static>(
@@ -214,7 +232,7 @@ impl ControlCenter {
         value: T,
         queue: fn(&mut Self) -> &mut Writes<T>,
         apply: fn(T) -> R,
-        finish: fn(&mut Self, R),
+        finish: fn(&mut Self, R, &mut Context<Self>),
         latest_only: bool,
         cx: &mut Context<Self>,
     ) {
@@ -237,7 +255,7 @@ impl ControlCenter {
                     let next = writes.pending.pop_front();
                     writes.active = next.is_some();
                     if next.is_none() {
-                        finish(this, result);
+                        finish(this, result, cx);
                         cx.notify();
                     }
                     next
@@ -251,7 +269,7 @@ impl ControlCenter {
 
     fn set_volume(&mut self, volume: f32, cx: &mut Context<Self>) {
         let Some(audio) = self.audio.as_mut() else { return };
-        if audio.volume == volume && !audio.muted {
+        if audio.volume == volume && !audio.muted && !self.audio_unconfirmed {
             return;
         }
         audio.volume = volume;
@@ -263,7 +281,7 @@ impl ControlCenter {
             AudioEdit::Volume(volume),
             |this| &mut this.audio_writes,
             AudioEdit::apply,
-            |this, confirmed| this.audio = confirmed,
+            Self::confirm_audio,
             false,
             cx,
         );
@@ -279,7 +297,7 @@ impl ControlCenter {
             AudioEdit::Mute(muted),
             |this| &mut this.audio_writes,
             AudioEdit::apply,
-            |this, confirmed| this.audio = confirmed,
+            Self::confirm_audio,
             false,
             cx,
         );
@@ -293,7 +311,7 @@ impl ControlCenter {
         }
         self.brightness = Some(percent);
         self.brightness_generation.edit += 1;
-        self.queue_write(percent, |this| &mut this.brightness_writes, quick::set_brightness, |_, ()| {}, true, cx);
+        self.queue_write(percent, |this| &mut this.brightness_writes, quick::set_brightness, |_, (), _| {}, true, cx);
         cx.notify();
     }
 
@@ -561,6 +579,9 @@ impl Render for ControlCenter {
         }
 
         let mut sliders = section(&t);
+        if self.audio_unconfirmed {
+            sliders = sliders.child(div().text_sm().child("Could not confirm audio settings."));
+        }
         if let Some(audio) = self.audio {
             let mute = entity.clone();
             let set = entity.clone();

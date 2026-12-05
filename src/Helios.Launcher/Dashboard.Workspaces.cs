@@ -20,6 +20,7 @@ public sealed partial class Dashboard
 {
     private const string ActiveWorkspaceSetting = "activeWorkspace";
     private IReadOnlyList<Workspace> _workspaces = [];
+    private IReadOnlyList<Workspace>? _persistedWorkspaces;
     private string? _activeWorkspaceId;
     private GraphicsQuality? _userQuality;
 
@@ -31,26 +32,47 @@ public sealed partial class Dashboard
     {
         try
         {
-            var (workspaces, active) = await Task.Run(() =>
+            await _libraryWrites.WaitAsync();
+            IReadOnlyList<Workspace> workspaces;
+            string? active;
+            string? migrationError;
+            try
             {
-                var saved = store.ReadOrSeedWorkspaces();
-                if (store.GetSetting(ShellProjectFile.MigrationSetting) is null)
+                (workspaces, active, migrationError) = await Task.Run(() =>
                 {
-                    var imported = ShellProjectFile.ImportLegacyPins(_window.DataDirectory, saved);
-                    if (!ReferenceEquals(saved, imported))
-                        store.SaveWorkspaces(imported);
-                    store.SetSetting(ShellProjectFile.MigrationSetting, "1");
-                    saved = imported;
-                }
-                return (saved, store.GetSetting(ActiveWorkspaceSetting));
-            });
+                    var saved = store.ReadOrSeedWorkspaces();
+                    string? errorMessage = null;
+                    try
+                    {
+                        if (store.GetSetting(ShellProjectFile.MigrationSetting) is null)
+                        {
+                            var imported = ShellProjectFile.ImportLegacyPins(_window.DataDirectory, saved);
+                            if (!ReferenceEquals(saved, imported))
+                                store.SaveWorkspaces(imported);
+                            saved = imported;
+                            store.SetSetting(ShellProjectFile.MigrationSetting, "1");
+                        }
+                    }
+                    catch (Exception error) when (IsLocalError(error) || error is System.Text.Json.JsonException)
+                    {
+                        errorMessage = error.Message;
+                    }
+                    return (saved, store.GetSetting(ActiveWorkspaceSetting), errorMessage);
+                });
+            }
+            finally
+            {
+                _libraryWrites.Release();
+            }
             if (_closed)
                 return;
-            _workspaces = workspaces;
+            if (migrationError is not null)
+                Status.Text = $"Could not import legacy project pins. {migrationError}";
+            _workspaces = _persistedWorkspaces = workspaces;
             _activeWorkspaceId = workspaces.Any(workspace => workspace.Id == active) ? active : null;
             _shellProjectsLoaded = true;
             while (_pendingShellProjects.TryDequeue(out var edit))
-                ApplyShellProjectEdit(edit.Path, edit.Pin);
+                _ = ApplyShellProjectEditAsync(edit);
             PublishShellProjects();
             _commandHistory = await Task.Run(store.ReadCommandHistory);
         }
@@ -114,6 +136,7 @@ public sealed partial class Dashboard
             Content = new FontIcon { Glyph = "", FontSize = 14 },
             Style = AppResources.Get<Style>("HeliosDockButton"),
             Foreground = ThemeBrush("HeliosMuted"),
+            IsEnabled = _shellProjectsLoaded,
         };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(add, "New workspace");
         ToolTipService.SetToolTip(add, "New workspace");
@@ -121,7 +144,7 @@ public sealed partial class Dashboard
         WireDockButton(add);
         pills.Children.Add(add);
         WorkspacesRow.Visibility = Visible(ShellWorkHome);
-        PinProjectButton.IsEnabled = _store is not null;
+        PinProjectButton.IsEnabled = _shellProjectsLoaded;
         RenderProjects();
         RenderWorkspaceShortcuts();
         RenderActiveWorkspaceStatus();
@@ -328,7 +351,7 @@ public sealed partial class Dashboard
             Add("Unpin project folder", () => ApplyShellProjectEdit(projectRoot, pin: false));
         }
         Add("Rename", () => RenameWorkspace(pill, workspace));
-        Add("Duplicate", () => SaveWorkspaces([.. _workspaces.Take(index + 1),
+        Add("Duplicate", () => _ = SaveWorkspaces([.. _workspaces.Take(index + 1),
             workspace with { Id = Workspace.NewId(workspace.Name, _workspaces.Select(w => w.Id)), Name = $"{workspace.Name} copy" },
             .. _workspaces.Skip(index + 1)]));
         Add("Move left", () => Move(index, index - 1), index > 0);
@@ -339,7 +362,7 @@ public sealed partial class Dashboard
         Add("Export workspaces…", () => _ = ExportWorkspacesAsync());
         Add("Import workspaces…", () => _ = ImportWorkspacesAsync());
         menu.Items.Add(new MenuFlyoutSeparator());
-        Add("Delete", () => SaveWorkspaces(_workspaces.Where(w => w.Id != id).ToArray()));
+        Add("Delete", () => _ = SaveWorkspaces(_workspaces.Where(w => w.Id != id).ToArray()));
         if (args.TryGetPosition(pill, out var point))
             menu.ShowAt(pill, point);
         else
@@ -350,14 +373,16 @@ public sealed partial class Dashboard
         {
             var list = _workspaces.ToList();
             (list[from], list[to]) = (list[to], list[from]);
-            SaveWorkspaces(list);
+            _ = SaveWorkspaces(list);
         }
     }
 
     private void NewWorkspace()
     {
+        if (!_shellProjectsLoaded)
+            return;
         var workspace = new Workspace(Workspace.NewId("Workspace", _workspaces.Select(w => w.Id)), "New workspace", Workspace.Icons[0], []);
-        SaveWorkspaces([.. _workspaces, workspace]);
+        _ = SaveWorkspaces([.. _workspaces, workspace]);
         _activeWorkspaceId = null;
         SelectWorkspace(workspace.Id, fromInput: true);
         if (WorkspacePillHost.Children.OfType<Button>().FirstOrDefault(pill => (string?)pill.Tag == workspace.Id) is { } pill)
@@ -397,10 +422,12 @@ public sealed partial class Dashboard
             : current with { Items = [.. current.Items, new WorkspaceItem(WorkspaceItemKind.App, game.Title, game.Id)] });
 
     private void UpdateWorkspace(string id, Func<Workspace, Workspace> change) =>
-        SaveWorkspaces(_workspaces.Select(workspace => workspace.Id == id ? change(workspace) : workspace).ToArray());
+        _ = SaveWorkspaces(_workspaces.Select(workspace => workspace.Id == id ? change(workspace) : workspace).ToArray());
 
-    private void SaveWorkspaces(IReadOnlyList<Workspace> workspaces)
+    private Task<bool> SaveWorkspaces(IReadOnlyList<Workspace> workspaces)
     {
+        if (!_shellProjectsLoaded || _store is not { } store || _closed)
+            return Task.FromResult(false);
         var valid = workspaces.Select(workspace => workspace.Normalize()).OfType<Workspace>().ToArray();
         _workspaces = valid;
         bool removedActive = _activeWorkspaceId is not null && valid.All(workspace => workspace.Id != _activeWorkspaceId);
@@ -409,26 +436,31 @@ public sealed partial class Dashboard
         RenderWorkspaces();
         ShowApps();
         ApplyWorkspaceGraphics();
-        if (_store is { } store)
-        {
-            _ = SaveWorkspaceSnapshotAsync(store, valid);
-            if (removedActive)
-                _ = SaveSettingAsync(store, ActiveWorkspaceSetting, string.Empty, "workspace selection");
-        }
+        var save = SaveWorkspaceSnapshotAsync(store, valid);
+        if (removedActive)
+            _ = SaveSettingAsync(store, ActiveWorkspaceSetting, string.Empty, "workspace selection");
+        return save;
     }
 
-    private async Task SaveWorkspaceSnapshotAsync(LibraryStore store, IReadOnlyList<Workspace> workspaces)
+    private async Task<bool> SaveWorkspaceSnapshotAsync(LibraryStore store, IReadOnlyList<Workspace> workspaces,
+        Func<IReadOnlyList<Workspace>, bool>? alreadySaved = null)
     {
         await _libraryWrites.WaitAsync();
         try
         {
+            // Check after earlier writes finish: the current in-memory edit can still be waiting to commit.
+            if (_persistedWorkspaces is { } persisted && alreadySaved?.Invoke(persisted) == true)
+                return true;
             await Task.Run(() => store.SaveWorkspaces(workspaces));
+            _persistedWorkspaces = workspaces;
             PublishShellProjects();
+            return true;
         }
         catch (Exception error) when (IsLocalError(error))
         {
             if (!_closed)
                 Status.Text = $"Could not save workspaces. {error.Message}";
+            return false;
         }
         finally
         {
@@ -462,6 +494,8 @@ public sealed partial class Dashboard
 
     private async Task ImportWorkspacesAsync()
     {
+        if (!_shellProjectsLoaded)
+            return;
         var picker = new FileOpenPicker();
         picker.FileTypeFilter.Add(".json");
         InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(_window));
@@ -476,8 +510,8 @@ public sealed partial class Dashboard
                 Status.Text = "That file is not a Helios workspaces export, or it comes from a newer version.";
                 return;
             }
-            SaveWorkspaces([.. _workspaces, .. imported]);
-            Status.Text = $"Imported {imported.Count} workspaces.";
+            if (await SaveWorkspaces([.. _workspaces, .. imported]))
+                Status.Text = $"Imported {imported.Count} workspaces.";
         }
         catch (Exception error) when (IsLocalError(error))
         {
