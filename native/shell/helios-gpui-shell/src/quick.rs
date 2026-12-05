@@ -19,6 +19,19 @@ pub fn lit_segments(value: f32) -> usize {
     ((value.clamp(0., 1.) * SEGMENTS as f32).round() as usize).min(SEGMENTS)
 }
 
+/// A change to the default speaker's volume or mute, pushed by Core Audio the moment it happens (keyboard volume
+/// keys, the Windows mixer, another app or Helios itself).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VolumeChange {
+    pub volume: f32,
+    pub muted: bool,
+    /// Helios made this change (a Control Center slider), so there is no need to echo it in the OSD.
+    pub from_helios: bool,
+}
+
+/// The event context Helios passes with its own volume writes, so its watcher can tell them apart.
+pub const HELIOS_AUDIO_CONTEXT: u128 = 0x6b1f_0e52_8f0a_4d0c_9a51_4e8e_3c1d_2a77;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Battery {
     pub percent: u8,
@@ -63,8 +76,14 @@ mod imp {
 
     use windows::Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState};
     use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
-    use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender};
+    use windows::Win32::Foundation::PROPERTYKEY;
+    use windows::Win32::Media::Audio::Endpoints::{
+        IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
+    };
+    use windows::Win32::Media::Audio::{
+        AUDIO_VOLUME_NOTIFICATION_DATA, DEVICE_STATE, EDataFlow, ERole, IMMDeviceEnumerator, IMMNotificationClient,
+        IMMNotificationClient_Impl, MMDeviceEnumerator, eConsole, eRender,
+    };
     use windows::Win32::System::Com::{
         CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
     };
@@ -75,9 +94,11 @@ mod imp {
     use windows::Win32::System::Threading::{
         OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
     };
-    use windows::core::PWSTR;
+    use windows::core::{GUID, PCWSTR, PWSTR, implement};
 
-    use super::{Battery, battery_from, g_helper_candidates, is_g_helper};
+    use super::{Battery, HELIOS_AUDIO_CONTEXT, VolumeChange, battery_from, g_helper_candidates, is_g_helper};
+
+    const CONTEXT: GUID = GUID::from_u128(HELIOS_AUDIO_CONTEXT);
 
     /// Runs `work` on this (worker) thread inside the multithreaded apartment.
     fn with_mta<T>(work: impl FnOnce() -> T) -> T {
@@ -124,9 +145,9 @@ mod imp {
             if let Ok(endpoint) = endpoint() {
                 // SAFETY: as above; a null event context means "not from a known client".
                 unsafe {
-                    let _ = endpoint.SetMasterVolumeLevelScalar(volume.clamp(0., 1.), std::ptr::null());
+                    let _ = endpoint.SetMasterVolumeLevelScalar(volume.clamp(0., 1.), &CONTEXT);
                     if volume > 0. {
-                        let _ = endpoint.SetMute(false, std::ptr::null());
+                        let _ = endpoint.SetMute(false, &CONTEXT);
                     }
                 }
             }
@@ -138,10 +159,100 @@ mod imp {
             if let Ok(endpoint) = endpoint() {
                 // SAFETY: as above.
                 unsafe {
-                    let _ = endpoint.SetMute(muted, std::ptr::null());
+                    let _ = endpoint.SetMute(muted, &CONTEXT);
                 }
             }
         });
+    }
+
+    #[implement(IAudioEndpointVolumeCallback)]
+    struct VolumeCallback {
+        changes: futures::channel::mpsc::UnboundedSender<VolumeChange>,
+    }
+
+    impl IAudioEndpointVolumeCallback_Impl for VolumeCallback_Impl {
+        fn OnNotify(&self, data: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> windows::core::Result<()> {
+            // SAFETY: Core Audio passes a valid notification for the duration of the call (or null).
+            if let Some(data) = unsafe { data.as_ref() } {
+                let _ = self.changes.unbounded_send(VolumeChange {
+                    volume: data.fMasterVolume.clamp(0., 1.),
+                    muted: data.bMuted.as_bool(),
+                    from_helios: data.guidEventContext == CONTEXT,
+                });
+            }
+            Ok(())
+        }
+    }
+
+    /// Wakes the watcher when the default speaker changes (headphones plugged in, a new default in Settings).
+    #[implement(IMMNotificationClient)]
+    struct DeviceCallback {
+        default_changed: std::sync::mpsc::Sender<()>,
+    }
+
+    impl IMMNotificationClient_Impl for DeviceCallback_Impl {
+        fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> windows::core::Result<()> {
+            Ok(())
+        }
+        fn OnDeviceAdded(&self, _: &PCWSTR) -> windows::core::Result<()> {
+            Ok(())
+        }
+        fn OnDeviceRemoved(&self, _: &PCWSTR) -> windows::core::Result<()> {
+            Ok(())
+        }
+        fn OnDefaultDeviceChanged(&self, flow: EDataFlow, role: ERole, _: &PCWSTR) -> windows::core::Result<()> {
+            if flow == eRender && role == eConsole {
+                let _ = self.default_changed.send(());
+            }
+            Ok(())
+        }
+        fn OnPropertyValueChanged(&self, _: &PCWSTR, _: &PROPERTYKEY) -> windows::core::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Pushes every volume or mute change of the default speaker into `changes`, following the default device as it
+    /// moves. Event driven: the thread sleeps in a channel receive between device changes and costs nothing.
+    pub fn watch_audio(changes: futures::channel::mpsc::UnboundedSender<VolumeChange>) {
+        let spawned = std::thread::Builder::new().name("helios-shell-audio".into()).spawn(move || {
+            with_mta(|| {
+                let (default_changed, device_events) = std::sync::mpsc::channel::<()>();
+                // SAFETY: plain COM activation; the callback object outlives its registration (unregistered below).
+                let devices: IMMDeviceEnumerator =
+                    match unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) } {
+                        Ok(devices) => devices,
+                        Err(_) => return,
+                    };
+                let device_callback: IMMNotificationClient = DeviceCallback { default_changed }.into();
+                // SAFETY: as above.
+                let _ = unsafe { devices.RegisterEndpointNotificationCallback(&device_callback) };
+                loop {
+                    if changes.is_closed() {
+                        break;
+                    }
+                    let callback: IAudioEndpointVolumeCallback = VolumeCallback { changes: changes.clone() }.into();
+                    let registered = endpoint().ok().filter(|endpoint| {
+                        // SAFETY: registers a live callback; balanced by the unregister call below.
+                        unsafe { endpoint.RegisterControlChangeNotify(&callback).is_ok() }
+                    });
+                    // Sleep until the default device changes; a bursty change (several roles) is taken once.
+                    if device_events.recv().is_err() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    while device_events.try_recv().is_ok() {}
+                    if let Some(endpoint) = registered {
+                        // SAFETY: unregisters the callback registered above.
+                        let _ = unsafe { endpoint.UnregisterControlChangeNotify(&callback) };
+                    }
+                }
+                // SAFETY: balances the registration above.
+                let _ = unsafe { devices.UnregisterEndpointNotificationCallback(&device_callback) };
+            })
+        });
+        if let Err(error) = spawned {
+            eprintln!("helios-gpui-shell: volume watcher unavailable ({error})");
+        }
     }
 
     fn bluetooth_radio() -> Option<Radio> {

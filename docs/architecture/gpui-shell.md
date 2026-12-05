@@ -89,6 +89,23 @@ The shell also keeps `shell-state.json` there. It holds the mode, whether the wi
   - WinEvent hooks coalesce window changes into one rescan per 150 ms.
   - Dock icons magnify around the pointer with fixed click targets. GPUI requests frames only while they are moving and respects the Windows animation setting.
   - Hover over a running app for a live preview of its first available window. DWM composites one thumbnail into an owned window that leaves keyboard focus alone. Moving away releases the thumbnail. Helios shows the app name when a pinned app is closed and indicates when a running window cannot be previewed.
+- **Windows integration (event driven, no polling):**
+  - *Now playing* (`media.rs`, `views/media.rs`): one worker thread owns the GSMTC session manager
+    (`Windows.Media.Control`) and sleeps until Windows reports a new session, track, playback state or timeline.
+    Cover art is decoded there once per track (at most 4 MiB in, 192 px out) with its tint, which washes the card.
+    The progress line repaints once a second only while something plays and the desktop can be seen.
+  - *Volume OSD* (`quick::watch_audio`, `views/osd.rs`): an `IAudioEndpointVolumeCallback` on the default speaker,
+    re-registered by an `IMMNotificationClient` when the default device changes. A pill above the dock answers the
+    volume keys when Explorer's taskbar is gone (Xbox mode, Helios mode) and the desktop is visible. Helios's own
+    slider writes carry a private event-context GUID, so they never echo in the OSD. The open Control Center follows
+    the same notifications live.
+  - *Wallpaper* (`wallpaper.rs`): right-click the widget canvas for **Use the Windows wallpaper**. The shell decodes
+    `%APPDATA%\Microsoft\Windows\Themes\TranscodedWallpaper` (falling back to `SPI_GETDESKWALLPAPER`) on a worker,
+    scaled to cover the primary display and capped at 3840 px. A veil scaled by the picture's mean brightness and
+    deeper bands under the menu bar and the dock keep text readable. The folder is watched, so a new wallpaper or a
+    slideshow step appears without a restart. Stored as `wallpaper` (`blueSpace` / `windows`) in `shell-state.json`.
+  - The dock's quick settings button opens the Helios Control Center (which drops in with a 180 ms fade and slide),
+    not Explorer's, which does not exist in Xbox mode.
 - **Window:**
   - As the desktop it is fullscreen, frameless, `WS_EX_TOOLWINDOW` (not in Alt+Tab or the taskbar), with no DWM border and square corners.
   - F11 or the Helios mode pill toggles a windowed preview: 1600×960, rounded corners, in the taskbar.

@@ -9,6 +9,8 @@ mod control_center;
 mod desktop;
 mod dock;
 mod dock_preview;
+mod media;
+mod osd;
 mod telemetry;
 mod top_bar;
 mod widgets;
@@ -90,12 +92,52 @@ pub fn reload_theme(cx: &mut App) {
 /// sparse, dim scatter of stars. Its own entity, cached, so it is painted once and reused until the theme or the
 /// window size changes. Nothing on it moves, so it costs nothing while windows cover it.
 pub struct Wallpaper {
-    _theme: Subscription,
+    store: Entity<Store>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl Wallpaper {
-    fn new(cx: &mut Context<Self>) -> Self {
-        Self { _theme: cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()) }
+    fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
+        Self {
+            _subscriptions: vec![
+                cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
+                cx.subscribe(&store, |_, _, event, cx| {
+                    if *event == StoreEvent::Wallpaper {
+                        cx.notify();
+                    }
+                }),
+            ],
+            store,
+        }
+    }
+
+    /// The Windows wallpaper under a Blue Space scrim: an even veil whose strength follows the picture's
+    /// brightness, deepened behind the menu bar and the dock so their text reads on any picture.
+    fn picture(t: &Theme, picture: &crate::wallpaper::Picture) -> gpui::Div {
+        use gpui::StyledImage as _;
+        let veil = hsla(t.color.wallpaper_top);
+        div()
+            .size_full()
+            .relative()
+            .bg(veil)
+            .child(
+                gpui::img(gpui::ImageSource::Render(picture.image.clone()))
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Cover),
+            )
+            .child(div().absolute().inset_0().bg(veil.opacity(picture.scrim)))
+            .child(div().absolute().top_0().left_0().right_0().h(gpui::relative(0.28)).bg(linear_gradient(
+                180.,
+                linear_color_stop(veil.opacity(0.45), 0.),
+                linear_color_stop(veil.opacity(0.), 1.),
+            )))
+            .child(div().absolute().bottom_0().left_0().right_0().h(gpui::relative(0.3)).bg(linear_gradient(
+                0.,
+                linear_color_stop(veil.opacity(0.5), 0.),
+                linear_color_stop(veil.opacity(0.), 1.),
+            )))
     }
 }
 
@@ -120,6 +162,9 @@ fn stars() -> impl Iterator<Item = (f32, f32, f32)> {
 impl Render for Wallpaper {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
+        if let Some(picture) = self.store.read(cx).wallpaper.as_ref() {
+            return Self::picture(&t, picture).into_any_element();
+        }
         let star = hsla(t.color.text_primary);
         let nebula = hsla(t.color.nebula);
         div()
@@ -153,6 +198,7 @@ impl Render for Wallpaper {
                 )
                 .size_full(),
             )
+            .into_any_element()
     }
 }
 
@@ -165,6 +211,7 @@ pub struct HomeView {
     widgets: Entity<desktop::DesktopCanvas>,
     dock: Entity<dock::Dock>,
     drawer: Entity<apps::Drawer>,
+    osd: Entity<osd::VolumeOsd>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -190,7 +237,8 @@ impl HomeView {
             }),
         ];
         Self {
-            wallpaper: cx.new(Wallpaper::new),
+            wallpaper: cx.new(|cx| Wallpaper::new(store.clone(), cx)),
+            osd: cx.new(|cx| osd::VolumeOsd::new(store.clone(), window, cx)),
             top_bar: cx.new(|cx| top_bar::TopBar::new(store.clone(), window, cx)),
             widgets: cx.new(|cx| desktop::DesktopCanvas::new(store.clone(), window, cx)),
             dock: cx.new(|cx| dock::Dock::new(store.clone(), window, cx)),
@@ -315,6 +363,17 @@ impl Render for HomeView {
                     .flex()
                     .justify_center()
                     .child(self.dock.clone()),
+            )
+            .child(
+                // The volume OSD floats just above the dock.
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom(px(m.dock_bottom_margin + m.dock_height + 18.))
+                    .flex()
+                    .justify_center()
+                    .child(self.osd.clone()),
             )
             .when(drawer_open, |this| this.child(div().absolute().inset_0().child(self.drawer.clone())))
     }

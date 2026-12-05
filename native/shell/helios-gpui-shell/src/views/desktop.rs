@@ -25,6 +25,7 @@ use crate::theme::{
     Hue, ThemeGlobal, active_pill, card, card_header, chip, chip_hover, eyebrow, glyph, hsla, icon, mono,
     popover_surface, theme,
 };
+use crate::wallpaper::WallpaperSource;
 use crate::widget_grid::{Footprint, Slot, WidgetKind};
 use crate::win32;
 
@@ -112,6 +113,7 @@ impl DesktopCanvas {
             (WidgetKind::Night, AnyView::from(cx.new(|cx| SleepCard::new(store.clone(), cx)))),
             (WidgetKind::Projects, AnyView::from(cx.new(|cx| ProjectsCard::new(store.clone(), cx)))),
             (WidgetKind::QuickLaunch, AnyView::from(cx.new(|cx| QuickLaunchWidget::new(store.clone(), cx)))),
+            (WidgetKind::Media, AnyView::from(cx.new(|cx| super::media::MediaCard::new(store.clone(), window, cx)))),
         ];
         let subscriptions = vec![
             cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
@@ -155,7 +157,19 @@ impl DesktopCanvas {
         match *target {
             MenuTarget::Canvas => {
                 let hidden = store.read(cx).state.widgets.hidden();
-                let mut items = vec![edit_item];
+                let wallpaper = store.read(cx).state.wallpaper;
+                let wallpaper_store = store.clone();
+                let wallpaper_item = match wallpaper {
+                    WallpaperSource::BlueSpace => MenuItem::new("Use the Windows wallpaper", move |_, cx| {
+                        wallpaper_store
+                            .update(cx, |store, cx| store.set_wallpaper_source(WallpaperSource::Windows, cx));
+                    }),
+                    WallpaperSource::Windows => MenuItem::new("Use the Blue Space sky", move |_, cx| {
+                        wallpaper_store
+                            .update(cx, |store, cx| store.set_wallpaper_source(WallpaperSource::BlueSpace, cx));
+                    }),
+                };
+                let mut items = vec![edit_item, wallpaper_item];
                 items.extend(hidden.into_iter().map(|kind| {
                     let store = store.clone();
                     MenuItem::new(format!("Add {}", kind.title()), move |_, cx| {
@@ -332,6 +346,9 @@ fn configure_item(kind: WidgetKind, store: &Entity<Store>) -> Option<MenuItem> {
         }),
         WidgetKind::Workspace | WidgetKind::Night => MenuItem::new("Configure in Settings…", move |_, cx| {
             store.update(cx, |store, cx| store.open_settings(Some("desktop"), cx));
+        }),
+        WidgetKind::Media => MenuItem::new("Sound settings…", |_, _| {
+            let _ = win32::shell_open("ms-settings:apps-volume", None, None, None);
         }),
         WidgetKind::Projects => return None, // The card has its own Pin folder action.
     })

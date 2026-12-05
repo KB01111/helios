@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor as Corner, Context, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
-    anchored, deferred, div, point, px,
+    Anchor as Corner, Animation, AnimationExt, Context, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    Window, anchored, deferred, div, ease_out_quint, point, px,
 };
 
 use super::widgets::tooltip;
@@ -82,6 +82,10 @@ pub struct ControlCenter {
     brightness_generation: Generations,
     brightness_writes: Writes<u8>,
     g_helper: Option<PathBuf>,
+    /// Counts openings, so each one plays the entrance once.
+    opened: u64,
+    /// Opened from elsewhere (the dock): take keyboard focus at the next paint.
+    focus_pending: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -91,10 +95,22 @@ impl ControlCenter {
             cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
             cx.subscribe(&store, |this, _, event, cx| {
                 if matches!(event, StoreEvent::ResetView | StoreEvent::Drawer) && this.open {
-                    this.open = false;
-                    cx.notify();
+                    this.set_open(false, cx);
                 } else if *event == StoreEvent::Windowed && this.open {
                     cx.notify();
+                } else if *event == StoreEvent::OpenControlCenter && !this.open {
+                    this.set_open(true, cx);
+                    this.focus_pending = true;
+                    this.refresh(cx);
+                } else if *event == StoreEvent::Volume && this.open && !this.audio_writes.active {
+                    // Volume keys or another app moved the volume: follow it live.
+                    if let Some(change) = this.store.read(cx).last_volume {
+                        let audio = Some(Audio { volume: change.volume, muted: change.muted });
+                        if this.audio != audio {
+                            this.audio = audio;
+                            cx.notify();
+                        }
+                    }
                 }
             }),
         ];
@@ -116,6 +132,8 @@ impl ControlCenter {
             brightness_generation: Generations::default(),
             brightness_writes: Writes::default(),
             g_helper: None,
+            opened: 0,
+            focus_pending: false,
             _subscriptions: subscriptions,
         };
         if open {
@@ -132,7 +150,7 @@ impl ControlCenter {
         if self.open {
             self.close(cx);
         } else if self.closed_at.is_none_or(|at| at.elapsed() > Duration::from_millis(250)) {
-            self.open = true;
+            self.set_open(true, cx);
             window.focus(&self.focus, cx);
             self.refresh(cx);
             cx.notify();
@@ -141,10 +159,19 @@ impl ControlCenter {
 
     fn close(&mut self, cx: &mut Context<Self>) {
         if self.open {
-            self.open = false;
+            self.set_open(false, cx);
             self.closed_at = Some(Instant::now());
-            cx.notify();
         }
+    }
+
+    /// The one place the open state changes, so the store (and with it the volume OSD) always knows.
+    fn set_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.open = open;
+        if open {
+            self.opened += 1;
+        }
+        self.store.update(cx, |store, _| store.set_control_center_open(open));
+        cx.notify();
     }
 
     /// Reads every system value again, each on its own worker so a slow one (WMI brightness) never holds up the
@@ -431,6 +458,9 @@ impl Render for ControlCenter {
         if !self.open {
             return div().into_any_element();
         }
+        if std::mem::take(&mut self.focus_pending) {
+            window.focus(&self.focus, cx);
+        }
         let t = theme(cx);
         let windowed = self.store.read(cx).state.windowed;
         let entity = cx.entity();
@@ -645,7 +675,14 @@ impl Render for ControlCenter {
                         .child(div().flex().flex_wrap().gap(px(8.)).children(tiles))
                         .when(has_sliders, |this| this.child(sliders))
                         .child(div().h(px(1.)).bg(hsla(t.color.divider)))
-                        .child(links),
+                        .child(links)
+                        // Drops in from the status cluster: a short fade and an 8 px slide, once per opening.
+                        .with_animation(
+                            ElementId::NamedInteger("control-center-enter".into(), self.opened),
+                            Animation::new(Duration::from_millis(if win32::animations_enabled() { 180 } else { 1 }))
+                                .with_easing(ease_out_quint()),
+                            |panel, delta| panel.opacity(delta).mt(px(-8. * (1. - delta))),
+                        ),
                 ),
         )
         .with_priority(2)

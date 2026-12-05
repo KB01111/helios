@@ -69,6 +69,10 @@ pub mod glyph {
     pub const CONTROLS: &str = "icons/sliders-horizontal.svg";
     pub const MONITOR: &str = "icons/monitor.svg";
     pub const PALETTE: &str = "icons/palette.svg";
+    pub const PLAY: &str = "icons/play.svg";
+    pub const PAUSE: &str = "icons/pause.svg";
+    pub const NEXT: &str = "icons/skip-forward.svg";
+    pub const PREVIOUS: &str = "icons/skip-back.svg";
 }
 
 pub fn ui_fallbacks() -> FontFallbacks {

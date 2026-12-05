@@ -20,7 +20,8 @@ helios-theme = { path = "../../crates/helios-theme" }
 anyhow = "1"
 futures = "0.3"
 hdrhistogram = { version = "7", default-features = false }
-image = { version = "0.25", default-features = false }
+# Decoders for cover art (GSMTC thumbnails) and the Windows wallpaper.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "bmp"] }
 notify = { version = "8", default-features = false }
 raw-window-handle = "0.6"
 serde = { version = "1", features = ["derive"] }
@@ -29,10 +30,14 @@ smallvec = "1"
 tokio = { version = "1.54", features = ["rt", "net", "io-util", "sync", "macros"] }
 
 [target.'cfg(windows)'.dependencies]
+# `#[implement]` (Core Audio callbacks) expands to paths in windows-core.
+windows-core = "0.62"
 windows = { version = "0.62", features = [
     "Devices_Radios",
     "Foundation",
     "Foundation_Collections",
+    "Media_Control",
+    "Storage_Streams",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Dwm",

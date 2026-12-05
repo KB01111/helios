@@ -14,7 +14,10 @@ use smallvec::smallvec;
 use windows::Win32::Foundation::HWND;
 
 use crate::ipc::ShellIpc;
+use crate::media::{MediaCommand, MediaHandle, NowPlaying};
+use crate::quick::VolumeChange;
 use crate::state::{self, Project, ShellState};
+use crate::wallpaper::{Picture, WallpaperSource};
 use crate::win32::{self, AppEntry, TaskWindow};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +35,14 @@ pub enum StoreEvent {
     Hub,
     /// The widget layout or the Edit widgets mode changed.
     Widgets,
+    /// The media session (track, playback state, timeline or art) changed.
+    Media,
+    /// The default speaker's volume or mute changed (see [`Store::last_volume`]).
+    Volume,
+    /// The wallpaper source or picture changed.
+    Wallpaper,
+    /// Something asked for the Control Center (the dock's quick settings button).
+    OpenControlCenter,
 }
 
 /// A dock entry: an app with open windows, or a pinned one.
@@ -83,6 +94,17 @@ pub struct Store {
     pub editing_widgets: bool,
     /// The widget canvas's size in cells, as last laid out. Layout edits are checked against it.
     pub widget_canvas: (u8, u8),
+    /// The current media session, pushed by [`crate::media`].
+    pub now_playing: Option<NowPlaying>,
+    media: Option<MediaHandle>,
+    /// The latest volume change Core Audio reported.
+    pub last_volume: Option<VolumeChange>,
+    /// While the Control Center is open its own slider shows the volume, so the OSD stays away.
+    pub control_center_open: bool,
+    /// The decoded Windows wallpaper, while [`ShellState::wallpaper`] asks for it.
+    pub wallpaper: Option<Picture>,
+    wallpaper_read: u64,
+    _wallpaper_watcher: Option<notify::RecommendedWatcher>,
 }
 
 impl EventEmitter<StoreEvent> for Store {}
@@ -171,9 +193,20 @@ impl Store {
             notice: None,
             editing_widgets: false,
             widget_canvas: (3, 5),
+            now_playing: None,
+            media: None,
+            last_volume: None,
+            control_center_open: false,
+            wallpaper: None,
+            wallpaper_read: 0,
+            _wallpaper_watcher: None,
         };
         store.read_projects(cx);
         store.load_apps(cx);
+        store.watch_media(cx);
+        store.watch_volume(cx);
+        store.watch_wallpaper(cx);
+        store.read_wallpaper(cx);
         store
     }
 
@@ -320,6 +353,145 @@ impl Store {
             self.hub = hub;
             cx.emit(StoreEvent::Hub);
         }
+    }
+
+    // Media, volume and wallpaper ----------------------------------------------------------------------------------
+
+    /// Starts the media thread and applies its snapshots. Only real changes repaint the media views.
+    fn watch_media(&mut self, cx: &mut Context<Self>) {
+        let (updates, mut snapshots) = unbounded::<Option<NowPlaying>>();
+        self.media = crate::media::start(updates);
+        cx.spawn(async move |this, cx| {
+            while let Some(snapshot) = snapshots.next().await {
+                let alive = this.update(cx, |store, cx| {
+                    if store.now_playing != snapshot {
+                        store.now_playing = snapshot;
+                        cx.emit(StoreEvent::Media);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn media_command(&self, command: MediaCommand) {
+        if let Some(media) = &self.media {
+            media.send(command);
+        }
+    }
+
+    /// The player's name: the app list's name for its AppUserModelID when there is one.
+    pub fn player_name(&self, app_id: &str) -> String {
+        self.apps
+            .iter()
+            .find(|app| app.id.eq_ignore_ascii_case(app_id))
+            .map(|app| app.name.clone())
+            .unwrap_or_else(|| crate::media::player_name(app_id))
+    }
+
+    /// Brings the player forward: one of its windows when it has any, otherwise it is started.
+    pub fn show_player(&mut self, cx: &mut Context<Self>) {
+        let Some(app_id) = self.now_playing.as_ref().map(|playing| playing.app_id.clone()) else { return };
+        let exe_name = |path: &str| Path::new(path).file_name().map(|n| n.to_string_lossy().to_lowercase());
+        let wanted = app_id.to_lowercase();
+        let window = self.windows.iter().find(|window| {
+            window.app_id.as_deref().is_some_and(|id| id.eq_ignore_ascii_case(&app_id))
+                || exe_name(&window.exe).is_some_and(|name| name == wanted || name == format!("{wanted}.exe"))
+        });
+        if let Some(window) = window.cloned() {
+            win32::focus_task_window(&window);
+        } else if let Some(app) = self.app(&app_id).cloned() {
+            self.launch(&app, false, cx);
+        }
+    }
+
+    /// Follows the default speaker's volume. The OSD decides whether to show each change.
+    fn watch_volume(&mut self, cx: &mut Context<Self>) {
+        let (changes, mut received) = unbounded::<VolumeChange>();
+        crate::quick::watch_audio(changes);
+        cx.spawn(async move |this, cx| {
+            while let Some(change) = received.next().await {
+                let alive = this.update(cx, |store, cx| {
+                    store.last_volume = Some(change);
+                    cx.emit(StoreEvent::Volume);
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn set_control_center_open(&mut self, open: bool) {
+        self.control_center_open = open;
+    }
+
+    pub fn open_control_center(&mut self, cx: &mut Context<Self>) {
+        cx.emit(StoreEvent::OpenControlCenter);
+    }
+
+    pub fn set_wallpaper_source(&mut self, source: WallpaperSource, cx: &mut Context<Self>) {
+        if self.state.wallpaper == source {
+            return;
+        }
+        self.state.wallpaper = source;
+        self.save();
+        self.read_wallpaper(cx);
+        cx.emit(StoreEvent::Wallpaper);
+    }
+
+    /// Decodes the Windows wallpaper on a worker when it is the chosen source; drops it otherwise.
+    fn read_wallpaper(&mut self, cx: &mut Context<Self>) {
+        self.wallpaper_read += 1;
+        if self.state.wallpaper != WallpaperSource::Windows {
+            if self.wallpaper.take().is_some() {
+                cx.emit(StoreEvent::Wallpaper);
+            }
+            return;
+        }
+        let generation = self.wallpaper_read;
+        let target = win32::primary_screen_pixels();
+        let decode = cx.background_spawn(async move {
+            crate::wallpaper::windows_wallpaper().and_then(|path| crate::wallpaper::decode(&path, target))
+        });
+        cx.spawn(async move |this, cx| {
+            let picture = decode.await;
+            let _ = this.update(cx, |store, cx| {
+                if store.wallpaper_read != generation {
+                    return;
+                }
+                if picture.is_none() {
+                    store.notice = Some("Windows has no wallpaper picture to show; keeping the Blue Space sky.".into());
+                    cx.emit(StoreEvent::Hub);
+                }
+                store.wallpaper = picture;
+                cx.emit(StoreEvent::Wallpaper);
+            });
+        })
+        .detach();
+    }
+
+    /// Re-reads the wallpaper when Windows writes a new one (Personalization, a slideshow), debounced.
+    fn watch_wallpaper(&mut self, cx: &mut Context<Self>) {
+        let Some(file) = crate::wallpaper::themes_folder().map(|f| f.join(crate::wallpaper::TRANSCODED)) else {
+            return;
+        };
+        let (poke, mut pokes) = unbounded::<()>();
+        self._wallpaper_watcher = crate::theme::watch(&file, poke).ok();
+        cx.spawn(async move |this, cx| {
+            while pokes.next().await.is_some() {
+                cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+                while pokes.try_recv().is_ok() {}
+                if this.update(cx, |store, cx| store.read_wallpaper(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     // Projects ----------------------------------------------------------------------------------------------

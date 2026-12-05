@@ -15,6 +15,10 @@ macro_rules! icons {
 
 icons!(
     "wifi",
+    "play",
+    "pause",
+    "skip-forward",
+    "skip-back",
     "volume-2",
     "house",
     "power",

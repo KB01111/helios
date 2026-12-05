@@ -41,9 +41,10 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
-    EVENT_SYSTEM_MINIMIZESTART, EnumWindows, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetForegroundWindow,
-    GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-    IsZoomed, OBJID_WINDOW, PostMessageW, SC_MONITORPOWER, SPI_GETCLIENTAREAANIMATION, SW_RESTORE, SW_SHOWNORMAL,
+    EVENT_SYSTEM_MINIMIZESTART, EnumWindows, FindWindowW, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GetAncestor,
+    GetForegroundWindow, GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, OBJID_WINDOW, PostMessageW, SC_MONITORPOWER,
+    SM_CXSCREEN, SM_CYSCREEN, SPI_GETCLIENTAREAANIMATION, SPI_GETDESKWALLPAPER, SW_RESTORE, SW_SHOWNORMAL,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetForegroundWindow, SetWindowLongPtrW, ShowWindowAsync,
     SystemParametersInfoW, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_SYSCOMMAND, WS_EX_APPWINDOW,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
@@ -464,6 +465,37 @@ pub fn animations_enabled() -> bool {
         );
     }
     enabled.as_bool()
+}
+
+/// The primary display's size in physical pixels (the shell is per-monitor DPI aware).
+pub fn primary_screen_pixels() -> (u32, u32) {
+    // SAFETY: plain metric queries.
+    let (width, height) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    (width.max(640) as u32, height.max(480) as u32)
+}
+
+/// The file Windows uses for the desktop wallpaper, when it uses one (not a solid color or Spotlight).
+pub fn desktop_wallpaper_path() -> Option<PathBuf> {
+    let mut buffer = [0u16; MAX_PATH as usize];
+    // SAFETY: SPI_GETDESKWALLPAPER writes at most `uiParam` UTF-16 units (NUL included) into the buffer.
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETDESKWALLPAPER,
+            buffer.len() as u32,
+            Some(buffer.as_mut_ptr().cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .ok()?;
+    }
+    let len = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+    (len > 0).then(|| PathBuf::from(String::from_utf16_lossy(&buffer[..len])))
+}
+
+/// Whether Explorer's taskbar is on screen. When it is, Windows draws its own volume flyout and Helios stays quiet;
+/// in Xbox mode or Helios mode there is no taskbar, and the shell's own OSD takes over.
+pub fn explorer_taskbar_visible() -> bool {
+    // SAFETY: a class-name lookup and a visibility query on whatever window it returns.
+    unsafe { FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()).is_ok_and(|tray| IsWindowVisible(tray).as_bool()) }
 }
 
 fn process_identity(pid: u32) -> Option<(String, Option<String>)> {
