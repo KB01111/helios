@@ -14,7 +14,7 @@ use smallvec::smallvec;
 use windows::Win32::Foundation::HWND;
 
 use crate::ipc::ShellIpc;
-use crate::state::{self, Project, ShellState};
+use crate::state::{self, CodingApp, Project, SharedProjects, ShellState};
 use crate::win32::{self, AppEntry, TaskWindow};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,6 +71,9 @@ pub struct Store {
     icon_requests: UnboundedSender<(String, String)>,
     pub projects: Vec<Project>,
     project_read: u64,
+    shared_projects_loaded: bool,
+    pub coding_app: Option<CodingApp>,
+    pending_projects: Vec<ShellMessage>,
     pub dock: Rc<[DockApp]>,
     windows: Vec<TaskWindow>,
     pub drawer: Option<Drawer>,
@@ -106,9 +109,6 @@ const STARTER_APPS: &[&str] = &[
     "Obsidian",
     "Notion",
 ];
-/// Coding apps the Projects card offers, most preferred first.
-const CODING_APPS: &[&str] = &["T3 Code", "Cursor", "Visual Studio Code", "Antigravity", "Zed"];
-
 fn skip_app(name: &str) -> bool {
     let lower = name.to_lowercase();
     ["uninstall", "readme", "documentation", "help and support", "release notes", "website", "license"]
@@ -155,6 +155,9 @@ impl Store {
         let mut store = Self {
             projects: Vec::new(),
             project_read: 0,
+            shared_projects_loaded: false,
+            coding_app: None,
+            pending_projects: Vec::new(),
             state,
             state_path,
             apps: Vec::new(),
@@ -271,6 +274,26 @@ impl Store {
         cx.emit(StoreEvent::Mode);
     }
 
+    pub fn select_mode(&mut self, mode: ShellMode, cx: &mut Context<Self>) {
+        let destination = match mode {
+            ShellMode::Work => None,
+            ShellMode::Play => Some("helios-launcher://play"),
+            ShellMode::Games => Some("helios-launcher://library"),
+        };
+        // Protocol activation also redirects to the running hub. A stale pipe session cannot swallow a click.
+        if let Some(uri) = destination
+            && let Err(error) = win32::shell_open(uri, None, None, None)
+        {
+            self.notice = Some(format!("Could not open Helios Launcher: {error}"));
+            cx.emit(StoreEvent::Hub);
+            return;
+        }
+        if self.notice.take().is_some() {
+            cx.emit(StoreEvent::Hub);
+        }
+        self.set_mode(mode, cx);
+    }
+
     pub fn toggle_telemetry(&mut self, cx: &mut Context<Self>) {
         self.state.telemetry_visible = !self.state.telemetry_visible;
         self.save();
@@ -310,6 +333,11 @@ impl Store {
         self.hub = Some(client);
         self.send(ShellMessage::Mode { mode: self.state.mode });
         self.send(ShellMessage::RunningApps { apps: self.running_apps() });
+        if matches!(self.hub.as_deref(), Some("helios-hub")) {
+            for edit in std::mem::take(&mut self.pending_projects) {
+                self.send(edit);
+            }
+        }
         cx.emit(StoreEvent::Hub);
     }
 
@@ -324,23 +352,39 @@ impl Store {
 
     // Projects ----------------------------------------------------------------------------------------------
 
-    fn read_projects(&mut self, cx: &mut Context<Self>) {
+    pub fn read_projects(&mut self, cx: &mut Context<Self>) {
         self.project_read += 1;
         let generation = self.project_read;
         let folders = self.state.pinned_folders.clone();
-        let requested = folders.clone();
+        let shared = self.state_path.with_file_name(state::PROJECTS_FILE_NAME);
         let read = cx.background_spawn(async move {
             let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
-            folders.iter().map(|f| Project::read(f, home.as_deref())).collect::<Vec<_>>()
+            if let Some(snapshot) = SharedProjects::load(&shared) {
+                let projects = snapshot
+                    .projects
+                    .into_iter()
+                    .map(|entry| {
+                        let mut project = Project::read(&entry.path, home.as_deref());
+                        project.name = entry.name;
+                        project
+                    })
+                    .collect();
+                (true, projects, snapshot.coding_app)
+            } else {
+                let projects = folders.iter().map(|f| Project::read(f, home.as_deref())).collect();
+                (false, projects, None)
+            }
         });
         cx.spawn(async move |this, cx| {
-            let projects = read.await;
+            let (shared, projects, coding_app) = read.await;
             let _ = this.update(cx, |store, cx| {
-                if store.project_read == generation
-                    && store.state.pinned_folders == requested
-                    && store.projects != projects
-                {
+                if store.project_read != generation || (store.shared_projects_loaded && !shared) {
+                    return;
+                }
+                store.shared_projects_loaded = shared;
+                if store.projects != projects || store.coding_app != coding_app {
                     store.projects = projects;
+                    store.coding_app = coding_app;
                     cx.emit(StoreEvent::Projects);
                 }
             });
@@ -348,28 +392,36 @@ impl Store {
         .detach();
     }
 
-    pub fn pin_folder(&mut self, folder: &str, cx: &mut Context<Self>) {
-        if self.state.pin_folder(folder) {
-            self.save();
-            self.read_projects(cx);
+    pub fn edit_project(&mut self, folder: &str, pin: bool, cx: &mut Context<Self>) {
+        let edit = if pin {
+            ShellMessage::PinFolder { path: folder.into() }
+        } else {
+            ShellMessage::UnpinFolder { path: folder.into() }
+        };
+        if self.hub_sessions.values().any(|client| client == "helios-hub") {
+            self.send(edit);
+        } else if self.ipc.is_none() {
+            self.notice = Some("The Helios Launcher connection is unavailable.".into());
+            cx.emit(StoreEvent::Hub);
+        } else if self.pending_projects.len() >= 32 {
+            self.notice = Some("Waiting for Helios Launcher to apply the project changes.".into());
+            cx.emit(StoreEvent::Hub);
+        } else {
+            if let Err(error) = win32::shell_open("helios-launcher://home", None, None, None) {
+                self.notice = Some(format!("Could not open Helios Launcher: {error}"));
+                cx.emit(StoreEvent::Hub);
+                return;
+            }
+            self.pending_projects.push(edit);
         }
     }
 
-    pub fn unpin_folder(&mut self, folder: &str, cx: &mut Context<Self>) {
-        if self.state.unpin_folder(folder) {
-            self.projects.retain(|project| !state::same_folder(&project.path.to_string_lossy(), folder));
-            cx.emit(StoreEvent::Projects);
+    pub fn edit_legacy_project(&mut self, path: &str, pin: bool, cx: &mut Context<Self>) {
+        if !self.shared_projects_loaded && if pin { self.state.pin_folder(path) } else { self.state.unpin_folder(path) }
+        {
             self.save();
             self.read_projects(cx);
         }
-    }
-
-    pub fn coding_app(&self) -> Option<&AppEntry> {
-        CODING_APPS.iter().find_map(|name| {
-            self.apps
-                .iter()
-                .find(|a| a.name.eq_ignore_ascii_case(name) && a.target.as_deref().is_some_and(|t| t.ends_with(".exe")))
-        })
     }
 
     // Apps --------------------------------------------------------------------------------------------------
@@ -447,8 +499,11 @@ impl Store {
 
     // Running windows ---------------------------------------------------------------------------------------
 
-    /// Rescans windows (after a coalesced WinEvent burst). Emits only when the dock would change.
+    /// Rescans windows only while the dock can be seen. Foreground changes wake the scan on return.
     pub fn refresh_windows(&mut self, cx: &mut Context<Self>) {
+        if self.hwnd.is_none_or(win32::desktop_occluded) {
+            return;
+        }
         let windows = win32::task_windows();
         if windows != self.windows {
             self.windows = windows;
@@ -574,6 +629,5 @@ pub fn create(data_dir: &Path, ipc: Option<ShellIpc>, cx: &mut App) -> (Entity<S
         }
     })
     .detach();
-    store.update(cx, |store, cx| store.refresh_windows(cx));
     (store, events)
 }

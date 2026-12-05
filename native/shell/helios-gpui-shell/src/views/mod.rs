@@ -49,8 +49,8 @@ pub fn apply_hub_message(store: &mut Store, message: ShellMessage, cx: &mut Cont
     match message {
         ShellMessage::Mode { mode } => store.set_mode(mode, cx),
         ShellMessage::ThemeChanged => cx.defer(reload_theme),
-        ShellMessage::PinFolder { path } => store.pin_folder(&path, cx),
-        ShellMessage::UnpinFolder { path } => store.unpin_folder(&path, cx),
+        ShellMessage::PinFolder { path } => store.edit_legacy_project(&path, true, cx),
+        ShellMessage::UnpinFolder { path } => store.edit_legacy_project(&path, false, cx),
         ShellMessage::Launch { target } => {
             let _ = crate::win32::shell_open(&target, None, None, None);
         }

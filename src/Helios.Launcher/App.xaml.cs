@@ -50,6 +50,13 @@ public partial class App : Application
     {
         WinRT.ComWrappersSupport.InitializeComWrappers();
         var activation = AppInstance.GetCurrent().GetActivatedEventArgs();
+        if (activation.Data is global::Windows.ApplicationModel.Activation.IStartupTaskActivatedEventArgs startup
+            && startup.TaskId == DesktopShellStartup.TaskId)
+        {
+            if (XboxMode.IsActive() != true)
+                DesktopShellStartup.TryOpen(out _);
+            return;
+        }
         var primary = AppInstance.FindOrRegisterForKey("HeliosLauncher");
         // Headless inspection runs beside any Helios already open, and never hands it the foreground.
         if (!primary.IsCurrent && !Inspection.Enabled)

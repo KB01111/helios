@@ -132,6 +132,21 @@ fn main() {
         })
         .detach();
 
+        let (projects_tx, mut projects_changes) = unbounded::<()>();
+        let watcher = theme::watch(&data_dir.join(state::PROJECTS_FILE_NAME), projects_tx).ok();
+        let weak = store.downgrade();
+        cx.spawn(async move |cx| {
+            let _watcher = watcher;
+            while projects_changes.next().await.is_some() {
+                cx.background_executor().timer(Duration::from_millis(120)).await;
+                while projects_changes.try_recv().is_ok() {}
+                if weak.update(cx, store::Store::read_projects).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
         cx.bind_keys([
             KeyBinding::new("ctrl-shift-f", ToggleTelemetry, None),
             KeyBinding::new("f11", ToggleWindowed, None),
@@ -167,7 +182,10 @@ fn main() {
             if let Some(hwnd) = hwnd {
                 win32::style_shell_window(hwnd, !windowed);
             }
-            store_for_window.update(cx, |store, _| store.hwnd = hwnd);
+            store_for_window.update(cx, |store, cx| {
+                store.hwnd = hwnd;
+                store.refresh_windows(cx);
+            });
             cx.new(|cx| views::HomeView::new(store_for_window.clone(), window, cx))
         });
         if let Err(error) = window {

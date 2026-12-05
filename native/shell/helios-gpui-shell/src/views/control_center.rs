@@ -57,7 +57,7 @@ enum AudioEdit {
 }
 
 impl AudioEdit {
-    fn apply(self) {
+    fn apply(self) -> Option<Audio> {
         match self {
             Self::Volume(volume) => quick::set_volume(volume),
             Self::Mute(muted) => quick::set_muted(muted),
@@ -68,6 +68,7 @@ impl AudioEdit {
 pub struct ControlCenter {
     store: Entity<Store>,
     focus: FocusHandle,
+    trigger: FocusHandle,
     open: bool,
     /// When it last closed: a click on the trigger that closed it (as a click outside) must not reopen it.
     closed_at: Option<Instant>,
@@ -86,7 +87,7 @@ pub struct ControlCenter {
 }
 
 impl ControlCenter {
-    pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
+    pub fn new(store: Entity<Store>, trigger: FocusHandle, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![
             cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
             cx.subscribe(&store, |this, _, event, cx| {
@@ -103,6 +104,7 @@ impl ControlCenter {
         let mut center = Self {
             store,
             focus: cx.focus_handle(),
+            trigger,
             open,
             closed_at: None,
             audio: None,
@@ -131,6 +133,7 @@ impl ControlCenter {
     pub fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.open {
             self.close(cx);
+            window.focus(&self.trigger, cx);
         } else if self.closed_at.is_none_or(|at| at.elapsed() > Duration::from_millis(250)) {
             self.open = true;
             window.focus(&self.focus, cx);
@@ -206,11 +209,12 @@ impl ControlCenter {
 
     /// Runs one writer per queue. Only the UI thread touches pending edits, so finishing a write and
     /// choosing the next one cannot race a new submission.
-    fn queue_write<T: Send + 'static>(
+    fn queue_write<T: Send + 'static, R: Send + 'static>(
         &mut self,
         value: T,
         queue: fn(&mut Self) -> &mut Writes<T>,
-        apply: fn(T),
+        apply: fn(T) -> R,
+        finish: fn(&mut Self, R),
         latest_only: bool,
         cx: &mut Context<Self>,
     ) {
@@ -227,11 +231,15 @@ impl ControlCenter {
         cx.spawn(async move |this, cx| {
             let mut value = value;
             loop {
-                executor.spawn(async move { apply(value) }).await;
-                let next = this.update(cx, |this, _| {
+                let result = executor.spawn(async move { apply(value) }).await;
+                let next = this.update(cx, |this, cx| {
                     let writes = queue(this);
                     let next = writes.pending.pop_front();
                     writes.active = next.is_some();
+                    if next.is_none() {
+                        finish(this, result);
+                        cx.notify();
+                    }
                     next
                 });
                 let Ok(Some(next)) = next else { break };
@@ -247,9 +255,18 @@ impl ControlCenter {
             return;
         }
         audio.volume = volume;
-        audio.muted = false;
+        if volume > 0. {
+            audio.muted = false;
+        }
         self.audio_generation.edit += 1;
-        self.queue_write(AudioEdit::Volume(volume), |this| &mut this.audio_writes, AudioEdit::apply, false, cx);
+        self.queue_write(
+            AudioEdit::Volume(volume),
+            |this| &mut this.audio_writes,
+            AudioEdit::apply,
+            |this, confirmed| this.audio = confirmed,
+            false,
+            cx,
+        );
         cx.notify();
     }
 
@@ -258,7 +275,14 @@ impl ControlCenter {
         audio.muted = !audio.muted;
         let muted = audio.muted;
         self.audio_generation.edit += 1;
-        self.queue_write(AudioEdit::Mute(muted), |this| &mut this.audio_writes, AudioEdit::apply, false, cx);
+        self.queue_write(
+            AudioEdit::Mute(muted),
+            |this| &mut this.audio_writes,
+            AudioEdit::apply,
+            |this, confirmed| this.audio = confirmed,
+            false,
+            cx,
+        );
         cx.notify();
     }
 
@@ -269,7 +293,7 @@ impl ControlCenter {
         }
         self.brightness = Some(percent);
         self.brightness_generation.edit += 1;
-        self.queue_write(percent, |this| &mut this.brightness_writes, quick::set_brightness, true, cx);
+        self.queue_write(percent, |this| &mut this.brightness_writes, quick::set_brightness, |_, ()| {}, true, cx);
         cx.notify();
     }
 
@@ -310,6 +334,8 @@ fn tile(
     let accent = hsla(t.color.accent);
     div()
         .id(id)
+        .tab_index(0)
+        .focus_visible(|s| s.border_color(hsla(t.color.accent_bright)))
         .w(px((INNER - 8.) / 2.))
         .h(px(52.))
         .px(px(10.))
@@ -361,29 +387,50 @@ fn slider(
 ) -> impl IntoElement {
     let lit = quick::lit_segments(value);
     let on = if dimmed { hsla(t.color.text_secondary) } else { hsla(t.color.text_primary) };
-    div().flex_1().h(px(20.)).flex().items_center().gap(px(2.)).children((0..SEGMENTS).map(move |index| {
-        let set_down = on_set.clone();
-        let set_drag = on_set.clone();
-        let value = quick::segment_value(index);
-        div()
-            .id(ElementId::NamedInteger(id.into(), index as u64))
-            .flex_1()
-            .h_full()
-            .flex()
-            .items_center()
-            .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| set_down(value, window, cx))
-            .on_mouse_move(move |event, window, cx| {
-                if event.pressed_button == Some(MouseButton::Left) {
-                    set_drag(value, window, cx);
-                }
-            })
-            .child(div().w_full().h(px(6.)).rounded(px(2.)).bg(if index < lit {
-                on
-            } else {
-                gpui::white().opacity(0.10)
-            }))
-    }))
+    let set_key = on_set.clone();
+    div()
+        .id(id)
+        .tab_index(0)
+        .focus_visible(|s| s.border_1().border_color(hsla(t.color.accent_bright)))
+        .on_key_down(move |event, window, cx| {
+            let next = match event.keystroke.key.as_str() {
+                "left" | "down" => value - 0.05,
+                "right" | "up" => value + 0.05,
+                "home" => 0.,
+                "end" => 1.,
+                _ => return,
+            };
+            cx.stop_propagation();
+            set_key(next.clamp(0., 1.), window, cx);
+        })
+        .flex_1()
+        .h(px(20.))
+        .flex()
+        .items_center()
+        .gap(px(2.))
+        .children((0..SEGMENTS).map(move |index| {
+            let set_down = on_set.clone();
+            let set_drag = on_set.clone();
+            let value = quick::segment_value(index);
+            div()
+                .id(ElementId::NamedInteger(id.into(), index as u64))
+                .flex_1()
+                .h_full()
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| set_down(value, window, cx))
+                .on_mouse_move(move |event, window, cx| {
+                    if event.pressed_button == Some(MouseButton::Left) {
+                        set_drag(value, window, cx);
+                    }
+                })
+                .child(div().w_full().h(px(6.)).rounded(px(2.)).bg(if index < lit {
+                    on
+                } else {
+                    gpui::white().opacity(0.10)
+                }))
+        }))
 }
 
 /// A Settings shortcut: icon over a short label.
@@ -396,6 +443,8 @@ fn link(
 ) -> impl IntoElement {
     div()
         .id(id)
+        .tab_index(0)
+        .focus_visible(|s| s.border_1().border_color(hsla(t.color.accent_bright)))
         .w(px((INNER - 12.) / 3.))
         .h(px(52.))
         .flex()
@@ -486,7 +535,7 @@ impl Render for ControlCenter {
                 &t,
                 "cc-window",
                 if windowed { glyph::FULL_SCREEN } else { glyph::WINDOWED },
-                "Helios mode",
+                "Desktop view",
                 if windowed { "Windowed" } else { "Full screen" },
                 !windowed,
             )
@@ -523,6 +572,8 @@ impl Render for ControlCenter {
                     .child(
                         div()
                             .id("cc-mute")
+                            .tab_index(0)
+                            .focus_visible(|s| s.border_1().border_color(hsla(t.color.accent_bright)))
                             .flex_none()
                             .size(px(26.))
                             .flex()
@@ -601,6 +652,8 @@ impl Render for ControlCenter {
             .child(
                 div()
                     .id("cc-helios")
+                    .tab_index(0)
+                    .focus_visible(|s| s.border_1().border_color(hsla(t.color.accent_bright)))
                     .w(px((INNER - 12.) / 3.))
                     .h(px(52.))
                     .flex()
@@ -630,15 +683,19 @@ impl Render for ControlCenter {
                     popover_surface(&t)
                         .id("control-center")
                         .track_focus(&self.focus)
+                        .tab_group()
                         .occlude()
                         .w(px(WIDTH))
                         .p(px(12.))
                         .flex()
                         .flex_col()
                         .gap(px(10.))
-                        .on_action(move |_: &crate::CloseOverlay, _, cx| {
+                        .on_action(move |_: &crate::CloseOverlay, window, cx| {
                             cx.stop_propagation();
-                            close_escape.update(cx, |this, cx| this.close(cx));
+                            close_escape.update(cx, |this, cx| {
+                                this.close(cx);
+                                window.focus(&this.trigger, cx);
+                            });
                         })
                         .on_mouse_down_out(move |_, _, cx| close_outside.update(cx, |this, cx| this.close(cx)))
                         .child(header)

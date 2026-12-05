@@ -162,8 +162,23 @@ public sealed partial class Dashboard
                 ? page : SettingsPage.XboxMode);
             return;
         }
+        if (target == LaunchTarget.Play)
+        {
+            ShowShellHome(HomeFocus.Play, fromDesktop: true);
+            return;
+        }
+        RestoreRequestedHome();
         if (target == LaunchTarget.Library)
             ShowAllGames();
         Navigate(target == LaunchTarget.Library ? Screen.Library : Screen.Home);
+    }
+
+    private void RestoreRequestedHome()
+    {
+        if (!_requestedPlayHome)
+            return;
+        _requestedPlayHome = false;
+        ApplyHomeFocus();
+        ApplyWorkspaceGraphics();
     }
 }

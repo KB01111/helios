@@ -31,8 +31,8 @@ public sealed partial class Dashboard
     {
         Loaded -= LoadLibrary;
         Navigate(_launch.Target == LaunchTarget.Library ? Screen.Library : Screen.Home);
-        if (_launch.Target == LaunchTarget.Settings)
-            _pendingTarget = _launch; // Settings pages need the preferences, so open the page once the intro is done.
+        if (_launch.Target is LaunchTarget.Settings or LaunchTarget.Play)
+            _pendingTarget = _launch; // These destinations need the loaded preferences.
         StartIntro();
         try
         {

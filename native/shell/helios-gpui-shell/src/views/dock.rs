@@ -176,6 +176,8 @@ impl Dock {
             cx.observe_window_visibility(window, |this, visibility, _, cx| {
                 if visibility != WindowVisibility::Visible {
                     this.dismiss(cx);
+                } else {
+                    this.store.update(cx, Store::refresh_windows);
                 }
             }),
             cx.observe_window_activation(window, |this, window, cx| {

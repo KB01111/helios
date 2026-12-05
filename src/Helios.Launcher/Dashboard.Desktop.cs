@@ -44,7 +44,7 @@ public sealed partial class Dashboard
     /// desktop, so Work is this desktop (with Projects as a widget) and Play is the console home. Windowed, Settings >
     /// Appearance > Home picks one.
     /// </summary>
-    private bool DesktopHome => _shellHome ? EffectiveHome == HomeFocus.Work : _preferences.Home == HomeFocus.Work;
+    private bool DesktopHome => EffectiveHome == HomeFocus.Work;
 
     private bool DesktopShowing => DesktopHome && _screen == Screen.Home;
 

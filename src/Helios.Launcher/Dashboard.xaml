@@ -274,11 +274,11 @@
                             </Button>
                             <!-- On the Windows desktop: replace the Windows UI with Helios (Xbox mode with Helios as home). -->
                             <Button x:Name="HeliosModeButton" Style="{StaticResource HeliosDockButton}" MinWidth="40" MinHeight="40" CornerRadius="20"
-                                    Click="HeliosModeClicked" AutomationProperties.Name="Enter Helios mode"
-                                    ToolTipService.ToolTip="Helios mode: replace the Windows desktop with Helios (Ctrl+Shift+M)">
+                                    Click="HeliosModeClicked" AutomationProperties.Name="Enter Helios Gaming Mode"
+                                    ToolTipService.ToolTip="Helios Gaming Mode: replace the Windows desktop with Helios (Ctrl+Shift+M)">
                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                     <FontIcon Glyph="&#xE7F4;" FontSize="14" />
-                                    <TextBlock x:Name="HeliosModeLabel" Text="Helios mode" Visibility="Collapsed" />
+                                    <TextBlock x:Name="HeliosModeLabel" Text="Gaming Mode" Visibility="Collapsed" />
                                 </StackPanel>
                             </Button>
                             <Button x:Name="ExitButton" Style="{StaticResource HeliosDockButton}" MinWidth="40" MinHeight="40" CornerRadius="20"
@@ -593,7 +593,7 @@
                                         </StackPanel>
                                         <StackPanel x:Name="ProjectActions" Orientation="Horizontal" Spacing="8">
                                             <Button x:Name="ProjectCoding" Style="{StaticResource HeliosAccentPill}" Padding="20,8" MinHeight="44" FontSize="15"
-                                                    Click="OpenCodingAppClicked" AutomationProperties.Name="Coding app">
+                                                    Click="ProjectCodingClicked" AutomationProperties.Name="Coding app">
                                                  <StackPanel Orientation="Horizontal" Spacing="10"><FontIcon Glyph="&#xE943;" FontSize="15" /><TextBlock x:Name="ProjectCodingText" Text="Coding app" TextTrimming="CharacterEllipsis" /></StackPanel>
                                             </Button>
                                             <Button Style="{StaticResource HeliosShellAction}" Padding="16,8" Click="ProjectTerminalClicked" AutomationProperties.Name="Terminal here"
@@ -801,7 +801,7 @@
                         <Grid x:Name="SettingsPages" Grid.Row="1" Grid.Column="1" MaxWidth="760" HorizontalAlignment="Left">
                             <Border x:Name="XboxModeCard" Style="{StaticResource HeliosCardStyle}">
                                 <StackPanel Spacing="12">
-                                    <TextBlock Text="Xbox mode" FontSize="22" FontWeight="SemiBold" />
+                                    <TextBlock Text="Helios Gaming Mode" FontSize="22" FontWeight="SemiBold" />
                                     <!-- The one switch that makes Helios the shell: home app, Xbox mode at sign-in and the sign-in task. -->
                                     <ToggleSwitch x:Name="ReplaceDesktopToggle" Header="Use Helios instead of the Windows desktop" Toggled="ReplaceDesktopChanged" />
                                     <TextBlock x:Name="ReplaceDesktopMessage" TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
@@ -824,7 +824,7 @@
                                     <TextBlock x:Name="ModeMessage" TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
                                     <StackPanel Orientation="Horizontal" Spacing="8">
                                         <Button x:Name="ChooseHomeButton" Content="Windows Xbox mode settings" Style="{StaticResource HeliosPill}" Click="OpenModeClicked" />
-                                        <Button x:Name="ModeSwitchButton" Content="Enter Helios mode" Style="{StaticResource HeliosPill}" Click="ModeSwitchClicked" />
+                                        <Button x:Name="ModeSwitchButton" Content="Enter Helios Gaming Mode" Style="{StaticResource HeliosPill}" Click="ModeSwitchClicked" />
                                         <Button x:Name="RestartForModeButton" Content="Restart now" Style="{StaticResource HeliosAccentPill}"
                                                 Visibility="Collapsed" Click="RestartForModeClicked" />
                                     </StackPanel>
@@ -860,6 +860,8 @@
                             <Border x:Name="DesktopCard" Style="{StaticResource HeliosCardStyle}" Visibility="Collapsed">
                                 <StackPanel Spacing="14">
                                     <TextBlock Text="Desktop" FontSize="22" FontWeight="SemiBold" />
+                                    <Button Content="Open Helios Desktop" Style="{StaticResource HeliosPill}" Click="OpenDesktopShellClicked" />
+                                    <Button Content="Windows startup settings" Style="{StaticResource HeliosPill}" Click="DesktopStartupSettingsClicked" />
                                     <TextBlock Text="What Home shows on the wallpaper. Widgets only update while the desktop is on screen, and stop while a game runs."
                                                TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
                                     <ToggleSwitch x:Name="ShellInWindowToggle" Header="Use the Helios desktop in a window" Toggled="PreferenceToggled" />

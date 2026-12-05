@@ -263,7 +263,7 @@ public sealed partial class Dashboard
         if (InHeliosMode)
             commands.Add(Command("helios.desktop", "Return to Windows", "", "exit", "leave", "desktop", "xbox mode", "helios mode"));
         else
-            commands.Add(Command("helios.xbox", "Enter Helios mode", "", "xbox mode", "shell", "full screen experience", "console"));
+            commands.Add(Command("helios.xbox", "Enter Helios Gaming Mode", "", "xbox mode", "helios mode", "shell", "full screen experience", "console"));
         if (!InHeliosMode)
             commands.Add(Command("helios.fullscreen", "Toggle full screen", "", "window", "f11"));
         commands.Add(Command("helios.shell.window",

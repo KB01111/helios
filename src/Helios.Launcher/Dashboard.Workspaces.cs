@@ -31,11 +31,27 @@ public sealed partial class Dashboard
     {
         try
         {
-            var (workspaces, active) = await Task.Run(() => (store.ReadOrSeedWorkspaces(), store.GetSetting(ActiveWorkspaceSetting)));
+            var (workspaces, active) = await Task.Run(() =>
+            {
+                var saved = store.ReadOrSeedWorkspaces();
+                if (store.GetSetting(ShellProjectFile.MigrationSetting) is null)
+                {
+                    var imported = ShellProjectFile.ImportLegacyPins(_window.DataDirectory, saved);
+                    if (!ReferenceEquals(saved, imported))
+                        store.SaveWorkspaces(imported);
+                    store.SetSetting(ShellProjectFile.MigrationSetting, "1");
+                    saved = imported;
+                }
+                return (saved, store.GetSetting(ActiveWorkspaceSetting));
+            });
             if (_closed)
                 return;
             _workspaces = workspaces;
             _activeWorkspaceId = workspaces.Any(workspace => workspace.Id == active) ? active : null;
+            _shellProjectsLoaded = true;
+            while (_pendingShellProjects.TryDequeue(out var edit))
+                ApplyShellProjectEdit(edit.Path, edit.Pin);
+            PublishShellProjects();
             _commandHistory = await Task.Run(store.ReadCommandHistory);
         }
         catch (Exception error) when (IsLocalError(error))
@@ -306,8 +322,11 @@ public sealed partial class Dashboard
             menu.Items.Add(item);
         }
         Add("Open", () => _ = OpenWorkspaceAsync(id));
-        if (workspace.ProjectRoot is not null)
+        if (workspace.ProjectRoot is { } projectRoot)
+        {
             Add("Change project folder…", () => _ = SetProjectFolderAsync(id));
+            Add("Unpin project folder", () => ApplyShellProjectEdit(projectRoot, pin: false));
+        }
         Add("Rename", () => RenameWorkspace(pill, workspace));
         Add("Duplicate", () => SaveWorkspaces([.. _workspaces.Take(index + 1),
             workspace with { Id = Workspace.NewId(workspace.Name, _workspaces.Select(w => w.Id)), Name = $"{workspace.Name} copy" },
@@ -404,6 +423,7 @@ public sealed partial class Dashboard
         try
         {
             await Task.Run(() => store.SaveWorkspaces(workspaces));
+            PublishShellProjects();
         }
         catch (Exception error) when (IsLocalError(error))
         {

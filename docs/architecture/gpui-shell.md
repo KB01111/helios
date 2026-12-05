@@ -22,8 +22,9 @@ helios-gpui-shell.exe (always on, per user)                    Helios.Launcher.e
   no hub? opens helios-launcher://settings/<page>  ───────────►  LaunchRequest → Settings page
 ```
 
-- The shell starts at sign-in (see [the README](../../README.md#the-gpui-desktop-shell)) and is single-instance: the pipe is created with `first_pipe_instance`, so a second copy exits with "already running".
+- The launcher MSIX includes the shell. Its opt-in **Helios Desktop** startup task starts it in a window at regular Windows sign-in. The pipe is created with `first_pipe_instance`, so only one copy runs per user.
 - When the hub is running, Helios Settings (in the top bar's Helios menu or the Control Center) sends `open_settings` over the pipe. When it is not, the shell activates `helios-launcher://settings[/page]`. The page name may contain only letters, digits and dashes. Windows starts the packaged hub, and its `LaunchRequest` opens that page once the intro has finished.
+- Play and Games use `helios-launcher://play` and `helios-launcher://library`. Windows redirects them to the live hub or starts it. Each click requests the destination, including when that mode is already selected.
 - Closing the hub sends `hub_closing`. The shell stays up and keeps the desktop.
 
 ## Protocol (version 1)
@@ -36,10 +37,10 @@ Frames are a little-endian `u32` length and then one UTF-8 JSON object of at mos
 | `type` | Direction | Fields | Meaning |
 | --- | --- | --- | --- |
 | `hello` | both, first | `protocol`, `client` | Handshake. The server waits 5 s for it and drops other versions. |
-| `mode` | both | `mode`: `work` / `play` / `games` | The Work / Play / Games switcher. |
+| `mode` | both | `mode`: `work` / `play` / `games` | The current mode selection. |
 | `open_settings` | shell → hub | `page`: string or null | Bring the hub forward on Settings (`xbox-mode`, `sound`, …). |
 | `theme_changed` | both | | `theme.json` changed. Both sides also watch the file; this covers a missed event. |
-| `pin_folder` / `unpin_folder` | hub → shell | `path` | Projects card. |
+| `pin_folder` / `unpin_folder` | shell → hub | `path` | Add or clear a project folder in the workspace catalog. |
 | `launch` | hub → shell | `target` | Open a path, URI or `shell:AppsFolder\…` id. |
 | `display_off`, `lock` | hub → shell | | Good Night card actions. |
 | `running_apps` | shell → hub | `apps[]`: `path`, `title`, `windows`, `focused` | The dock's running apps, for the hub's own switcher. |
@@ -72,26 +73,28 @@ Data folder:
 
 1. `--data-dir <folder>`, or `HELIOS_DATA_DIR`.
 2. Otherwise, when the shell runs inside the Helios package, the package's `LocalState`.
-3. Otherwise, when the hub is installed, its `%LOCALAPPDATA%\Packages\KB01111.HeliosLauncher_<hash>\LocalState`. This is the usual case: the shell runs unpackaged next to the packaged hub, and both read one `theme.json`.
+3. Otherwise, when running a development build of the shell beside an installed hub, its `%LOCALAPPDATA%\Packages\KB01111.HeliosLauncher_<hash>\LocalState`.
 4. Otherwise `%LOCALAPPDATA%\HeliosLauncher`, which is the hub's own unpackaged fallback.
 
-The shell also keeps `shell-state.json` there. It holds the mode, whether the window is windowed, the telemetry toggle, pinned apps and folders, dock apps and the sleep window.
+The shell keeps its mode, window presentation, telemetry toggle, pinned apps, dock apps, widgets, and sleep window in `shell-state.json`.
+
+The hub owns workspace projects in SQLite. It imports old GPUI folder pins once and writes an atomic `shell-projects.json` projection whenever the workspace list or effective coding app changes. GPUI reads that file even with the hub closed. Folder drops and unpins go back to the hub on the same-user pipe. When needed, the shell opens the hub first and sends the edit after its handshake.
 
 ## Rendering and the frame budget
 
 - **One entity per region:** top bar, telemetry readout, Control Center, grid, widget canvas (and one entity per widget: Clock, Mode, Controls, System, Night, Projects, Quick launch) and dock. Each subscribes only to the `StoreEvent`s it shows.
   - The clock and the Good Night card wake on the minute boundary, not on a fast timer.
-  - The vitals card samples every 2 s, and only while the window is active.
+  - The vitals card samples every 2 s while the desktop can be seen.
 - **Fixed-size regions** are wrapped in `AnyView::cached` with an explicit size. A clock tick repaints the Clock widget only; it does not lay out the grid or the canvas.
 - **Background threads:**
-  - Shell enumeration (AppsFolder), icon extraction and window scans run on worker threads.
+  - AppsFolder enumeration and icon extraction run on worker threads.
   - Icons are extracted on an STA thread and cached as `RenderImage`s.
-  - WinEvent hooks coalesce window changes into one rescan per 150 ms.
+  - WinEvent hooks coalesce window changes into one dock rescan per 150 ms while the desktop is visible. A foreground or visibility change resumes scanning after the desktop is uncovered.
   - Dock icons magnify around the pointer with fixed click targets. GPUI requests frames only while they are moving and respects the Windows animation setting.
   - Hover over a running app for a live preview of its first available window. DWM composites one thumbnail into an owned window that leaves keyboard focus alone. Moving away releases the thumbnail. Helios shows the app name when a pinned app is closed and indicates when a running window cannot be previewed.
 - **Window:**
   - As the desktop it is fullscreen, frameless, `WS_EX_TOOLWINDOW` (not in Alt+Tab or the taskbar), with no DWM border and square corners.
-  - F11 or the Helios mode pill toggles a windowed preview: 1600×960, rounded corners, in the taskbar.
+  - F11 or the **Desktop view** tile toggles a windowed view: 1600×960, rounded corners, in the taskbar.
   - An inactive window refreshes at most every 33 ms.
 - **Measuring:**
   - Ctrl+Shift+F shows the telemetry pill: fps, slowest frame and display rate from GPUI's own draw histograms. It leaves out its own repaints.
@@ -108,7 +111,7 @@ The shell also keeps `shell-state.json` there. It holds the mode, whether the wi
 - **Pills** come in three kinds:
   - *Action chips* are quiet ghost capsules that take the accent only on hover.
   - *Readouts* show a muted label and a mono value on a tinted inset (`Wake │ 07:00`).
-  - The *active segment* (the current mode, Helios mode, an open drawer) is solid lit glass with a small glowing bar at its foot.
+  - The *active segment* (the current mode or an open drawer) is solid lit glass with a small glowing bar at its foot.
 - **Gauges** are segmented, and the top fifth lights amber.
 - **Fonts:** Inter and JetBrains Mono are bundled (OFL), so nothing falls back to Segoe UI.
 

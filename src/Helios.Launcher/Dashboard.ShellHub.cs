@@ -1,6 +1,8 @@
 using Helios.Library;
 using Helios.Plugin.Client;
+using System.Text.Json;
 using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
 
 namespace Helios_Launcher;
 
@@ -20,8 +22,29 @@ public sealed partial class Dashboard
     private readonly DispatcherQueueTimer _shellThemeDelay = DispatcherQueue.GetForCurrentThread().CreateTimer();
     private FileSystemWatcher? _shellThemeWatcher;
     private ShellLink? _shellLink;
+    private bool _shellProjectsLoaded;
+    private readonly Queue<(string Path, bool Pin)> _pendingShellProjects = new();
 
     private string ShellThemePath => Path.Combine(_window.DataDirectory, ShellThemeFile.FileName);
+
+    private void OpenDesktopShellClicked(object sender, RoutedEventArgs args)
+    {
+        if (!DesktopShellStartup.TryOpen(out string? error))
+            Status.Text = error;
+    }
+
+    private async void DesktopStartupSettingsClicked(object sender, RoutedEventArgs args)
+    {
+        try
+        {
+            if (!await global::Windows.System.Launcher.LaunchUriAsync(new Uri("ms-settings:startupapps")))
+                Status.Text = "Could not open Windows startup settings.";
+        }
+        catch (Exception error) when (IsLocalError(error))
+        {
+            Status.Text = $"Could not open Windows startup settings. {error.Message}";
+        }
+    }
 
     private void InitializeShellHub()
     {
@@ -89,8 +112,8 @@ public sealed partial class Dashboard
             ShellLink? link = null;
             try
             {
-                link = await ShellLink.ConnectAsync(ShellConnectTimeout, cancellation).ConfigureAwait(false);
-                link.MessageReceived += message => DispatcherQueue.TryEnqueue(() => OnShellMessage(message));
+                link = await ShellLink.ConnectAsync(ShellConnectTimeout, cancellation,
+                    receive: message => DispatcherQueue.TryEnqueue(() => OnShellMessage(message))).ConfigureAwait(false);
                 _shellLink = link;
                 await link.Completion.WaitAsync(cancellation).ConfigureAwait(false);
             }
@@ -137,6 +160,55 @@ public sealed partial class Dashboard
             case "theme_changed":
                 RestartShellThemeDelay(); // The watcher normally catches it first; this covers a missed event.
                 break;
+            case "pin_folder":
+            case "unpin_folder":
+                if (message.Body.TryGetProperty("path", out var path) && path.ValueKind == JsonValueKind.String
+                    && Workspace.NormalizeProjectRoot(path.GetString()) is { } root)
+                {
+                    bool pin = message.Type == "pin_folder";
+                    if (_shellProjectsLoaded)
+                        ApplyShellProjectEdit(root, pin);
+                    else if (_pendingShellProjects.Count < 32)
+                        _pendingShellProjects.Enqueue((root, pin));
+                }
+                break;
+        }
+    }
+
+    private void ApplyShellProjectEdit(string root, bool pin)
+    {
+        bool matches(Workspace workspace) => string.Equals(workspace.ProjectRoot, root, StringComparison.OrdinalIgnoreCase);
+        bool exists = _workspaces.Any(matches);
+        if (exists == pin)
+            return;
+        if (pin)
+            SaveWorkspaces([.. _workspaces, ShellProjectFile.CreateProject(_workspaces, root)]);
+        else
+            SaveWorkspaces(_workspaces.Select(workspace => matches(workspace) ? workspace with { ProjectRoot = null } : workspace).ToArray());
+    }
+
+    private void PublishShellProjects()
+    {
+        if (_shellProjectsLoaded && _store is { } store)
+            _ = PublishShellProjectsAsync(store);
+    }
+
+    private async Task PublishShellProjectsAsync(LibraryStore store)
+    {
+        await _libraryWrites.WaitAsync();
+        try
+        {
+            var coding = CodingApp;
+            await Task.Run(() => ShellProjectFile.Write(_window.DataDirectory, store.ReadWorkspaces(), coding));
+        }
+        catch (Exception error) when (IsLocalError(error))
+        {
+            if (!_closed)
+                Status.Text = $"Could not update Helios Desktop projects. {error.Message}";
+        }
+        finally
+        {
+            _libraryWrites.Release();
         }
     }
 

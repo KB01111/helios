@@ -114,11 +114,10 @@ public sealed partial class Dashboard
             return;
         }
 
-        string name = string.IsNullOrWhiteSpace(folder.DisplayName) ? root : folder.DisplayName;
-        string id = Workspace.NewId(name, _workspaces.Select(workspace => workspace.Id));
-        SaveWorkspaces([.. _workspaces, new Workspace(id, name, Workspace.Icons[0], [], ProjectRoot: root)]);
-        SelectWorkspace(id, fromInput: true);
-        FocusProjectPill(id);
+        var project = ShellProjectFile.CreateProject(_workspaces, root, folder.DisplayName);
+        SaveWorkspaces([.. _workspaces, project]);
+        SelectWorkspace(project.Id, fromInput: true);
+        FocusProjectPill(project.Id);
     }
 
     private void FocusProjectPill(string id)
@@ -168,4 +167,26 @@ public sealed partial class Dashboard
         await RunProjectActionAsync(path => GameLaunch.Open(path));
     private async void ProjectTerminalClicked(object sender, RoutedEventArgs args) =>
         await RunProjectActionAsync(TerminalToolLaunch.OpenShell);
+
+    private async void ProjectCodingClicked(object sender, RoutedEventArgs args)
+    {
+        if (CodingApp is { } app && Path.IsPathFullyQualified(app.Target)
+            && app.Target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            await RunProjectActionAsync(path =>
+            {
+                var start = new System.Diagnostics.ProcessStartInfo(app.Target)
+                {
+                    UseShellExecute = false,
+                    WorkingDirectory = path,
+                };
+                start.ArgumentList.Add(path);
+                using var process = System.Diagnostics.Process.Start(start);
+            });
+        }
+        else
+        {
+            await OpenCodingAppAsync();
+        }
+    }
 }

@@ -17,8 +17,11 @@ public sealed partial class Dashboard
 
     private void RefreshCodingApps()
     {
+        var previous = CodingApp;
         _codingApps = ProductivityApps.InstalledCodingApps(_games);
         RenderCodingAppSetting();
+        if (previous != CodingApp)
+            PublishShellProjects();
     }
 
     private void RenderCodingAppSetting()
@@ -54,7 +57,13 @@ public sealed partial class Dashboard
             return;
         _preferredCodingApp = choice.Id;
         RenderCodingAppSummary();
-        _ = SaveSettingAsync(store, CodingAppSetting, choice.Id ?? string.Empty, "default coding app");
+        _ = SaveCodingAppAsync(store, choice.Id);
+    }
+
+    private async Task SaveCodingAppAsync(LibraryStore store, string? id)
+    {
+        await SaveSettingAsync(store, CodingAppSetting, id ?? string.Empty, "default coding app");
+        PublishShellProjects();
     }
 
     private Task OpenCodingAppAsync()

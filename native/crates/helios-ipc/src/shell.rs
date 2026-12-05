@@ -60,7 +60,7 @@ pub enum ShellMessage {
     },
     /// Either way: theme.json changed. The file watcher normally catches it; this is for writes it may coalesce.
     ThemeChanged,
-    /// Hub → shell: pin or unpin a project folder in the Projects card.
+    /// Shell → hub: update the workspace's project folder. Older shells also accepted these from the hub.
     PinFolder {
         path: String,
     },

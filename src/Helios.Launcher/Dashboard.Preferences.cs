@@ -28,7 +28,7 @@ public sealed partial class Dashboard
 
     private static readonly (SettingsPage Page, string Glyph, string Label)[] SettingsCategories =
     [
-        (SettingsPage.XboxMode, "", "Xbox mode"),
+        (SettingsPage.XboxMode, "", "Gaming Mode"),
         (SettingsPage.Apps, "", "Apps and switching"),
         (SettingsPage.Tiling, "", "Window tiling"),
         (SettingsPage.Bluetooth, "\uE702", "Bluetooth"),

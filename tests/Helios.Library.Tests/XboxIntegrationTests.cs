@@ -12,6 +12,8 @@ public sealed class XboxIntegrationTests : IDisposable
     [InlineData("Protocol", "WINDOWS.GAMING:///Library", LaunchTarget.Library, true)]
     [InlineData("Protocol", "helios-launcher://library", LaunchTarget.Library, false)]
     [InlineData("Protocol", "helios-launcher://home", LaunchTarget.Home, false)]
+    [InlineData("Protocol", "helios-launcher://play", LaunchTarget.Play, false)]
+    [InlineData("Protocol", "windows.gaming:///play", LaunchTarget.Home, false)]
     [InlineData("Protocol", "https://example.com/library", LaunchTarget.Home, false)]
     [InlineData("Protocol", "windows.gaming:///unknown", LaunchTarget.Home, false)]
     [InlineData("Protocol", "windows.gaming://lib/rary", LaunchTarget.Home, false)]
@@ -25,6 +27,8 @@ public sealed class XboxIntegrationTests : IDisposable
         var request = LaunchRequest.Parse(kind, uri);
         Assert.Equal(target, request.Target);
         Assert.Equal(gaming, request.FromGamingShell);
+        if (target == LaunchTarget.Play)
+            Assert.True(request.HasDestination);
     }
 
     [Theory]

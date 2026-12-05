@@ -55,7 +55,7 @@ impl ProjectsCard {
                 && let Some(folder) = paths.first()
             {
                 let folder = folder.display().to_string();
-                store.update(cx, |store, cx| store.pin_folder(&folder, cx));
+                store.update(cx, |store, cx| store.edit_project(&folder, true, cx));
             }
         })
         .detach();
@@ -65,7 +65,7 @@ impl ProjectsCard {
         self.dropping = false;
         for path in paths.paths().iter().filter(|p| p.is_dir()) {
             let folder = path.display().to_string();
-            self.store.update(cx, |store, cx| store.pin_folder(&folder, cx));
+            self.store.update(cx, |store, cx| store.edit_project(&folder, true, cx));
         }
         cx.notify();
     }
@@ -85,17 +85,12 @@ fn project_row(
     store: &Entity<Store>,
     cx: &App,
 ) -> impl IntoElement {
-    let coding = store.read(cx).coding_app().cloned();
+    let coding = store.read(cx).coding_app.clone();
     let (explorer, terminal, ide, unpin) =
         (project.path.clone(), project.path.clone(), project.path.clone(), project.path.clone());
     let unpin_store = store.clone();
-    let ide_label: &'static str = match coding.as_ref().map(|a| a.name.as_str()) {
-        Some("T3 Code") => "Open in T3 Code",
-        Some("Cursor") => "Open in Cursor",
-        Some("Visual Studio Code") => "Open in VS Code",
-        Some(_) => "Open in your coding app",
-        None => "No coding app found",
-    };
+    let ide_label =
+        coding.as_ref().map_or_else(|| "Choose a coding app in Launcher".into(), |app| format!("Open {}", app.name));
     div()
         .id(ElementId::NamedInteger("project".into(), index as u64))
         .group("project")
@@ -200,8 +195,14 @@ fn project_row(
                     glyph::CODE,
                     ide_label,
                     move |_, _| {
-                        if let Some(target) = coding.as_ref().and_then(|a| a.target.clone()) {
-                            let _ = win32::shell_open(&target, None, Some(&format!("\"{}\"", ide.display())), None);
+                        if let Some(app) = &coding {
+                            if app.accepts_folder {
+                                let _ = std::process::Command::new(&app.target).arg(&ide).current_dir(&ide).spawn();
+                            } else {
+                                let _ = win32::shell_open(&app.target, None, None, None);
+                            }
+                        } else {
+                            let _ = win32::open_hub_settings(Some("apps"));
                         }
                     },
                 ))
@@ -212,7 +213,7 @@ fn project_row(
                     "Unpin",
                     move |_, cx| {
                         let folder = unpin.display().to_string();
-                        unpin_store.update(cx, |store, cx| store.unpin_folder(&folder, cx));
+                        unpin_store.update(cx, |store, cx| store.edit_project(&folder, false, cx));
                     },
                 )),
         )
