@@ -33,7 +33,7 @@ These are the next places where the same tools pay off, in order of value. None 
 
 ## Making Helios the shell
 
-**Settings → Xbox mode → Use Helios instead of the Windows desktop** (`DesktopReplacement` in `Helios.Library`, tested in `DesktopReplacementTests`) is the one switch that makes Helios replace the Windows desktop:
+**Settings → Gaming Mode → Use Helios instead of the Windows desktop** (`DesktopReplacement` in `Helios.Library`, tested in `DesktopReplacementTests`) is the one switch that makes Helios replace the Windows desktop:
 
 - It writes `GamingHomeApp` = Helios and `StartupToGamingHome` = 1, and turns on the sign-in task. The previous values are saved in the `desktopReplacement` setting, so turning the switch off restores exactly what was there. Values changed in Windows Settings since are left alone.
 - The package disables registry write virtualization (`desktop6:RegistryWriteVirtualization` with `rescap:unvirtualizedResources`). Without it, MSIX copies HKCU writes into a private hive and Windows never sees the selection.

@@ -9,8 +9,58 @@ use crate::wallpaper::WallpaperSource;
 use crate::widget_grid::WidgetLayout;
 
 pub const FILE_NAME: &str = "shell-state.json";
+pub const PROJECTS_FILE_NAME: &str = "shell-projects.json";
 const MAX_FILE_BYTES: u64 = 256 * 1024;
 pub const MAX_PINNED_FOLDERS: usize = 12;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedProjects {
+    pub projects: Vec<SharedProject>,
+    pub coding_app: Option<CodingApp>,
+}
+
+#[derive(Deserialize)]
+pub struct SharedProject {
+    pub path: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CodingApp {
+    pub name: String,
+    pub target: String,
+    pub accepts_folder: bool,
+}
+
+impl SharedProjects {
+    pub fn load(path: &Path) -> Option<Self> {
+        use std::io::Read;
+        const LIMIT: u64 = 4 * 1024 * 1024;
+        let mut bytes = Vec::new();
+        std::fs::File::open(path).ok()?.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
+        if bytes.len() as u64 > LIMIT {
+            return None;
+        }
+        serde_json::from_slice(&bytes).ok()
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn reads_launcher_project_and_packaged_app_snapshot() {
+    let snapshot: SharedProjects = serde_json::from_str(
+        r#"{"projects":[{"path":"C:\\source\\Project","name":"My project"}],"codingApp":{
+            "name":"Store editor","target":"shell:AppsFolder\\Editor_company!App","acceptsFolder":false}}"#,
+    )
+    .unwrap();
+    assert_eq!(snapshot.projects[0].name, "My project");
+    assert_eq!(snapshot.projects[0].path, r"C:\source\Project");
+    let editor = snapshot.coding_app.unwrap();
+    assert_eq!(editor.target, r"shell:AppsFolder\Editor_company!App");
+    assert!(!editor.accepts_folder);
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]

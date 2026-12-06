@@ -128,41 +128,42 @@ mod imp {
 
     /// The default speaker's volume (0–1) and mute state; `None` when there is no output device.
     pub fn audio() -> Option<Audio> {
+        with_mta(|| read_audio(&endpoint().ok()?))
+    }
+
+    fn read_audio(endpoint: &IAudioEndpointVolume) -> Option<Audio> {
+        // SAFETY: getters on a live interface.
+        unsafe {
+            Some(Audio {
+                volume: endpoint.GetMasterVolumeLevelScalar().ok()?,
+                muted: endpoint.GetMute().ok()?.as_bool(),
+            })
+        }
+    }
+
+    pub fn set_volume(volume: f32) -> Option<Audio> {
         with_mta(|| {
             let endpoint = endpoint().ok()?;
-            // SAFETY: getters on a live interface.
+            // SAFETY: as above; CONTEXT tags our own writes so the volume OSD ignores them.
             unsafe {
-                Some(Audio {
-                    volume: endpoint.GetMasterVolumeLevelScalar().ok()?,
-                    muted: endpoint.GetMute().ok()?.as_bool(),
-                })
+                let _ = endpoint.SetMasterVolumeLevelScalar(volume.clamp(0., 1.), &CONTEXT);
+                if volume > 0. {
+                    let _ = endpoint.SetMute(false, &CONTEXT);
+                }
             }
+            read_audio(&endpoint)
         })
     }
 
-    pub fn set_volume(volume: f32) {
+    pub fn set_muted(muted: bool) -> Option<Audio> {
         with_mta(|| {
-            if let Ok(endpoint) = endpoint() {
-                // SAFETY: as above; a null event context means "not from a known client".
-                unsafe {
-                    let _ = endpoint.SetMasterVolumeLevelScalar(volume.clamp(0., 1.), &CONTEXT);
-                    if volume > 0. {
-                        let _ = endpoint.SetMute(false, &CONTEXT);
-                    }
-                }
+            let endpoint = endpoint().ok()?;
+            // SAFETY: as above.
+            unsafe {
+                let _ = endpoint.SetMute(muted, &CONTEXT);
             }
-        });
-    }
-
-    pub fn set_muted(muted: bool) {
-        with_mta(|| {
-            if let Ok(endpoint) = endpoint() {
-                // SAFETY: as above.
-                unsafe {
-                    let _ = endpoint.SetMute(muted, &CONTEXT);
-                }
-            }
-        });
+            read_audio(&endpoint)
+        })
     }
 
     #[implement(IAudioEndpointVolumeCallback)]
@@ -264,6 +265,7 @@ mod imp {
                 // SAFETY: as above.
                 let device_registered =
                     unsafe { devices.RegisterEndpointNotificationCallback(&device_callback).is_ok() };
+                let mut publish_on_bind = false;
                 loop {
                     if changes.is_closed() {
                         break;
@@ -274,6 +276,23 @@ mod imp {
                         // SAFETY: registers a live callback; balanced by the unregister call below.
                         unsafe { endpoint.RegisterControlChangeNotify(&callback).is_ok() }
                     });
+                    if publish_on_bind
+                        && let Some(audio) = registered.as_ref().and_then(read_audio)
+                        && changes
+                            .unbounded_send(VolumeChange {
+                                volume: audio.volume,
+                                muted: audio.muted,
+                                from_helios: false,
+                            })
+                            .is_err()
+                    {
+                        if let Some(endpoint) = registered {
+                            // SAFETY: unregisters the callback registered above on every exit path.
+                            let _ = unsafe { endpoint.UnregisterControlChangeNotify(&callback) };
+                        }
+                        break;
+                    }
+                    publish_on_bind = true;
                     // Wait for a default-device change or shutdown, periodically rechecking `changes.is_closed()`.
                     let shutdown = loop {
                         if changes.is_closed() {

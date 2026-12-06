@@ -9,9 +9,12 @@ up as optional content; without them Helios still runs and reports plugins as un
 
 .PARAMETER Check
 Also runs cargo fmt --check, clippy with warnings as errors, and the Rust tests.
+
+.PARAMETER Desktop
+Builds the separate GPUI desktop workspace for the launcher MSIX.
 #>
 [CmdletBinding()]
-param([switch]$Check)
+param([switch]$Check, [switch]$Desktop)
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -50,3 +53,13 @@ if ($Check) {
     Invoke-Cargo @('test', '--workspace') $native
 }
 Write-Host "Helios Core: $(Join-Path $native 'target\release\helios-core.exe')"
+
+if ($Desktop) {
+    $shell = Join-Path $native 'shell'
+    if ($Check) {
+        Invoke-Cargo @('fmt', '--all', '--check') $shell
+        Invoke-Cargo @('clippy', '--workspace', '--all-targets', '--locked', '--', '-D', 'warnings') $shell
+        Invoke-Cargo @('test', '--workspace', '--locked') $shell
+    }
+    Invoke-Cargo @('build', '--release', '--locked') $shell
+}

@@ -73,6 +73,9 @@ public sealed record Workspace(
             || path.Any(char.IsControl))
             return null;
 
+        if (!OperatingSystem.IsWindows())
+            return NormalizeWindowsDrivePath(path);
+
         try
         {
             var fullPath = Path.GetFullPath(path);
@@ -82,6 +85,27 @@ public sealed record Workspace(
         {
             return null;
         }
+    }
+
+    private static string? NormalizeWindowsDrivePath(string path)
+    {
+        var segments = new List<string>();
+        foreach (string segment in path[3..].Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (segment == ".")
+                continue;
+            if (segment == "..")
+            {
+                if (segments.Count > 0)
+                    segments.RemoveAt(segments.Count - 1);
+                continue;
+            }
+            segments.Add(segment);
+        }
+        string normalized = segments.Count == 0
+            ? path[..2] + "\\"
+            : path[..2] + "\\" + string.Join('\\', segments);
+        return normalized.Length <= 1024 ? normalized : null;
     }
 
     public static bool IsValidId(string? id) =>

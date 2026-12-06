@@ -7,6 +7,7 @@
 use std::ffi::c_void;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, HWND, LPARAM, LocalFree, MAX_PATH, SIZE, WPARAM};
 use windows::Win32::Globalization::{GetDateFormatEx, GetLocaleInfoEx, LOCALE_STIMEFORMAT};
@@ -40,14 +41,14 @@ use windows::Win32::UI::Shell::{
     SIGDN_PARENTRELATIVEPARSING, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
-    EVENT_SYSTEM_MINIMIZESTART, EnumWindows, FindWindowW, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GetAncestor,
-    GetForegroundWindow, GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, OBJID_WINDOW, PostMessageW, SC_MONITORPOWER,
-    SM_CXSCREEN, SM_CYSCREEN, SPI_GETCLIENTAREAANIMATION, SPI_GETDESKWALLPAPER, SW_RESTORE, SW_SHOWNORMAL,
-    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetForegroundWindow, SetWindowLongPtrW, ShowWindowAsync,
-    SystemParametersInfoW, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_SYSCOMMAND, WS_EX_APPWINDOW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND,
+    EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, EnumWindows, FindWindowW,
+    GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetForegroundWindow, GetSystemMetrics, GetWindow,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed,
+    OBJID_WINDOW, PostMessageW, SC_MONITORPOWER, SM_CXSCREEN, SM_CYSCREEN, SPI_GETCLIENTAREAANIMATION,
+    SPI_GETDESKWALLPAPER, SW_RESTORE, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetForegroundWindow,
+    SetWindowLongPtrW, ShowWindowAsync, SystemParametersInfoW, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    WM_SYSCOMMAND, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 
@@ -405,6 +406,17 @@ impl TaskWindow {
     }
 }
 
+/// Brings the shell window forward, restoring it if minimized.
+pub fn present_window(hwnd: HWND) {
+    // SAFETY: plain window management calls on our own HWND.
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(hwnd);
+    }
+}
+
 /// Brings forward a dock window, restoring it if minimized.
 pub fn focus_task_window(window: &TaskWindow) {
     let Some(hwnd) = window.live_handle() else { return };
@@ -598,23 +610,38 @@ pub struct WindowEvents {
 }
 
 static WINDOW_EVENT_SINK: std::sync::OnceLock<futures::channel::mpsc::UnboundedSender<()>> = std::sync::OnceLock::new();
+/// Set while `refresh_windows` skipped a scan because a maximized/full-screen window occluded the desktop.
+/// Only then does a foreground window move/restore poke a rescan, avoiding wakeups during normal drags.
+static WINDOW_SCAN_SKIPPED: AtomicBool = AtomicBool::new(false);
+
+pub fn set_window_scan_skipped(skipped: bool) {
+    WINDOW_SCAN_SKIPPED.store(skipped, Ordering::Relaxed);
+}
 
 impl WindowEvents {
     pub fn install(notify: futures::channel::mpsc::UnboundedSender<()>) -> Self {
         let _ = WINDOW_EVENT_SINK.set(notify);
         unsafe extern "system" fn on_event(
             _hook: HWINEVENTHOOK,
-            _event: u32,
-            _hwnd: HWND,
+            event: u32,
+            hwnd: HWND,
             id_object: i32,
             id_child: i32,
             _thread: u32,
             _time: u32,
         ) {
-            if id_object == OBJID_WINDOW.0
-                && id_child == 0
-                && let Some(sink) = WINDOW_EVENT_SINK.get()
+            if id_object != OBJID_WINDOW.0 || id_child != 0 {
+                return;
+            }
+            if event == EVENT_OBJECT_LOCATIONCHANGE
+                && (!WINDOW_SCAN_SKIPPED.load(Ordering::Relaxed) || unsafe { GetForegroundWindow() } != hwnd)
             {
+                return;
+            }
+            if event == EVENT_SYSTEM_MOVESIZEEND && !WINDOW_SCAN_SKIPPED.load(Ordering::Relaxed) {
+                return;
+            }
+            if let Some(sink) = WINDOW_EVENT_SINK.get() {
                 let _ = sink.unbounded_send(());
             }
         }
@@ -622,9 +649,15 @@ impl WindowEvents {
         let hooks = unsafe {
             [
                 (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, WINEVENT_OUTOFCONTEXT),
+                (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS),
                 (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS),
                 // DESTROY, SHOW and HIDE are consecutive. Ignore the shell's own object events.
                 (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS),
+                (
+                    EVENT_OBJECT_LOCATIONCHANGE,
+                    EVENT_OBJECT_LOCATIONCHANGE,
+                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                ),
             ]
             .into_iter()
             .map(|(min, max, flags)| SetWinEventHook(min, max, None, Some(on_event), 0, 0, flags))

@@ -42,15 +42,18 @@ pub fn cover_size(source: (u32, u32), target: (u32, u32)) -> (u32, u32) {
     (((sw * scale).round() as u32).max(1), ((sh * scale).round() as u32).max(1))
 }
 
-/// Mean luminance (0–1) of RGBA pixels, sampled. The scrim over a bright picture is heavier, so the text on it
-/// stays readable either way.
+/// Mean luminance (0–1) of RGBA pixels across the decoded wallpaper. The scrim over a bright picture is heavier,
+/// so the text on it stays readable either way.
 pub fn mean_luminance(rgba: &[u8]) -> f32 {
-    let (mut sum, mut count) = (0f32, 0u32);
-    for pixel in rgba.as_chunks::<4>().0.iter().step_by(7) {
-        sum += 0.2126 * f32::from(pixel[0]) + 0.7152 * f32::from(pixel[1]) + 0.0722 * f32::from(pixel[2]);
-        count += 1;
+    let pixels = rgba.as_chunks::<4>().0;
+    if pixels.is_empty() {
+        return 0.;
     }
-    if count == 0 { 0. } else { sum / count as f32 / 255. }
+    let sum: f64 = pixels
+        .iter()
+        .map(|pixel| 0.2126 * f64::from(pixel[0]) + 0.7152 * f64::from(pixel[1]) + 0.0722 * f64::from(pixel[2]))
+        .sum();
+    (sum / pixels.len() as f64 / 255.) as f32
 }
 
 /// How dark the scrim over the picture is at its lightest (the middle of the screen): 0.18 over a dark picture,
