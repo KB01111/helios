@@ -263,6 +263,24 @@ public sealed class SwitcherTests
         Assert.True(layout.Ring.Radius + layout.Ring.IconSize * RingLayout.MaxScale / 2 <= layout.PlateRadius);
     }
 
+    [Theory]
+    [InlineData(600, 1.5, 84)]
+    [InlineData(540, 2.0, 96)]
+    public void CenteredRingFitsTheWorkAreaWithAMeasuredCaption(int workAreaHeight, double scale, double captionHeight)
+    {
+        var bounds = new PixelRect(-1600, 80, 1600, workAreaHeight);
+        var layout = RingLayout.WindowLayout(12, bounds.Width / scale, bounds.Height / scale, captionHeight);
+        var rect = SwitcherPlacement.PlaceNearCursor(null, bounds, scale, layout, centerInBounds: true);
+        var margin = (int)Math.Round(RingLayout.EdgeMarginDip * scale);
+
+        Assert.Equal(captionHeight, layout.CaptionHeight);
+        Assert.True(layout.WindowHeight <= bounds.Height / scale - 2 * RingLayout.EdgeMarginDip);
+        Assert.True(layout.CaptionTop > layout.WheelCenterY + layout.PlateRadius);
+        Assert.True(layout.CaptionTop + captionHeight < layout.WindowHeight);
+        Assert.True(layout.Ring.Radius + layout.Ring.IconSize * RingLayout.MaxScale / 2 < layout.PlateRadius);
+        Assert.InRange(rect.Y, bounds.Y + margin, bounds.Y + bounds.Height - margin - rect.Height);
+    }
+
     [Fact]
     public void CompactRingScalesGentlyWithItemCount()
     {

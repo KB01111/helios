@@ -118,9 +118,6 @@ public static class RingLayout
     /// <summary>Gap kept between the floating window and its work-area edge (see <see cref="SwitcherPlacement"/>).</summary>
     public const int EdgeMarginDip = 16;
 
-    // The wheel never shrinks below this share of its natural size to fit a short monitor.
-    private const double MinFitScale = .55;
-
     public static bool IsFullCircle(int count) => count >= FullCircleCount;
 
     /// <summary>Degrees between neighbors.</summary>
@@ -188,29 +185,36 @@ public static class RingLayout
     /// pill slot in logical DIPs for the given item count and target monitor logical dimensions.
     /// </summary>
     public static RingWindowMetrics WindowLayout(int count, double monitorLogicalWidth, double monitorLogicalHeight)
+        => WindowLayout(count, monitorLogicalWidth, monitorLogicalHeight, CaptionPillHeightDip);
+
+    /// <summary>Fits the wheel below the height left after reserving the measured caption and edge margins.</summary>
+    public static RingWindowMetrics WindowLayout(int count, double monitorLogicalWidth, double clampLogicalHeight,
+        double measuredCaptionHeight)
     {
-        var ring = Measure(monitorLogicalWidth, monitorLogicalHeight, Math.Max(1, count));
+        var ring = Measure(monitorLogicalWidth, clampLogicalHeight, Math.Max(1, count));
         double outerIconRadius = ring.Radius + ring.IconSize * MaxScale / 2.0;
         double plateRadius = Math.Ceiling(outerIconRadius + PlateMarginDip);
 
-        // On a short or high-DPI monitor the window would not fit its work area (placement only centers an oversized
-        // window), so shrink the wheel uniformly until wheel, caption and edge margins fit the logical height.
-        const double FixedHeightDip = PlateOuterPadDip + CaptionGapDip + CaptionPillHeightDip + BottomPadDip;
-        double heightBudget = monitorLogicalHeight - 2.0 * EdgeMarginDip;
-        double wheelHeight = 2.0 * plateRadius;
-        if (wheelHeight + FixedHeightDip > heightBudget && heightBudget > FixedHeightDip)
+        double heightBudget = Math.Max(1, clampLogicalHeight - 2.0 * EdgeMarginDip);
+        double captionHeight = Math.Max(CaptionPillHeightDip, measuredCaptionHeight);
+        const double ChromeHeightDip = PlateOuterPadDip + CaptionGapDip + BottomPadDip;
+        // Only compress the caption slot and its padding if they cannot fit even with a minimal wheel.
+        double chromeFit = Math.Min(1, heightBudget / (ChromeHeightDip + captionHeight + 2));
+        captionHeight *= chromeFit;
+        double maxPlateRadius = (heightBudget - ChromeHeightDip * chromeFit - captionHeight) / 2;
+        if (plateRadius > maxPlateRadius)
         {
-            float fit = (float)Math.Max(MinFitScale, (heightBudget - FixedHeightDip) / wheelHeight);
+            float fit = (float)(maxPlateRadius / plateRadius);
             ring = new RingMetrics(ring.Radius * fit, ring.IconSize * fit, ring.PreviewWidth * fit, ring.PreviewHeight * fit);
-            plateRadius = Math.Ceiling((ring.Radius + ring.IconSize * MaxScale / 2.0) + PlateMarginDip * fit);
+            plateRadius = maxPlateRadius;
         }
-        double wheelHalf = plateRadius + PlateOuterPadDip;
+        double wheelHalf = plateRadius + PlateOuterPadDip * chromeFit;
 
         double windowWidth = Math.Max(MinWindowWidthDip, Math.Ceiling(wheelHalf * 2.0));
         double wheelCenterX = windowWidth / 2.0;
         double wheelCenterY = wheelHalf;
-        double captionTop = wheelCenterY + plateRadius + CaptionGapDip;
-        double windowHeight = captionTop + CaptionPillHeightDip + BottomPadDip;
+        double captionTop = wheelCenterY + plateRadius + CaptionGapDip * chromeFit;
+        double windowHeight = Math.Min(heightBudget, captionTop + captionHeight + BottomPadDip * chromeFit);
 
         return new RingWindowMetrics(
             windowWidth,
@@ -219,7 +223,7 @@ public static class RingLayout
             wheelCenterY,
             plateRadius,
             captionTop,
-            CaptionPillHeightDip,
+            captionHeight,
             ring);
     }
 }

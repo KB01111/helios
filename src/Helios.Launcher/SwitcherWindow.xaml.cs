@@ -183,7 +183,7 @@ public sealed partial class SwitcherWindow : Window
         _appliedScale = initialScale;
         if (_compactRing)
         {
-            _ringLayout = RingLayout.WindowLayout(_windows.Count, monitor.Width / initialScale, monitor.Height / initialScale);
+            _ringLayout = MeasureCompactWindow(initialScale);
             PlaceCompactWindow(initialScale);
         }
         else
@@ -225,7 +225,7 @@ public sealed partial class SwitcherWindow : Window
         _appliedScale = scale;
         if (_compactRing && monitorScale <= 0 && Math.Abs(scale - initialScale) > 0.01)
         {
-            _ringLayout = RingLayout.WindowLayout(_windows.Count, monitor.Width / scale, monitor.Height / scale);
+            _ringLayout = MeasureCompactWindow(scale);
             PlaceCompactWindow(scale);
             Root.UpdateLayout();
         }
@@ -239,19 +239,19 @@ public sealed partial class SwitcherWindow : Window
         // Measure first: the icons are built at the size this screen needs.
         MeasureView();
         _view.Populate(_windows, selected, scale);
+        RenderHints();
+        // In compact Ring mode CaptionBacking owns the single initial reveal; avoid double-sliding Caption inside it.
+        UpdateCaption(0, animate: !_compactRing);
+        if (_compactRing && FitCompactCaption(scale))
+        {
+            ApplyCompactLayout(scale);
+            Root.UpdateLayout();
+        }
         _view.AnimateOpen();
         if (_compactRing)
         {
             Motion.Enter(PreviewFrame, Vector3.Zero, PreviewEnterMs, fromOpacity: 0f, fromScale: .88f, useWorkDesktopClamp: false);
             Motion.Enter(CaptionBacking, new Vector3(0, 6, 0), 135, delayMs: 20, fromOpacity: 0f, useWorkDesktopClamp: false);
-        }
-        RenderHints();
-        // In compact Ring mode CaptionBacking owns the single initial reveal; avoid double-sliding Caption inside it.
-        UpdateCaption(0, animate: !_compactRing);
-        if (_compactRing && FitCompactCaption())
-        {
-            PlaceCompactWindow(scale);
-            Root.UpdateLayout();
         }
         _open = true;
         if (!Inspection.Enabled)
@@ -296,8 +296,13 @@ public sealed partial class SwitcherWindow : Window
         if (scale <= 0 || Math.Abs(scale - _appliedScale) <= 0.01)
             return;
         _appliedScale = scale;
-        _ringLayout = RingLayout.WindowLayout(_windows.Count, _targetMonitor.Width / scale, _targetMonitor.Height / scale);
-        FitCompactCaption();
+        _ringLayout = MeasureCompactWindow(scale);
+        FitCompactCaption(scale);
+        ApplyCompactLayout(scale);
+    }
+
+    private void ApplyCompactLayout(double scale)
+    {
         PlaceCompactWindow(scale);
         Layout(_ringLayout.WindowWidth, _ringLayout.WindowHeight);
         MeasureView();
@@ -605,23 +610,29 @@ public sealed partial class SwitcherWindow : Window
         WindowTitle.MaxWidth = CompactHints.MaxWidth = Math.Max(0, available);
     }
 
-    private bool FitCompactCaption()
+    private RingWindowMetrics MeasureCompactWindow(double scale, double captionHeight = 0)
+        => RingLayout.WindowLayout(_windows.Count, _targetMonitor.Width / scale, _clampBounds.Height / scale, captionHeight);
+
+    private bool FitCompactCaption(double scale)
     {
-        if (CompactHints.Visibility != Visibility.Visible)
-            return false;
+        var initial = _ringLayout;
+        double measuredHeight = 0;
+        double width;
+        do
+        {
+            // A smaller wheel can narrow the window and wrap the hints again. Recheck at the fitted width.
+            width = _ringLayout.WindowWidth;
+            SetCompactCaptionWidth(width);
+            Caption.Measure(new global::Windows.Foundation.Size(CompactHints.MaxWidth, double.PositiveInfinity));
+            var padding = CaptionBacking.Padding;
+            var border = CaptionBacking.BorderThickness;
+            measuredHeight = Math.Max(measuredHeight,
+                Math.Ceiling(Caption.DesiredSize.Height + padding.Top + padding.Bottom + border.Top + border.Bottom));
+            _ringLayout = MeasureCompactWindow(scale, measuredHeight);
+        }
+        while (_ringLayout.WindowWidth < width);
 
-        // Measure the full caption without the current window's height limit, including wrapped hints.
-        SetCompactCaptionWidth(_ringLayout.WindowWidth);
-        Caption.Measure(new global::Windows.Foundation.Size(CompactHints.MaxWidth, double.PositiveInfinity));
-        var padding = CaptionBacking.Padding;
-        var border = CaptionBacking.BorderThickness;
-        double height = Math.Ceiling(Caption.DesiredSize.Height + padding.Top + padding.Bottom + border.Top + border.Bottom);
-        double extra = height - _ringLayout.CaptionHeight;
-        if (extra <= 0)
-            return false;
-
-        _ringLayout = _ringLayout with { CaptionHeight = height, WindowHeight = _ringLayout.WindowHeight + extra };
-        return true;
+        return _ringLayout != initial;
     }
 
     private void ApplyCaptionChrome()
@@ -869,6 +880,17 @@ public sealed partial class SwitcherWindow : Window
     private void PressAt(global::Windows.Foundation.Point point)
     {
         var position = new Vector2((float)point.X, (float)point.Y);
+        if (_compactRing)
+        {
+            var offset = Vector2.Abs(position - _center);
+            if (offset.X <= _metrics.PreviewWidth / 2 && offset.Y <= _metrics.PreviewHeight / 2)
+            {
+                // The preview commits the focused app even where an enlarged icon hit box overlaps it.
+                Commit();
+                return;
+            }
+        }
+
         int index = _view.ItemAt(position, forClick: true);
         if (index >= 0)
         {
@@ -878,13 +900,6 @@ public sealed partial class SwitcherWindow : Window
 
         if (_compactRing)
         {
-            var offset = Vector2.Abs(position - _center);
-            if (offset.X <= _metrics.PreviewWidth / 2 && offset.Y <= _metrics.PreviewHeight / 2)
-            {
-                // Clicking the center live preview commits the currently focused app.
-                Commit();
-                return;
-            }
             if (_ring.IsInsidePlate(position))
                 return; // Inside the wheel glass plate between icons: stay open.
             if (CaptionBacking.ActualWidth > 0 && CaptionBacking.ActualHeight > 0)
@@ -983,9 +998,11 @@ public sealed partial class SwitcherWindow : Window
     {
         if (_compactRing)
         {
-            bool showCompact = _controller && _ringLayout.CaptionHeight >= 60;
+            bool showCompact = _controller;
             CompactHints.Text = showCompact ? "A Switch  ·  X Close  ·  B Back" : string.Empty;
             CompactHints.Visibility = showCompact ? Visibility.Visible : Visibility.Collapsed;
+            if (showCompact && IsOpen && FitCompactCaption(_appliedScale))
+                ApplyCompactLayout(_appliedScale);
             return;
         }
         InputHints.Render(Hints,
