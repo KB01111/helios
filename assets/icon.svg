@@ -1,4 +1,21 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#0d9488"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="26" font-weight="600" fill="#ffffff">HX</text>
+  <!-- Keep in sync with scripts/generate_logo.py, which renders the app's PNG and ICO assets. -->
+  <defs>
+    <radialGradient id="space" cx="42%" cy="38%" r="78%">
+      <stop offset="0" stop-color="#16347A"/>
+      <stop offset="1" stop-color="#04091C"/>
+    </radialGradient>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#4682FF" stop-opacity=".45"/>
+      <stop offset="1" stop-color="#4682FF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="star" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#96C4FF"/>
+    </radialGradient>
+  </defs>
+  <circle cx="32" cy="32" r="30.7" fill="url(#space)"/>
+  <circle cx="32" cy="32" r="22" fill="url(#glow)"/>
+  <ellipse cx="32" cy="32" rx="25.6" ry="10.9" fill="none" stroke="#78AAFF" stroke-opacity=".67" stroke-width=".9" transform="rotate(-24 32 32)"/>
+  <path d="M32 10.9 L35.4 28.6 L53.1 32 L35.4 35.4 L32 53.1 L28.6 35.4 L10.9 32 L28.6 28.6 Z" fill="url(#star)"/>
 </svg>
