@@ -18,6 +18,7 @@ public sealed partial class Dashboard
 {
     private SwitcherWindow? _switcher;
     private AltTabHook? _altTab;
+    private int _switcherSession;
     private bool _altTabEnabled = true;
     private bool _updatingSwitcherSetting;
     private long _deactivatedAt;
@@ -58,22 +59,29 @@ public sealed partial class Dashboard
         SyncKeyboardHook();
     }
 
-    private void AltTabKeyPressed(SwitcherKey key)
+    private void AltTabKeyPressed(SwitcherKey key, int session)
     {
         if (key is SwitcherKey.Open or SwitcherKey.OpenBackward)
         {
+            _switcherSession = session;
+            bool backward = key == SwitcherKey.OpenBackward;
             if (_switcher?.IsOpen == true)
             {
-                _switcher.Next();
-                return;
+                if (backward)
+                    _switcher.Previous();
+                else
+                    _switcher.Next();
             }
-            if (OpenSwitcher(controller: false, backward: key == SwitcherKey.OpenBackward))
+            else if (OpenSwitcher(controller: false, backward: backward))
                 AltTabHook.SuppressAltMenu();
             else
-                _altTab?.ReleaseToWindows(); // Nothing to show: let Windows handle this Alt+Tab.
+            {
+                _switcherSession = 0;
+                _altTab?.ReleaseToWindows(session); // Nothing to show: let Windows handle this Alt+Tab.
+            }
             return;
         }
-        if (_switcher?.IsOpen != true)
+        if (session != _switcherSession || _switcher?.IsOpen != true)
             return;
         switch (key)
         {
@@ -101,7 +109,7 @@ public sealed partial class Dashboard
         var windows = TaskWindows.List(exclude);
         if (windows.Count == 0)
             return false;
-        nint back = returnTo != 0 ? returnTo : front.Handle;
+        nint back = returnTo != 0 ? returnTo : front.Handle == _switcher.Handle ? _switcher.ReturnTo : front.Handle;
         int selected = backward ? windows.Count - 1 : SwitcherPolicy.InitialSelection(windows.Count, windows[0].Handle == back);
 
         // The ring is Helios in use: leave efficiency mode first, or its first frames would be throttled.
@@ -125,9 +133,13 @@ public sealed partial class Dashboard
             if (_controllerInput)
                 _controller.Tick();
         };
+        switcher.Dismissing += () =>
+        {
+            _altTab?.EndSession(_switcherSession);
+            _switcherSession = 0;
+        };
         switcher.Hidden += () =>
         {
-            _altTab?.EndSession();
             UpdateControllerPolling();
             if (!_windowActive && _overlay?.IsOpen != true)
                 _backgroundDelay.Start();

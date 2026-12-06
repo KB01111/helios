@@ -10,15 +10,16 @@
     <Grid x:Name="HdrFrame">
         <Grid x:Name="HdrHider">
             <Grid x:Name="Root" RequestedTheme="Dark" PreviewKeyDown="RootKeyDown" PointerWheelChanged="RootWheel"
-                  PointerPressed="RootPressed" PointerReleased="RootReleased" PointerCanceled="RootTouchCanceled" PointerMoved="RootPointerMoved" SizeChanged="RootResized" Background="Transparent">
+                  PointerPressed="RootPressed" PointerReleased="RootReleased" PointerCanceled="RootTouchCanceled"
+                  PointerCaptureLost="RootTouchCanceled" PointerMoved="RootPointerMoved" SizeChanged="RootResized" Background="Transparent">
                 <!-- The window is see-through (Graphics/TransparentBackdrop): this dims whatever is behind, and fading it out
                      reveals the chosen app. -->
-                <Rectangle x:Name="Scrim" Fill="#B8050914" IsHitTestVisible="False" />
+                <Rectangle x:Name="Scrim" Fill="#88050914" IsHitTestVisible="False" />
                 <Rectangle x:Name="Vignette" IsHitTestVisible="False">
                     <Rectangle.Fill>
                         <RadialGradientBrush>
                             <GradientStop Color="#00050914" Offset=".35" />
-                            <GradientStop Color="#C0050914" Offset="1" />
+                            <GradientStop Color="#78050914" Offset="1" />
                         </RadialGradientBrush>
                     </Rectangle.Fill>
                 </Rectangle>

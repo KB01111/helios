@@ -151,45 +151,40 @@ internal sealed class AppRing : ISwitcherView
 
     // ---- Motion ----
 
-    /// <summary>The ring winds in: icons burst out from the middle to their places and pop up one after another.</summary>
+    /// <summary>The ring opens near its final layout and settles outward from the selected app.</summary>
     public void AnimateOpen()
     {
         var profile = _graphics.Profile;
         _halo.IsVisible = profile.RingGlow;
+        _ring.StopAnimation("Angle");
+        _ring.StopAnimation("Open");
+        _track.StopAnimation("TrimEnd");
+        _halo.StopAnimation("Opacity");
+        _halo.StopAnimation("Scale");
         if (!Motion.Enabled)
         {
+            _ring.InsertScalar("Angle", _angle);
             _ring.InsertScalar("Open", 1);
             _track.TrimEnd = 1;
-            foreach (var item in _items)
-                item.Properties.InsertScalar("Pop", 1);
+            _halo.Opacity = .72f;
+            _halo.Scale = Vector3.One;
             return;
         }
-        var compositor = _graphics.Compositor;
-        _ring.InsertScalar("Open", 0);
-        Spring(_ring, "Open", 1, damping: .64f, periodMs: 62);
-        // Turn in from a little way back, so the ring visibly settles onto the selection.
-        _ring.InsertScalar("Angle", _angle - 56);
-        Spring(_ring, "Angle", _angle, damping: .78f, periodMs: 70);
+        _ring.InsertScalar("Open", .86f);
+        Motion.Scalar(_ring, "Open", 1, 230, Motion.Decelerate);
+        _ring.InsertScalar("Angle", _angle - RingLayout.Step(_items.Count) * .28f);
+        Motion.Scalar(_ring, "Angle", _angle, 230);
 
-        _track.TrimEnd = 0;
+        _track.TrimEnd = .18f;
         _track.TrimOffset = .75f; // Start drawing from the top of the circle.
-        var draw = compositor.CreateScalarKeyFrameAnimation();
-        draw.InsertKeyFrame(1, 1, Motion.EaseOut);
-        draw.Duration = TimeSpan.FromMilliseconds(520);
-        _track.StartAnimation("TrimEnd", draw);
+        Motion.Scalar(_track, "TrimEnd", 1, 260, Motion.Decelerate);
 
         for (int index = 0; index < _items.Count; index++)
         {
             var item = _items[index];
-            item.Properties.InsertScalar("Pop", 0);
-            // Pop from the selection outwards, alternating sides.
+            item.Properties.InsertScalar("Pop", .86f);
             int distance = Math.Min(RingLayout.Wrap(index - _selected, _items.Count), RingLayout.Wrap(_selected - index, _items.Count));
-            var pop = compositor.CreateScalarKeyFrameAnimation();
-            pop.InsertKeyFrame(1, 1, Motion.Overshoot);
-            pop.Duration = TimeSpan.FromMilliseconds(420);
-            pop.DelayTime = TimeSpan.FromMilliseconds(40 + distance * 34);
-            pop.DelayBehavior = AnimationDelayBehavior.SetInitialValueBeforeDelay;
-            item.Properties.StartAnimation("Pop", pop);
+            Motion.Scalar(item.Properties, "Pop", 1, 180, Motion.Decelerate, delayMs: Math.Min(distance, 4) * 12);
         }
         Pulse(strong: true);
     }
@@ -260,10 +255,10 @@ internal sealed class AppRing : ISwitcherView
     {
         if (!Motion.Enabled || _items.Count == 0)
             return;
-        Spring(_ring, "Open", 1.22f, damping: .9f, periodMs: 70);
+        Motion.Scalar(_ring, "Open", 1.08f, 190, Motion.Decelerate);
         for (int index = 0; index < _items.Count; index++)
-            Motion.Scalar(_items[index].Properties, "Pop", index == chosen ? 2.1f : 0, index == chosen ? 260 : 200, Motion.EaseIn);
-        Motion.Scalar(_halo, "Opacity", 0, 160, Motion.EaseIn);
+            Motion.Scalar(_items[index].Properties, "Pop", index == chosen ? 1.45f : 0, 175, Motion.Decelerate);
+        Motion.Scalar(_halo, "Opacity", 0, 150, Motion.EaseIn);
     }
 
     /// <summary>The ring folds back into the middle.</summary>
@@ -271,9 +266,10 @@ internal sealed class AppRing : ISwitcherView
     {
         if (!Motion.Enabled)
             return;
-        Spring(_ring, "Open", .55f, damping: 1, periodMs: 45);
+        Motion.Scalar(_ring, "Open", .84f, 150, Motion.EaseIn);
         foreach (var item in _items)
-            Motion.Scalar(item.Properties, "Pop", .6f, 180, Motion.EaseIn);
+            Motion.Scalar(item.Properties, "Pop", .82f, 150, Motion.EaseIn);
+        Motion.Scalar(_halo, "Opacity", 0, 150, Motion.EaseIn);
     }
 
     /// <summary>Shrinks an icon away and closes the gap around the ring.</summary>
@@ -336,14 +332,14 @@ internal sealed class AppRing : ISwitcherView
             return;
         var compositor = _graphics.Compositor;
         var scale = compositor.CreateVector3KeyFrameAnimation();
-        scale.InsertKeyFrame(0, new Vector3(strong ? .4f : 1.28f, strong ? .4f : 1.28f, 1));
+        scale.InsertKeyFrame(0, new Vector3(strong ? .76f : 1.18f, strong ? .76f : 1.18f, 1));
         scale.InsertKeyFrame(1, Vector3.One, Motion.EaseOut);
-        scale.Duration = TimeSpan.FromMilliseconds(strong ? 620 : 360);
+        scale.Duration = Motion.Transition(strong ? 300 : 240);
         _halo.StartAnimation("Scale", scale);
         var opacity = compositor.CreateScalarKeyFrameAnimation();
         opacity.InsertKeyFrame(0, 1);
         opacity.InsertKeyFrame(1, .72f, Motion.EaseOut);
-        opacity.Duration = TimeSpan.FromMilliseconds(strong ? 620 : 360);
+        opacity.Duration = scale.Duration;
         _halo.StartAnimation("Opacity", opacity);
     }
 
@@ -352,7 +348,7 @@ internal sealed class AppRing : ISwitcherView
         var spring = Motion.Compositor.CreateSpringScalarAnimation();
         spring.FinalValue = to;
         spring.DampingRatio = damping;
-        spring.Period = TimeSpan.FromMilliseconds(periodMs);
+        spring.Period = Motion.Ms(periodMs);
         target.StartAnimation(property, spring);
     }
 
@@ -497,9 +493,15 @@ internal sealed class AppRing : ISwitcherView
             float theta = _items[index].Theta;
             float phase = (theta - _angle) * Radians;
             var position = _center + new Vector2(_metrics.Radius * MathF.Sin(phase), -_metrics.Radius * MathF.Cos(phase));
-            float reach = _metrics.IconSize * RingLayout.ScaleAt(theta - _angle) * .62f;
-            float distance = Vector2.Distance(point, position);
-            if (distance <= reach && distance < best)
+            float scale = RingLayout.ScaleAt(theta - _angle) * (index == _hovered ? 1.16f : 1);
+            float halfEdge = _metrics.IconSize * scale / 2;
+            var offset = Vector2.Abs(point - position);
+            if (offset.X > halfEdge || offset.Y > halfEdge)
+                continue;
+            float distance = offset.LengthSquared();
+            if (index == Focused)
+                return index; // The selected tile is drawn above its neighbors.
+            if (distance < best)
             {
                 best = distance;
                 found = index;
