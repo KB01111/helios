@@ -423,7 +423,9 @@ public sealed partial class SwitcherWindow : Window
         PreviewFrame.Height = _metrics.PreviewHeight;
         PreviewFrame.CenterPoint = new Vector3(_metrics.PreviewWidth / 2, _metrics.PreviewHeight / 2, 0);
         PreviewFrame.Margin = new Thickness(_center.X - _metrics.PreviewWidth / 2, _center.Y - _metrics.PreviewHeight / 2, 0, 0);
-        WindowTitle.MaxWidth = Math.Max(200, width - 48);
+        var margin = CaptionBacking.Margin;
+        var padding = CaptionBacking.Padding;
+        WindowTitle.MaxWidth = Math.Max(200, width - margin.Left - margin.Right - padding.Left - padding.Right);
     }
 
     // ---- Caption and preview ----

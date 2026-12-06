@@ -24,20 +24,25 @@ internal sealed partial class AltTabHook : IDisposable
         VkLWin = 0x5B, VkRWin = 0x5C, VkF = 0x46, VkQ = 0x51;
 
     private readonly DispatcherQueue _queue;
-    private readonly HookProc _proc;
-    private Thread? _thread;
-    private uint _threadId;
-    private int _session;
-    private int _nextSession;
+    private HookRun? _run;
+    private long _nextSession;
+    private long _dismissedThrough;
+
+    private sealed class HookRun
+    {
+        // Only this run's hook thread tracks the releases it needs to swallow.
+        internal readonly HashSet<int> Consumed = [];
+        internal uint ThreadId;
+        internal long Session;
+    }
 
     internal AltTabHook(DispatcherQueue queue)
     {
         _queue = queue;
-        _proc = Callback;
     }
 
     /// <summary>Raised on the UI thread.</summary>
-    internal event Action<SwitcherKey, int>? KeyPressed;
+    internal event Action<SwitcherKey, long>? KeyPressed;
 
     /// <summary>
     /// A tiling shortcut, raised on the UI thread with the window that was in front when it was pressed. Key repeat
@@ -54,11 +59,7 @@ internal sealed partial class AltTabHook : IDisposable
     // Read on the hook thread.
     private volatile bool _altTabKeys = true, _tilingKeys;
 
-    // Swallow the matching release even after the shortcut session ends or the modifiers change.
-    // Only the hook thread touches this set.
-    private readonly HashSet<int> _consumed = [];
-
-    internal bool IsRunning => _thread is not null;
+    internal bool IsRunning => Volatile.Read(ref _run) is not null;
 
     internal void SetEnabled(bool enabled)
     {
@@ -70,16 +71,28 @@ internal sealed partial class AltTabHook : IDisposable
             Stop();
     }
 
-    /// <summary>Ends this Alt+Tab without clearing a newer gesture already queued by the hook.</summary>
-    internal void EndSession(int session) => Interlocked.CompareExchange(ref _session, 0, session);
+    /// <summary>
+    /// Discards commands queued for the dismissed picker. A picker opened without the keyboard has no bound Alt+Tab
+    /// session yet, so discard gestures that had already started when it dismissed.
+    /// </summary>
+    internal void DismissSession(long session)
+    {
+        if (session == 0)
+            session = Volatile.Read(ref _nextSession);
+        Volatile.Write(ref _dismissedThrough, Math.Max(_dismissedThrough, session));
+        if (Volatile.Read(ref _run) is { } run)
+            EndSession(run, session);
+    }
+
+    private static bool EndSession(HookRun run, long session) => Interlocked.CompareExchange(ref run.Session, 0, session) == session;
 
     /// <summary>
     /// Gives this Alt+Tab to Windows: ends the session and replays Tab, which passes the hook as injected input while
     /// the player still holds Alt. Used when Helios has nothing to show.
     /// </summary>
-    internal void ReleaseToWindows(int session)
+    internal void ReleaseToWindows(long session)
     {
-        if (Interlocked.CompareExchange(ref _session, 0, session) != session || !IsDown(VkMenu))
+        if (Volatile.Read(ref _run) is not { } run || !EndSession(run, session) || !IsDown(VkMenu))
             return;
         Send([Key(VkTab, up: false), Key(VkTab, up: true)]);
     }
@@ -92,16 +105,25 @@ internal sealed partial class AltTabHook : IDisposable
     private void Start()
     {
         var ready = new ManualResetEventSlim();
-        _thread = new Thread(() =>
+        var run = new HookRun();
+        Volatile.Write(ref _run, run);
+        var thread = new Thread(() =>
         {
-            _threadId = GetCurrentThreadId();
-            nint hook = SetWindowsHookEx(WhKeyboardLl, _proc, GetModuleHandle(null), 0);
-            ready.Set();
+            // Create the message queue before publishing an ID that Stop can post to.
+            PeekMessage(out _, 0, 0, 0, 0);
+            Volatile.Write(ref run.ThreadId, GetCurrentThreadId());
+            HookProc proc = (code, message, data) => Callback(run, code, message, data);
+            nint hook = SetWindowsHookEx(WhKeyboardLl, proc, GetModuleHandle(null), 0);
             if (hook == 0)
+            {
+                Interlocked.CompareExchange(ref _run, null, run);
+                ready.Set();
                 return;
+            }
+            ready.Set();
             try
             {
-                while (GetMessage(out var message, 0, 0, 0) > 0)
+                while (ReferenceEquals(Volatile.Read(ref _run), run) && GetMessage(out var message, 0, 0, 0) > 0)
                 {
                     if (message.Message == WmMaskWin && message.Window == 0)
                     {
@@ -117,40 +139,41 @@ internal sealed partial class AltTabHook : IDisposable
             finally
             {
                 UnhookWindowsHookEx(hook);
+                GC.KeepAlive(proc);
+                Interlocked.CompareExchange(ref _run, null, run);
             }
         })
         { IsBackground = true, Name = "Helios Alt+Tab", Priority = ThreadPriority.AboveNormal };
-        _thread.Start();
+        thread.Start();
         ready.Wait(TimeSpan.FromSeconds(2));
     }
 
     private void Stop()
     {
-        Volatile.Write(ref _session, 0);
-        if (_threadId != 0)
-            PostThreadMessage(_threadId, WmQuit, 0, 0);
-        _thread = null;
-        _threadId = 0;
+        if (Interlocked.Exchange(ref _run, null) is { } run && Volatile.Read(ref run.ThreadId) is > 0 and var threadId)
+            PostThreadMessage(threadId, WmQuit, 0, 0);
     }
 
-    private nint Callback(int code, nint message, nint data)
+    private nint Callback(HookRun run, int code, nint message, nint data)
     {
-        if (code < 0)
+        if (code < 0 || !ReferenceEquals(Volatile.Read(ref _run), run))
             return CallNextHookEx(0, code, message, data);
         var key = Marshal.PtrToStructure<KeyboardInput>(data);
         if ((key.Flags & LlkhfInjected) != 0)
             return CallNextHookEx(0, code, message, data);
         bool down = message == WmKeyDown || message == WmSysKeyDown;
         int vk = (int)key.VirtualKey;
-        int session = Volatile.Read(ref _session);
+        long session = Volatile.Read(ref run.Session);
+        if (session <= Volatile.Read(ref _dismissedThrough))
+            session = 0;
 
-        if (!down && _consumed.Remove(vk))
+        if (!down && run.Consumed.Remove(vk))
             return 1;
         if (down && session == 0 && TilingKeys && IsWinDown() && !IsDown(VkMenu) && Tiling(vk) is { } tiling)
         {
-            _consumed.Add(vk);
-            Post(tiling, GetForegroundWindow());
-            PostThreadMessage(_threadId, WmMaskWin, 0, 0);
+            run.Consumed.Add(vk);
+            Post(run, tiling, GetForegroundWindow());
+            PostThreadMessage(run.ThreadId, WmMaskWin, 0, 0);
             return 1; // Swallowed, so Windows does not snap or open Task View too.
         }
 
@@ -160,12 +183,10 @@ internal sealed partial class AltTabHook : IDisposable
                 return CallNextHookEx(0, code, message, data);
             if (down && vk == VkTab && (key.Flags & LlkhfAltDown) != 0 && !IsDown(VkControl))
             {
-                session = unchecked(++_nextSession);
-                if (session == 0)
-                    session = ++_nextSession;
-                Volatile.Write(ref _session, session);
-                _consumed.Add(vk);
-                Post(IsDown(VkShift) ? SwitcherKey.OpenBackward : SwitcherKey.Open, session);
+                session = Interlocked.Increment(ref _nextSession);
+                Volatile.Write(ref run.Session, session);
+                run.Consumed.Add(vk);
+                Post(run, IsDown(VkShift) ? SwitcherKey.OpenBackward : SwitcherKey.Open, session);
                 return 1;
             }
             return CallNextHookEx(0, code, message, data);
@@ -175,8 +196,8 @@ internal sealed partial class AltTabHook : IDisposable
         {
             if (!down)
             {
-                EndSession(session);
-                Post(SwitcherKey.Commit, session);
+                EndSession(run, session);
+                Post(run, SwitcherKey.Commit, session);
             }
             return CallNextHookEx(0, code, message, data);
         }
@@ -190,21 +211,26 @@ internal sealed partial class AltTabHook : IDisposable
             VkDelete => SwitcherKey.CloseSelected,
             _ => null,
         };
-        if (action is not { } chosen)
+        if (!down || action is not { } chosen)
             return CallNextHookEx(0, code, message, data);
-        if (down)
-        {
-            _consumed.Add(vk);
-            if (chosen is SwitcherKey.Commit or SwitcherKey.Cancel)
-                EndSession(session);
-            Post(chosen, session);
-        }
-        return 1; // Swallow both the press and its release.
+        run.Consumed.Add(vk);
+        if (chosen is SwitcherKey.Commit or SwitcherKey.Cancel)
+            EndSession(run, session);
+        Post(run, chosen, session);
+        return 1;
     }
 
-    private void Post(SwitcherKey key, int session) => _queue.TryEnqueue(() => KeyPressed?.Invoke(key, session));
+    private void Post(HookRun run, SwitcherKey key, long session) => _queue.TryEnqueue(() =>
+    {
+        if (ReferenceEquals(Volatile.Read(ref _run), run) && session > _dismissedThrough)
+            KeyPressed?.Invoke(key, session);
+    });
 
-    private void Post(TilingAction action, nint target) => _queue.TryEnqueue(() => TilingKeyPressed?.Invoke(action, target));
+    private void Post(HookRun run, TilingAction action, nint target) => _queue.TryEnqueue(() =>
+    {
+        if (ReferenceEquals(Volatile.Read(ref _run), run))
+            TilingKeyPressed?.Invoke(action, target);
+    });
 
     /// <summary>Win+Arrow focuses, with Shift moves, with Ctrl resizes; Win+F, Win+Shift+F, Win+Q and Win+Tab.</summary>
     private static TilingAction? Tiling(int vk)
@@ -286,6 +312,7 @@ internal sealed partial class AltTabHook : IDisposable
     [DllImport("user32.dll")][return: MarshalAs(UnmanagedType.Bool)] private static extern bool UnhookWindowsHookEx(nint hook);
     [DllImport("user32.dll")] private static extern nint CallNextHookEx(nint hook, int code, nint message, nint data);
     [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
+    [DllImport("user32.dll")][return: MarshalAs(UnmanagedType.Bool)] private static extern bool PeekMessage(out NativeMessage message, nint window, uint min, uint max, uint remove);
     [DllImport("user32.dll")] private static extern int GetMessage(out NativeMessage message, nint window, uint min, uint max);
     [DllImport("user32.dll")][return: MarshalAs(UnmanagedType.Bool)] private static extern bool TranslateMessage(ref NativeMessage message);
     [DllImport("user32.dll")] private static extern nint DispatchMessage(ref NativeMessage message);

@@ -18,7 +18,7 @@ public sealed partial class Dashboard
 {
     private SwitcherWindow? _switcher;
     private AltTabHook? _altTab;
-    private int _switcherSession;
+    private long _switcherSession;
     private bool _altTabEnabled = true;
     private bool _updatingSwitcherSetting;
     private long _deactivatedAt;
@@ -59,7 +59,7 @@ public sealed partial class Dashboard
         SyncKeyboardHook();
     }
 
-    private void AltTabKeyPressed(SwitcherKey key, int session)
+    private void AltTabKeyPressed(SwitcherKey key, long session)
     {
         if (key is SwitcherKey.Open or SwitcherKey.OpenBackward)
         {
@@ -135,7 +135,7 @@ public sealed partial class Dashboard
         };
         switcher.Dismissing += () =>
         {
-            _altTab?.EndSession(_switcherSession);
+            _altTab?.DismissSession(_switcherSession);
             _switcherSession = 0;
         };
         switcher.Hidden += () =>
