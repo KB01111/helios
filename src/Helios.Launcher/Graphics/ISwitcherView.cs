@@ -38,6 +38,6 @@ internal interface ISwitcherView
     void AnimateCancel();
     void RemoveAt(int index, Action removed);
 
-    /// <summary>The entry under a point in the stage, or -1.</summary>
-    int ItemAt(Vector2 point);
+    /// <summary>The entry under a point in the stage, or -1. A click may favor the foreground entry.</summary>
+    int ItemAt(Vector2 point, bool forClick = false);
 }

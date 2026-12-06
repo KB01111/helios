@@ -4,6 +4,7 @@ using Helios_Launcher.Graphics;
 using Helios_Launcher.Windows;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Windows.Graphics;
 using WinRT.Interop;
 
 namespace Helios_Launcher;
@@ -94,8 +95,9 @@ public sealed partial class Dashboard
     }
 
     /// <summary>
-    /// Opens the ring over the monitor in front. <paramref name="returnTo"/> is the window a cancel goes back to; by
-    /// default whatever has the foreground.
+    /// Opens the switcher: compact near the mouse cursor in Ring mode (or centered on the active monitor for
+    /// controller/inspection), and full-monitor in Frames mode. <paramref name="returnTo"/> is the window a cancel
+    /// goes back to; by default whatever has the foreground.
     /// </summary>
     private bool OpenSwitcher(bool controller, bool backward = false, nint returnTo = 0)
     {
@@ -116,10 +118,31 @@ public sealed partial class Dashboard
         _backgroundDelay.Stop();
         if (ProcessMode.IsBackground)
             ProcessMode.SetBackground(false);
-        var monitor = front.Monitor.Width > 0 ? front.Monitor : DisplayArea.Primary.OuterBounds;
+
+        var style = _preferences.Switcher;
+        var frontMonitor = front.Monitor.Width > 0 ? front.Monitor : DisplayArea.Primary.OuterBounds;
+        var frontWork = front.WorkArea.Width > 0 ? front.WorkArea : (front.Monitor.Width > 0 ? front.Monitor : DisplayArea.Primary.WorkArea);
+        double frontScale = front.Scale > 0 ? front.Scale : 1.0;
+
+        RectInt32 targetMonitor = frontMonitor;
+        RectInt32 clampBounds = front.CoversMonitor ? frontMonitor : frontWork;
+        double targetScale = frontScale;
+        PixelPoint? cursor = null;
+
+        if (style == SwitcherStyle.Ring && !controller && !Inspection.Enabled)
+        {
+            var pointer = Helios_Launcher.Windows.Foreground.ReadPointerTarget();
+            targetMonitor = pointer.Monitor.Width > 0 ? pointer.Monitor : frontMonitor;
+            var targetWork = pointer.WorkArea.Width > 0 ? pointer.WorkArea : (pointer.Monitor.Width > 0 ? pointer.Monitor : frontWork);
+            bool coversTarget = front.CoversMonitor && targetMonitor == frontMonitor;
+            clampBounds = coversTarget ? targetMonitor : targetWork;
+            targetScale = pointer.Scale;
+            cursor = pointer.Cursor;
+        }
+
         SetInputSource(controller);
-        _switcher.Open(windows, selected, back, WindowNative.GetWindowHandle(_window), monitor, front.Scale, controller, AccentColor(),
-            _preferences.Switcher);
+        _switcher.Open(windows, selected, back, WindowNative.GetWindowHandle(_window), targetMonitor, clampBounds,
+            targetScale, cursor, controller, AccentColor(), style);
         UpdateControllerPolling();
         return true;
     }

@@ -1,16 +1,33 @@
 using System.Runtime.InteropServices;
 using System.Text;
+using Helios.Library;
 using Windows.Graphics;
 
 namespace Helios_Launcher.Windows;
 
 /// <summary>What is in front right now: the window, its process, and whether it fills its monitor like a game.</summary>
-internal readonly record struct ForegroundWindow(nint Handle, uint ProcessId, string? ProcessPath, string Title, bool CoversMonitor, RectInt32 Monitor, double Scale);
+internal readonly record struct ForegroundWindow(
+    nint Handle,
+    uint ProcessId,
+    string? ProcessPath,
+    string Title,
+    bool CoversMonitor,
+    RectInt32 Monitor,
+    double Scale,
+    RectInt32 WorkArea = default);
+
+/// <summary>The mouse cursor's physical position and the monitor (full bounds, work area, DPI scale) beneath it.</summary>
+internal readonly record struct PointerTarget(
+    PixelPoint? Cursor,
+    RectInt32 Monitor,
+    RectInt32 WorkArea,
+    double Scale);
 
 internal static class Foreground
 {
     private const uint ProcessQueryLimitedInformation = 0x1000;
     private const uint WmClose = 0x0010;
+    private const uint MonitorDefaultToNearest = 2;
 
     internal static ForegroundWindow Read()
     {
@@ -23,23 +40,53 @@ internal static class Foreground
         var title = new StringBuilder(256);
         GetWindowText(window, title, title.Capacity);
 
-        nint monitor = MonitorFromWindow(window, 2); // MONITOR_DEFAULTTONEAREST
+        nint monitor = MonitorFromWindow(window, MonitorDefaultToNearest);
+        var (bounds, workArea, scale) = ReadMonitorMetrics(monitor);
+        // Full screen and borderless games cover the whole monitor, taskbar included (the shared occlusion rule with the
+        // maximized case left out on purpose: a maximized editor is not a game).
+        bool covers = bounds.Width > 0 && GetWindowRect(window, out var rect) && !IsDesktopWindow(window)
+            && DesktopFeel.Occluded(
+                (rect.Left, rect.Top, rect.Right, rect.Bottom),
+                windowMaximized: false,
+                (bounds.X, bounds.Y, bounds.X + bounds.Width, bounds.Y + bounds.Height),
+                (workArea.X, workArea.Y, workArea.X + workArea.Width, workArea.Y + workArea.Height),
+                desktopMinimized: false);
+        return new ForegroundWindow(window, processId, path, title.ToString(), covers, bounds, scale, workArea);
+    }
+
+    /// <summary>
+    /// Reads the physical mouse cursor coordinates and the monitor (bounds, work area, DPI scale) under it.
+    /// Falls back to the foreground window's monitor with a null cursor when <c>GetCursorPos</c> is unavailable.
+    /// </summary>
+    internal static PointerTarget ReadPointerTarget()
+    {
+        if (GetCursorPos(out var point))
+        {
+            nint monitor = MonitorFromPoint(point, MonitorDefaultToNearest);
+            var (bounds, workArea, scale) = ReadMonitorMetrics(monitor);
+            return new PointerTarget(new PixelPoint(point.X, point.Y), bounds, workArea, scale);
+        }
+        nint fallback = MonitorFromWindow(GetForegroundWindow(), MonitorDefaultToNearest);
+        var (fallbackBounds, fallbackWork, fallbackScale) = ReadMonitorMetrics(fallback);
+        return new PointerTarget(null, fallbackBounds, fallbackWork, fallbackScale);
+    }
+
+    private static (RectInt32 Monitor, RectInt32 WorkArea, double Scale) ReadMonitorMetrics(nint monitor)
+    {
+        if (monitor == 0)
+            return default;
         var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
         var bounds = default(RectInt32);
-        bool covers = false;
+        var work = default(RectInt32);
         if (GetMonitorInfo(monitor, ref info))
         {
             var m = info.Monitor;
-            bounds = new RectInt32(m.Left, m.Top, m.Right - m.Left, m.Bottom - m.Top);
-            // Full screen and borderless games cover the whole monitor, taskbar included (the shared occlusion rule
-            // with the maximized case left out: a maximized editor is not a game).
             var w = info.Work;
-            covers = GetWindowRect(window, out var rect) && !IsDesktopWindow(window)
-                && Helios.Library.DesktopFeel.Occluded((rect.Left, rect.Top, rect.Right, rect.Bottom), windowMaximized: false,
-                    (m.Left, m.Top, m.Right, m.Bottom), (w.Left, w.Top, w.Right, w.Bottom), desktopMinimized: false);
+            bounds = new RectInt32(m.Left, m.Top, m.Right - m.Left, m.Bottom - m.Top);
+            work = new RectInt32(w.Left, w.Top, w.Right - w.Left, w.Bottom - w.Top);
         }
-        double scale = GetDpiForMonitor(monitor, 0, out uint dpi, out _) == 0 && dpi > 0 ? dpi / 96.0 : 1;
-        return new ForegroundWindow(window, processId, path, title.ToString(), covers, bounds, scale);
+        double scale = GetDpiForMonitor(monitor, 0, out uint dpi, out _) == 0 ? dpi / 96.0 : 0;
+        return (bounds, work, scale);
     }
 
     internal static string? ProcessPath(uint processId)
@@ -112,6 +159,12 @@ internal static class Foreground
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    private struct NativePoint
+    {
+        public int X, Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     private struct MonitorInfo
     {
         public int Size;
@@ -123,6 +176,8 @@ internal static class Foreground
     [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint window, out uint processId);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(nint window, StringBuilder text, int count);
+    [DllImport("user32.dll")][return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetCursorPos(out NativePoint point);
+    [DllImport("user32.dll")] private static extern nint MonitorFromPoint(NativePoint point, uint flags);
     [DllImport("user32.dll")] private static extern nint MonitorFromWindow(nint window, uint flags);
     [DllImport("user32.dll")][return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetMonitorInfo(nint monitor, ref MonitorInfo info);
     [DllImport("user32.dll")][return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetWindowRect(nint window, out Rect rect);
