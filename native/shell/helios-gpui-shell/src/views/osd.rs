@@ -49,8 +49,9 @@ impl VolumeOsd {
                     (store.last_volume, store.control_center_open)
                 };
                 let Some(change) = change else { return };
-                let occluded = win32::hwnd_of(window).is_some_and(win32::desktop_occluded);
-                if should_show(&change, center_open, win32::explorer_taskbar_visible(), occluded) {
+                let shell = win32::hwnd_of(window);
+                let occluded = shell.is_some_and(win32::desktop_occluded);
+                if should_show(&change, center_open, win32::explorer_taskbar_visible(shell), occluded) {
                     this.show(change, cx);
                 }
             }),

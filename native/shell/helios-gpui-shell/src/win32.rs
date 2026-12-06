@@ -491,11 +491,86 @@ pub fn desktop_wallpaper_path() -> Option<PathBuf> {
     (len > 0).then(|| PathBuf::from(String::from_utf16_lossy(&buffer[..len])))
 }
 
-/// Whether Explorer's taskbar is on screen. When it is, Windows draws its own volume flyout and Helios stays quiet;
-/// in Xbox mode or Helios mode there is no taskbar, and the shell's own OSD takes over.
-pub fn explorer_taskbar_visible() -> bool {
-    // SAFETY: a class-name lookup and a visibility query on whatever window it returns.
-    unsafe { FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()).is_ok_and(|tray| IsWindowVisible(tray).as_bool()) }
+/// Pure check for whether Explorer's taskbar is actually visible on its monitor and not covered by the shell window.
+pub fn taskbar_available(
+    visible: bool,
+    cloaked: bool,
+    tray: (i32, i32, i32, i32),
+    monitor: Option<(i32, i32, i32, i32)>,
+    shell_above_tray: Option<(i32, i32, i32, i32)>,
+) -> bool {
+    if !visible || cloaked || tray.2 <= tray.0 || tray.3 <= tray.1 {
+        return false;
+    }
+    if let Some(mon) = monitor {
+        let intersects = tray.0 < mon.2 && tray.2 > mon.0 && tray.1 < mon.3 && tray.3 > mon.1;
+        if !intersects {
+            return false;
+        }
+    }
+    if let Some(shell) = shell_above_tray {
+        let covered = shell.0 <= tray.0 && shell.1 <= tray.1 && shell.2 >= tray.2 && shell.3 >= tray.3;
+        if covered {
+            return false;
+        }
+    }
+    true
+}
+
+/// True when `top` sits above `bottom` in the desktop Z-order.
+unsafe fn window_is_above(top: HWND, bottom: HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::GW_HWNDNEXT;
+    let mut current = top;
+    for _ in 0..4096 {
+        // SAFETY: read-only walk of the top-level window Z-order.
+        let Ok(next) = (unsafe { GetWindow(current, GW_HWNDNEXT) }) else {
+            return false;
+        };
+        if next.is_invalid() {
+            return false;
+        }
+        if next == bottom {
+            return true;
+        }
+        current = next;
+    }
+    false
+}
+
+/// Whether Explorer's taskbar is unobscured on screen and able to show Windows' own volume flyout.
+/// Returns `false` when there is no taskbar, it is hidden/cloaked/off-screen, or the fullscreen shell covers it.
+pub fn explorer_taskbar_visible(shell: Option<HWND>) -> bool {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromWindow};
+    let rect = |r: RECT| (r.left, r.top, r.right, r.bottom);
+    // SAFETY: plain read-only Win32 and DWM queries on system/own window handles.
+    unsafe {
+        let Ok(tray) = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) else {
+            return false;
+        };
+        let visible = IsWindowVisible(tray).as_bool();
+        let mut cloaked = 0u32;
+        let is_cloaked =
+            DwmGetWindowAttribute(tray, DWMWA_CLOAKED, (&mut cloaked as *mut u32).cast(), 4).is_ok() && cloaked != 0;
+        let mut tray_rect = RECT::default();
+        if GetWindowRect(tray, &mut tray_rect).is_err() {
+            return false;
+        }
+        let monitor = MonitorFromWindow(tray, MONITOR_DEFAULTTONULL);
+        if monitor.is_invalid() {
+            return false;
+        }
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let monitor_rect = GetMonitorInfoW(monitor, &mut info).as_bool().then(|| rect(info.rcMonitor));
+        let shell_above_tray = shell.and_then(|shell| {
+            if !IsWindowVisible(shell).as_bool() || IsIconic(shell).as_bool() || !window_is_above(shell, tray) {
+                return None;
+            }
+            let mut shell_rect = RECT::default();
+            GetWindowRect(shell, &mut shell_rect).ok().map(|()| rect(shell_rect))
+        });
+        taskbar_available(visible, is_cloaked, rect(tray_rect), monitor_rect, shell_above_tray)
+    }
 }
 
 fn process_identity(pid: u32) -> Option<(String, Option<String>)> {
@@ -723,5 +798,22 @@ mod tests {
         let mut vitals = Vitals::default();
         let first = vitals.sample().unwrap();
         assert!(first.memory > 0.0 && first.memory <= 1.0 && first.memory_total_gb > 0.0);
+    }
+
+    #[test]
+    fn taskbar_availability_respects_visibility_cloaking_bounds_and_fullscreen_shell() {
+        let monitor = (0, 0, 1920, 1080);
+        let tray = (0, 1032, 1920, 1080);
+        // Normal uncovered taskbar on screen.
+        assert!(taskbar_available(true, false, tray, Some(monitor), None));
+        // Windowed shell above taskbar does not cover it.
+        assert!(taskbar_available(true, false, tray, Some(monitor), Some((160, 60, 1760, 1020))));
+        // Fullscreen shell above taskbar covers it -> Explorer flyout unavailable.
+        assert!(!taskbar_available(true, false, tray, Some(monitor), Some(monitor)));
+        // Hidden, cloaked, empty, or off-screen taskbar -> unavailable.
+        assert!(!taskbar_available(false, false, tray, Some(monitor), None));
+        assert!(!taskbar_available(true, true, tray, Some(monitor), None));
+        assert!(!taskbar_available(true, false, (0, 1080, 1920, 1080), Some(monitor), None));
+        assert!(!taskbar_available(true, false, (0, 1080, 1920, 1128), Some(monitor), None));
     }
 }

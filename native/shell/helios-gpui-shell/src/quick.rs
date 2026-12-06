@@ -168,26 +168,37 @@ mod imp {
     #[implement(IAudioEndpointVolumeCallback)]
     struct VolumeCallback {
         changes: futures::channel::mpsc::UnboundedSender<VolumeChange>,
+        events: std::sync::mpsc::Sender<AudioEvent>,
     }
 
     impl IAudioEndpointVolumeCallback_Impl for VolumeCallback_Impl {
         fn OnNotify(&self, data: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> windows::core::Result<()> {
             // SAFETY: Core Audio passes a valid notification for the duration of the call (or null).
-            if let Some(data) = unsafe { data.as_ref() } {
-                let _ = self.changes.unbounded_send(VolumeChange {
-                    volume: data.fMasterVolume.clamp(0., 1.),
-                    muted: data.bMuted.as_bool(),
-                    from_helios: data.guidEventContext == CONTEXT,
-                });
+            if let Some(data) = unsafe { data.as_ref() }
+                && self
+                    .changes
+                    .unbounded_send(VolumeChange {
+                        volume: data.fMasterVolume.clamp(0., 1.),
+                        muted: data.bMuted.as_bool(),
+                        from_helios: data.guidEventContext == CONTEXT,
+                    })
+                    .is_err()
+            {
+                let _ = self.events.send(AudioEvent::Shutdown);
             }
             Ok(())
         }
     }
 
+    enum AudioEvent {
+        DefaultChanged,
+        Shutdown,
+    }
+
     /// Wakes the watcher when the default speaker changes (headphones plugged in, a new default in Settings).
     #[implement(IMMNotificationClient)]
     struct DeviceCallback {
-        default_changed: std::sync::mpsc::Sender<()>,
+        default_changed: std::sync::mpsc::Sender<AudioEvent>,
     }
 
     impl IMMNotificationClient_Impl for DeviceCallback_Impl {
@@ -202,7 +213,7 @@ mod imp {
         }
         fn OnDefaultDeviceChanged(&self, flow: EDataFlow, role: ERole, _: &PCWSTR) -> windows::core::Result<()> {
             if flow == eRender && role == eConsole {
-                let _ = self.default_changed.send(());
+                let _ = self.default_changed.send(AudioEvent::DefaultChanged);
             }
             Ok(())
         }
@@ -211,47 +222,111 @@ mod imp {
         }
     }
 
+    /// Keeps the Core Audio volume watcher alive. Dropping it wakes the worker so it unregisters its COM callbacks
+    /// and exits cleanly.
+    pub struct AudioWatcher {
+        events: std::sync::mpsc::Sender<AudioEvent>,
+        #[cfg(test)]
+        pub(crate) thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Drop for AudioWatcher {
+        fn drop(&mut self) {
+            let _ = self.events.send(AudioEvent::Shutdown);
+        }
+    }
+
+    #[cfg(test)]
+    impl AudioWatcher {
+        pub(crate) fn join(mut self) {
+            let _ = self.events.send(AudioEvent::Shutdown);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
     /// Pushes every volume or mute change of the default speaker into `changes`, following the default device as it
-    /// moves. Event driven: the thread sleeps in a channel receive between device changes and costs nothing.
-    pub fn watch_audio(changes: futures::channel::mpsc::UnboundedSender<VolumeChange>) {
+    /// moves. Exits and unregisters all COM callbacks promptly when the returned handle is dropped or `changes` closes.
+    pub fn watch_audio(changes: futures::channel::mpsc::UnboundedSender<VolumeChange>) -> Option<AudioWatcher> {
+        let (events_tx, device_events) = std::sync::mpsc::channel::<AudioEvent>();
+        let worker_events = events_tx.clone();
         let spawned = std::thread::Builder::new().name("helios-shell-audio".into()).spawn(move || {
             with_mta(|| {
-                let (default_changed, device_events) = std::sync::mpsc::channel::<()>();
                 // SAFETY: plain COM activation; the callback object outlives its registration (unregistered below).
                 let devices: IMMDeviceEnumerator =
                     match unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) } {
                         Ok(devices) => devices,
                         Err(_) => return,
                     };
-                let device_callback: IMMNotificationClient = DeviceCallback { default_changed }.into();
+                let device_callback: IMMNotificationClient =
+                    DeviceCallback { default_changed: worker_events.clone() }.into();
                 // SAFETY: as above.
-                let _ = unsafe { devices.RegisterEndpointNotificationCallback(&device_callback) };
+                let device_registered =
+                    unsafe { devices.RegisterEndpointNotificationCallback(&device_callback).is_ok() };
                 loop {
                     if changes.is_closed() {
                         break;
                     }
-                    let callback: IAudioEndpointVolumeCallback = VolumeCallback { changes: changes.clone() }.into();
+                    let callback: IAudioEndpointVolumeCallback =
+                        VolumeCallback { changes: changes.clone(), events: worker_events.clone() }.into();
                     let registered = endpoint().ok().filter(|endpoint| {
                         // SAFETY: registers a live callback; balanced by the unregister call below.
                         unsafe { endpoint.RegisterControlChangeNotify(&callback).is_ok() }
                     });
-                    // Sleep until the default device changes; a bursty change (several roles) is taken once.
-                    if device_events.recv().is_err() {
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(200));
-                    while device_events.try_recv().is_ok() {}
+                    // Wait for a default-device change or shutdown, periodically rechecking `changes.is_closed()`.
+                    let shutdown = loop {
+                        if changes.is_closed() {
+                            break true;
+                        }
+                        match device_events.recv_timeout(std::time::Duration::from_millis(500)) {
+                            Ok(AudioEvent::DefaultChanged) => {
+                                // Coalesce bursty changes (several roles) while staying responsive to Shutdown.
+                                let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
+                                let mut stop = false;
+                                while let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) {
+                                    match device_events.recv_timeout(remaining) {
+                                        Ok(AudioEvent::Shutdown)
+                                        | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                                            stop = true;
+                                            break;
+                                        }
+                                        Ok(AudioEvent::DefaultChanged) => continue,
+                                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
+                                    }
+                                }
+                                break stop || changes.is_closed();
+                            }
+                            Ok(AudioEvent::Shutdown) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                                break true;
+                            }
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                        }
+                    };
                     if let Some(endpoint) = registered {
-                        // SAFETY: unregisters the callback registered above.
+                        // SAFETY: unregisters the callback registered above on every exit path.
                         let _ = unsafe { endpoint.UnregisterControlChangeNotify(&callback) };
                     }
+                    if shutdown {
+                        break;
+                    }
                 }
-                // SAFETY: balances the registration above.
-                let _ = unsafe { devices.UnregisterEndpointNotificationCallback(&device_callback) };
+                if device_registered {
+                    // SAFETY: balances the registration above.
+                    let _ = unsafe { devices.UnregisterEndpointNotificationCallback(&device_callback) };
+                }
             })
         });
-        if let Err(error) = spawned {
-            eprintln!("helios-gpui-shell: volume watcher unavailable ({error})");
+        match spawned {
+            Ok(_handle) => Some(AudioWatcher {
+                events: events_tx,
+                #[cfg(test)]
+                thread: Some(_handle),
+            }),
+            Err(error) => {
+                eprintln!("helios-gpui-shell: volume watcher unavailable ({error})");
+                None
+            }
         }
     }
 
@@ -416,5 +491,23 @@ mod tests {
         assert!(candidates.contains(&Path::new("H").join("Downloads").join("GHelper.exe")));
         assert!(candidates.contains(&Path::new("L").join("GHelper").join("GHelper.exe")));
         assert!(candidates.iter().all(|p| is_g_helper(p)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn audio_watcher_exits_promptly_on_shutdown_and_closed_receiver() {
+        let (tx, _rx) = futures::channel::mpsc::unbounded();
+        let watcher = watch_audio(tx).expect("audio watcher spawns");
+        let start = std::time::Instant::now();
+        watcher.join();
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+
+        let (tx, rx) = futures::channel::mpsc::unbounded();
+        let mut watcher = watch_audio(tx).expect("audio watcher spawns");
+        drop(rx);
+        let thread = watcher.thread.take().unwrap();
+        let start = std::time::Instant::now();
+        thread.join().unwrap();
+        assert!(start.elapsed() < std::time::Duration::from_secs(3));
     }
 }

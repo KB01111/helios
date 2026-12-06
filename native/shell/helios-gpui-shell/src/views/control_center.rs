@@ -17,7 +17,7 @@ use gpui::{
 };
 
 use super::widgets::tooltip;
-use crate::quick::{self, Audio, Battery, SEGMENTS};
+use crate::quick::{self, Audio, Battery, SEGMENTS, VolumeChange};
 use crate::store::{Store, StoreEvent};
 use crate::theme::{ThemeGlobal, chip_hover, glyph, hsla, icon, mono, popover_surface, theme};
 use crate::win32;
@@ -26,7 +26,7 @@ pub const WIDTH: f32 = 348.;
 /// The width inside the panel's 12 px padding and 1 px border.
 const INNER: f32 = WIDTH - 2. * 12. - 2.;
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Generations {
     refresh: u64,
     edit: u64,
@@ -65,6 +65,23 @@ impl AudioEdit {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VolumeEventAction {
+    Apply,
+    DeferSync,
+    Ignore,
+}
+
+fn volume_event_action(change: VolumeChange, writing: bool) -> VolumeEventAction {
+    if !writing {
+        VolumeEventAction::Apply
+    } else if !change.from_helios {
+        VolumeEventAction::DeferSync
+    } else {
+        VolumeEventAction::Ignore
+    }
+}
+
 pub struct ControlCenter {
     store: Entity<Store>,
     focus: FocusHandle,
@@ -74,6 +91,8 @@ pub struct ControlCenter {
     audio: Option<Audio>,
     audio_generation: Generations,
     audio_writes: Writes<AudioEdit>,
+    /// An external volume or mute change arrived while our own audio writes were in flight; reconcile when drained.
+    audio_sync_needed: bool,
     bluetooth: Option<bool>,
     bluetooth_generation: Generations,
     bluetooth_busy: bool,
@@ -102,28 +121,29 @@ impl ControlCenter {
                     this.set_open(true, cx);
                     this.focus_pending = true;
                     this.refresh(cx);
-                } else if *event == StoreEvent::Volume && this.open && !this.audio_writes.active {
-                    // Volume keys or another app moved the volume: follow it live.
+                } else if *event == StoreEvent::Volume && this.open {
+                    // Volume keys or another app moved the volume: follow it live, or reconcile once queued writes finish.
                     if let Some(change) = this.store.read(cx).last_volume {
-                        let audio = Some(Audio { volume: change.volume, muted: change.muted });
-                        if this.audio != audio {
-                            this.audio = audio;
-                            cx.notify();
+                        match volume_event_action(change, this.audio_writes.active) {
+                            VolumeEventAction::Apply => this.apply_volume_change(change, cx),
+                            VolumeEventAction::DeferSync => this.audio_sync_needed = true,
+                            VolumeEventAction::Ignore => {}
                         }
                     }
                 }
             }),
         ];
         // `HELIOS_SHELL_OPEN=control-center` opens it at start, for screenshots and checks.
-        let open = std::env::var("HELIOS_SHELL_OPEN").is_ok_and(|v| v == "control-center");
+        let open_at_start = std::env::var("HELIOS_SHELL_OPEN").is_ok_and(|v| v == "control-center");
         let mut center = Self {
             store,
             focus: cx.focus_handle(),
-            open,
+            open: false,
             closed_at: None,
             audio: None,
             audio_generation: Generations::default(),
             audio_writes: Writes::default(),
+            audio_sync_needed: false,
             bluetooth: None,
             bluetooth_generation: Generations::default(),
             bluetooth_busy: false,
@@ -136,7 +156,8 @@ impl ControlCenter {
             focus_pending: false,
             _subscriptions: subscriptions,
         };
-        if open {
+        if open_at_start {
+            center.set_open(true, cx);
             center.refresh(cx);
         }
         center
@@ -174,10 +195,15 @@ impl ControlCenter {
         cx.notify();
     }
 
-    /// Reads every system value again, each on its own worker so a slow one (WMI brightness) never holds up the
-    /// others.
-    fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.battery = quick::battery();
+    fn apply_volume_change(&mut self, change: VolumeChange, cx: &mut Context<Self>) {
+        let audio = Some(Audio { volume: change.volume, muted: change.muted });
+        if self.audio != audio {
+            self.audio = audio;
+            cx.notify();
+        }
+    }
+
+    fn refresh_audio(&mut self, cx: &mut Context<Self>) {
         if let Some(generation) = self.audio_generation.begin_refresh(self.audio_writes.active) {
             let executor = cx.background_executor().clone();
             cx.spawn(async move |this, cx| {
@@ -191,6 +217,22 @@ impl ControlCenter {
             })
             .detach();
         }
+    }
+
+    fn finish_audio_writes(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.audio_sync_needed) && self.open {
+            if let Some(change) = self.store.read(cx).last_volume.filter(|change| !change.from_helios) {
+                self.apply_volume_change(change, cx);
+            }
+            self.refresh_audio(cx);
+        }
+    }
+
+    /// Reads every system value again, each on its own worker so a slow one (WMI brightness) never holds up the
+    /// others.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.battery = quick::battery();
+        self.refresh_audio(cx);
         if let Some(generation) = self.bluetooth_generation.begin_refresh(self.bluetooth_busy) {
             let executor = cx.background_executor().clone();
             cx.spawn(async move |this, cx| {
@@ -238,6 +280,7 @@ impl ControlCenter {
         value: T,
         queue: fn(&mut Self) -> &mut Writes<T>,
         apply: fn(T),
+        on_drained: fn(&mut Self, &mut Context<Self>),
         latest_only: bool,
         cx: &mut Context<Self>,
     ) {
@@ -255,10 +298,13 @@ impl ControlCenter {
             let mut value = value;
             loop {
                 executor.spawn(async move { apply(value) }).await;
-                let next = this.update(cx, |this, _| {
+                let next = this.update(cx, |this, cx| {
                     let writes = queue(this);
                     let next = writes.pending.pop_front();
                     writes.active = next.is_some();
+                    if next.is_none() {
+                        on_drained(this, cx);
+                    }
                     next
                 });
                 let Ok(Some(next)) = next else { break };
@@ -276,7 +322,14 @@ impl ControlCenter {
         audio.volume = volume;
         audio.muted = false;
         self.audio_generation.edit += 1;
-        self.queue_write(AudioEdit::Volume(volume), |this| &mut this.audio_writes, AudioEdit::apply, false, cx);
+        self.queue_write(
+            AudioEdit::Volume(volume),
+            |this| &mut this.audio_writes,
+            AudioEdit::apply,
+            Self::finish_audio_writes,
+            false,
+            cx,
+        );
         cx.notify();
     }
 
@@ -285,7 +338,14 @@ impl ControlCenter {
         audio.muted = !audio.muted;
         let muted = audio.muted;
         self.audio_generation.edit += 1;
-        self.queue_write(AudioEdit::Mute(muted), |this| &mut this.audio_writes, AudioEdit::apply, false, cx);
+        self.queue_write(
+            AudioEdit::Mute(muted),
+            |this| &mut this.audio_writes,
+            AudioEdit::apply,
+            Self::finish_audio_writes,
+            false,
+            cx,
+        );
         cx.notify();
     }
 
@@ -296,7 +356,7 @@ impl ControlCenter {
         }
         self.brightness = Some(percent);
         self.brightness_generation.edit += 1;
-        self.queue_write(percent, |this| &mut this.brightness_writes, quick::set_brightness, true, cx);
+        self.queue_write(percent, |this| &mut this.brightness_writes, quick::set_brightness, |_, _| {}, true, cx);
         cx.notify();
     }
 
@@ -687,5 +747,28 @@ impl Render for ControlCenter {
         )
         .with_priority(2)
         .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generations_skip_refresh_while_writing_and_invalidate_on_edit() {
+        let mut generations = Generations::default();
+        assert_eq!(generations.begin_refresh(true), None);
+        let first = generations.begin_refresh(false).expect("refresh starts when idle");
+        generations.edit += 1;
+        assert_ne!(generations, first, "local edit supersedes in-flight refresh");
+    }
+
+    #[test]
+    fn external_volume_changes_during_writes_are_deferred_for_reconciliation() {
+        let external = VolumeChange { volume: 0.8, muted: false, from_helios: false };
+        let own = VolumeChange { volume: 0.4, muted: false, from_helios: true };
+        assert_eq!(volume_event_action(external, false), VolumeEventAction::Apply);
+        assert_eq!(volume_event_action(external, true), VolumeEventAction::DeferSync);
+        assert_eq!(volume_event_action(own, true), VolumeEventAction::Ignore);
     }
 }

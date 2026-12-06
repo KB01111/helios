@@ -15,9 +15,9 @@ use windows::Win32::Foundation::HWND;
 
 use crate::ipc::ShellIpc;
 use crate::media::{MediaCommand, MediaHandle, NowPlaying};
-use crate::quick::VolumeChange;
+use crate::quick::{AudioWatcher, VolumeChange};
 use crate::state::{self, Project, ShellState};
-use crate::wallpaper::{Picture, WallpaperSource};
+use crate::wallpaper::{LoadOutcome, Picture, WallpaperSource};
 use crate::win32::{self, AppEntry, TaskWindow};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,11 +99,14 @@ pub struct Store {
     media: Option<MediaHandle>,
     /// The latest volume change Core Audio reported.
     pub last_volume: Option<VolumeChange>,
+    _audio_watcher: Option<AudioWatcher>,
     /// While the Control Center is open its own slider shows the volume, so the OSD stays away.
     pub control_center_open: bool,
     /// The decoded Windows wallpaper, while [`ShellState::wallpaper`] asks for it.
     pub wallpaper: Option<Picture>,
     wallpaper_read: u64,
+    wallpaper_watched: Vec<PathBuf>,
+    wallpaper_poke: Option<UnboundedSender<()>>,
     _wallpaper_watcher: Option<notify::RecommendedWatcher>,
 }
 
@@ -196,9 +199,12 @@ impl Store {
             now_playing: None,
             media: None,
             last_volume: None,
+            _audio_watcher: None,
             control_center_open: false,
             wallpaper: None,
             wallpaper_read: 0,
+            wallpaper_watched: Vec::new(),
+            wallpaper_poke: None,
             _wallpaper_watcher: None,
         };
         store.read_projects(cx);
@@ -383,11 +389,9 @@ impl Store {
         }
     }
 
-    /// The player's name: the app list's name for its AppUserModelID when there is one.
+    /// The player's name: the app list's name for its GSMTC app ID when there is one.
     pub fn player_name(&self, app_id: &str) -> String {
-        self.apps
-            .iter()
-            .find(|app| app.id.eq_ignore_ascii_case(app_id))
+        find_player_app(&self.apps, app_id)
             .map(|app| app.name.clone())
             .unwrap_or_else(|| crate::media::player_name(app_id))
     }
@@ -396,14 +400,15 @@ impl Store {
     pub fn show_player(&mut self, cx: &mut Context<Self>) {
         let Some(app_id) = self.now_playing.as_ref().map(|playing| playing.app_id.clone()) else { return };
         let exe_name = |path: &str| Path::new(path).file_name().map(|n| n.to_string_lossy().to_lowercase());
-        let wanted = app_id.to_lowercase();
+        let wanted = app_id.rsplit(['\\', '/']).next().unwrap_or(&app_id).to_lowercase();
+        let wanted_exe = if wanted.ends_with(".exe") { wanted.clone() } else { format!("{wanted}.exe") };
         let window = self.windows.iter().find(|window| {
             window.app_id.as_deref().is_some_and(|id| id.eq_ignore_ascii_case(&app_id))
-                || exe_name(&window.exe).is_some_and(|name| name == wanted || name == format!("{wanted}.exe"))
+                || exe_name(&window.exe).is_some_and(|name| name == wanted || name == wanted_exe)
         });
         if let Some(window) = window.cloned() {
             win32::focus_task_window(&window);
-        } else if let Some(app) = self.app(&app_id).cloned() {
+        } else if let Some(app) = find_player_app(&self.apps, &app_id).cloned() {
             self.launch(&app, false, cx);
         }
     }
@@ -411,7 +416,7 @@ impl Store {
     /// Follows the default speaker's volume. The OSD decides whether to show each change.
     fn watch_volume(&mut self, cx: &mut Context<Self>) {
         let (changes, mut received) = unbounded::<VolumeChange>();
-        crate::quick::watch_audio(changes);
+        self._audio_watcher = crate::quick::watch_audio(changes);
         cx.spawn(async move |this, cx| {
             while let Some(change) = received.next().await {
                 let alive = this.update(cx, |store, cx| {
@@ -446,6 +451,11 @@ impl Store {
 
     /// Decodes the Windows wallpaper on a worker when it is the chosen source; drops it otherwise.
     fn read_wallpaper(&mut self, cx: &mut Context<Self>) {
+        self.read_wallpaper_attempt(0, cx);
+    }
+
+    fn read_wallpaper_attempt(&mut self, attempt: u8, cx: &mut Context<Self>) {
+        const MAX_RETRIES: u8 = 2;
         self.wallpaper_read += 1;
         if self.state.wallpaper != WallpaperSource::Windows {
             if self.wallpaper.take().is_some() {
@@ -453,35 +463,79 @@ impl Store {
             }
             return;
         }
+        self.sync_wallpaper_watcher();
         let generation = self.wallpaper_read;
         let target = win32::primary_screen_pixels();
-        let decode = cx.background_spawn(async move {
-            crate::wallpaper::windows_wallpaper().and_then(|path| crate::wallpaper::decode(&path, target))
-        });
+        let decode = cx.background_spawn(async move { crate::wallpaper::load_windows_wallpaper(target) });
         cx.spawn(async move |this, cx| {
-            let picture = decode.await;
-            let _ = this.update(cx, |store, cx| {
-                if store.wallpaper_read != generation {
-                    return;
-                }
-                if picture.is_none() {
-                    store.notice = Some("Windows has no wallpaper picture to show; keeping the Blue Space sky.".into());
-                    cx.emit(StoreEvent::Hub);
-                }
-                store.wallpaper = picture;
-                cx.emit(StoreEvent::Wallpaper);
-            });
+            let outcome = decode.await;
+            let retry = this
+                .update(cx, |store, cx| {
+                    if store.wallpaper_read != generation {
+                        return false;
+                    }
+                    match outcome {
+                        LoadOutcome::Loaded(picture) => {
+                            store.wallpaper = Some(picture);
+                            store.sync_wallpaper_watcher();
+                            cx.emit(StoreEvent::Wallpaper);
+                            false
+                        }
+                        LoadOutcome::NoneConfigured => {
+                            store.wallpaper = None;
+                            store.notice =
+                                Some("Windows has no wallpaper picture to show; keeping the Blue Space sky.".into());
+                            cx.emit(StoreEvent::Hub);
+                            cx.emit(StoreEvent::Wallpaper);
+                            false
+                        }
+                        LoadOutcome::Failed => {
+                            if attempt < MAX_RETRIES {
+                                // Windows may still be replacing TranscodedWallpaper; keep the current picture and retry.
+                                return true;
+                            }
+                            if store.wallpaper.is_none() {
+                                store.notice =
+                                    Some("Could not load the Windows wallpaper; keeping the Blue Space sky.".into());
+                                cx.emit(StoreEvent::Hub);
+                            } else {
+                                eprintln!("helios-gpui-shell: wallpaper refresh failed; keeping previous wallpaper");
+                            }
+                            false
+                        }
+                    }
+                })
+                .unwrap_or(false);
+            if retry {
+                cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                let _ = this.update(cx, |store, cx| {
+                    if store.wallpaper_read == generation {
+                        store.read_wallpaper_attempt(attempt + 1, cx);
+                    }
+                });
+            }
         })
         .detach();
     }
 
-    /// Re-reads the wallpaper when Windows writes a new one (Personalization, a slideshow), debounced.
-    fn watch_wallpaper(&mut self, cx: &mut Context<Self>) {
-        let Some(file) = crate::wallpaper::themes_folder().map(|f| f.join(crate::wallpaper::TRANSCODED)) else {
+    fn sync_wallpaper_watcher(&mut self) {
+        let Some(poke) = self.wallpaper_poke.clone() else {
             return;
         };
+        let targets = crate::wallpaper::watch_targets();
+        if targets == self.wallpaper_watched && self._wallpaper_watcher.is_some() {
+            return;
+        }
+        self._wallpaper_watcher = crate::wallpaper::watch_paths(&targets, poke).ok();
+        self.wallpaper_watched = targets;
+    }
+
+    /// Re-reads the wallpaper when Windows writes a new one (Personalization, a slideshow, or the fallback path),
+    /// debounced.
+    fn watch_wallpaper(&mut self, cx: &mut Context<Self>) {
         let (poke, mut pokes) = unbounded::<()>();
-        self._wallpaper_watcher = crate::theme::watch(&file, poke).ok();
+        self.wallpaper_poke = Some(poke);
+        self.sync_wallpaper_watcher();
         cx.spawn(async move |this, cx| {
             while pokes.next().await.is_some() {
                 cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
@@ -729,6 +783,40 @@ impl Store {
     }
 }
 
+/// Resolves a GSMTC `SourceAppUserModelId` (which can be an AUMID, an executable name like `Spotify.exe`,
+/// a short stem like `MSEdge`, or a full executable path) against the installed `shell:AppsFolder` list.
+pub fn find_player_app<'a>(apps: &'a [AppEntry], app_id: &str) -> Option<&'a AppEntry> {
+    if app_id.is_empty() {
+        return None;
+    }
+    if let Some(app) = apps.iter().find(|app| app.id.eq_ignore_ascii_case(app_id)) {
+        return Some(app);
+    }
+    let file_name_lower =
+        |path: &str| path.rsplit(['\\', '/']).next().filter(|name| !name.is_empty()).map(str::to_ascii_lowercase);
+    let raw = app_id.rsplit(['\\', '/']).next().unwrap_or(app_id);
+    if !raw.contains('!') {
+        let lower = raw.to_ascii_lowercase();
+        let wanted_exe = if lower.ends_with(".exe") { lower } else { format!("{lower}.exe") };
+        if let Some(app) = apps.iter().find(|app| {
+            app.target.as_deref().and_then(file_name_lower).is_some_and(|name| name == wanted_exe)
+                || ((app.id.contains('\\') || app.id.contains('/'))
+                    && file_name_lower(&app.id).is_some_and(|name| name == wanted_exe))
+        }) {
+            return Some(app);
+        }
+    }
+    let stem = raw.rsplit('!').next().unwrap_or(raw);
+    let stem = stem.strip_suffix(".exe").or_else(|| stem.strip_suffix(".EXE")).unwrap_or(stem);
+    let readable = crate::media::player_name(app_id);
+    apps.iter().find(|app| {
+        (!readable.eq_ignore_ascii_case("app") && app.name.eq_ignore_ascii_case(&readable))
+            || (!raw.contains('!')
+                && !stem.eq_ignore_ascii_case("app")
+                && app.id.rsplit_once('!').is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case(stem)))
+    })
+}
+
 /// Creates the store and wires window events into it.
 pub fn create(data_dir: &Path, ipc: Option<ShellIpc>, cx: &mut App) -> (Entity<Store>, win32::WindowEvents) {
     let store = cx.new(|cx| Store::new(data_dir, ipc, cx));
@@ -748,4 +836,45 @@ pub fn create(data_dir: &Path, ipc: Option<ShellIpc>, cx: &mut App) -> (Entity<S
     .detach();
     store.update(cx, |store, cx| store.refresh_windows(cx));
     (store, events)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app(id: &str, name: &str, target: Option<&str>) -> AppEntry {
+        AppEntry { id: id.into(), name: name.into(), target: target.map(Into::into) }
+    }
+
+    #[test]
+    fn resolves_gsmtc_app_ids_against_installed_apps() {
+        let apps = vec![
+            app(
+                r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\Spotify\Spotify.exe",
+                "Spotify",
+                Some(r"C:\Users\me\AppData\Roaming\Spotify\Spotify.exe"),
+            ),
+            app("Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic", "Media Player", None),
+            app(r"Chrome", "Google Chrome", Some(r"C:\Program Files\Google\Chrome\Application\chrome.exe")),
+            app("MSEdge", "Microsoft Edge", Some(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")),
+            app("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", "Calculator", None),
+        ];
+
+        assert_eq!(find_player_app(&apps, "Spotify.exe").map(|a| a.name.as_str()), Some("Spotify"));
+        assert_eq!(
+            find_player_app(&apps, "Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic").map(|a| a.name.as_str()),
+            Some("Media Player")
+        );
+        assert_eq!(
+            find_player_app(&apps, r"C:\Program Files\Google\Chrome\Application\chrome.exe").map(|a| a.name.as_str()),
+            Some("Google Chrome")
+        );
+        assert_eq!(find_player_app(&apps, "msedge").map(|a| a.name.as_str()), Some("Microsoft Edge"));
+        // Generic `!App` packaged IDs must not falsely match an unrelated MSIX app ending in `!App`.
+        assert_eq!(find_player_app(&apps, "Unknown.Player_abc!App"), None);
+
+        // Store-packaged Spotify (no shortcut target, AppsFolder ID is a package AUMID) still resolves from `Spotify.exe`.
+        let store_only = vec![app("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", "Spotify", None)];
+        assert_eq!(find_player_app(&store_only, "Spotify.exe").map(|a| a.name.as_str()), Some("Spotify"));
+    }
 }
