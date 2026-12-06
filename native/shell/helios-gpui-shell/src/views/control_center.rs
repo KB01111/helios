@@ -16,13 +16,13 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor as Corner, Animation, AnimationExt, Context, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, anchored, deferred, div, ease_out_quint, point, px,
+    AccessibleAction, Anchor as Corner, Animation, AnimationExt, Context, ElementId, Entity, FocusHandle, FontWeight,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, Orientation, ParentElement, Render, Role, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, anchored, deferred, div, ease_out_quint, point, px,
 };
 
 use super::widgets::tooltip;
-use crate::quick::{self, Audio, Battery, SEGMENTS};
+use crate::quick::{self, Audio, Battery, SEGMENTS, VolumeChange};
 use crate::store::{ControlCenterFocus, Store, StoreEvent};
 use crate::theme::{ThemeGlobal, chip_hover, glyph, hsla, icon, mono, popover_surface, theme};
 use crate::win32;
@@ -126,7 +126,7 @@ pub const WIDTH: f32 = 348.;
 /// The width inside the panel's 12 px padding and 1 px border.
 const INNER: f32 = WIDTH - 2. * 12. - 2.;
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Generations {
     refresh: u64,
     edit: u64,
@@ -157,7 +157,7 @@ enum AudioEdit {
 }
 
 impl AudioEdit {
-    fn apply(self) {
+    fn apply(self) -> Option<Audio> {
         match self {
             Self::Volume(volume) => quick::set_volume(volume),
             Self::Mute(muted) => quick::set_muted(muted),
@@ -165,15 +165,37 @@ impl AudioEdit {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VolumeEventAction {
+    Apply,
+    DeferSync,
+    Ignore,
+}
+
+fn volume_event_action(change: VolumeChange, writing: bool) -> VolumeEventAction {
+    if !writing {
+        VolumeEventAction::Apply
+    } else if !change.from_helios {
+        VolumeEventAction::DeferSync
+    } else {
+        VolumeEventAction::Ignore
+    }
+}
+
 pub struct ControlCenter {
     store: Entity<Store>,
     focus: FocusHandle,
+    trigger: FocusHandle,
     open: bool,
     /// When it last closed: a click on the trigger that closed it (as a click outside) must not reopen it.
     closed_at: Option<Instant>,
     audio: Option<Audio>,
+    confirmed_audio: Option<Audio>,
+    audio_unconfirmed: bool,
     audio_generation: Generations,
     audio_writes: Writes<AudioEdit>,
+    /// An external volume or mute change arrived while our own audio writes were in flight; reconcile when drained.
+    audio_sync_needed: bool,
     bluetooth: Option<bool>,
     bluetooth_generation: Generations,
     bluetooth_busy: bool,
@@ -194,7 +216,7 @@ pub struct ControlCenter {
 }
 
 impl ControlCenter {
-    pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(store: Entity<Store>, trigger: FocusHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![
             cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
             cx.subscribe_in(&store, window, |this, store, event, window, cx| {
@@ -215,28 +237,32 @@ impl ControlCenter {
                     }
                     this.focus_target = Some(target);
                     cx.notify();
-                } else if *event == StoreEvent::Volume && this.open && !this.audio_writes.active {
-                    // Volume keys or another app moved the volume: follow it live.
+                } else if *event == StoreEvent::Volume && this.open {
+                    // Volume keys or another app moved the volume: follow it live, or reconcile once queued writes finish.
                     if let Some(change) = this.store.read(cx).last_volume {
-                        let audio = Some(Audio { volume: change.volume, muted: change.muted });
-                        if this.audio != audio {
-                            this.audio = audio;
-                            cx.notify();
+                        match volume_event_action(change, this.audio_writes.active) {
+                            VolumeEventAction::Apply => this.apply_volume_change(change, cx),
+                            VolumeEventAction::DeferSync => this.audio_sync_needed = true,
+                            VolumeEventAction::Ignore => {}
                         }
                     }
                 }
             }),
         ];
         // `HELIOS_SHELL_OPEN=control-center` opens it at start, for screenshots and checks.
-        let open = std::env::var("HELIOS_SHELL_OPEN").is_ok_and(|v| v == "control-center");
+        let open_at_start = std::env::var("HELIOS_SHELL_OPEN").is_ok_and(|v| v == "control-center");
         let mut center = Self {
             store,
             focus: cx.focus_handle(),
-            open,
+            trigger,
+            open: false,
             closed_at: None,
             audio: None,
+            confirmed_audio: None,
+            audio_unconfirmed: false,
             audio_generation: Generations::default(),
             audio_writes: Writes::default(),
+            audio_sync_needed: false,
             bluetooth: None,
             bluetooth_generation: Generations::default(),
             bluetooth_busy: false,
@@ -251,7 +277,8 @@ impl ControlCenter {
             focus_target: None,
             _subscriptions: subscriptions,
         };
-        if open {
+        if open_at_start {
+            center.set_open(true, cx);
             center.refresh(cx);
         }
         center
@@ -263,9 +290,9 @@ impl ControlCenter {
 
     pub fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.open {
-            self.close(cx);
+            self.close_restoring_focus(window, cx);
         } else if self.closed_at.is_none_or(|at| at.elapsed() > Duration::from_millis(250)) {
-            self.previous_focus = window.focused(cx);
+            self.previous_focus = window.focused(cx).or_else(|| Some(self.trigger.clone()));
             self.set_open(true, cx);
             window.focus(&self.focus, cx);
             self.focus_target = Some(Slot::WiFi);
@@ -356,26 +383,21 @@ impl ControlCenter {
         cx.notify();
     }
 
+    fn apply_volume_change(&mut self, change: VolumeChange, cx: &mut Context<Self>) {
+        let audio = Some(Audio { volume: change.volume, muted: change.muted });
+        self.confirmed_audio = audio;
+        self.audio_unconfirmed = false;
+        if self.audio != audio {
+            self.audio = audio;
+            cx.notify();
+        }
+    }
+
     /// Reads every system value again, each on its own worker so a slow one (WMI brightness) never holds up the
     /// others.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.battery = quick::battery();
-        if let Some(generation) = self.audio_generation.begin_refresh(self.audio_writes.active) {
-            let executor = cx.background_executor().clone();
-            cx.spawn(async move |this, cx| {
-                let audio = executor.spawn(async { quick::audio() }).await;
-                let _ = this.update(cx, |this, cx| {
-                    if this.audio_generation == generation {
-                        this.audio = audio;
-                        if audio.is_none() && this.focus_target == Some(Slot::Volume) {
-                            this.focus_target = Some(Slot::WiFi);
-                        }
-                        cx.notify();
-                    }
-                });
-            })
-            .detach();
-        }
+        self.refresh_audio(cx);
         if let Some(generation) = self.bluetooth_generation.begin_refresh(self.bluetooth_busy) {
             let executor = cx.background_executor().clone();
             cx.spawn(async move |this, cx| {
@@ -416,13 +438,59 @@ impl ControlCenter {
         .detach();
     }
 
+    fn refresh_audio(&mut self, cx: &mut Context<Self>) {
+        if let Some(generation) = self.audio_generation.begin_refresh(self.audio_writes.active) {
+            let executor = cx.background_executor().clone();
+            cx.spawn(async move |this, cx| {
+                let audio = executor.spawn(async { quick::audio() }).await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.audio_generation == generation {
+                        if let Some(audio) = audio {
+                            this.audio = Some(audio);
+                            this.confirmed_audio = Some(audio);
+                            this.audio_unconfirmed = false;
+                        } else if !this.audio_unconfirmed {
+                            this.audio = None;
+                            this.confirmed_audio = None;
+                            if this.focus_target == Some(Slot::Volume) {
+                                this.focus_target = Some(Slot::WiFi);
+                            }
+                        } else {
+                            this.audio = this.confirmed_audio;
+                        }
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    fn finish_audio_writes(&mut self, confirmed: Option<Audio>, cx: &mut Context<Self>) {
+        self.audio_unconfirmed = confirmed.is_none();
+        if let Some(audio) = confirmed {
+            self.audio = Some(audio);
+            self.confirmed_audio = Some(audio);
+        } else {
+            self.audio = self.confirmed_audio;
+            self.refresh_audio(cx);
+        }
+        if std::mem::take(&mut self.audio_sync_needed) && self.open {
+            if let Some(change) = self.store.read(cx).last_volume.filter(|change| !change.from_helios) {
+                self.apply_volume_change(change, cx);
+            }
+            self.refresh_audio(cx);
+        }
+    }
+
     /// Runs one writer per queue. Only the UI thread touches pending edits, so finishing a write and
     /// choosing the next one cannot race a new submission.
-    fn queue_write<T: Send + 'static>(
+    fn queue_write<T: Send + 'static, R: Send + 'static>(
         &mut self,
         value: T,
         queue: fn(&mut Self) -> &mut Writes<T>,
-        apply: fn(T),
+        apply: fn(T) -> R,
+        finish: fn(&mut Self, R, &mut Context<Self>),
         latest_only: bool,
         cx: &mut Context<Self>,
     ) {
@@ -439,11 +507,15 @@ impl ControlCenter {
         cx.spawn(async move |this, cx| {
             let mut value = value;
             loop {
-                executor.spawn(async move { apply(value) }).await;
-                let next = this.update(cx, |this, _| {
+                let result = executor.spawn(async move { apply(value) }).await;
+                let next = this.update(cx, |this, cx| {
                     let writes = queue(this);
                     let next = writes.pending.pop_front();
                     writes.active = next.is_some();
+                    if next.is_none() {
+                        finish(this, result, cx);
+                        cx.notify();
+                    }
                     next
                 });
                 let Ok(Some(next)) = next else { break };
@@ -455,13 +527,22 @@ impl ControlCenter {
 
     fn set_volume(&mut self, volume: f32, cx: &mut Context<Self>) {
         let Some(audio) = self.audio.as_mut() else { return };
-        if audio.volume == volume && !audio.muted {
+        if audio.volume == volume && !audio.muted && !self.audio_unconfirmed {
             return;
         }
         audio.volume = volume;
-        audio.muted = false;
+        if volume > 0. {
+            audio.muted = false;
+        }
         self.audio_generation.edit += 1;
-        self.queue_write(AudioEdit::Volume(volume), |this| &mut this.audio_writes, AudioEdit::apply, false, cx);
+        self.queue_write(
+            AudioEdit::Volume(volume),
+            |this| &mut this.audio_writes,
+            AudioEdit::apply,
+            Self::finish_audio_writes,
+            false,
+            cx,
+        );
         cx.notify();
     }
 
@@ -470,7 +551,14 @@ impl ControlCenter {
         audio.muted = !audio.muted;
         let muted = audio.muted;
         self.audio_generation.edit += 1;
-        self.queue_write(AudioEdit::Mute(muted), |this| &mut this.audio_writes, AudioEdit::apply, false, cx);
+        self.queue_write(
+            AudioEdit::Mute(muted),
+            |this| &mut this.audio_writes,
+            AudioEdit::apply,
+            Self::finish_audio_writes,
+            false,
+            cx,
+        );
         cx.notify();
     }
 
@@ -481,7 +569,7 @@ impl ControlCenter {
         }
         self.brightness = Some(percent);
         self.brightness_generation.edit += 1;
-        self.queue_write(percent, |this| &mut this.brightness_writes, quick::set_brightness, true, cx);
+        self.queue_write(percent, |this| &mut this.brightness_writes, quick::set_brightness, |_, (), _| {}, true, cx);
         cx.notify();
     }
 
@@ -567,39 +655,80 @@ fn tile(
         )
 }
 
-/// A segmented slider: click or drag across the segments. `on_set` gets the new value (0–1).
+/// A segmented slider: click or drag across the segments, or use arrow/Page/Home/End keys via [`ControlCenter::on_key`].
+/// `on_set` gets the new value (0–1).
+#[allow(clippy::too_many_arguments)]
 fn slider(
     t: &helios_theme::Theme,
     id: &'static str,
+    focus: &FocusHandle,
+    label: &'static str,
     value: f32,
+    value_text: impl Into<SharedString>,
     dimmed: bool,
     on_set: impl Fn(f32, &mut Window, &mut gpui::App) + Clone + 'static,
 ) -> impl IntoElement {
     let lit = quick::lit_segments(value);
     let on = if dimmed { hsla(t.color.text_secondary) } else { hsla(t.color.text_primary) };
-    div().flex_1().h(px(20.)).flex().items_center().gap(px(2.)).children((0..SEGMENTS).map(move |index| {
-        let set_down = on_set.clone();
-        let set_drag = on_set.clone();
-        let value = quick::segment_value(index);
-        div()
-            .id(ElementId::NamedInteger(id.into(), index as u64))
-            .flex_1()
-            .h_full()
-            .flex()
-            .items_center()
-            .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| set_down(value, window, cx))
-            .on_mouse_move(move |event, window, cx| {
-                if event.pressed_button == Some(MouseButton::Left) {
-                    set_drag(value, window, cx);
-                }
-            })
-            .child(div().w_full().h(px(6.)).rounded(px(2.)).bg(if index < lit {
-                on
-            } else {
-                gpui::white().opacity(0.10)
-            }))
-    }))
+    let ring = hsla(t.color.accent_bright);
+    let set_inc = on_set.clone();
+    let set_dec = on_set.clone();
+    let set_val = on_set.clone();
+    div()
+        .id(id)
+        .track_focus(focus)
+        .role(Role::Slider)
+        .aria_label(label)
+        .aria_orientation(Orientation::Horizontal)
+        .aria_min_numeric_value(0.)
+        .aria_max_numeric_value(100.)
+        .aria_numeric_value_step(5.)
+        .aria_numeric_value(f64::from((value * 100.).round()))
+        .aria_value(value_text)
+        .px(px(4.))
+        .rounded(px(t.metrics.control_radius))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .focus_visible(move |s| s.border_color(ring))
+        .on_a11y_action(AccessibleAction::Increment, move |_, window, cx| {
+            set_inc((value + 0.05).clamp(0., 1.), window, cx);
+        })
+        .on_a11y_action(AccessibleAction::Decrement, move |_, window, cx| {
+            set_dec((value - 0.05).clamp(0., 1.), window, cx);
+        })
+        .on_a11y_action(AccessibleAction::SetValue, move |data, window, cx| {
+            if let Some(level) = data.and_then(parse_slider_percent) {
+                set_val(level, window, cx);
+            }
+        })
+        .flex_1()
+        .h(px(24.))
+        .flex()
+        .items_center()
+        .children((0..SEGMENTS).map(move |index| {
+            let set_down = on_set.clone();
+            let set_drag = on_set.clone();
+            let value = quick::segment_value(index);
+            div()
+                .id(ElementId::NamedInteger(id.into(), index as u64))
+                .flex_1()
+                .h_full()
+                .px(px(1.))
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| set_down(value, window, cx))
+                .on_mouse_move(move |event, window, cx| {
+                    if event.pressed_button == Some(MouseButton::Left) {
+                        set_drag(value, window, cx);
+                    }
+                })
+                .child(div().w_full().h(px(6.)).rounded(px(2.)).bg(if index < lit {
+                    on
+                } else {
+                    gpui::white().opacity(0.10)
+                }))
+        }))
 }
 
 /// A Settings shortcut: icon over a short label.
@@ -634,20 +763,6 @@ fn link(
         })
         .child(icon(glyph, 15., hsla(t.color.text_body)))
         .child(div().text_size(px(11.)).text_color(hsla(t.color.text_body)).child(label))
-}
-
-/// The keyboard stop around a slider: a ring when it has keyboard focus, nothing otherwise.
-fn focus_ring(t: &helios_theme::Theme, id: &'static str, focus: &FocusHandle) -> gpui::Stateful<gpui::Div> {
-    let ring = hsla(t.color.accent_bright);
-    div()
-        .id(id)
-        .track_focus(focus)
-        .flex_1()
-        .px(px(4.))
-        .rounded(px(t.metrics.control_radius))
-        .border_1()
-        .border_color(gpui::transparent_black())
-        .focus_visible(move |s| s.border_color(ring))
 }
 
 fn section(t: &helios_theme::Theme) -> gpui::Div {
@@ -743,7 +858,7 @@ impl Render for ControlCenter {
                 "cc-window",
                 self.handle(Slot::Window),
                 if windowed { glyph::FULL_SCREEN } else { glyph::WINDOWED },
-                "Helios mode",
+                "Desktop view",
                 if windowed { "Windowed" } else { "Full screen" },
                 !windowed,
             )
@@ -769,9 +884,19 @@ impl Render for ControlCenter {
         }
 
         let mut sliders = section(&t);
+        if self.audio_unconfirmed {
+            sliders = sliders.child(
+                div().text_size(px(11.)).text_color(hsla(t.color.warn)).child("Could not confirm audio settings."),
+            );
+        }
         if let Some(audio) = self.audio {
             let mute = entity.clone();
             let set = entity.clone();
+            let volume_text = if audio.muted {
+                format!("{:.0}%, muted", audio.volume * 100.)
+            } else {
+                format!("{:.0}%", audio.volume * 100.)
+            };
             sliders = sliders.child(
                 div()
                     .flex()
@@ -800,15 +925,18 @@ impl Render for ControlCenter {
                                 hsla(t.color.text_body),
                             )),
                     )
-                    .child(focus_ring(&t, "cc-volume-focus", self.handle(Slot::Volume)).child(slider(
+                    .child(slider(
                         &t,
                         "cc-volume",
+                        self.handle(Slot::Volume),
+                        "Volume",
                         audio.volume,
+                        volume_text,
                         audio.muted,
                         move |value, _, cx| {
                             set.update(cx, |this, cx| this.set_volume(value, cx));
                         },
-                    )))
+                    ))
                     .child(
                         mono(&t)
                             .w(px(34.))
@@ -836,15 +964,18 @@ impl Render for ControlCenter {
                         15.,
                         hsla(t.color.text_body),
                     )))
-                    .child(focus_ring(&t, "cc-brightness-focus", self.handle(Slot::Brightness)).child(slider(
+                    .child(slider(
                         &t,
                         "cc-brightness",
+                        self.handle(Slot::Brightness),
+                        "Brightness",
                         f32::from(percent) / 100.,
+                        format!("{percent}%"),
                         false,
                         move |value, _, cx| {
                             set.update(cx, |this, cx| this.set_brightness(value, cx));
                         },
-                    )))
+                    ))
                     .child(
                         mono(&t)
                             .w(px(34.))
@@ -929,6 +1060,7 @@ impl Render for ControlCenter {
                     popover_surface(&t)
                         .id("control-center")
                         .track_focus(&self.focus)
+                        .tab_group()
                         .occlude()
                         .w(px(WIDTH))
                         .p(px(12.))
@@ -966,11 +1098,23 @@ impl Render for ControlCenter {
         .into_any_element()
     }
 }
+fn parse_slider_percent(data: &gpui::accesskit::ActionData) -> Option<f32> {
+    match data {
+        gpui::accesskit::ActionData::NumericValue(percent) if percent.is_finite() => {
+            Some(((*percent as f32) / 100.).clamp(0., 1.))
+        }
+        gpui::accesskit::ActionData::Value(text) => {
+            let value = text.trim().trim_end_matches('%').trim().parse::<f32>().ok()?;
+            value.is_finite().then_some((value / 100.).clamp(0., 1.))
+        }
+        _ => None,
+    }
+}
 
 #[cfg(test)]
 mod tests {
-    use super::{Slot, cycle, nudge, prepare_audio_and_focus};
-    use crate::quick::{Audio, VolumeChange};
+    use super::*;
+    use gpui::accesskit::ActionData;
 
     #[test]
     fn tab_cycles_and_wraps() {
@@ -1011,5 +1155,33 @@ mod tests {
         let mut pending = Some(Slot::Volume);
         assert_eq!(prepare_audio_and_focus(&mut no_audio, None, false, &mut pending), None);
         assert_eq!(pending, Some(Slot::Volume));
+    }
+
+    #[test]
+    fn generations_skip_refresh_while_writing_and_invalidate_on_edit() {
+        let mut generations = Generations::default();
+        assert_eq!(generations.begin_refresh(true), None);
+        let first = generations.begin_refresh(false).expect("refresh starts when idle");
+        generations.edit += 1;
+        assert_ne!(generations, first, "local edit supersedes in-flight refresh");
+    }
+
+    #[test]
+    fn external_volume_changes_during_writes_are_deferred_for_reconciliation() {
+        let external = VolumeChange { volume: 0.8, muted: false, from_helios: false };
+        let own = VolumeChange { volume: 0.4, muted: false, from_helios: true };
+        assert_eq!(volume_event_action(external, false), VolumeEventAction::Apply);
+        assert_eq!(volume_event_action(external, true), VolumeEventAction::DeferSync);
+        assert_eq!(volume_event_action(own, true), VolumeEventAction::Ignore);
+    }
+
+    #[test]
+    fn slider_a11y_set_value_parses_numeric_and_string_percentages() {
+        assert_eq!(parse_slider_percent(&ActionData::NumericValue(75.0)), Some(0.75));
+        assert_eq!(parse_slider_percent(&ActionData::NumericValue(140.0)), Some(1.0));
+        assert_eq!(parse_slider_percent(&ActionData::Value("75".into())), Some(0.75));
+        assert_eq!(parse_slider_percent(&ActionData::Value(" 40% ".into())), Some(0.4));
+        assert_eq!(parse_slider_percent(&ActionData::Value("not-a-number".into())), None);
+        assert_eq!(parse_slider_percent(&ActionData::Value("NaN".into())), None);
     }
 }

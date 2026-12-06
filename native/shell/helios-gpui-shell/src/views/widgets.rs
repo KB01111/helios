@@ -195,7 +195,7 @@ pub fn icon_button(
     t: &Theme,
     id: impl Into<ElementId>,
     glyph: &'static str,
-    label: &'static str,
+    label: impl Into<SharedString>,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
     let hover_fill = gpui::white().opacity(0.08);

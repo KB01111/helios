@@ -76,7 +76,7 @@ Helios reads each fact from its own source and never infers one from another:
 | Startup optimizations | Configured only when Helios is selected and startup is on; always "Helios cannot verify them" | Anything else: Windows exposes no API to confirm what it limited |
 | Restart required | `SetGamingFullScreenExperience` returned `ERROR_FAIL_NOACTION_REBOOT` | — |
 
-When a restart is required, **Settings → Xbox mode** shows **Restart now**, which opens the standard confirmation before calling the existing power path.
+When a restart is required, **Settings → Gaming Mode** shows **Restart now**, which opens the standard confirmation before calling the existing power path.
 
 ## 5. Platform constraints (open)
 

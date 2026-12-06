@@ -13,7 +13,7 @@ use gpui::{
 use super::widgets::{icon_button, tooltip};
 use super::{now_minute, until_next_minute};
 use crate::clock::{self, Minute, SleepWindow};
-use crate::state::Project;
+use crate::state::{CodingApp, Project};
 use crate::store::{Store, StoreEvent};
 use crate::theme::{
     Hue, ThemeGlobal, card, card_header, chip, chip_hover, glyph, hsla, icon, mono, readout, tabular, theme,
@@ -55,7 +55,7 @@ impl ProjectsCard {
                 && let Some(folder) = paths.first()
             {
                 let folder = folder.display().to_string();
-                store.update(cx, |store, cx| store.pin_folder(&folder, cx));
+                store.update(cx, |store, cx| store.edit_project(&folder, true, cx));
             }
         })
         .detach();
@@ -65,7 +65,7 @@ impl ProjectsCard {
         self.dropping = false;
         for path in paths.paths().iter().filter(|p| p.is_dir()) {
             let folder = path.display().to_string();
-            self.store.update(cx, |store, cx| store.pin_folder(&folder, cx));
+            self.store.update(cx, |store, cx| store.edit_project(&folder, true, cx));
         }
         cx.notify();
     }
@@ -77,6 +77,69 @@ pub(super) fn open_terminal(folder: &std::path::Path) -> std::io::Result<()> {
         .or_else(|_| win32::shell_open("cmd.exe", None, None, Some(folder)))
 }
 
+fn find_terminal_command_in(command: &str, path_env: &std::ffi::OsStr) -> Option<std::path::PathBuf> {
+    for entry in std::env::split_paths(path_env) {
+        let trimmed = entry.to_string_lossy();
+        let trimmed = trimmed.trim().trim_matches('"');
+        if trimmed.is_empty() || trimmed.starts_with(r"\\") {
+            continue;
+        }
+        let dir = std::path::Path::new(trimmed);
+        if !dir.is_absolute() {
+            continue;
+        }
+        for ext in [".exe", ".cmd"] {
+            let candidate = dir.join(format!("{command}{ext}"));
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+pub(super) fn open_project_coding_app(app: &CodingApp, folder: &std::path::Path) -> std::io::Result<()> {
+    if let Some(tool) = app.target.strip_prefix("terminal:") {
+        // Mirror ProductivityApps.TerminalTools. Never pass arbitrary snapshot text to PowerShell.
+        let command = match tool {
+            "codex" => "codex",
+            "claude" => "claude",
+            "opencode" => "opencode",
+            "gemini" => "gemini",
+            "aider" => "aider",
+            _ => return Err(std::io::Error::other("Unknown terminal tool")),
+        };
+        let path_env = std::env::var_os("PATH").unwrap_or_default();
+        let executable = find_terminal_command_in(command, &path_env).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("{command} is no longer on PATH. Refresh the library after reinstalling it."),
+            )
+        })?;
+        let escaped = executable.to_string_lossy().replace('\'', "''");
+        let arguments = format!("-NoLogo -NoProfile -NoExit -Command \"& '{escaped}'\"");
+        let mut system = [0; 260];
+        // SAFETY: system is writable for the duration of the call.
+        let len = unsafe { windows::Win32::System::SystemInformation::GetSystemDirectoryW(Some(&mut system)) } as usize;
+        if len == 0 || len >= system.len() {
+            return Err(std::io::Error::other("Could not find Windows PowerShell"));
+        }
+        let powershell = format!(r"{}\WindowsPowerShell\v1.0\powershell.exe", String::from_utf16_lossy(&system[..len]));
+        win32::shell_open(&powershell, None, Some(&arguments), Some(folder))
+    } else if !app.accepts_folder {
+        win32::shell_open(&app.target, None, None, None)
+    } else if std::path::Path::new(&app.target).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("lnk")) {
+        // Let the shell resolve the shortcut and keep its launch settings. Quote the folder argument
+        // and double trailing backslashes so a drive root's backslash cannot escape the closing quote.
+        let path = folder.to_string_lossy();
+        let trailing = path.len() - path.trim_end_matches('\\').len();
+        let arguments = format!("\"{path}{}\"", "\\".repeat(trailing));
+        win32::shell_open(&app.target, None, Some(&arguments), Some(folder))
+    } else {
+        std::process::Command::new(&app.target).arg(folder).current_dir(folder).spawn().map(|_| ())
+    }
+}
+
 fn project_row(
     t: &helios_theme::Theme,
     index: usize,
@@ -84,17 +147,13 @@ fn project_row(
     store: &Entity<Store>,
     cx: &App,
 ) -> impl IntoElement {
-    let coding = store.read(cx).coding_app().cloned();
+    let coding = store.read(cx).coding_app.clone();
     let (explorer, terminal, ide, unpin) =
         (project.path.clone(), project.path.clone(), project.path.clone(), project.path.clone());
     let unpin_store = store.clone();
-    let ide_label: &'static str = match coding.as_ref().map(|a| a.name.as_str()) {
-        Some("T3 Code") => "Open in T3 Code",
-        Some("Cursor") => "Open in Cursor",
-        Some("Visual Studio Code") => "Open in VS Code",
-        Some(_) => "Open in your coding app",
-        None => "No coding app found",
-    };
+    let coding_store = store.clone();
+    let ide_label =
+        coding.as_ref().map_or_else(|| "Choose a coding app in Launcher".into(), |app| format!("Open {}", app.name));
     div()
         .id(ElementId::NamedInteger("project".into(), index as u64))
         .group("project")
@@ -198,9 +257,17 @@ fn project_row(
                     ElementId::NamedInteger("ide".into(), index as u64),
                     glyph::CODE,
                     ide_label,
-                    move |_, _| {
-                        if let Some(target) = coding.as_ref().and_then(|a| a.target.clone()) {
-                            let _ = win32::shell_open(&target, None, Some(&format!("\"{}\"", ide.display())), None);
+                    move |_, cx| {
+                        let result = if let Some(app) = &coding {
+                            open_project_coding_app(app, &ide)
+                        } else {
+                            win32::open_hub_settings(Some("apps"))
+                        };
+                        if let Err(error) = result {
+                            coding_store.update(cx, |store, cx| {
+                                store.notice = Some(format!("Could not open the coding app: {error}"));
+                                cx.emit(StoreEvent::Hub);
+                            });
                         }
                     },
                 ))
@@ -211,7 +278,7 @@ fn project_row(
                     "Unpin",
                     move |_, cx| {
                         let folder = unpin.display().to_string();
-                        unpin_store.update(cx, |store, cx| store.unpin_folder(&folder, cx));
+                        unpin_store.update(cx, |store, cx| store.edit_project(&folder, false, cx));
                     },
                 )),
         )
@@ -571,5 +638,30 @@ impl Render for VitalsCard {
                 .into_any_element(),
         };
         card(&t, Hue::Signal).child(card_header(&t, glyph::PULSE, "System", Hue::Signal, open_task_manager)).child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::find_terminal_command_in;
+
+    #[test]
+    fn terminal_command_lookup_skips_ps1_and_prefers_exe_or_cmd() {
+        let dir = std::env::temp_dir().join(format!("helios-cards-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("codex.ps1"), "exit 1").unwrap();
+        let cmd = dir.join("codex.cmd");
+        std::fs::write(&cmd, "@echo off").unwrap();
+
+        let found = find_terminal_command_in("codex", dir.as_os_str());
+        assert_eq!(found.as_deref(), Some(cmd.as_path()));
+
+        let exe = dir.join("codex.exe");
+        std::fs::write(&exe, "").unwrap();
+        let found = find_terminal_command_in("codex", dir.as_os_str());
+        assert_eq!(found.as_deref(), Some(exe.as_path()));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

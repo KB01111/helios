@@ -320,11 +320,11 @@ impl Palette {
             }),
             Target::Project(folder) => store.update(cx, |store, cx| {
                 store.set_palette(false, cx);
-                let coding = store.coding_app().and_then(|app| app.target.clone());
+                let coding = store.coding_app.clone();
                 let result = if modifiers.shift {
                     super::cards::open_terminal(&folder)
-                } else if let (Some(ide), false) = (coding, modifiers.control) {
-                    win32::shell_open(&ide, None, Some(&format!("\"{}\"", folder.display())), None)
+                } else if let (Some(app), false) = (coding, modifiers.control) {
+                    super::cards::open_project_coding_app(&app, &folder)
                 } else {
                     win32::shell_open(&folder.display().to_string(), None, None, None)
                 };

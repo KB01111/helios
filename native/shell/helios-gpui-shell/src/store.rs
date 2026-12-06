@@ -1,7 +1,7 @@
 //! The shell's shared model. Views hold an `Entity<Store>` and subscribe to the [`StoreEvent`]s they draw, so a
 //! change repaints only the views that show it (the projects list never repaints the clock, and so on).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -15,9 +15,9 @@ use windows::Win32::Foundation::HWND;
 
 use crate::ipc::ShellIpc;
 use crate::media::{MediaCommand, MediaHandle, NowPlaying};
-use crate::quick::VolumeChange;
-use crate::state::{self, Project, ShellState};
-use crate::wallpaper::{Picture, WallpaperSource};
+use crate::quick::{AudioWatcher, VolumeChange};
+use crate::state::{self, CodingApp, Project, SharedProjects, ShellState};
+use crate::wallpaper::{LoadOutcome, Picture, WallpaperSource};
 use crate::win32::{self, AppEntry, TaskWindow};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +33,8 @@ pub enum StoreEvent {
     /// Home: close overlays and scroll back to the top.
     ResetView,
     Hub,
+    /// Bring the shell window forward and optionally switch windowed/desktop mode.
+    Present,
     /// The widget layout or the Edit widgets mode changed.
     Widgets,
     /// The media session (track, playback state, timeline or art) changed.
@@ -95,6 +97,11 @@ pub struct Store {
     icon_requests: UnboundedSender<(String, String)>,
     pub projects: Vec<Project>,
     project_read: u64,
+    shared_projects_loaded: bool,
+    pub coding_app: Option<CodingApp>,
+    pending_projects: VecDeque<(u64, String, bool)>,
+    next_project_edit: u64,
+    project_edit_session: Option<u64>,
     pub dock: Rc<[DockApp]>,
     windows: Vec<TaskWindow>,
     pub drawer: Option<Drawer>,
@@ -113,6 +120,7 @@ pub struct Store {
     hub_sessions: BTreeMap<u64, String>,
     pub ipc: Option<ShellIpc>,
     pub hwnd: Option<HWND>,
+    pending_present: Option<Option<bool>>,
     pub notice: Option<String>,
     /// Edit widgets mode: widgets can be dragged, and hidden ones added.
     pub editing_widgets: bool,
@@ -123,11 +131,14 @@ pub struct Store {
     media: Option<MediaHandle>,
     /// The latest volume change Core Audio reported.
     pub last_volume: Option<VolumeChange>,
+    _audio_watcher: Option<AudioWatcher>,
     /// While the Control Center is open its own slider shows the volume, so the OSD stays away.
     pub control_center_open: bool,
     /// The decoded Windows wallpaper, while [`ShellState::wallpaper`] asks for it.
     pub wallpaper: Option<Picture>,
     wallpaper_read: u64,
+    wallpaper_watched: Vec<PathBuf>,
+    wallpaper_poke: Option<UnboundedSender<()>>,
     _wallpaper_watcher: Option<notify::RecommendedWatcher>,
 }
 
@@ -152,9 +163,6 @@ const STARTER_APPS: &[&str] = &[
     "Obsidian",
     "Notion",
 ];
-/// Coding apps the Projects card offers, most preferred first.
-const CODING_APPS: &[&str] = &["T3 Code", "Cursor", "Visual Studio Code", "Antigravity", "Zed"];
-
 fn skip_app(name: &str) -> bool {
     let lower = name.to_lowercase();
     ["uninstall", "readme", "documentation", "help and support", "release notes", "website", "license"]
@@ -201,6 +209,11 @@ impl Store {
         let mut store = Self {
             projects: Vec::new(),
             project_read: 0,
+            shared_projects_loaded: false,
+            coding_app: None,
+            pending_projects: VecDeque::new(),
+            next_project_edit: 0,
+            project_edit_session: None,
             state,
             state_path,
             apps: Vec::new(),
@@ -219,15 +232,19 @@ impl Store {
             hub_sessions: BTreeMap::new(),
             ipc,
             hwnd: None,
+            pending_present: None,
             notice: None,
             editing_widgets: false,
             widget_canvas: (3, 5),
             now_playing: None,
             media: None,
             last_volume: None,
+            _audio_watcher: None,
             control_center_open: false,
             wallpaper: None,
             wallpaper_read: 0,
+            wallpaper_watched: Vec::new(),
+            wallpaper_poke: None,
             _wallpaper_watcher: None,
         };
         store.read_projects(cx);
@@ -333,6 +350,26 @@ impl Store {
         cx.emit(StoreEvent::Mode);
     }
 
+    pub fn select_mode(&mut self, mode: ShellMode, cx: &mut Context<Self>) {
+        let destination = match mode {
+            ShellMode::Work => None,
+            ShellMode::Play => Some("helios-launcher://play"),
+            ShellMode::Games => Some("helios-launcher://library"),
+        };
+        // Protocol activation also redirects to the running hub. A stale pipe session cannot swallow a click.
+        if let Some(uri) = destination
+            && let Err(error) = win32::shell_open(uri, None, None, None)
+        {
+            self.notice = Some(format!("Could not open Helios Launcher: {error}"));
+            cx.emit(StoreEvent::Hub);
+            return;
+        }
+        if self.notice.take().is_some() {
+            cx.emit(StoreEvent::Hub);
+        }
+        self.set_mode(mode, cx);
+    }
+
     pub fn toggle_telemetry(&mut self, cx: &mut Context<Self>) {
         self.state.telemetry_visible = !self.state.telemetry_visible;
         self.save();
@@ -341,13 +378,29 @@ impl Store {
 
     /// Switches between the desktop (frameless, the whole monitor, out of Alt+Tab) and a preview window.
     pub fn toggle_windowed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.state.windowed = !self.state.windowed;
+        self.set_windowed(!self.state.windowed, window, cx);
+    }
+
+    pub fn set_windowed(&mut self, windowed: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.windowed == windowed {
+            return;
+        }
+        self.state.windowed = windowed;
         self.save();
         window.toggle_fullscreen();
         if let Some(hwnd) = self.hwnd {
             win32::style_shell_window(hwnd, !self.state.windowed);
         }
         cx.emit(StoreEvent::Windowed);
+    }
+
+    pub fn request_present(&mut self, windowed: Option<bool>, cx: &mut Context<Self>) {
+        self.pending_present = Some(windowed);
+        cx.emit(StoreEvent::Present);
+    }
+
+    pub fn take_pending_present(&mut self) -> Option<Option<bool>> {
+        self.pending_present.take()
     }
 
     pub fn send(&self, message: ShellMessage) {
@@ -378,11 +431,20 @@ impl Store {
         self.hub = Some(client);
         self.send(ShellMessage::Mode { mode: self.state.mode });
         self.send(ShellMessage::RunningApps { apps: self.running_apps() });
+        if self.hub.as_deref() == Some("helios-hub") {
+            self.send_pending_project(session);
+        }
         cx.emit(StoreEvent::Hub);
     }
 
     pub fn hub_disconnected(&mut self, session: u64, cx: &mut Context<Self>) {
         self.hub_sessions.remove(&session);
+        if self.project_edit_session == Some(session) {
+            self.project_edit_session = None;
+        }
+        if let Some(session) = self.project_hub_session() {
+            self.send_pending_project(session);
+        }
         let hub = self.hub_sessions.last_key_value().map(|(_, client)| client.clone());
         if self.hub != hub {
             self.hub = hub;
@@ -418,11 +480,9 @@ impl Store {
         }
     }
 
-    /// The player's name: the app list's name for its AppUserModelID when there is one.
+    /// The player's name: the app list's name for its GSMTC app ID when there is one.
     pub fn player_name(&self, app_id: &str) -> String {
-        self.apps
-            .iter()
-            .find(|app| app.id.eq_ignore_ascii_case(app_id))
+        find_player_app(&self.apps, app_id)
             .map(|app| app.name.clone())
             .unwrap_or_else(|| crate::media::player_name(app_id))
     }
@@ -431,14 +491,15 @@ impl Store {
     pub fn show_player(&mut self, cx: &mut Context<Self>) {
         let Some(app_id) = self.now_playing.as_ref().map(|playing| playing.app_id.clone()) else { return };
         let exe_name = |path: &str| Path::new(path).file_name().map(|n| n.to_string_lossy().to_lowercase());
-        let wanted = app_id.to_lowercase();
+        let wanted = app_id.rsplit(['\\', '/']).next().unwrap_or(&app_id).to_lowercase();
+        let wanted_exe = if wanted.ends_with(".exe") { wanted.clone() } else { format!("{wanted}.exe") };
         let window = self.windows.iter().find(|window| {
             window.app_id.as_deref().is_some_and(|id| id.eq_ignore_ascii_case(&app_id))
-                || exe_name(&window.exe).is_some_and(|name| name == wanted || name == format!("{wanted}.exe"))
+                || exe_name(&window.exe).is_some_and(|name| name == wanted || name == wanted_exe)
         });
         if let Some(window) = window.cloned() {
             win32::focus_task_window(&window);
-        } else if let Some(app) = self.app(&app_id).cloned() {
+        } else if let Some(app) = find_player_app(&self.apps, &app_id).cloned() {
             self.launch(&app, false, cx);
         }
     }
@@ -446,7 +507,7 @@ impl Store {
     /// Follows the default speaker's volume. The OSD decides whether to show each change.
     fn watch_volume(&mut self, cx: &mut Context<Self>) {
         let (changes, mut received) = unbounded::<VolumeChange>();
-        crate::quick::watch_audio(changes);
+        self._audio_watcher = crate::quick::watch_audio(changes);
         cx.spawn(async move |this, cx| {
             while let Some(change) = received.next().await {
                 let alive = this.update(cx, |store, cx| {
@@ -486,6 +547,11 @@ impl Store {
 
     /// Decodes the Windows wallpaper on a worker when it is the chosen source; drops it otherwise.
     fn read_wallpaper(&mut self, cx: &mut Context<Self>) {
+        self.read_wallpaper_attempt(0, cx);
+    }
+
+    fn read_wallpaper_attempt(&mut self, attempt: u8, cx: &mut Context<Self>) {
+        const MAX_RETRIES: u8 = 2;
         self.wallpaper_read += 1;
         if self.state.wallpaper != WallpaperSource::Windows {
             if self.wallpaper.take().is_some() {
@@ -493,35 +559,79 @@ impl Store {
             }
             return;
         }
+        self.sync_wallpaper_watcher();
         let generation = self.wallpaper_read;
         let target = win32::primary_screen_pixels();
-        let decode = cx.background_spawn(async move {
-            crate::wallpaper::windows_wallpaper().and_then(|path| crate::wallpaper::decode(&path, target))
-        });
+        let decode = cx.background_spawn(async move { crate::wallpaper::load_windows_wallpaper(target) });
         cx.spawn(async move |this, cx| {
-            let picture = decode.await;
-            let _ = this.update(cx, |store, cx| {
-                if store.wallpaper_read != generation {
-                    return;
-                }
-                if picture.is_none() {
-                    store.notice = Some("Windows has no wallpaper picture to show; keeping the Blue Space sky.".into());
-                    cx.emit(StoreEvent::Hub);
-                }
-                store.wallpaper = picture;
-                cx.emit(StoreEvent::Wallpaper);
-            });
+            let outcome = decode.await;
+            let retry = this
+                .update(cx, |store, cx| {
+                    if store.wallpaper_read != generation {
+                        return false;
+                    }
+                    match outcome {
+                        LoadOutcome::Loaded(picture) => {
+                            store.wallpaper = Some(picture);
+                            store.sync_wallpaper_watcher();
+                            cx.emit(StoreEvent::Wallpaper);
+                            false
+                        }
+                        LoadOutcome::NoneConfigured => {
+                            store.wallpaper = None;
+                            store.notice =
+                                Some("Windows has no wallpaper picture to show; keeping the Blue Space sky.".into());
+                            cx.emit(StoreEvent::Hub);
+                            cx.emit(StoreEvent::Wallpaper);
+                            false
+                        }
+                        LoadOutcome::Failed => {
+                            if attempt < MAX_RETRIES {
+                                // Windows may still be replacing TranscodedWallpaper; keep the current picture and retry.
+                                return true;
+                            }
+                            if store.wallpaper.is_none() {
+                                store.notice =
+                                    Some("Could not load the Windows wallpaper; keeping the Blue Space sky.".into());
+                                cx.emit(StoreEvent::Hub);
+                            } else {
+                                eprintln!("helios-gpui-shell: wallpaper refresh failed; keeping previous wallpaper");
+                            }
+                            false
+                        }
+                    }
+                })
+                .unwrap_or(false);
+            if retry {
+                cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                let _ = this.update(cx, |store, cx| {
+                    if store.wallpaper_read == generation {
+                        store.read_wallpaper_attempt(attempt + 1, cx);
+                    }
+                });
+            }
         })
         .detach();
     }
 
-    /// Re-reads the wallpaper when Windows writes a new one (Personalization, a slideshow), debounced.
-    fn watch_wallpaper(&mut self, cx: &mut Context<Self>) {
-        let Some(file) = crate::wallpaper::themes_folder().map(|f| f.join(crate::wallpaper::TRANSCODED)) else {
+    fn sync_wallpaper_watcher(&mut self) {
+        let Some(poke) = self.wallpaper_poke.clone() else {
             return;
         };
+        let targets = crate::wallpaper::watch_targets();
+        if targets == self.wallpaper_watched && self._wallpaper_watcher.is_some() {
+            return;
+        }
+        self._wallpaper_watcher = crate::wallpaper::watch_paths(&targets, poke).ok();
+        self.wallpaper_watched = targets;
+    }
+
+    /// Re-reads the wallpaper when Windows writes a new one (Personalization, a slideshow, or the fallback path),
+    /// debounced.
+    fn watch_wallpaper(&mut self, cx: &mut Context<Self>) {
         let (poke, mut pokes) = unbounded::<()>();
-        self._wallpaper_watcher = crate::theme::watch(&file, poke).ok();
+        self.wallpaper_poke = Some(poke);
+        self.sync_wallpaper_watcher();
         cx.spawn(async move |this, cx| {
             while pokes.next().await.is_some() {
                 cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
@@ -536,23 +646,39 @@ impl Store {
 
     // Projects ----------------------------------------------------------------------------------------------
 
-    fn read_projects(&mut self, cx: &mut Context<Self>) {
+    pub fn read_projects(&mut self, cx: &mut Context<Self>) {
         self.project_read += 1;
         let generation = self.project_read;
         let folders = self.state.pinned_folders.clone();
-        let requested = folders.clone();
+        let shared = self.state_path.with_file_name(state::PROJECTS_FILE_NAME);
         let read = cx.background_spawn(async move {
             let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
-            folders.iter().map(|f| Project::read(f, home.as_deref())).collect::<Vec<_>>()
+            if let Some(snapshot) = SharedProjects::load(&shared) {
+                let projects = snapshot
+                    .projects
+                    .into_iter()
+                    .map(|entry| {
+                        let mut project = Project::read(&entry.path, home.as_deref());
+                        project.name = entry.name;
+                        project
+                    })
+                    .collect();
+                (true, projects, snapshot.coding_app)
+            } else {
+                let projects = folders.iter().map(|f| Project::read(f, home.as_deref())).collect();
+                (false, projects, None)
+            }
         });
         cx.spawn(async move |this, cx| {
-            let projects = read.await;
+            let (shared, projects, coding_app) = read.await;
             let _ = this.update(cx, |store, cx| {
-                if store.project_read == generation
-                    && store.state.pinned_folders == requested
-                    && store.projects != projects
-                {
+                if store.project_read != generation || (store.shared_projects_loaded && !shared) {
+                    return;
+                }
+                store.shared_projects_loaded = shared;
+                if store.projects != projects || store.coding_app != coding_app {
                     store.projects = projects;
+                    store.coding_app = coding_app;
                     cx.emit(StoreEvent::Projects);
                 }
             });
@@ -560,28 +686,97 @@ impl Store {
         .detach();
     }
 
-    pub fn pin_folder(&mut self, folder: &str, cx: &mut Context<Self>) {
-        if self.state.pin_folder(folder) {
-            self.save();
-            self.read_projects(cx);
+    fn project_hub_session(&self) -> Option<u64> {
+        self.hub_sessions.iter().rev().find_map(|(&id, client)| (client == "helios-hub").then_some(id))
+    }
+
+    fn send_pending_project(&mut self, session: u64) -> bool {
+        if self.project_edit_session.is_some() {
+            return true;
+        }
+        let Some((id, path, pin)) = self.pending_projects.front() else { return true };
+        // Broadcast is only a handoff to the pipe task. Keep the oldest edit until the hub replies,
+        // and send one at a time so reconnect cannot reorder pin/unpin pairs.
+        let request_id = Some(*id);
+        let path = path.clone();
+        let Some(ipc) = &self.ipc else { return false };
+        let edit = if *pin {
+            ShellMessage::PinFolder { path, request_id }
+        } else {
+            ShellMessage::UnpinFolder { path, request_id }
+        };
+        if ipc.send_to(session, edit) {
+            self.project_edit_session = Some(session);
+            true
+        } else {
+            false
         }
     }
 
-    pub fn unpin_folder(&mut self, folder: &str, cx: &mut Context<Self>) {
-        if self.state.unpin_folder(folder) {
-            self.projects.retain(|project| !state::same_folder(&project.path.to_string_lossy(), folder));
-            cx.emit(StoreEvent::Projects);
-            self.save();
-            self.read_projects(cx);
+    pub fn project_edit_result(
+        &mut self,
+        session: u64,
+        id: u64,
+        error: Option<String>,
+        retryable: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.project_edit_session != Some(session) || self.pending_projects.front().map(|edit| edit.0) != Some(id) {
+            return;
+        }
+        self.project_edit_session = None;
+        let retry = error.is_some() && retryable;
+        if error.is_some() {
+            self.notice = error;
+            cx.emit(StoreEvent::Hub);
+        }
+        if !retry {
+            self.pending_projects.pop_front();
+            self.send_pending_project(session);
         }
     }
 
-    pub fn coding_app(&self) -> Option<&AppEntry> {
-        CODING_APPS.iter().find_map(|name| {
-            self.apps
-                .iter()
-                .find(|a| a.name.eq_ignore_ascii_case(name) && a.target.as_deref().is_some_and(|t| t.ends_with(".exe")))
-        })
+    pub fn edit_project(&mut self, folder: &str, pin: bool, cx: &mut Context<Self>) {
+        if self.ipc.is_none() {
+            self.notice = Some("The Helios Launcher connection is unavailable.".into());
+            cx.emit(StoreEvent::Hub);
+            return;
+        }
+        if folder.encode_utf16().count() > 1024 {
+            self.notice = Some("Choose a project folder on a Windows drive with a shorter path.".into());
+            cx.emit(StoreEvent::Hub);
+            return;
+        }
+        if self.notice.take().is_some() {
+            cx.emit(StoreEvent::Hub);
+        }
+        let duplicate =
+            self.pending_projects.back().is_some_and(|(_, path, queued_pin)| path == folder && *queued_pin == pin);
+        if !duplicate {
+            if self.pending_projects.len() >= 32 {
+                self.notice = Some("Waiting for Helios Launcher to apply the project changes.".into());
+                cx.emit(StoreEvent::Hub);
+            } else {
+                self.next_project_edit += 1;
+                self.pending_projects.push_back((self.next_project_edit, folder.into(), pin));
+            }
+        }
+        let delivered = self.project_hub_session().is_some_and(|session| self.send_pending_project(session));
+        if !delivered
+            && self.project_edit_session.is_none()
+            && let Err(error) = win32::shell_open("helios-launcher://home", None, None, None)
+        {
+            self.notice = Some(format!("Could not open Helios Launcher: {error}"));
+            cx.emit(StoreEvent::Hub);
+        }
+    }
+
+    pub fn edit_legacy_project(&mut self, path: &str, pin: bool, cx: &mut Context<Self>) {
+        if !self.shared_projects_loaded && if pin { self.state.pin_folder(path) } else { self.state.unpin_folder(path) }
+        {
+            self.save();
+            self.read_projects(cx);
+        }
     }
 
     // Apps --------------------------------------------------------------------------------------------------
@@ -716,8 +911,13 @@ impl Store {
 
     // Running windows ---------------------------------------------------------------------------------------
 
-    /// Rescans windows (after a coalesced WinEvent burst). Emits only when the dock would change.
+    /// Rescans windows only while the dock can be seen. Foreground or restore changes wake the scan on return.
     pub fn refresh_windows(&mut self, cx: &mut Context<Self>) {
+        let occluded = self.hwnd.is_none_or(win32::desktop_occluded);
+        win32::set_window_scan_skipped(occluded);
+        if occluded {
+            return;
+        }
         let windows = win32::task_windows();
         if windows != self.windows {
             self.windows = windows;
@@ -826,6 +1026,40 @@ impl Store {
     }
 }
 
+/// Resolves a GSMTC `SourceAppUserModelId` (which can be an AUMID, an executable name like `Spotify.exe`,
+/// a short stem like `MSEdge`, or a full executable path) against the installed `shell:AppsFolder` list.
+pub fn find_player_app<'a>(apps: &'a [AppEntry], app_id: &str) -> Option<&'a AppEntry> {
+    if app_id.is_empty() {
+        return None;
+    }
+    if let Some(app) = apps.iter().find(|app| app.id.eq_ignore_ascii_case(app_id)) {
+        return Some(app);
+    }
+    let file_name_lower =
+        |path: &str| path.rsplit(['\\', '/']).next().filter(|name| !name.is_empty()).map(str::to_ascii_lowercase);
+    let raw = app_id.rsplit(['\\', '/']).next().unwrap_or(app_id);
+    if !raw.contains('!') {
+        let lower = raw.to_ascii_lowercase();
+        let wanted_exe = if lower.ends_with(".exe") { lower } else { format!("{lower}.exe") };
+        if let Some(app) = apps.iter().find(|app| {
+            app.target.as_deref().and_then(file_name_lower).is_some_and(|name| name == wanted_exe)
+                || ((app.id.contains('\\') || app.id.contains('/'))
+                    && file_name_lower(&app.id).is_some_and(|name| name == wanted_exe))
+        }) {
+            return Some(app);
+        }
+    }
+    let stem = raw.rsplit('!').next().unwrap_or(raw);
+    let stem = stem.strip_suffix(".exe").or_else(|| stem.strip_suffix(".EXE")).unwrap_or(stem);
+    let readable = crate::media::player_name(app_id);
+    apps.iter().find(|app| {
+        (!readable.eq_ignore_ascii_case("app") && app.name.eq_ignore_ascii_case(&readable))
+            || (!raw.contains('!')
+                && !stem.eq_ignore_ascii_case("app")
+                && app.id.rsplit_once('!').is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case(stem)))
+    })
+}
+
 /// Creates the store and wires window events into it.
 pub fn create(data_dir: &Path, ipc: Option<ShellIpc>, cx: &mut App) -> (Entity<Store>, win32::WindowEvents) {
     let store = cx.new(|cx| Store::new(data_dir, ipc, cx));
@@ -843,6 +1077,46 @@ pub fn create(data_dir: &Path, ipc: Option<ShellIpc>, cx: &mut App) -> (Entity<S
         }
     })
     .detach();
-    store.update(cx, |store, cx| store.refresh_windows(cx));
     (store, events)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app(id: &str, name: &str, target: Option<&str>) -> AppEntry {
+        AppEntry { id: id.into(), name: name.into(), target: target.map(Into::into) }
+    }
+
+    #[test]
+    fn resolves_gsmtc_app_ids_against_installed_apps() {
+        let apps = vec![
+            app(
+                r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\Spotify\Spotify.exe",
+                "Spotify",
+                Some(r"C:\Users\me\AppData\Roaming\Spotify\Spotify.exe"),
+            ),
+            app("Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic", "Media Player", None),
+            app(r"Chrome", "Google Chrome", Some(r"C:\Program Files\Google\Chrome\Application\chrome.exe")),
+            app("MSEdge", "Microsoft Edge", Some(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")),
+            app("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", "Calculator", None),
+        ];
+
+        assert_eq!(find_player_app(&apps, "Spotify.exe").map(|a| a.name.as_str()), Some("Spotify"));
+        assert_eq!(
+            find_player_app(&apps, "Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic").map(|a| a.name.as_str()),
+            Some("Media Player")
+        );
+        assert_eq!(
+            find_player_app(&apps, r"C:\Program Files\Google\Chrome\Application\chrome.exe").map(|a| a.name.as_str()),
+            Some("Google Chrome")
+        );
+        assert_eq!(find_player_app(&apps, "msedge").map(|a| a.name.as_str()), Some("Microsoft Edge"));
+        // Generic `!App` packaged IDs must not falsely match an unrelated MSIX app ending in `!App`.
+        assert_eq!(find_player_app(&apps, "Unknown.Player_abc!App"), None);
+
+        // Store-packaged Spotify (no shortcut target, AppsFolder ID is a package AUMID) still resolves from `Spotify.exe`.
+        let store_only = vec![app("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", "Spotify", None)];
+        assert_eq!(find_player_app(&store_only, "Spotify.exe").map(|a| a.name.as_str()), Some("Spotify"));
+    }
 }

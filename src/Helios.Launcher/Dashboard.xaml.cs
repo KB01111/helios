@@ -692,7 +692,7 @@ public sealed partial class Dashboard : Page
         {
             Screen.Home => [InputHints.Of("Select", string.Empty, "A"), search, InputHints.Of("Favorite", string.Empty, "Y"), tabs,
                 InputHints.Of("Home menu", "Ctrl+Shift+H", string.Empty), InputHints.Of("Control Center", "Ctrl+Shift+A", "View"),
-                InputHints.Of(InHeliosMode ? "Windows" : "Helios mode", "Ctrl+Shift+M", string.Empty)],
+                InputHints.Of(InHeliosMode ? "Windows" : "Gaming Mode", "Ctrl+Shift+M", string.Empty)],
             Screen.Library => [InputHints.Of("Select", string.Empty, "A"), search, back, favorite,
                 InputHints.Of("Actions", "Right-click", string.Empty), InputHints.Of("Filter", string.Empty, "LT RT")],
             Screen.Details => [select, back, favorite],
@@ -711,7 +711,10 @@ public sealed partial class Dashboard : Page
         if (_shellHome)
             ShowShellHome(HomeFocus.Work);
         else
+        {
+            RestoreRequestedHome();
             Navigate(Screen.Home, MenuCue.Switch);
+        }
     }
     private void LibraryClicked(object sender, RoutedEventArgs args) => Navigate(Screen.Library, MenuCue.Switch);
     private void SettingsClicked(object sender, RoutedEventArgs args) => Navigate(Screen.Settings, MenuCue.Switch);

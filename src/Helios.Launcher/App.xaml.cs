@@ -45,11 +45,31 @@ public partial class App : Application
         }
     }
 
+    private static void LogStartupError(string? error)
+    {
+        try
+        {
+            DiagnosticsLog.Append(Path.Combine(MainWindow.GetDataDirectory(), "activation.log"),
+                $"{DateTimeOffset.UtcNow:O} desktopShellStartup=failed error={error ?? "unknown"}", 128 * 1024);
+        }
+        catch (Exception logging) when (logging is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
+        {
+            System.Diagnostics.Debug.WriteLine(logging.Message);
+        }
+    }
+
     [STAThread]
     private static void Main()
     {
         WinRT.ComWrappersSupport.InitializeComWrappers();
         var activation = AppInstance.GetCurrent().GetActivatedEventArgs();
+        if (activation.Data is global::Windows.ApplicationModel.Activation.IStartupTaskActivatedEventArgs startup
+            && startup.TaskId == DesktopShellStartup.TaskId)
+        {
+            if (XboxMode.IsActive() != true && !DesktopShellStartup.TryOpen(out string? error))
+                LogStartupError(error);
+            return;
+        }
         var primary = AppInstance.FindOrRegisterForKey("HeliosLauncher");
         // Headless inspection runs beside any Helios already open, and never hands it the foreground.
         if (!primary.IsCurrent && !Inspection.Enabled)

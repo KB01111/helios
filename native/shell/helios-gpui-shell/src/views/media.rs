@@ -9,15 +9,15 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Context, Entity, FontWeight, Hsla, ImageSource, InteractiveElement, IntoElement, ObjectFit, ParentElement, Render,
-    StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, Window, div, img, linear_color_stop,
-    linear_gradient, px,
+    App, Context, ElementId, Entity, FontWeight, Hsla, ImageSource, InteractiveElement, IntoElement, MouseButton,
+    ObjectFit, ParentElement, Render, StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, Window, div,
+    img, linear_color_stop, linear_gradient, px,
 };
 
-use super::widgets::{icon_button, tooltip};
+use super::widgets::tooltip;
 use crate::media::{MediaCommand, NowPlaying, format_time};
 use crate::store::{Store, StoreEvent};
-use crate::theme::{Hue, ThemeGlobal, card, card_header, chip, chip_hover, glyph, hsla, icon, mono, theme};
+use crate::theme::{Hue, ThemeGlobal, card, card_header, chip, chip_hover, glow, glyph, hsla, icon, mono, theme};
 use crate::widget_grid::{Footprint, WidgetKind};
 use crate::win32;
 
@@ -98,8 +98,10 @@ fn artwork(t: &helios_theme::Theme, playing: &NowPlaying, size: f32) -> impl Int
 /// The round play or pause button: the one filled control on the card.
 fn play_button(t: &helios_theme::Theme, playing: bool, size: f32, store: Entity<Store>) -> impl IntoElement {
     let accent = hsla(t.color.accent);
+    let focus_glow = glow(t);
     div()
         .id("media-play")
+        .tab_index(0)
         .flex_none()
         .size(px(size))
         .rounded_full()
@@ -112,9 +114,44 @@ fn play_button(t: &helios_theme::Theme, playing: bool, size: f32, store: Entity<
         .cursor_pointer()
         .hover(move |s| s.bg(crate::theme::mix(accent, gpui::white(), 0.12)))
         .active(move |s| s.bg(crate::theme::mix(accent, gpui::black(), 0.12)))
+        .focus_visible(move |s| s.border_2().border_color(gpui::white()).shadow(focus_glow.clone()))
         .tooltip(tooltip(if playing { "Pause" } else { "Play" }))
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(move |_, _, cx| store.read(cx).media_command(MediaCommand::TogglePlay))
         .child(icon(if playing { glyph::PAUSE } else { glyph::PLAY }, size * 0.42, gpui::white()))
+}
+
+fn transport_button(
+    t: &helios_theme::Theme,
+    id: impl Into<ElementId>,
+    glyph: &'static str,
+    label: &'static str,
+    enabled: bool,
+    on_activate: impl Fn(&mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let hover_fill = gpui::white().opacity(0.08);
+    let focus_ring = hsla(t.color.accent_bright);
+    let focus_glow = glow(t);
+    div()
+        .id(id.into())
+        .size(px(28.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(t.metrics.control_radius))
+        .tooltip(tooltip(label))
+        .when(enabled, |this| {
+            this.tab_index(0)
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_fill))
+                .active(move |s| s.bg(hover_fill.opacity(0.4)))
+                .focus_visible(move |s| s.border_1().border_color(focus_ring).shadow(focus_glow.clone()))
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(move |_, window, cx| on_activate(window, cx))
+        })
+        .when(!enabled, |this| this.opacity(0.35))
+        .child(icon(glyph, 15., hsla(t.color.text_body)))
 }
 
 fn controls(t: &helios_theme::Theme, playing: &NowPlaying, play_size: f32, store: &Entity<Store>) -> impl IntoElement {
@@ -124,19 +161,20 @@ fn controls(t: &helios_theme::Theme, playing: &NowPlaying, play_size: f32, store
         .flex_none()
         .items_center()
         .gap(px(4.))
-        .child(
-            icon_button(t, "media-previous", glyph::PREVIOUS, "Previous", move |_, cx| {
+        .child(transport_button(
+            t,
+            "media-previous",
+            glyph::PREVIOUS,
+            "Previous",
+            playing.can_previous,
+            move |_, cx| {
                 previous.read(cx).media_command(MediaCommand::Previous);
-            })
-            .when(!playing.can_previous, |this| this.opacity(0.35)),
-        )
+            },
+        ))
         .when(playing.can_toggle, |this| this.child(play_button(t, playing.playing, play_size, store.clone())))
-        .child(
-            icon_button(t, "media-next", glyph::NEXT, "Next", move |_, cx| {
-                next.read(cx).media_command(MediaCommand::Next);
-            })
-            .when(!playing.can_next, |this| this.opacity(0.35)),
-        )
+        .child(transport_button(t, "media-next", glyph::NEXT, "Next", playing.can_next, move |_, cx| {
+            next.read(cx).media_command(MediaCommand::Next);
+        }))
 }
 
 fn progress(t: &helios_theme::Theme, playing: &NowPlaying, tint: Hsla, times: bool) -> Option<impl IntoElement> {
@@ -232,8 +270,13 @@ impl Render for MediaCard {
             linear_color_stop(tint.opacity(0.0), 0.75),
         ));
         let show_store = self.store.clone();
+        let chip_ring = hsla(t.color.accent_bright);
+        let chip_glow = glow(&t);
         let player_chip = div()
             .id("media-player")
+            .tab_index(0)
+            .rounded(px(t.metrics.control_radius))
+            .focus_visible(move |s| s.border_1().border_color(chip_ring).shadow(chip_glow.clone()))
             .child(
                 chip(&t)
                     .max_w(px(150.))
@@ -243,6 +286,7 @@ impl Render for MediaCard {
                     .child(icon(glyph::CHEVRON, 12., hsla(t.color.text_secondary))),
             )
             .tooltip(tooltip("Show the player"))
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(move |_, _, cx| show_store.update(cx, |store, cx| store.show_player(cx)));
 
         let title = div()

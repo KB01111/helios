@@ -19,6 +19,26 @@ public sealed class ShellLinkTests
         Assert.Matches(@"^helios-shell-ipc-S-1-5-[0-9-]+$", ShellLink.PipeName());
 
     [Fact]
+    public async Task ReceivesProjectEditImmediatelyAfterHello()
+    {
+        string name = "helios-shell-test-" + Guid.NewGuid().ToString("N");
+        await using var server = Server(name);
+        var accept = server.WaitForConnectionAsync();
+        var received = new TaskCompletionSource<ShellLinkMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connecting = ShellLink.ConnectAsync(Timeout, CancellationToken.None, name,
+            receive: message => received.TrySetResult(message));
+        await accept;
+        await ReadAsync(server);
+
+        await WriteAsync(server, """{"type":"hello","protocol":1,"client":"helios-gpui-shell"}""");
+        await WriteAsync(server, """{"type":"pin_folder","path":"C:\\source\\Project"}""");
+        await using var link = await connecting;
+        var edit = await received.Task.WaitAsync(Timeout);
+        Assert.Equal("pin_folder", edit.Type);
+        Assert.Equal(@"C:\source\Project", edit.Body.GetProperty("path").GetString());
+    }
+
+    [Fact]
     public async Task HandshakesThenExchangesMessages()
     {
         string name = "helios-shell-test-" + Guid.NewGuid().ToString("N");

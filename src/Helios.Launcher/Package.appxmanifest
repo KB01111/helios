@@ -13,7 +13,7 @@
   <Identity
     Name="KB01111.HeliosLauncher"
     Publisher="CN=Helios Launcher"
-    Version="0.4.0.0" />
+    Version="0.5.0.0" />
 
   <Properties>
     <DisplayName>Helios Launcher</DisplayName>
@@ -51,6 +51,10 @@
         <desktop:Extension Category="windows.startupTask"
           Executable="Helios.Launcher.exe" EntryPoint="Windows.FullTrustApplication">
           <desktop:StartupTask TaskId="HeliosSignIn" Enabled="false" DisplayName="Helios Launcher" />
+        </desktop:Extension>
+        <desktop:Extension Category="windows.startupTask"
+          Executable="Helios.Launcher.exe" EntryPoint="Windows.FullTrustApplication">
+          <desktop:StartupTask TaskId="HeliosDesktopSignIn" Enabled="false" DisplayName="Helios Desktop" />
         </desktop:Extension>
         <!-- Lists Helios under Settings > Gaming > Xbox mode > Choose home app. -->
         <uap3:Extension Category="windows.appExtension">

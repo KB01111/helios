@@ -7,7 +7,7 @@ namespace Helios_Launcher;
 
 /// <summary>
 /// Helios mode: from Helios on the Windows desktop, one switch (the bar's Helios mode button, Ctrl+Shift+M, the
-/// palette or Settings → Xbox mode) replaces the Windows UI with Helios. Where Windows has Xbox mode, Helios becomes its
+/// palette or Settings → Gaming Mode) replaces the Windows UI with Helios. Where Windows has Xbox mode, Helios becomes its
 /// home for the session and asks Windows for it, so Explorer's taskbar and desktop really go away and Windows applies
 /// its background-process limits; elsewhere Helios covers the screen as the shell. Return to Windows undoes exactly
 /// that, whichever way Xbox mode ends (Helios's button, Win+F11, Game Bar), and Helios steps aside: windowed,
@@ -75,8 +75,8 @@ public sealed partial class Dashboard
             if (change.Route == HeliosModeRoute.FullScreen)
             {
                 await CoverDesktopAsync(supported == false
-                    ? "Helios mode is on. This PC has no Xbox mode, so Helios covers the Windows desktop."
-                    : "Helios mode is on. Windows would not switch to Xbox mode, so Helios covers the Windows desktop.");
+                    ? "Helios Gaming Mode is on. This PC has no Xbox mode, so Helios covers the Windows desktop."
+                    : "Helios Gaming Mode is on. Windows would not switch to Xbox mode, so Helios covers the Windows desktop.");
                 return;
             }
             if (change.Saved.ChangedHome)
@@ -96,11 +96,11 @@ public sealed partial class Dashboard
                 return;
             }
             _heliosMode = change.Saved;
-            Status.Text = "Switching to Helios mode…";
+            Status.Text = "Switching to Helios Gaming Mode…";
             switch (await SetXboxModeAsync(true))
             {
                 case XboxMode.SetResult.Done:
-                    Status.Text = "Helios mode is on. Return to Windows from the bar, Ctrl+Shift+M or Win+F11.";
+                    Status.Text = "Helios Gaming Mode is on. Return to Windows from the bar, Ctrl+Shift+M or Win+F11.";
                     // Windows' change notification normally does this; without one, nothing else will.
                     if (!XboxMode.Notifies)
                         XboxModeChanged();
@@ -125,7 +125,7 @@ public sealed partial class Dashboard
         catch (Exception error) when (IsLocalError(error))
         {
             if (!_closed)
-                Status.Text = $"Could not switch to Helios mode. {error.Message}";
+                Status.Text = $"Could not switch to Helios Gaming Mode. {error.Message}";
         }
         finally
         {
@@ -198,7 +198,7 @@ public sealed partial class Dashboard
             {
                 // Still Xbox mode until the restart; the next start finds the session stale and restores the home.
                 _restartRequired = true;
-                Status.Text = "Windows returns to the desktop after a restart. Use Restart now in Settings → Xbox mode.";
+                Status.Text = "Windows returns to the desktop after a restart. Use Restart now in Settings → Gaming Mode.";
             }
             else if (!XboxMode.Notifies)
                 XboxModeChanged(); // Otherwise Windows' notification finishes the job, as it does for Win+F11.
@@ -243,7 +243,7 @@ public sealed partial class Dashboard
             }
             _pendingHomeRestore = null;
             if (await SaveHeliosModeAsync(HeliosModeSession.Off) && !_closed && stepAside)
-                Status.Text = "Back on the Windows desktop. Ctrl+Shift+M or the Helios mode button switches back.";
+                Status.Text = "Back on the Windows desktop. Ctrl+Shift+M or Gaming Mode switches back.";
         }
         finally
         {
@@ -301,7 +301,7 @@ public sealed partial class Dashboard
         {
             // The library has not loaded yet: an active session needs a saved recovery record before changing Windows.
             if (value.ChangedHome && !_closed)
-                Status.Text = "Helios is still starting. Try Helios mode again in a moment.";
+                Status.Text = "Helios is still starting. Try Helios Gaming Mode again in a moment.";
             return !value.Active;
         }
         await _libraryWrites.WaitAsync();
@@ -313,7 +313,7 @@ public sealed partial class Dashboard
         catch (Microsoft.Data.Sqlite.SqliteException error)
         {
             if (!_closed)
-                Status.Text = $"Helios mode could not be saved, so nothing was changed. {error.Message}";
+                Status.Text = $"Helios Gaming Mode could not be saved. {error.Message}";
             return false;
         }
         finally
@@ -325,7 +325,7 @@ public sealed partial class Dashboard
     private void RenderModeSwitch()
     {
         bool helios = InHeliosMode;
-        ModeSwitchButton.Content = helios ? "Return to Windows" : "Enter Helios mode";
+        ModeSwitchButton.Content = helios ? "Return to Windows" : "Enter Helios Gaming Mode";
         ModeSwitchButton.IsEnabled = !_switchingXboxMode && !_leavingHeliosMode;
         HeliosModeButton.IsEnabled = ModeSwitchButton.IsEnabled;
         ExitButton.IsEnabled = !helios || ModeSwitchButton.IsEnabled;

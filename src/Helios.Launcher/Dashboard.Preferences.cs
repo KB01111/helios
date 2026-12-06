@@ -28,7 +28,7 @@ public sealed partial class Dashboard
 
     private static readonly (SettingsPage Page, string Glyph, string Label)[] SettingsCategories =
     [
-        (SettingsPage.XboxMode, "", "Xbox mode"),
+        (SettingsPage.XboxMode, "", "Gaming Mode"),
         (SettingsPage.Apps, "", "Apps and switching"),
         (SettingsPage.Tiling, "", "Window tiling"),
         (SettingsPage.Bluetooth, "\uE702", "Bluetooth"),
@@ -66,10 +66,13 @@ public sealed partial class Dashboard
         ApplyPreferences(UiPreferences.FromJson(settings.GetValueOrDefault(UiPreferences.SettingKey)), persist: false);
     }
 
-    private void ApplyPreferences(UiPreferences preferences, bool persist)
+    private void ApplyPreferences(UiPreferences preferences, bool persist, bool selectHome = false)
     {
         preferences = preferences.Normalize();
         var previous = _preferences;
+        bool restoreHome = selectHome && _requestedPlayHome;
+        if (selectHome)
+            _requestedPlayHome = false;
         _preferences = preferences;
         _graphics.SetPreferences(preferences); // Raises ProfileChanged when effects change: backdrop and particles follow.
         _hdrBlackLevel.Enabled = preferences.HdrBlackLevel;
@@ -81,7 +84,7 @@ public sealed partial class Dashboard
             TileEffects.ApplyAll();
         if (previous.Zoom != preferences.Zoom || previous.Focus != preferences.Focus)
             ApplyLayoutMetrics();
-        if (previous.Home != preferences.Home)
+        if (previous.Home != preferences.Home || restoreHome)
         {
             ApplyHomeFocus();
             ApplyWorkspaceGraphics();
@@ -294,7 +297,7 @@ public sealed partial class Dashboard
         // What Home is: Work (windowed, the desktop; full screen, projects) or Play (the featured game first).
         AddPreferenceRow(AppearanceRows, "Home",
             [(HomeFocus.Work, "Work (desktop)"), (HomeFocus.Play, "Play (games first)")],
-            preferences => preferences.Home, (preferences, value) => preferences with { Home = value });
+            preferences => preferences.Home, (preferences, value) => preferences with { Home = value }, selectHome: true);
         AddPreferenceRow(SwitcherRows, "Switcher style",
             [(SwitcherStyle.Ring, "Ring of icons"), (SwitcherStyle.Frames, "Frames")],
             preferences => preferences.Switcher, (preferences, value) => preferences with { Switcher = value });
@@ -322,7 +325,7 @@ public sealed partial class Dashboard
     }
 
     private void AddPreferenceRow<T>(Panel target, string label, IReadOnlyList<(T Value, string Text)> options,
-        Func<UiPreferences, T> read, Func<UiPreferences, T, UiPreferences> write)
+        Func<UiPreferences, T> read, Func<UiPreferences, T, UiPreferences> write, bool selectHome = false)
     {
         // Long option sets (the six motion curves) wrap into lines of three so they fit a narrow page.
         var group = new StackPanel { Spacing = 8 };
@@ -336,9 +339,9 @@ public sealed partial class Dashboard
             button.Click += (_, _) =>
             {
                 var next = write(_preferences, value);
-                if (next == _preferences)
+                if (next == _preferences && !(selectHome && _requestedPlayHome))
                     return;
-                ApplyPreferences(next, persist: true);
+                ApplyPreferences(next, persist: next != _preferences, selectHome: selectHome);
                 PlayMenuSound(MenuCue.Confirm);
             };
             buttons.Add((value, button));
@@ -476,7 +479,7 @@ public sealed partial class Dashboard
 
     private void ResetPreferencesClicked(object sender, RoutedEventArgs args)
     {
-        ApplyPreferences(UiPreferences.Default, persist: true);
+        ApplyPreferences(UiPreferences.Default, persist: true, selectHome: true);
         Status.Text = "Motion, sound and display options reset";
     }
 }

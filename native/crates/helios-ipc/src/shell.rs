@@ -2,7 +2,7 @@
 //! (Settings and configuration, on demand, pipe client).
 //!
 //! Same framing as the Core protocol: a little-endian `u32` length, then one UTF-8 JSON object, at most
-//! [`MAX_SHELL_FRAME_BYTES`]. Messages are fire-and-forget in both directions; state the other side needs on
+//! [`MAX_SHELL_FRAME_BYTES`]. Project edits are acknowledged; state the other side needs on
 //! connect (the mode, the running windows) is sent again after `hello`. Blocking `std::io` on purpose: the shell
 //! runs it on a dedicated thread next to GPUI's own loop, with no async runtime.
 //!
@@ -60,12 +60,28 @@ pub enum ShellMessage {
     },
     /// Either way: theme.json changed. The file watcher normally catches it; this is for writes it may coalesce.
     ThemeChanged,
-    /// Hub → shell: pin or unpin a project folder in the Projects card.
+    /// Shell → hub: update the workspace's project folder. Older shells also accepted these from the hub.
     PinFolder {
         path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<u64>,
     },
     UnpinFolder {
         path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<u64>,
+    },
+    /// Hub → shell: applied if there is no error. Retryable failures leave the edit queued.
+    ProjectEditResult {
+        request_id: u64,
+        error: Option<String>,
+        #[serde(default)]
+        retryable: bool,
+    },
+    /// Hub or secondary shell instance → shell: bring the shell forward and optionally switch presentation mode.
+    Show {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        windowed: Option<bool>,
     },
     /// Hub → shell: launch a file, folder, URL or `shell:AppsFolder\…` target from the shell.
     Launch {
@@ -198,7 +214,24 @@ mod tests {
             json!({ "type": "open_settings", "page": "desktop" })
         );
         assert_eq!(shape(&ShellMessage::ThemeChanged), json!({ "type": "theme_changed" }));
+        assert_eq!(shape(&ShellMessage::Show { windowed: None }), json!({ "type": "show" }));
+        assert_eq!(shape(&ShellMessage::Show { windowed: Some(true) }), json!({ "type": "show", "windowed": true }));
         assert_eq!(shape(&ShellMessage::HubClosing), json!({ "type": "hub_closing" }));
+        assert_eq!(
+            shape(&ShellMessage::PinFolder { path: r"C:\src".into(), request_id: Some(7) }),
+            json!({ "type": "pin_folder", "path": r"C:\src", "request_id": 7 })
+        );
+        assert_eq!(
+            serde_json::from_value::<ShellMessage>(
+                json!({ "type": "project_edit_result", "request_id": 7, "error": "busy", "retryable": true })
+            )
+            .unwrap(),
+            ShellMessage::ProjectEditResult { request_id: 7, error: Some("busy".into()), retryable: true }
+        );
+        assert_eq!(
+            serde_json::from_value::<ShellMessage>(json!({ "type": "unpin_folder", "path": r"C:\src" })).unwrap(),
+            ShellMessage::UnpinFolder { path: r"C:\src".into(), request_id: None }
+        );
         assert_eq!(
             shape(&ShellMessage::RunningApps {
                 apps: vec![RunningApp { path: "C:\\a.exe".into(), title: "A".into(), windows: 2, focused: true }]
@@ -211,7 +244,7 @@ mod tests {
     fn round_trips_frames() {
         let messages = [
             ShellMessage::Hello { protocol: SHELL_PROTOCOL_VERSION, client: "helios-gpui-shell".into() },
-            ShellMessage::PinFolder { path: "C:\\src\\helios".into() },
+            ShellMessage::PinFolder { path: "C:\\src\\helios".into(), request_id: None },
             ShellMessage::Launch { target: "shell:AppsFolder\\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App".into() },
             ShellMessage::DisplayOff,
         ];
