@@ -12,6 +12,20 @@ pub const MOD_WIN: u32 = 0x8;
 /// Alt+Space in apps whenever Helios's shortcut is set to something else or turned off.
 pub const DEFAULT: &str = "alt-space";
 
+/// The in-window fallback shortcut when the system-wide shortcut is turned off, invalid, conflicts with a shell
+/// binding, or is already owned by another app.
+pub const LOCAL_FALLBACK: &str = "ctrl-shift-p";
+/// Secondary in-window fallback used if [`LOCAL_FALLBACK`] itself is owned by another app.
+pub const ALT_LOCAL_FALLBACK: &str = "ctrl-alt-space";
+
+/// Existing shell shortcuts (in canonical [`keystroke`] form) that Quick Access must not shadow.
+pub const SHELL_BINDINGS: &[(&str, &str)] = &[
+    ("ctrl-shift-f", "performance readout"),
+    ("f11", "Helios window mode"),
+    ("ctrl-space", "All apps drawer"),
+    ("shift-f10", "context menu"),
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Hotkey {
     pub modifiers: u32,
@@ -112,6 +126,17 @@ pub fn keystroke(spec: &str) -> Option<String> {
     Some(out)
 }
 
+/// Returns the existing shell feature that already owns `spec`, if any.
+pub fn shell_conflict(spec: &str) -> Option<&'static str> {
+    let canonical = keystroke(spec)?;
+    SHELL_BINDINGS.iter().find_map(|&(binding, owner)| (binding == canonical).then_some(owner))
+}
+
+/// Returns a non-conflicting in-window fallback shortcut, avoiding `taken` if another app already owns it.
+pub fn local_fallback_for(taken: Option<&str>) -> &'static str {
+    if taken == Some(LOCAL_FALLBACK) { ALT_LOCAL_FALLBACK } else { LOCAL_FALLBACK }
+}
+
 /// How the shortcut is written in hints: `Alt+Space`.
 pub fn label(spec: &str) -> String {
     let Ok(hotkey) = parse(spec) else { return spec.to_string() };
@@ -163,5 +188,27 @@ mod tests {
         assert_eq!(label("alt-space"), "Alt+Space");
         assert_eq!(label("ctrl-shift-k"), "Ctrl+Shift+K");
         assert_eq!(label("ctrl--"), "Ctrl+-");
+    }
+
+    #[test]
+    fn detects_conflicts_with_existing_shell_bindings() {
+        assert_eq!(shell_conflict("ctrl-space"), Some("All apps drawer"));
+        assert_eq!(shell_conflict("Shift-Ctrl-F"), Some("performance readout"));
+        assert_eq!(shell_conflict("F11"), Some("Helios window mode"));
+        assert_eq!(shell_conflict("shift-f10"), Some("context menu"));
+        assert_eq!(shell_conflict("alt-space"), None);
+        assert_eq!(shell_conflict("ctrl-shift-k"), None);
+        assert_eq!(shell_conflict("not-a-key"), None);
+    }
+
+    #[test]
+    fn local_fallbacks_parse_and_do_not_conflict_with_shell_or_taken_key() {
+        for fallback in [LOCAL_FALLBACK, ALT_LOCAL_FALLBACK] {
+            assert!(parse(fallback).is_ok());
+            assert_eq!(shell_conflict(fallback), None);
+        }
+        assert_eq!(local_fallback_for(None), LOCAL_FALLBACK);
+        assert_eq!(local_fallback_for(Some("alt-space")), LOCAL_FALLBACK);
+        assert_eq!(local_fallback_for(Some(LOCAL_FALLBACK)), ALT_LOCAL_FALLBACK);
     }
 }

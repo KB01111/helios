@@ -65,6 +65,19 @@ pub fn g_helper_candidates(home: &Path, local: &Path, roaming: &Path, program_fi
     candidates
 }
 
+/// Serializes a read-modify-write mute toggle under `lock` so two concurrent toggles always observe each other's
+/// writes and produce two changes instead of racing on the same initial state.
+fn toggle_serialized<E>(
+    lock: &std::sync::Mutex<()>,
+    read: impl FnOnce() -> Result<bool, E>,
+    write: impl FnOnce(bool) -> Result<(), E>,
+) -> Result<bool, E> {
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let next = !read()?;
+    write(next)?;
+    Ok(next)
+}
+
 #[cfg(windows)]
 pub use imp::*;
 
@@ -99,6 +112,8 @@ mod imp {
     use super::{Battery, HELIOS_AUDIO_CONTEXT, VolumeChange, battery_from, g_helper_candidates, is_g_helper};
 
     const CONTEXT: GUID = GUID::from_u128(HELIOS_AUDIO_CONTEXT);
+    /// Serializes Core Audio mute/volume writes and read-modify-write mute toggles across background workers.
+    static AUDIO_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     /// Runs `work` on this (worker) thread inside the multithreaded apartment.
     fn with_mta<T>(work: impl FnOnce() -> T) -> T {
@@ -141,6 +156,7 @@ mod imp {
     }
 
     pub fn set_volume(volume: f32) {
+        let _guard = AUDIO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         with_mta(|| {
             if let Ok(endpoint) = endpoint() {
                 // SAFETY: as above; a null event context means "not from a known client".
@@ -155,6 +171,7 @@ mod imp {
     }
 
     pub fn set_muted(muted: bool) {
+        let _guard = AUDIO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         with_mta(|| {
             if let Ok(endpoint) = endpoint() {
                 // SAFETY: as above.
@@ -163,6 +180,20 @@ mod imp {
                 }
             }
         });
+    }
+
+    /// Reads and flips the default speaker's mute state under [`AUDIO_LOCK`], returning the new mute state or an
+    /// error message when no audio endpoint is available.
+    pub fn toggle_muted() -> Result<bool, String> {
+        with_mta(|| {
+            let endpoint = endpoint().map_err(|error| format!("no default speaker ({error})"))?;
+            // SAFETY: getters/setters on a live COM interface inside MTA.
+            super::toggle_serialized(
+                &AUDIO_LOCK,
+                || unsafe { Ok(endpoint.GetMute().map_err(|error| error.to_string())?.as_bool()) },
+                |muted| unsafe { endpoint.SetMute(muted, &CONTEXT).map_err(|error| error.to_string()) },
+            )
+        })
     }
 
     #[implement(IAudioEndpointVolumeCallback)]
@@ -416,5 +447,41 @@ mod tests {
         assert!(candidates.contains(&Path::new("H").join("Downloads").join("GHelper.exe")));
         assert!(candidates.contains(&Path::new("L").join("GHelper").join("GHelper.exe")));
         assert!(candidates.iter().all(|p| is_g_helper(p)));
+    }
+
+    #[test]
+    fn concurrent_mute_toggles_serialize_and_produce_two_changes() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Barrier, Mutex};
+
+        let lock = Arc::new(Mutex::new(()));
+        let muted = Arc::new(AtomicBool::new(false));
+        let barrier = Arc::new(Barrier::new(2));
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let (lock, muted, barrier) = (lock.clone(), muted.clone(), barrier.clone());
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                toggle_serialized::<&str>(
+                    &lock,
+                    || {
+                        let current = muted.load(Ordering::SeqCst);
+                        std::thread::sleep(std::time::Duration::from_millis(15));
+                        Ok(current)
+                    },
+                    |next| {
+                        muted.store(next, Ordering::SeqCst);
+                        Ok(())
+                    },
+                )
+            }));
+        }
+        let mut results: Vec<bool> = handles.into_iter().map(|h| h.join().unwrap().unwrap()).collect();
+        results.sort();
+        assert_eq!(results, vec![false, true]);
+        assert!(!muted.load(Ordering::SeqCst), "two toggles return to the original state");
+
+        let failed = toggle_serialized(&lock, || Err("no audio endpoint"), |_| Ok(()));
+        assert_eq!(failed, Err("no audio endpoint"));
     }
 }

@@ -92,12 +92,15 @@ pub fn score(query: &str, text: &str) -> Option<u32> {
     if query.is_empty() {
         return Some(0);
     }
-    if let Some(whole) = score_token(&query, &text) {
-        return Some(whole);
+    let whole = score_token(&query, &text);
+    if !query.chars().any(char::is_whitespace) {
+        return whole;
     }
-    let mut tokens = query.split_whitespace().peekable();
-    tokens.peek()?;
-    tokens.map(|token| score_token(token, &text)).try_fold(u32::MAX, |weakest, s| s.map(|s| weakest.min(s)))
+    let words = query
+        .split_whitespace()
+        .map(|token| score_token(token, &text))
+        .try_fold(u32::MAX, |weakest, s| s.map(|s| weakest.min(s)));
+    whole.max(words)
 }
 
 /// The entry's score: its title, or its keywords at a lower score.
@@ -180,7 +183,9 @@ mod tests {
 
     #[test]
     fn every_query_word_has_to_match() {
-        assert!(score("hel dev", "Helios Dev Workspace").is_some());
+        assert_eq!(score("hel dev", "Helios Dev Workspace"), Some(WORD_PREFIX));
+        assert!(score("hel dev", "Helios Dev Workspace").unwrap() > score("hel dev", "Shelf Device").unwrap());
+        assert_eq!(score("visual studio", "Visual Studio"), Some(EXACT));
         assert_eq!(score("hel xbox", "Helios Dev Workspace"), None);
         assert!(score("  term  ", "Terminal").is_some());
     }

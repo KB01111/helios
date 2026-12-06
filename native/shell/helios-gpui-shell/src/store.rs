@@ -106,6 +106,9 @@ pub struct Store {
     pub control_center_focus: ControlCenterFocus,
     /// The Quick Access shortcut as hints write it (`Alt+Space`), while it is registered system-wide.
     pub quick_access_hotkey: Option<String>,
+    /// The in-window Quick Access shortcut (`Alt+Space` when global succeeded, or the local fallback like
+    /// `Ctrl+Shift+P` when disabled, invalid, conflicting or taken by another app).
+    pub quick_access_local_shortcut: Option<String>,
     pub hub: Option<String>,
     hub_sessions: BTreeMap<u64, String>,
     pub ipc: Option<ShellIpc>,
@@ -211,6 +214,7 @@ impl Store {
             summoned_from: None,
             control_center_focus: ControlCenterFocus::First,
             quick_access_hotkey: None,
+            quick_access_local_shortcut: None,
             hub: None,
             hub_sessions: BTreeMap::new(),
             ipc,
@@ -356,10 +360,16 @@ impl Store {
     /// activation starts it (and it exits again when closed).
     pub fn open_settings(&mut self, page: Option<&str>, cx: &mut Context<Self>) {
         if self.hub.is_some() {
+            self.summoned_from = None;
             self.send(ShellMessage::OpenSettings { page: page.map(str::to_string) });
-        } else if let Err(error) = win32::open_hub_settings(page) {
-            self.notice = Some(format!("Could not open Helios settings: {error}"));
-            cx.emit(StoreEvent::Hub);
+        } else {
+            match win32::open_hub_settings(page) {
+                Ok(()) => self.summoned_from = None,
+                Err(error) => {
+                    self.notice = Some(format!("Could not open Helios settings: {error}"));
+                    cx.emit(StoreEvent::Hub);
+                }
+            }
         }
     }
 
@@ -577,14 +587,16 @@ impl Store {
     // Apps --------------------------------------------------------------------------------------------------
 
     pub fn launch(&mut self, app: &AppEntry, elevated: bool, cx: &mut Context<Self>) {
-        self.summoned_from = None;
         let result = match (&app.target, elevated) {
             (Some(target), true) => win32::shell_open(target, Some("runas"), None, None),
             _ => win32::shell_open(&app.launch_uri(), None, None, None),
         };
-        if let Err(error) = result {
-            self.notice = Some(format!("Could not open {}: {error}", app.name));
-            cx.emit(StoreEvent::Hub);
+        match result {
+            Ok(()) => self.summoned_from = None,
+            Err(error) => {
+                self.notice = Some(format!("Could not open {}: {error}", app.name));
+                cx.emit(StoreEvent::Hub);
+            }
         }
     }
 

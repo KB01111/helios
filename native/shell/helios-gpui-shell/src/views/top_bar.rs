@@ -274,7 +274,11 @@ impl TopBar {
                 let readout = store.clone();
                 let home = store.clone();
                 let quick = store.clone();
-                let quick_label = match store.read(cx).quick_access_hotkey.as_deref() {
+                let quick_shortcut = {
+                    let store = store.read(cx);
+                    store.quick_access_hotkey.as_deref().or(store.quick_access_local_shortcut.as_deref())
+                };
+                let quick_label = match quick_shortcut {
                     Some(shortcut) => format!("Quick Access ({shortcut})"),
                     None => "Quick Access".to_string(),
                 };

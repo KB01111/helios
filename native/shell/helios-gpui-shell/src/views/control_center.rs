@@ -60,6 +60,41 @@ impl Slot {
 
 const SLOTS: usize = 7 + LINKS as usize;
 
+/// The stops that are on screen for the current audio and brightness state, in Tab order.
+fn slots(has_audio: bool, has_brightness: bool) -> Vec<Slot> {
+    let mut order = vec![Slot::WiFi, Slot::Bluetooth, Slot::Window, Slot::Power];
+    if has_audio {
+        order.extend([Slot::Mute, Slot::Volume]);
+    }
+    if has_brightness {
+        order.push(Slot::Brightness);
+    }
+    order.extend((0..LINKS).map(Slot::Link));
+    order
+}
+
+/// Restores cached audio before resolving `focus_target`, so opening on the Sound command focuses the cached volume
+/// slider immediately even before (or if) the async Core Audio read completes.
+fn prepare_audio_and_focus(
+    audio: &mut Option<Audio>,
+    cached: Option<quick::VolumeChange>,
+    has_brightness: bool,
+    focus_target: &mut Option<Slot>,
+) -> Option<Slot> {
+    if audio.is_none()
+        && let Some(change) = cached
+    {
+        *audio = Some(Audio { volume: change.volume, muted: change.muted });
+    }
+    let target = (*focus_target)?;
+    if slots(audio.is_some(), has_brightness).contains(&target) {
+        *focus_target = None;
+        Some(target)
+    } else {
+        None
+    }
+}
+
 /// The next stop for Tab (`forward`) or Shift+Tab, wrapping; from no stop, the first or the last.
 fn cycle(count: usize, current: Option<usize>, forward: bool) -> usize {
     match (current, forward) {
@@ -245,15 +280,7 @@ impl ControlCenter {
 
     /// The stops that are on screen, in Tab order.
     fn order(&self) -> Vec<Slot> {
-        let mut order = vec![Slot::WiFi, Slot::Bluetooth, Slot::Window, Slot::Power];
-        if self.audio.is_some() {
-            order.extend([Slot::Mute, Slot::Volume]);
-        }
-        if self.brightness.is_some() {
-            order.push(Slot::Brightness);
-        }
-        order.extend((0..LINKS).map(Slot::Link));
-        order
+        slots(self.audio.is_some(), self.brightness.is_some())
     }
 
     /// Closes the panel and, when focus was inside it, returns focus to where it was before it opened.
@@ -301,6 +328,9 @@ impl ControlCenter {
             "left" | "up" => cycle(order.len(), current, false),
             "home" => 0,
             "end" => order.len().saturating_sub(1),
+            // Enter and Space are intentionally not intercepted here: gpui-fast synthesizes ClickEvent::Keyboard on
+            // focused `.id().track_focus().on_click()` controls (every tile, mute button and link), and handling them
+            // again in this bubble-phase parent listener would double-activate the focused control.
             _ => return,
         };
         if let Some(slot) = order.get(next) {
@@ -337,6 +367,9 @@ impl ControlCenter {
                 let _ = this.update(cx, |this, cx| {
                     if this.audio_generation == generation {
                         this.audio = audio;
+                        if audio.is_none() && this.focus_target == Some(Slot::Volume) {
+                            this.focus_target = Some(Slot::WiFi);
+                        }
                         cx.notify();
                     }
                 });
@@ -634,10 +667,12 @@ impl Render for ControlCenter {
         if !self.open {
             return div().into_any_element();
         }
-        if let Some(target) = self.focus_target
-            && self.order().contains(&target)
+        // Before the first audio read lands, restore the last level Core Audio reported so `focus_target` can land
+        // on the volume slider immediately.
+        let cached_volume = self.store.read(cx).last_volume;
+        if let Some(target) =
+            prepare_audio_and_focus(&mut self.audio, cached_volume, self.brightness.is_some(), &mut self.focus_target)
         {
-            self.focus_target = None;
             window.focus(&self.handles[target.index()], cx);
         } else if self.focus_target.is_some() && !self.focus.contains_focused(window, cx) {
             // The control is not on screen yet (the first audio read is still running): hold the panel itself.
@@ -647,12 +682,6 @@ impl Render for ControlCenter {
         let ring = hsla(t.color.accent_bright);
         let windowed = self.store.read(cx).state.windowed;
         let entity = cx.entity();
-        // Before the first audio read lands, show the last level Core Audio reported.
-        if self.audio.is_none()
-            && let Some(change) = self.store.read(cx).last_volume
-        {
-            self.audio = Some(Audio { volume: change.volume, muted: change.muted });
-        }
 
         let header = div()
             .flex()
@@ -940,7 +969,8 @@ impl Render for ControlCenter {
 
 #[cfg(test)]
 mod tests {
-    use super::{cycle, nudge};
+    use super::{Slot, cycle, nudge, prepare_audio_and_focus};
+    use crate::quick::{Audio, VolumeChange};
 
     #[test]
     fn tab_cycles_and_wraps() {
@@ -965,5 +995,21 @@ mod tests {
         assert_eq!(nudge(0.5, "home"), Some(0.0));
         assert_eq!(nudge(0.5, "end"), Some(1.0));
         assert_eq!(nudge(0.5, "tab"), None);
+    }
+
+    #[test]
+    fn cached_audio_restores_before_resolving_volume_focus() {
+        let mut audio = None;
+        let mut target = Some(Slot::Volume);
+        let cached = Some(VolumeChange { volume: 0.45, muted: false, from_helios: false });
+        assert_eq!(prepare_audio_and_focus(&mut audio, cached, false, &mut target), Some(Slot::Volume));
+        assert_eq!(audio, Some(Audio { volume: 0.45, muted: false }));
+        assert_eq!(target, None);
+
+        // Without cached audio, Volume stays pending until the async read lands.
+        let mut no_audio = None;
+        let mut pending = Some(Slot::Volume);
+        assert_eq!(prepare_audio_and_focus(&mut no_audio, None, false, &mut pending), None);
+        assert_eq!(pending, Some(Slot::Volume));
     }
 }

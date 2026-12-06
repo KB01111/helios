@@ -31,8 +31,8 @@ pub struct ShellState {
     pub widgets: WidgetLayout,
     /// What the desktop draws under everything: the Blue Space sky or the Windows wallpaper.
     pub wallpaper: WallpaperSource,
-    /// The system-wide Quick Access shortcut in GPUI's form (`alt-space`, `ctrl-shift-k`); empty turns it off and
-    /// leaves only the in-window binding. Read at start.
+    /// The system-wide Quick Access shortcut in GPUI's form (`alt-space`, `ctrl-shift-k`); empty disables the
+    /// global shortcut and keeps the in-window fallback (`ctrl-shift-p`). Read at start.
     pub quick_access_shortcut: String,
 }
 

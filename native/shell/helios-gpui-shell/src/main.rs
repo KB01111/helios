@@ -73,42 +73,73 @@ fn load_theme(path: &std::path::Path) -> (Theme, Option<String>) {
 }
 
 /// Binds the Quick Access shortcut inside the window and registers it system-wide, so it opens the palette from
-/// any app. A shortcut another app already owns, or one that does not parse, keeps the in-window binding (when it
-/// has one) and says why in the shell's notice line.
+/// any app. When the configured shortcut is empty, invalid, conflicts with an existing shell binding, or is already
+/// owned by another app, Helios binds a non-conflicting in-window fallback (`Ctrl+Shift+P`, or `Ctrl+Alt+Space` if
+/// `Ctrl+Shift+P` itself was taken) and explains why in the shell's notice line.
 fn start_quick_access(store: &gpui::Entity<store::Store>, cx: &mut App) {
+    let bind_local = |keys: &'static str, store: &gpui::Entity<store::Store>, cx: &mut App| {
+        cx.bind_keys([KeyBinding::new(keys, OpenQuickAccess, None)]);
+        store.update(cx, |store, _| store.quick_access_local_shortcut = Some(hotkey::label(keys)));
+    };
     let spec = store.read(cx).state.quick_access_shortcut.trim().to_string();
     if spec.is_empty() {
+        bind_local(hotkey::LOCAL_FALLBACK, store, cx);
         return;
     }
-    if let Some(keys) = hotkey::keystroke(&spec) {
-        // KeyBinding wants a 'static string; this runs once per start.
-        cx.bind_keys([KeyBinding::new(Box::leak(keys.into_boxed_str()), OpenQuickAccess, None)]);
-    }
-    let failure = match hotkey::parse(&spec) {
-        Err(reason) => format!(
-            "Quick Access shortcut \"{spec}\" is not valid ({reason}); fix quickAccessShortcut in shell-state.json."
-        ),
-        Ok(key) => {
-            let (pressed, mut presses) = unbounded::<isize>();
-            match win32::start_hotkey(key, pressed) {
-                Ok(thread) => {
-                    store.update(cx, |store, _| store.quick_access_hotkey = Some(hotkey::label(&spec)));
-                    let weak = store.downgrade();
-                    cx.spawn(async move |cx| {
-                        let _thread = thread;
-                        while let Some(foreground) = presses.next().await {
-                            if weak.update(cx, |store, cx| store.summon(foreground, cx)).is_err() {
-                                break;
-                            }
+    let failure = if let Some(owner) = hotkey::shell_conflict(&spec) {
+        let fallback = hotkey::LOCAL_FALLBACK;
+        bind_local(fallback, store, cx);
+        format!(
+            "Quick Access shortcut {} conflicts with Helios's {owner} shortcut; using {} inside Helios. Change quickAccessShortcut in shell-state.json.",
+            hotkey::label(&spec),
+            hotkey::label(fallback),
+        )
+    } else {
+        match hotkey::parse(&spec) {
+            Err(reason) => {
+                let fallback = hotkey::LOCAL_FALLBACK;
+                bind_local(fallback, store, cx);
+                format!(
+                    "Quick Access shortcut \"{spec}\" is not valid ({reason}); using {} inside Helios. Fix quickAccessShortcut in shell-state.json.",
+                    hotkey::label(fallback),
+                )
+            }
+            Ok(key) => {
+                let (pressed, mut presses) = unbounded::<isize>();
+                match win32::start_hotkey(key, pressed) {
+                    Ok(thread) => {
+                        if let Some(keys) = hotkey::keystroke(&spec) {
+                            // KeyBinding wants a 'static string; this runs once per start.
+                            cx.bind_keys([KeyBinding::new(Box::leak(keys.into_boxed_str()), OpenQuickAccess, None)]);
                         }
-                    })
-                    .detach();
-                    return;
+                        let label = hotkey::label(&spec);
+                        store.update(cx, |store, _| {
+                            store.quick_access_hotkey = Some(label.clone());
+                            store.quick_access_local_shortcut = Some(label);
+                        });
+                        let weak = store.downgrade();
+                        cx.spawn(async move |cx| {
+                            let _thread = thread;
+                            while let Some(foreground) = presses.next().await {
+                                if weak.update(cx, |store, cx| store.summon(foreground, cx)).is_err() {
+                                    break;
+                                }
+                            }
+                        })
+                        .detach();
+                        return;
+                    }
+                    Err(error) => {
+                        let taken = hotkey::keystroke(&spec);
+                        let fallback = hotkey::local_fallback_for(taken.as_deref());
+                        bind_local(fallback, store, cx);
+                        format!(
+                            "{} is unavailable system-wide ({error}); use {} while Helios is in front, or change quickAccessShortcut in shell-state.json.",
+                            hotkey::label(&spec),
+                            hotkey::label(fallback),
+                        )
+                    }
                 }
-                Err(error) => format!(
-                    "{} is taken by another app ({error}); Quick Access opens with it only while Helios is in front.                      Change quickAccessShortcut in shell-state.json.",
-                    hotkey::label(&spec)
-                ),
             }
         }
     };

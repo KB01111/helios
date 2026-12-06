@@ -93,10 +93,13 @@ GPUI is the way in to what you do every day; only deep settings start the WinUI 
   administrator. Escape clears the query, then closes.
 - **Shortcut:** `quickAccessShortcut` in `shell-state.json`, in GPUI's form (`alt-space`, the default;
   `ctrl-shift-k`; `win-alt-p`; F-keys alone). It needs Ctrl, Alt or Win so it never swallows typing; an empty string
-  turns it off. It is read at start, bound inside the window and registered system-wide with `RegisterHotKey` on a
-  thread of its own (`hotkey.rs`, `win32::start_hotkey`), so the palette opens from any app with the hub closed. If
-  another app owns the shortcut, or it does not parse, the in-window binding still works and the notice line says
-  why. The Helios menu has a Quick Access item for the mouse.
+  turns off the system-wide hotkey and keeps the in-window fallback (`Ctrl+Shift+P`). It is read at start, bound
+  inside the window and registered system-wide with `RegisterHotKey` on a thread of its own (`hotkey.rs`,
+  `win32::start_hotkey`), so the palette opens from any app with the hub closed. If the configured value does not
+  parse, conflicts with an existing shell binding (`Ctrl+Space`, `Ctrl+Shift+F`, `F11`, `Shift+F10`), or is already
+  owned by another app, Helios binds a non-conflicting in-window fallback (`Ctrl+Shift+P`, or `Ctrl+Alt+Space` if
+  `Ctrl+Shift+P` itself was taken) and says why in the notice line. The Helios menu has a Quick Access item for the
+  mouse.
 - **Focus round trip:** the shortcut remembers the window that was in front, brings the shell forward and opens the
   palette. Escape (from the palette, from a Control Center opened by it, or on the bare desktop) gives the
   foreground back to that window. Launching, switching, a mouse click in the shell or the shell losing activation

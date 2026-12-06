@@ -320,14 +320,17 @@ impl Palette {
             }),
             Target::Project(folder) => store.update(cx, |store, cx| {
                 store.set_palette(false, cx);
-                store.summoned_from = None;
                 let coding = store.coding_app().and_then(|app| app.target.clone());
-                if modifiers.shift {
+                let result = if modifiers.shift {
                     super::cards::open_terminal(&folder);
+                    Ok(())
                 } else if let (Some(ide), false) = (coding, modifiers.control) {
-                    let _ = win32::shell_open(&ide, None, Some(&format!("\"{}\"", folder.display())), None);
+                    win32::shell_open(&ide, None, Some(&format!("\"{}\"", folder.display())), None)
                 } else {
-                    let _ = win32::shell_open(&folder.display().to_string(), None, None, None);
+                    win32::shell_open(&folder.display().to_string(), None, None, None)
+                };
+                if result.is_ok() {
+                    store.summoned_from = None;
                 }
             }),
             Target::Command(command) => self.run_command(command, window, cx),
@@ -341,13 +344,20 @@ impl Palette {
                 Command::ControlCenter => store.open_control_center_at(ControlCenterFocus::First, cx),
                 Command::Sound => store.open_control_center_at(ControlCenterFocus::Volume, cx),
                 Command::Mute => {
-                    cx.background_spawn(async {
-                        if let Some(audio) = crate::quick::audio() {
-                            crate::quick::set_muted(!audio.muted);
-                        }
+                    let toggle = cx.background_spawn(async { crate::quick::toggle_muted() });
+                    cx.spawn(async move |this, cx| {
+                        let result = toggle.await;
+                        let _ = this.update(cx, |store, cx| match result {
+                            Ok(_) => store.return_to_summoner(),
+                            Err(error) => {
+                                let message = format!("Could not toggle mute: {error}");
+                                eprintln!("helios-gpui-shell: {message}");
+                                store.notice = Some(message);
+                                cx.emit(StoreEvent::Hub);
+                            }
+                        });
                     })
                     .detach();
-                    store.return_to_summoner();
                 }
                 Command::AllApps => store.set_drawer(Some(Default::default()), cx),
                 Command::Mode(mode) => store.set_mode(mode, cx),
@@ -355,17 +365,16 @@ impl Palette {
                 Command::EditWidgets => store.set_editing_widgets(true, cx),
                 Command::Telemetry => store.toggle_telemetry(cx),
                 Command::Windowed => store.toggle_windowed(window, cx),
-                Command::HeliosSettings => {
-                    store.summoned_from = None;
-                    store.open_settings(None, cx);
-                }
+                Command::HeliosSettings => store.open_settings(None, cx),
                 Command::WindowsSettings => {
-                    store.summoned_from = None;
-                    let _ = win32::shell_open("ms-settings:", None, None, None);
+                    if win32::shell_open("ms-settings:", None, None, None).is_ok() {
+                        store.summoned_from = None;
+                    }
                 }
                 Command::Lock => {
-                    store.summoned_from = None;
-                    let _ = win32::lock();
+                    if win32::lock().is_ok() {
+                        store.summoned_from = None;
+                    }
                 }
                 Command::DisplayOff => {
                     if let Some(hwnd) = store.hwnd {
@@ -398,11 +407,11 @@ impl Palette {
                 let next = palette::step(self.selected, self.results.len(), key, 1);
                 self.select(next, cx);
             }
-            "n" | "j" if modifiers.control => {
+            "n" | "j" if modifiers.control && !modifiers.shift && !modifiers.alt => {
                 let next = palette::step(self.selected, self.results.len(), "down", 1);
                 self.select(next, cx);
             }
-            "p" | "k" if modifiers.control => {
+            "p" | "k" if modifiers.control && !modifiers.shift && !modifiers.alt => {
                 let next = palette::step(self.selected, self.results.len(), "up", 1);
                 self.select(next, cx);
             }
@@ -474,7 +483,14 @@ impl Render for Palette {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let focused = self.focus.is_focused(window);
-        let shortcut = self.store.read(cx).quick_access_hotkey.clone().unwrap_or_default();
+        let shortcut_hint = {
+            let store = self.store.read(cx);
+            if let Some(global) = &store.quick_access_hotkey {
+                Some(format!("{global} from any app"))
+            } else {
+                store.quick_access_local_shortcut.as_ref().map(|local| format!("{local} in Helios"))
+            }
+        };
         let selected_kind = self.results.get(self.selected).map(|e| e.kind);
         let accent = hsla(t.color.accent);
         let rows = self
@@ -579,7 +595,7 @@ impl Render for Palette {
                     .flex()
                     .flex_col()
                     .rounded(px(t.metrics.popover_radius))
-                    .bg(hsla(t.color.glass_elevated).opacity(0.97))
+                    .bg(hsla(t.color.glass_elevated))
                     .border_1()
                     .border_color(hsla(t.color.hairline_hover))
                     .shadow(crate::theme::glass_shadow(&t))
@@ -669,14 +685,9 @@ impl Render for Palette {
                                 this.child(hint(&t, "Ctrl+Shift+Enter", "As administrator"))
                             })
                             .child(div().flex_1())
-                            .when(!shortcut.is_empty(), |this| {
-                                this.child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(hsla(t.color.text_secondary))
-                                        .child(format!("{shortcut} from any app")),
-                                )
-                            }),
+                            .children(shortcut_hint.map(|hint_text| {
+                                div().text_size(px(11.)).text_color(hsla(t.color.text_secondary)).child(hint_text)
+                            })),
                     )
                     // Drops in with a short fade and lift, once per opening.
                     .with_animation(
