@@ -107,41 +107,42 @@ mod imp {
 
     /// The default speaker's volume (0–1) and mute state; `None` when there is no output device.
     pub fn audio() -> Option<Audio> {
+        with_mta(|| read_audio(&endpoint().ok()?))
+    }
+
+    fn read_audio(endpoint: &IAudioEndpointVolume) -> Option<Audio> {
+        // SAFETY: getters on a live interface.
+        unsafe {
+            Some(Audio {
+                volume: endpoint.GetMasterVolumeLevelScalar().ok()?,
+                muted: endpoint.GetMute().ok()?.as_bool(),
+            })
+        }
+    }
+
+    pub fn set_volume(volume: f32) -> Option<Audio> {
         with_mta(|| {
             let endpoint = endpoint().ok()?;
-            // SAFETY: getters on a live interface.
+            // SAFETY: as above; a null event context means "not from a known client".
             unsafe {
-                Some(Audio {
-                    volume: endpoint.GetMasterVolumeLevelScalar().ok()?,
-                    muted: endpoint.GetMute().ok()?.as_bool(),
-                })
+                let _ = endpoint.SetMasterVolumeLevelScalar(volume.clamp(0., 1.), std::ptr::null());
+                if volume > 0. {
+                    let _ = endpoint.SetMute(false, std::ptr::null());
+                }
             }
+            read_audio(&endpoint)
         })
     }
 
-    pub fn set_volume(volume: f32) {
+    pub fn set_muted(muted: bool) -> Option<Audio> {
         with_mta(|| {
-            if let Ok(endpoint) = endpoint() {
-                // SAFETY: as above; a null event context means "not from a known client".
-                unsafe {
-                    let _ = endpoint.SetMasterVolumeLevelScalar(volume.clamp(0., 1.), std::ptr::null());
-                    if volume > 0. {
-                        let _ = endpoint.SetMute(false, std::ptr::null());
-                    }
-                }
+            let endpoint = endpoint().ok()?;
+            // SAFETY: as above.
+            unsafe {
+                let _ = endpoint.SetMute(muted, std::ptr::null());
             }
-        });
-    }
-
-    pub fn set_muted(muted: bool) {
-        with_mta(|| {
-            if let Ok(endpoint) = endpoint() {
-                // SAFETY: as above.
-                unsafe {
-                    let _ = endpoint.SetMute(muted, std::ptr::null());
-                }
-            }
-        });
+            read_audio(&endpoint)
+        })
     }
 
     fn bluetooth_radio() -> Option<Radio> {

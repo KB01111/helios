@@ -1,6 +1,6 @@
 namespace Helios.Library;
 
-public enum LaunchTarget { Home, Library, Settings }
+public enum LaunchTarget { Home, Library, Settings, Play }
 
 /// <summary>
 /// Why Windows started or re-activated Helios. In Xbox mode, Game Bar's Home and Library buttons activate the home
@@ -52,6 +52,8 @@ public sealed record LaunchRequest(string Kind, LaunchTarget Target, bool FromGa
             return new LaunchRequest(kind, LaunchTarget.Library, gaming, startup) { HasDestination = true };
         if (page.Equals("home", StringComparison.OrdinalIgnoreCase))
             return new LaunchRequest(kind, LaunchTarget.Home, gaming, startup) { HasDestination = true };
+        if (!gaming && page.Equals("play", StringComparison.OrdinalIgnoreCase))
+            return new LaunchRequest(kind, LaunchTarget.Play, false, false) { HasDestination = true };
         // helios-launcher://settings[/page], sent by the desktop shell when no hub is running yet.
         if (!gaming && parsed.Host.Equals("settings", StringComparison.OrdinalIgnoreCase))
             return new LaunchRequest(kind, LaunchTarget.Settings, false, startup)

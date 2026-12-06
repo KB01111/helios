@@ -45,14 +45,15 @@ public sealed class ShellLink : IAsyncDisposable
     }
 
     /// <summary>Connects to the shell and completes the hello exchange, or throws when it is not running.</summary>
-    public static async Task<ShellLink> ConnectAsync(TimeSpan timeout, CancellationToken cancellation, string? pipeName = null)
+    public static async Task<ShellLink> ConnectAsync(TimeSpan timeout, CancellationToken cancellation,
+        string? pipeName = null, Action<ShellLinkMessage>? receive = null)
     {
         var pipe = new NamedPipeClientStream(".", pipeName ?? PipeName(), PipeDirection.InOut,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
         try
         {
             await pipe.ConnectAsync((int)timeout.TotalMilliseconds, cancellation).ConfigureAwait(false);
-            return await HandshakeAsync(pipe, timeout, cancellation).ConfigureAwait(false);
+            return await HandshakeAsync(pipe, timeout, cancellation, receive).ConfigureAwait(false);
         }
         catch
         {
@@ -62,7 +63,8 @@ public sealed class ShellLink : IAsyncDisposable
     }
 
     /// <summary>Runs the handshake over an already-open stream; the link owns it from here.</summary>
-    public static async Task<ShellLink> HandshakeAsync(Stream pipe, TimeSpan timeout, CancellationToken cancellation)
+    public static async Task<ShellLink> HandshakeAsync(Stream pipe, TimeSpan timeout, CancellationToken cancellation,
+        Action<ShellLinkMessage>? receive = null)
     {
         var link = new ShellLink(pipe);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
@@ -78,6 +80,7 @@ public sealed class ShellLink : IAsyncDisposable
         if (hello.Type != "hello" || !hello.Body.TryGetProperty("protocol", out var protocol)
             || !protocol.TryGetInt32(out int version) || version != ProtocolVersion)
             throw new IOException($"The desktop shell answered the handshake with '{hello.Type}', protocol mismatch.");
+        link.MessageReceived += receive;
         link._reader = Task.Run(link.ReadLoopAsync);
         return link;
     }

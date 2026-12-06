@@ -8,9 +8,9 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Animation, AnimationExt, AnyView, App, AppContext, Context, ElementId, Entity, FontWeight, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
-    Subscription, Task, Window, div, ease_out_quint, px,
+    Animation, AnimationExt, AnyView, App, AppContext, Context, ElementId, Entity, FocusHandle, FontWeight,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement,
+    StyleRefinement, Styled, Subscription, Task, Window, div, ease_out_quint, px,
 };
 use helios_ipc::shell::ShellMode;
 
@@ -44,6 +44,7 @@ pub struct TopBar {
     store: Entity<Store>,
     telemetry: Entity<Telemetry>,
     control_center: Entity<ControlCenter>,
+    control_center_trigger: FocusHandle,
     /// The segment the indicator slides from, and a counter that restarts the slide animation.
     from_index: usize,
     transition: u64,
@@ -59,7 +60,8 @@ pub struct TopBar {
 impl TopBar {
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let from_index = index_of(store.read(cx).state.mode);
-        let control_center = cx.new(|cx| ControlCenter::new(store.clone(), cx));
+        let control_center_trigger = cx.focus_handle().tab_stop(true);
+        let control_center = cx.new(|cx| ControlCenter::new(store.clone(), control_center_trigger.clone(), cx));
         let subscriptions = vec![
             cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
             cx.observe(&control_center, |_, _, cx| cx.notify()),
@@ -98,6 +100,7 @@ impl TopBar {
         Self {
             telemetry: cx.new(|cx| Telemetry::new(store.clone(), window, cx)),
             control_center,
+            control_center_trigger,
             store,
             from_index,
             transition: 0,
@@ -144,7 +147,7 @@ impl TopBar {
                 .cursor_pointer()
                 .hover(|s| s.text_color(hsla(t.color.text_primary)))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.store.update(cx, |store, cx| store.set_mode(segment_mode, cx));
+                    this.store.update(cx, |store, cx| store.select_mode(segment_mode, cx));
                 }))
                 .child(*label)
         });
@@ -190,6 +193,7 @@ impl TopBar {
         let tint = hsla(t.color.text_body);
         div()
             .id("control-center-trigger")
+            .track_focus(&self.control_center_trigger)
             .tab_index(0)
             .focus_visible(|s| s.border_1().border_color(hsla(t.color.accent_bright)))
             .h(px(26.))
@@ -313,6 +317,7 @@ impl Render for TopBar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let telemetry_visible = self.store.read(cx).state.telemetry_visible;
+        let notice = self.store.read(cx).notice.clone();
         let menu = self.menu.as_ref().map(|(menu, kind)| {
             let items = self.menu_items(*kind, cx);
             let entity = cx.entity().downgrade();
@@ -358,6 +363,16 @@ impl Render for TopBar {
                     .items_center()
                     .justify_end()
                     .gap(px(4.))
+                    .children(notice.map(|message| {
+                        div()
+                            .id("shell-notice")
+                            .max_w(px(190.))
+                            .truncate()
+                            .text_size(px(t.type_scale.label))
+                            .text_color(hsla(t.color.text_body))
+                            .tooltip(tooltip(message.clone()))
+                            .child(message)
+                    }))
                     .when(telemetry_visible, |this| {
                         this.child(
                             AnyView::from(self.telemetry.clone())

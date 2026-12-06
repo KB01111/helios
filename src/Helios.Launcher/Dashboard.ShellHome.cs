@@ -10,17 +10,19 @@ public sealed partial class Dashboard
 {
     private bool _shellHome;
     private HomeFocus? _shellHomeView;
+    private bool _requestedPlayHome;
     // Settings > Desktop > Use the Helios desktop in a window. Read before the first frame (MainWindow peeks it).
     private bool _shellInWindow;
 
-    private HomeFocus EffectiveHome => _shellHome ? _shellHomeView ?? _preferences.Home : _preferences.Home;
+    private HomeFocus EffectiveHome => _shellHome ? _shellHomeView ?? _preferences.Home
+        : _requestedPlayHome ? HomeFocus.Play : _preferences.Home;
     private bool ShellWorkHome => _shellHome && EffectiveHome == HomeFocus.Work;
     private bool ShellPlayHome => _shellHome && EffectiveHome == HomeFocus.Play;
     private Button SelectedHomeTab => ShellPlayHome ? XboxPlayTab : HomeTab;
 
-    private void ShowShellHome(HomeFocus view)
+    private void ShowShellHome(HomeFocus view, bool fromDesktop = false)
     {
-        if (!_shellHome)
+        if (!_shellHome && !fromDesktop)
             return;
 
         bool changingView = EffectiveHome != view;
@@ -31,7 +33,9 @@ public sealed partial class Dashboard
                 PlayMenuSound(MenuCue.Switch);
             _returnFocusId = null;
         }
-        _shellHomeView = view;
+        if (_shellHome)
+            _shellHomeView = view;
+        _requestedPlayHome = !_shellHome && fromDesktop;
         ApplyHomeFocus();
         ApplyWorkspaceGraphics();
         Navigate(Screen.Home, MenuCue.Switch);
@@ -163,6 +167,6 @@ public sealed partial class Dashboard
         if (_shellHome)
             ShowShellHome(view);
         else
-            ApplyPreferences(_preferences with { Home = view }, persist: true);
+            ApplyPreferences(_preferences with { Home = view }, persist: true, selectHome: true);
     }
 }

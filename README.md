@@ -65,25 +65,25 @@ Helios Focus ships with Helios: run **Start a focus session** from the palette o
 
 ## Install the Windows preview
 
-Helios needs Windows 11 24H2 or later. Use the x64 package and public preview certificate from the same build. The [v0.1.0 download](https://github.com/KB01111/helios-xbox/releases/tag/v0.1.0) predates Xbox-mode home registration and the widget. Build the current preview using the commands below. Install it from an elevated PowerShell prompt while signed in as the person who will play.
+Helios needs Windows 11 24H2 or later. Build the current x64 preview using the commands below and use the public preview certificate from the same build. Install it from an elevated PowerShell prompt while signed in as the person who will play.
 
 ~~~powershell
-.\scripts\Install-Helios.ps1 -Package .\artifacts\Helios-Launcher-0.4.0-x64.msix -Certificate .\artifacts\Helios-Preview.cer
+.\scripts\Install-Helios.ps1 -Package .\artifacts\Helios-Launcher-0.5.0-x64.msix -Certificate .\artifacts\Helios-Preview.cer
 ~~~
 
 The script trusts the supplied preview certificate and temporarily enables Developer Mode if the gaming-home capability needs it for installation. Windows Settings is the main setup path. For preview automation, `-SetAsXboxHome` selects Helios and adding `-StartInXboxMode` also enables Xbox-mode startup. For an existing install, `-HomeOnly` selects Helios and preserves the current startup setting unless `-StartInXboxMode` is supplied.
 
-## Helios mode
+## Helios Gaming Mode
 
-Opened on the Windows desktop, Helios can replace the Windows UI for the rest of the session. Select **Helios mode** in the bar, press **Ctrl+Shift+M**, run **Enter Helios mode** from the command palette, or use **Settings → Xbox mode**. Where Windows has Xbox mode, Helios becomes its home for the session and asks Windows for Xbox mode, so Explorer's taskbar and desktop actually go away and Windows applies its background-process limits. On PCs without Xbox mode, Helios covers the screen as the shell instead and hides Explorer's taskbar for the session, expanding the work area so maximized windows fill the whole screen without the taskbar (apps still open at their own window size unless maximized, whereas Xbox mode asks file-path desktop apps to open maximized); Alt+Tab opens the Helios switcher. The taskbar comes back with every way out: Return to Windows, closing Helios, and the next start after a crash.
+Opened on the Windows desktop, Helios can replace the Windows UI for the rest of the session. Select **Gaming Mode** in the bar, press **Ctrl+Shift+M**, run **Enter Helios Gaming Mode** from the command palette, or use **Settings → Gaming Mode**. Where Windows has Xbox mode, Helios becomes its home for the session and asks Windows for Xbox mode, so Explorer's taskbar and desktop actually go away and Windows applies its background-process limits. On PCs without Xbox mode, Helios covers the screen as the shell instead and hides Explorer's taskbar for the session, expanding the work area so maximized windows fill the whole screen without the taskbar (apps still open at their own window size unless maximized, whereas Xbox mode asks file-path desktop apps to open maximized); Alt+Tab opens the Helios switcher. The taskbar comes back with every way out: Return to Windows, closing Helios, and the next start after a crash.
 
-**Return to Windows** (the same button, Ctrl+Shift+M, the palette or the power menu) leaves Xbox mode and restores the home app that was selected before. Helios then becomes an ordinary minimized window in efficiency mode, so the Windows desktop and taskbar are in front. Win+F11 and Game Bar do the same. If a crash or restart skips this, the next start restores the home app. A home chosen in Windows Settings in the meantime, or **Use Helios instead of the Windows desktop**, is left alone. Helios mode never changes what happens at sign-in.
+**Return to Windows** (the same button, Ctrl+Shift+M, the palette or the power menu) leaves Xbox mode and restores the home app that was selected before. Helios then becomes an ordinary minimized window in efficiency mode, so the Windows desktop and taskbar are in front. Win+F11 and Game Bar do the same. If a crash or restart skips this, the next start restores the home app. A home chosen in Windows Settings in the meantime, or **Use Helios instead of the Windows desktop**, is left alone. Helios Gaming Mode applies to the current session.
 
 ## Use Helios as the Xbox mode home
 
-The quickest way is **Settings → Xbox mode → Use Helios instead of the Windows desktop** inside Helios. That one switch selects Helios as the Xbox mode home, makes Windows start in Xbox mode at sign-in, and turns on the Helios sign-in task as a backstop. If a sign-in still lands on the Windows desktop (a restart that skipped Xbox mode, for example), Helios asks Windows for Xbox mode once. On PCs without Xbox mode, Helios opens full screen at sign-in in Helios mode instead, with Explorer's taskbar hidden. Turning the switch off puts back the home app and startup values you had before, unless you changed them in Windows Settings since; then those are left alone. If Helios was already the home before you turned the switch on, there is nothing earlier to put back, so turning it off selects the Xbox app.
+The quickest way is **Settings → Gaming Mode → Use Helios instead of the Windows desktop** inside Helios. That one switch selects Helios as the Xbox mode home, makes Windows start in Xbox mode at sign-in, and turns on the Helios sign-in task as a backstop. If a sign-in still lands on the Windows desktop (a restart that skipped Xbox mode, for example), Helios asks Windows for Xbox mode once. On PCs without Xbox mode, Helios opens full screen at sign-in in Helios Gaming Mode, with Explorer's taskbar hidden. Turning the switch off puts back the home app and startup values you had before, unless you changed them in Windows Settings since; then those are left alone. If Helios was already the home before you turned the switch on, there is nothing earlier to put back, so turning it off selects the Xbox app.
 
-You can also open **Settings → Gaming → Xbox mode → Choose home app** and select **Helios Launcher** on builds with a home picker. **Enter Xbox mode on startup** is optional. The built-in Game Bar **Home** and **Library** commands target the selected home on supported builds. `Win+F11` switches between Xbox mode and the desktop. Helios shows its registration, selected home, mode and startup state under **Settings → Xbox mode**. Its **Desktop** button is available while Xbox mode is active. The power menu exposes Sleep or Turn off display according to the PC's sleep model, plus restart, shut down and sign out.
+You can also open **Settings → Gaming → Xbox mode → Choose home app** and select **Helios Launcher** on builds with a home picker. **Enter Xbox mode on startup** is optional. The built-in Game Bar **Home** and **Library** commands target the selected home on supported builds. `Win+F11` switches between Xbox mode and the desktop. Helios shows its registration, selected home, mode and startup state under **Settings → Gaming Mode**. Its **Desktop** button is available while Xbox mode is active. The power menu exposes Sleep or Turn off display according to the PC's sleep model, plus restart, shut down and sign out.
 
 To go back to the Xbox app, run `.\scripts\Install-Helios.ps1 -RestoreXboxApp` or choose Xbox in Windows Settings. Helios stays installed. See the [compatibility notes](docs/xbox-mode-compatibility.md) for details and rollback.
 
@@ -156,7 +156,11 @@ Drag a window onto another one to swap them, or onto another monitor to move it 
 
 `helios-gpui-shell` is an always-on desktop drawn with GPUI, Zed's GPU UI framework, in its own small native process. It shows a slim menu bar (the Helios menu, Work, Play and Games, the clock, a performance readout, and a status cluster that opens the Control Center: Wi-Fi, Bluetooth, sound and brightness sliders, G-Helper on ASUS laptops and Settings shortcuts), your apps, a grid of desktop widgets (Clock, Mode, Controls, System, Night, Projects and Quick launch) that you move, resize, pin and hide from their right-click menu or Edit widgets, and a dock (the Helios orb, All apps, utilities, and pinned and running apps). The WinUI app becomes the hub: **Settings** in the shell's top bar opens it on the right page, and closing it leaves the desktop running. When nothing changes on screen, the shell draws no frames. The design is in [docs/architecture/gpui-shell.md](docs/architecture/gpui-shell.md).
 
-Build it and run it in a window:
+With the current launcher MSIX installed, open **Settings → Desktop → Open Helios Desktop**. It starts in a window on the regular Windows desktop. Press **F11** to switch between the full desktop and a window. Select **Windows startup settings** on the same page and turn on **Helios Desktop** to start it in a window when you sign in. The launcher retains its own startup option for Xbox-mode and full-screen Home. If you previously added **HeliosShell** to Startup or the Run key, remove that old entry when switching to the packaged startup task.
+
+**Work** is the GPUI desktop. **Play** opens the hub's game home and **Games** opens its library. Both routes also work when the hub is closed. Projects and the coding-app choice come from the hub's workspaces and **Settings → Apps and switching**. Existing GPUI project pins are imported the first time the updated hub loads its workspaces.
+
+For development, build it and run it in a window:
 
 ~~~powershell
 cd native/shell
@@ -164,24 +168,7 @@ cargo build --release
 .\target\release\helios-gpui-shell.exe --windowed   # or --desktop for full screen; F11 switches
 ~~~
 
-<!-- coderabbit-ai-generated:v1 -->
-
-<!-- coderabbit-ai-generated-section:v1:eb9d5ab1f56daa4bbeb8e9cd379586b84a13f06450563b591cdfd678badb6f8e -->
-
-To set up the shell, follow the steps below. Run the PowerShell startup registration command from the repository root.
-
-<!-- /coderabbit-ai-generated:v1 -->
-
-1. **Install the hub first** (the MSIX above). The shell finds the hub's data folder on its own, and both read the same `theme.json` there. Use `--data-dir <folder>` or `HELIOS_DATA_DIR` to point it elsewhere.
-2. **Start the shell at sign-in.** Put a shortcut to `helios-gpui-shell.exe --desktop` in `shell:startup`, or run:
-
-   ~~~powershell
-   $exe = (Resolve-Path native/shell/target/release/helios-gpui-shell.exe).Path
-   New-ItemProperty -Path HKCU:\Software\Microsoft\Windows\CurrentVersion\Run -Name HeliosShell -Value "`"$exe`" --desktop" -Force
-   ~~~
-
-   Only one copy runs per user. A second start exits with "already running".
-3. **Theme it.** Edit `theme.json` in the data folder. `sdk/schemas/helios-theme.schema.json` gives your editor completion. Changes apply as you save, and an invalid file leaves the current theme on screen. Picking an accent in the hub's **Settings → Appearance** updates the same file.
+Both processes read the same `theme.json` in the installed hub's data folder. The developer-run shell also accepts `--data-dir <folder>` or `HELIOS_DATA_DIR`. Save a valid theme file to apply its changes immediately, or pick an accent in **Settings → Appearance**. Use `sdk/schemas/helios-theme.schema.json` for editor completion.
 
 | Key | Action |
 | --- | --- |
@@ -189,6 +176,7 @@ To set up the shell, follow the steps below. Run the PowerShell startup registra
 | F11 | Switch between full-screen desktop and a window |
 | Ctrl+Space | All apps; type to filter, Enter to open |
 | Arrow keys, Enter, Shift+F10 | Move through the app grid, open an app, open its menu |
+| Tab, Enter or Space, arrows | Focus and operate Control Center controls. Home and End take a slider to either limit. |
 | Escape | Close a menu or All apps |
 
 Right-click an app for **Run as administrator**, **Open file location** and pinning to the desktop or the dock. Drop folders on **Projects** to pin them. Each project row opens the folder in File Explorer, in Windows Terminal (`wt`), or in your coding app.
@@ -311,7 +299,7 @@ Use the .NET 10 SDK, the Rust stable toolchain (`rustup`, with the `wasm32-wasip
 
 ~~~powershell
 rustup target add wasm32-wasip2
-.\scripts\Build-Native.ps1 -Check   # fmt, clippy, Rust tests, release build of Helios Core and plugins
+.\scripts\Build-Native.ps1 -Check -Desktop   # check and build Core, bundled plugins, and the desktop
 dotnet build Helios.slnx -c Release -p:Platform=x64
 dotnet test tests/Helios.Library.Tests/Helios.Library.Tests.csproj -c Release -p:Platform=x64
 dotnet test tests/Helios.Plugin.Tests/Helios.Plugin.Tests.csproj -c Release   # C# client against the real Rust core
@@ -335,8 +323,8 @@ The run command registers an unpacked development package and requires Developer
 New-Item -ItemType Directory -Force artifacts | Out-Null
 winapp cert generate --manifest src/Helios.Launcher/Package.appxmanifest --output artifacts/Helios-Preview.pfx --export-cer --if-exists Skip
 dotnet build src/Helios.Launcher/Helios.Launcher.csproj -c Release -p:Platform=x64 -p:SelfContained=true -p:WindowsAppSDKSelfContained=true -p:GenerateAppxPackageOnBuild=true -p:AppxBundle=Never -p:UapAppxPackageBuildMode=SideloadOnly -p:AppxSymbolPackageEnabled=false
-Copy-Item src/Helios.Launcher/AppPackages/Helios.Launcher_0.4.0.0_x64_Test/Helios.Launcher_0.4.0.0_x64.msix artifacts/Helios-Launcher-0.4.0-x64.msix
-winapp sign artifacts/Helios-Launcher-0.4.0-x64.msix artifacts/Helios-Preview.pfx
+Copy-Item src/Helios.Launcher/AppPackages/Helios.Launcher_0.5.0.0_x64_Test/Helios.Launcher_0.5.0.0_x64.msix artifacts/Helios-Launcher-0.5.0-x64.msix
+winapp sign artifacts/Helios-Launcher-0.5.0-x64.msix artifacts/Helios-Preview.pfx
 ~~~
 
 The optional widget uses Visual Studio MSBuild with UWP tools and the Windows SDK 10.0.26100.0. Run from a Visual Studio Developer PowerShell.

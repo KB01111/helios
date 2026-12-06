@@ -11,14 +11,20 @@ public sealed partial class Dashboard
     private const string CodingAppSetting = "codingApp";
     private IReadOnlyList<GameEntry> _codingApps = [];
     private string? _preferredCodingApp;
+    private string? _persistedCodingApp;
+    private int _codingAppSaveVersion;
     private bool _renderingCodingApps;
 
     private GameEntry? CodingApp => ProductivityApps.ResolveCodingApp(_codingApps, _preferredCodingApp);
+    private GameEntry? PersistedCodingApp => ProductivityApps.ResolveCodingApp(_codingApps, _persistedCodingApp);
 
     private void RefreshCodingApps()
     {
+        var previous = PersistedCodingApp;
         _codingApps = ProductivityApps.InstalledCodingApps(_games);
         RenderCodingAppSetting();
+        if (previous != PersistedCodingApp)
+            PublishShellProjects();
     }
 
     private void RenderCodingAppSetting()
@@ -53,8 +59,23 @@ public sealed partial class Dashboard
         if (_renderingCodingApps || _store is not { } store || CodingAppPicker.SelectedItem is not CodingAppChoice choice)
             return;
         _preferredCodingApp = choice.Id;
+        int version = ++_codingAppSaveVersion;
         RenderCodingAppSummary();
-        _ = SaveSettingAsync(store, CodingAppSetting, choice.Id ?? string.Empty, "default coding app");
+        _ = SaveCodingAppAsync(store, choice.Id, version);
+    }
+
+    private async Task SaveCodingAppAsync(LibraryStore store, string? id, int version)
+    {
+        if (await SaveSettingAsync(store, CodingAppSetting, id ?? string.Empty, "default coding app"))
+        {
+            _persistedCodingApp = id;
+            PublishShellProjects();
+        }
+        else if (!_closed && version == _codingAppSaveVersion)
+        {
+            _preferredCodingApp = _persistedCodingApp;
+            RenderCodingAppSetting();
+        }
     }
 
     private Task OpenCodingAppAsync()

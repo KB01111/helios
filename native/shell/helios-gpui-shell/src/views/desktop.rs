@@ -613,7 +613,7 @@ impl Render for WorkspaceWidget {
                 .text_color(if segment == mode { hsla(t.color.text_primary) } else { hsla(t.color.text_secondary) })
                 .cursor_pointer()
                 .hover(|s| s.bg(gpui::white().opacity(0.06)))
-                .on_click(move |_, _, cx| store.update(cx, |store, cx| store.set_mode(segment, cx)))
+                .on_click(move |_, _, cx| store.update(cx, |store, cx| store.select_mode(segment, cx)))
                 .child(*text)
         });
         card(&t, Hue::Accent)

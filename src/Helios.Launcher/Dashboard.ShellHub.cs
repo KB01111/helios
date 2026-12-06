@@ -1,6 +1,8 @@
 using Helios.Library;
 using Helios.Plugin.Client;
+using System.Text.Json;
 using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
 
 namespace Helios_Launcher;
 
@@ -20,8 +22,41 @@ public sealed partial class Dashboard
     private readonly DispatcherQueueTimer _shellThemeDelay = DispatcherQueue.GetForCurrentThread().CreateTimer();
     private FileSystemWatcher? _shellThemeWatcher;
     private ShellLink? _shellLink;
+    private bool _shellProjectsLoaded;
+    private bool _shellProjectsLoadFailed;
+    private readonly Queue<ShellProjectEdit> _pendingShellProjects = new();
+    private sealed record ShellProjectEdit(ShellLink Link, ulong? RequestId, string Root, bool Pin);
 
     private string ShellThemePath => Path.Combine(_window.DataDirectory, ShellThemeFile.FileName);
+
+    private async void OpenDesktopShellClicked(object sender, RoutedEventArgs args)
+    {
+        if (_shellLink is { IsConnected: true } link)
+        {
+            bool sent = await SendToShellAsync(token => link.SendAsync(writer =>
+            {
+                writer.WriteString("type", "show");
+                writer.WriteBoolean("windowed", true);
+            }, token));
+            if (sent || _closed)
+                return;
+        }
+        if (!DesktopShellStartup.TryOpen(out string? error))
+            Status.Text = error;
+    }
+
+    private async void DesktopStartupSettingsClicked(object sender, RoutedEventArgs args)
+    {
+        try
+        {
+            if (!await global::Windows.System.Launcher.LaunchUriAsync(new Uri("ms-settings:startupapps")))
+                Status.Text = "Could not open Windows startup settings.";
+        }
+        catch (Exception error) when (IsLocalError(error))
+        {
+            Status.Text = $"Could not open Windows startup settings. {error.Message}";
+        }
+    }
 
     private void InitializeShellHub()
     {
@@ -89,9 +124,12 @@ public sealed partial class Dashboard
             ShellLink? link = null;
             try
             {
-                link = await ShellLink.ConnectAsync(ShellConnectTimeout, cancellation).ConfigureAwait(false);
-                link.MessageReceived += message => DispatcherQueue.TryEnqueue(() => OnShellMessage(message));
+                var connected = new TaskCompletionSource<ShellLink>(TaskCreationOptions.RunContinuationsAsynchronously);
+                link = await ShellLink.ConnectAsync(ShellConnectTimeout, cancellation,
+                    receive: message => DispatcherQueue.TryEnqueue(async () => OnShellMessage(await connected.Task, message)))
+                    .ConfigureAwait(false);
                 _shellLink = link;
+                connected.SetResult(link);
                 await link.Completion.WaitAsync(cancellation).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
@@ -123,7 +161,7 @@ public sealed partial class Dashboard
         }
     }
 
-    private void OnShellMessage(ShellLinkMessage message)
+    private void OnShellMessage(ShellLink link, ShellLinkMessage message)
     {
         if (_closed)
             return;
@@ -137,19 +175,113 @@ public sealed partial class Dashboard
             case "theme_changed":
                 RestartShellThemeDelay(); // The watcher normally catches it first; this covers a missed event.
                 break;
+            case "pin_folder":
+            case "unpin_folder":
+                ulong? requestId = message.Body.TryGetProperty("request_id", out var id)
+                    && id.ValueKind == JsonValueKind.Number && id.TryGetUInt64(out ulong valueId) ? valueId : null;
+                if (!message.Body.TryGetProperty("path", out var path) || path.ValueKind != JsonValueKind.String
+                    || Workspace.NormalizeProjectRoot(path.GetString()) is not { } root)
+                {
+                    _ = ReplyToProjectEditAsync(link, requestId, "Choose a project folder on a Windows drive.");
+                    break;
+                }
+
+                var edit = new ShellProjectEdit(link, requestId, root, message.Type == "pin_folder");
+                if (_shellProjectsLoaded)
+                    _ = ApplyShellProjectEditAsync(edit);
+                else if (_shellProjectsLoadFailed)
+                    _ = ReplyToProjectEditAsync(link, requestId,
+                        "Could not load projects in Helios Launcher.");
+                else if (_pendingShellProjects.Count < 32)
+                    _pendingShellProjects.Enqueue(edit);
+                else
+                    _ = ReplyToProjectEditAsync(link, requestId,
+                        "Helios Launcher is busy loading projects. Try the project edit again.", retryable: true);
+                break;
         }
     }
 
-    private static async Task SendToShellAsync(Func<CancellationToken, Task> send)
+    private async Task ApplyShellProjectEditAsync(ShellProjectEdit edit)
+    {
+        // An edit queued during initialization can be replayed by a new connection.
+        if (_store is not { } store || !edit.Link.IsConnected)
+            return;
+
+        bool matches(Workspace workspace) =>
+            string.Equals(workspace.ProjectRoot, edit.Root, StringComparison.OrdinalIgnoreCase);
+        bool saved;
+        if (_workspaces.Any(matches) == edit.Pin)
+        {
+            // In-memory changes are optimistic. A duplicate of an unsaved edit must still reach SQLite.
+            saved = await SaveWorkspaceSnapshotAsync(store, _workspaces,
+                persisted => persisted.Any(matches) == edit.Pin);
+        }
+        else if (edit.Pin)
+        {
+            saved = await SaveWorkspaces([.. _workspaces, ShellProjectFile.CreateProject(_workspaces, edit.Root)]);
+        }
+        else
+        {
+            saved = await SaveWorkspaces(_workspaces.Select(workspace =>
+                matches(workspace) ? workspace with { ProjectRoot = null } : workspace).ToArray());
+        }
+
+        await ReplyToProjectEditAsync(edit.Link, edit.RequestId,
+            saved ? null : "Could not save the project edit in Helios Launcher. Try again.", retryable: !saved);
+    }
+
+    private Task ReplyToProjectEditAsync(ShellLink link, ulong? requestId, string? error, bool retryable = false)
+    {
+        if (error is not null && !_closed)
+            Status.Text = error;
+        if (requestId is not { } id)
+            return Task.CompletedTask; // Older shells do not expect a reply.
+        return SendToShellAsync(token => link.SendAsync(writer =>
+        {
+            writer.WriteString("type", "project_edit_result");
+            writer.WriteNumber("request_id", id);
+            writer.WriteString("error", error);
+            writer.WriteBoolean("retryable", retryable);
+        }, token));
+    }
+
+    private void PublishShellProjects()
+    {
+        if (_shellProjectsLoaded && _store is { } store)
+            _ = PublishShellProjectsAsync(store);
+    }
+
+    private async Task PublishShellProjectsAsync(LibraryStore store)
+    {
+        await _libraryWrites.WaitAsync();
+        try
+        {
+            var coding = PersistedCodingApp;
+            await Task.Run(() => ShellProjectFile.Write(_window.DataDirectory, store.ReadWorkspaces(), coding));
+        }
+        catch (Exception error) when (IsLocalError(error))
+        {
+            if (!_closed)
+                Status.Text = $"Could not update Helios Desktop projects. {error.Message}";
+        }
+        finally
+        {
+            _libraryWrites.Release();
+        }
+    }
+
+    private static async Task<bool> SendToShellAsync(Func<CancellationToken, Task> send)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(1));
         try
         {
             await send(timeout.Token).ConfigureAwait(false);
+            return true;
         }
         catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException)
         {
             // The shell went away; the link loop reconnects.
+            return false;
         }
     }
 

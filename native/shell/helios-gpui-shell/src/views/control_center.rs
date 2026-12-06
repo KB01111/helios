@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor as Corner, Context, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
-    anchored, deferred, div, point, px,
+    AccessibleAction, Anchor as Corner, Context, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement,
+    IntoElement, MouseButton, Orientation, ParentElement, Render, Role, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Window, anchored, deferred, div, point, px,
 };
 
 use super::widgets::tooltip;
@@ -57,7 +57,7 @@ enum AudioEdit {
 }
 
 impl AudioEdit {
-    fn apply(self) {
+    fn apply(self) -> Option<Audio> {
         match self {
             Self::Volume(volume) => quick::set_volume(volume),
             Self::Mute(muted) => quick::set_muted(muted),
@@ -68,10 +68,13 @@ impl AudioEdit {
 pub struct ControlCenter {
     store: Entity<Store>,
     focus: FocusHandle,
+    trigger: FocusHandle,
     open: bool,
     /// When it last closed: a click on the trigger that closed it (as a click outside) must not reopen it.
     closed_at: Option<Instant>,
     audio: Option<Audio>,
+    confirmed_audio: Option<Audio>,
+    audio_unconfirmed: bool,
     audio_generation: Generations,
     audio_writes: Writes<AudioEdit>,
     bluetooth: Option<bool>,
@@ -86,7 +89,7 @@ pub struct ControlCenter {
 }
 
 impl ControlCenter {
-    pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
+    pub fn new(store: Entity<Store>, trigger: FocusHandle, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![
             cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
             cx.subscribe(&store, |this, _, event, cx| {
@@ -103,9 +106,12 @@ impl ControlCenter {
         let mut center = Self {
             store,
             focus: cx.focus_handle(),
+            trigger,
             open,
             closed_at: None,
             audio: None,
+            confirmed_audio: None,
+            audio_unconfirmed: false,
             audio_generation: Generations::default(),
             audio_writes: Writes::default(),
             bluetooth: None,
@@ -131,6 +137,7 @@ impl ControlCenter {
     pub fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.open {
             self.close(cx);
+            window.focus(&self.trigger, cx);
         } else if self.closed_at.is_none_or(|at| at.elapsed() > Duration::from_millis(250)) {
             self.open = true;
             window.focus(&self.focus, cx);
@@ -151,19 +158,7 @@ impl ControlCenter {
     /// others.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.battery = quick::battery();
-        if let Some(generation) = self.audio_generation.begin_refresh(self.audio_writes.active) {
-            let executor = cx.background_executor().clone();
-            cx.spawn(async move |this, cx| {
-                let audio = executor.spawn(async { quick::audio() }).await;
-                let _ = this.update(cx, |this, cx| {
-                    if this.audio_generation == generation {
-                        this.audio = audio;
-                        cx.notify();
-                    }
-                });
-            })
-            .detach();
-        }
+        self.refresh_audio(cx);
         if let Some(generation) = self.bluetooth_generation.begin_refresh(self.bluetooth_busy) {
             let executor = cx.background_executor().clone();
             cx.spawn(async move |this, cx| {
@@ -204,13 +199,50 @@ impl ControlCenter {
         .detach();
     }
 
+    fn refresh_audio(&mut self, cx: &mut Context<Self>) {
+        if let Some(generation) = self.audio_generation.begin_refresh(self.audio_writes.active) {
+            let executor = cx.background_executor().clone();
+            cx.spawn(async move |this, cx| {
+                let audio = executor.spawn(async { quick::audio() }).await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.audio_generation == generation {
+                        if let Some(audio) = audio {
+                            this.audio = Some(audio);
+                            this.confirmed_audio = Some(audio);
+                            this.audio_unconfirmed = false;
+                        } else if !this.audio_unconfirmed {
+                            this.audio = None;
+                            this.confirmed_audio = None;
+                        } else {
+                            this.audio = this.confirmed_audio;
+                        }
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    fn confirm_audio(&mut self, confirmed: Option<Audio>, cx: &mut Context<Self>) {
+        self.audio_unconfirmed = confirmed.is_none();
+        if let Some(audio) = confirmed {
+            self.audio = Some(audio);
+            self.confirmed_audio = Some(audio);
+        } else {
+            self.audio = self.confirmed_audio;
+            self.refresh_audio(cx);
+        }
+    }
+
     /// Runs one writer per queue. Only the UI thread touches pending edits, so finishing a write and
     /// choosing the next one cannot race a new submission.
-    fn queue_write<T: Send + 'static>(
+    fn queue_write<T: Send + 'static, R: Send + 'static>(
         &mut self,
         value: T,
         queue: fn(&mut Self) -> &mut Writes<T>,
-        apply: fn(T),
+        apply: fn(T) -> R,
+        finish: fn(&mut Self, R, &mut Context<Self>),
         latest_only: bool,
         cx: &mut Context<Self>,
     ) {
@@ -227,11 +259,15 @@ impl ControlCenter {
         cx.spawn(async move |this, cx| {
             let mut value = value;
             loop {
-                executor.spawn(async move { apply(value) }).await;
-                let next = this.update(cx, |this, _| {
+                let result = executor.spawn(async move { apply(value) }).await;
+                let next = this.update(cx, |this, cx| {
                     let writes = queue(this);
                     let next = writes.pending.pop_front();
                     writes.active = next.is_some();
+                    if next.is_none() {
+                        finish(this, result, cx);
+                        cx.notify();
+                    }
                     next
                 });
                 let Ok(Some(next)) = next else { break };
@@ -243,13 +279,22 @@ impl ControlCenter {
 
     fn set_volume(&mut self, volume: f32, cx: &mut Context<Self>) {
         let Some(audio) = self.audio.as_mut() else { return };
-        if audio.volume == volume && !audio.muted {
+        if audio.volume == volume && !audio.muted && !self.audio_unconfirmed {
             return;
         }
         audio.volume = volume;
-        audio.muted = false;
+        if volume > 0. {
+            audio.muted = false;
+        }
         self.audio_generation.edit += 1;
-        self.queue_write(AudioEdit::Volume(volume), |this| &mut this.audio_writes, AudioEdit::apply, false, cx);
+        self.queue_write(
+            AudioEdit::Volume(volume),
+            |this| &mut this.audio_writes,
+            AudioEdit::apply,
+            Self::confirm_audio,
+            false,
+            cx,
+        );
         cx.notify();
     }
 
@@ -258,7 +303,14 @@ impl ControlCenter {
         audio.muted = !audio.muted;
         let muted = audio.muted;
         self.audio_generation.edit += 1;
-        self.queue_write(AudioEdit::Mute(muted), |this| &mut this.audio_writes, AudioEdit::apply, false, cx);
+        self.queue_write(
+            AudioEdit::Mute(muted),
+            |this| &mut this.audio_writes,
+            AudioEdit::apply,
+            Self::confirm_audio,
+            false,
+            cx,
+        );
         cx.notify();
     }
 
@@ -269,7 +321,7 @@ impl ControlCenter {
         }
         self.brightness = Some(percent);
         self.brightness_generation.edit += 1;
-        self.queue_write(percent, |this| &mut this.brightness_writes, quick::set_brightness, true, cx);
+        self.queue_write(percent, |this| &mut this.brightness_writes, quick::set_brightness, |_, (), _| {}, true, cx);
         cx.notify();
     }
 
@@ -310,6 +362,8 @@ fn tile(
     let accent = hsla(t.color.accent);
     div()
         .id(id)
+        .tab_index(0)
+        .focus_visible(|s| s.border_color(hsla(t.color.accent_bright)))
         .w(px((INNER - 8.) / 2.))
         .h(px(52.))
         .px(px(10.))
@@ -355,35 +409,81 @@ fn tile(
 fn slider(
     t: &helios_theme::Theme,
     id: &'static str,
+    label: &'static str,
     value: f32,
+    value_text: impl Into<SharedString>,
     dimmed: bool,
     on_set: impl Fn(f32, &mut Window, &mut gpui::App) + Clone + 'static,
 ) -> impl IntoElement {
     let lit = quick::lit_segments(value);
     let on = if dimmed { hsla(t.color.text_secondary) } else { hsla(t.color.text_primary) };
-    div().flex_1().h(px(20.)).flex().items_center().gap(px(2.)).children((0..SEGMENTS).map(move |index| {
-        let set_down = on_set.clone();
-        let set_drag = on_set.clone();
-        let value = quick::segment_value(index);
-        div()
-            .id(ElementId::NamedInteger(id.into(), index as u64))
-            .flex_1()
-            .h_full()
-            .flex()
-            .items_center()
-            .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| set_down(value, window, cx))
-            .on_mouse_move(move |event, window, cx| {
-                if event.pressed_button == Some(MouseButton::Left) {
-                    set_drag(value, window, cx);
-                }
-            })
-            .child(div().w_full().h(px(6.)).rounded(px(2.)).bg(if index < lit {
-                on
-            } else {
-                gpui::white().opacity(0.10)
-            }))
-    }))
+    let set_key = on_set.clone();
+    let set_inc = on_set.clone();
+    let set_dec = on_set.clone();
+    let set_val = on_set.clone();
+    div()
+        .id(id)
+        .tab_index(0)
+        .role(Role::Slider)
+        .aria_label(label)
+        .aria_orientation(Orientation::Horizontal)
+        .aria_min_numeric_value(0.)
+        .aria_max_numeric_value(100.)
+        .aria_numeric_value_step(5.)
+        .aria_numeric_value(f64::from((value * 100.).round()))
+        .aria_value(value_text)
+        .focus_visible(|s| s.border_1().border_color(hsla(t.color.accent_bright)))
+        .on_key_down(move |event, window, cx| {
+            let next = match event.keystroke.key.as_str() {
+                "left" | "down" => value - 0.05,
+                "right" | "up" => value + 0.05,
+                "home" => 0.,
+                "end" => 1.,
+                _ => return,
+            };
+            cx.stop_propagation();
+            set_key(next.clamp(0., 1.), window, cx);
+        })
+        .on_a11y_action(AccessibleAction::Increment, move |_, window, cx| {
+            set_inc((value + 0.05).clamp(0., 1.), window, cx);
+        })
+        .on_a11y_action(AccessibleAction::Decrement, move |_, window, cx| {
+            set_dec((value - 0.05).clamp(0., 1.), window, cx);
+        })
+        .on_a11y_action(AccessibleAction::SetValue, move |data, window, cx| {
+            if let Some(level) = data.and_then(parse_slider_percent) {
+                set_val(level, window, cx);
+            }
+        })
+        .flex_1()
+        .h(px(24.))
+        .mx(px(-1.))
+        .flex()
+        .items_center()
+        .children((0..SEGMENTS).map(move |index| {
+            let set_down = on_set.clone();
+            let set_drag = on_set.clone();
+            let value = quick::segment_value(index);
+            div()
+                .id(ElementId::NamedInteger(id.into(), index as u64))
+                .flex_1()
+                .h_full()
+                .px(px(1.))
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| set_down(value, window, cx))
+                .on_mouse_move(move |event, window, cx| {
+                    if event.pressed_button == Some(MouseButton::Left) {
+                        set_drag(value, window, cx);
+                    }
+                })
+                .child(div().w_full().h(px(6.)).rounded(px(2.)).bg(if index < lit {
+                    on
+                } else {
+                    gpui::white().opacity(0.10)
+                }))
+        }))
 }
 
 /// A Settings shortcut: icon over a short label.
@@ -396,6 +496,8 @@ fn link(
 ) -> impl IntoElement {
     div()
         .id(id)
+        .tab_index(0)
+        .focus_visible(|s| s.border_1().border_color(hsla(t.color.accent_bright)))
         .w(px((INNER - 12.) / 3.))
         .h(px(52.))
         .flex()
@@ -486,7 +588,7 @@ impl Render for ControlCenter {
                 &t,
                 "cc-window",
                 if windowed { glyph::FULL_SCREEN } else { glyph::WINDOWED },
-                "Helios mode",
+                "Desktop view",
                 if windowed { "Windowed" } else { "Full screen" },
                 !windowed,
             )
@@ -512,9 +614,19 @@ impl Render for ControlCenter {
         }
 
         let mut sliders = section(&t);
+        if self.audio_unconfirmed {
+            sliders = sliders.child(
+                div().text_size(px(11.)).text_color(hsla(t.color.warn)).child("Could not confirm audio settings."),
+            );
+        }
         if let Some(audio) = self.audio {
             let mute = entity.clone();
             let set = entity.clone();
+            let volume_text = if audio.muted {
+                format!("{:.0}%, muted", audio.volume * 100.)
+            } else {
+                format!("{:.0}%", audio.volume * 100.)
+            };
             sliders = sliders.child(
                 div()
                     .flex()
@@ -523,6 +635,8 @@ impl Render for ControlCenter {
                     .child(
                         div()
                             .id("cc-mute")
+                            .tab_index(0)
+                            .focus_visible(|s| s.border_1().border_color(hsla(t.color.accent_bright)))
                             .flex_none()
                             .size(px(26.))
                             .flex()
@@ -539,9 +653,17 @@ impl Render for ControlCenter {
                                 hsla(t.color.text_body),
                             )),
                     )
-                    .child(slider(&t, "cc-volume", audio.volume, audio.muted, move |value, _, cx| {
-                        set.update(cx, |this, cx| this.set_volume(value, cx));
-                    }))
+                    .child(slider(
+                        &t,
+                        "cc-volume",
+                        "Volume",
+                        audio.volume,
+                        volume_text,
+                        audio.muted,
+                        move |value, _, cx| {
+                            set.update(cx, |this, cx| this.set_volume(value, cx));
+                        },
+                    ))
                     .child(
                         mono(&t)
                             .w(px(34.))
@@ -569,9 +691,17 @@ impl Render for ControlCenter {
                         15.,
                         hsla(t.color.text_body),
                     )))
-                    .child(slider(&t, "cc-brightness", f32::from(percent) / 100., false, move |value, _, cx| {
-                        set.update(cx, |this, cx| this.set_brightness(value, cx));
-                    }))
+                    .child(slider(
+                        &t,
+                        "cc-brightness",
+                        "Brightness",
+                        f32::from(percent) / 100.,
+                        format!("{percent}%"),
+                        false,
+                        move |value, _, cx| {
+                            set.update(cx, |this, cx| this.set_brightness(value, cx));
+                        },
+                    ))
                     .child(
                         mono(&t)
                             .w(px(34.))
@@ -601,6 +731,8 @@ impl Render for ControlCenter {
             .child(
                 div()
                     .id("cc-helios")
+                    .tab_index(0)
+                    .focus_visible(|s| s.border_1().border_color(hsla(t.color.accent_bright)))
                     .w(px((INNER - 12.) / 3.))
                     .h(px(52.))
                     .flex()
@@ -630,15 +762,19 @@ impl Render for ControlCenter {
                     popover_surface(&t)
                         .id("control-center")
                         .track_focus(&self.focus)
+                        .tab_group()
                         .occlude()
                         .w(px(WIDTH))
                         .p(px(12.))
                         .flex()
                         .flex_col()
                         .gap(px(10.))
-                        .on_action(move |_: &crate::CloseOverlay, _, cx| {
+                        .on_action(move |_: &crate::CloseOverlay, window, cx| {
                             cx.stop_propagation();
-                            close_escape.update(cx, |this, cx| this.close(cx));
+                            close_escape.update(cx, |this, cx| {
+                                this.close(cx);
+                                window.focus(&this.trigger, cx);
+                            });
                         })
                         .on_mouse_down_out(move |_, _, cx| close_outside.update(cx, |this, cx| this.close(cx)))
                         .child(header)
@@ -650,5 +786,34 @@ impl Render for ControlCenter {
         )
         .with_priority(2)
         .into_any_element()
+    }
+}
+
+fn parse_slider_percent(data: &gpui::accesskit::ActionData) -> Option<f32> {
+    match data {
+        gpui::accesskit::ActionData::NumericValue(percent) if percent.is_finite() => {
+            Some(((*percent as f32) / 100.).clamp(0., 1.))
+        }
+        gpui::accesskit::ActionData::Value(text) => {
+            let value = text.trim().trim_end_matches('%').trim().parse::<f32>().ok()?;
+            value.is_finite().then_some((value / 100.).clamp(0., 1.))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_slider_percent;
+    use gpui::accesskit::ActionData;
+
+    #[test]
+    fn slider_a11y_set_value_parses_numeric_and_string_percentages() {
+        assert_eq!(parse_slider_percent(&ActionData::NumericValue(75.0)), Some(0.75));
+        assert_eq!(parse_slider_percent(&ActionData::NumericValue(140.0)), Some(1.0));
+        assert_eq!(parse_slider_percent(&ActionData::Value("75".into())), Some(0.75));
+        assert_eq!(parse_slider_percent(&ActionData::Value(" 40% ".into())), Some(0.4));
+        assert_eq!(parse_slider_percent(&ActionData::Value("not-a-number".into())), None);
+        assert_eq!(parse_slider_percent(&ActionData::Value("NaN".into())), None);
     }
 }
