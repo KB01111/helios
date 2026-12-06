@@ -62,6 +62,27 @@ public sealed partial class Dashboard
         DesktopArea.Scale = new Vector3(scale, scale, 1);
     }
 
+    /// <summary>The Work desktop arriving from another screen: its parts rise in, the container stays put.</summary>
+    private void AnimateDesktopEntrance(Screen from)
+    {
+        var (offset, scale) = _preferences.Transition switch
+        {
+            TransitionStyle.Fade => (Vector3.Zero, 1f),
+            TransitionStyle.Slide => (new Vector3(TabOrder(from) > TabOrder(Screen.Home) ? -40 : 40, 0, 0), 1f),
+            _ => (new Vector3(0, 10, 0), from == Screen.Details ? 1.02f : .975f),
+        };
+        void Enter(FrameworkElement element)
+        {
+            if (element.Visibility != Visibility.Visible)
+                return;
+            element.CenterPoint = new Vector3((float)element.ActualWidth / 2, (float)element.ActualHeight / 3, 0);
+            Motion.Enter(element, offset, 300, fromOpacity: 0, fromScale: scale);
+        }
+        Enter(WallClock);
+        Enter(DesktopSurface);
+        Enter(DesktopWidgetScroll);
+    }
+
     private void AnimateShellHomeSwitch()
     {
         if (!AnimationsEnabled || IntroShowing || LaunchShowing)

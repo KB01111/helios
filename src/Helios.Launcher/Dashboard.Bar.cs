@@ -26,7 +26,8 @@ public sealed partial class Dashboard
     private bool _refreshingWidgets;
     private readonly HashSet<string> _shownWidgets = [];
 
-    private bool IslandOpen => IslandLayer.Visibility == Visibility.Visible;
+    private bool IslandOpen => IslandLayer.Visibility == Visibility.Visible && !_islandClosing;
+    private bool _islandClosing;
 
     private void InitializeBar()
     {
@@ -136,7 +137,13 @@ public sealed partial class Dashboard
             }
             else if (AnimationsEnabled)
             {
-                Motion.Exit(MediaPill, new Vector3(12, 0, 0), 200, () => MediaPill.Visibility = Visible(_media?.Current is not null));
+                Motion.Exit(MediaPill, new Vector3(12, 0, 0), 200, () =>
+                {
+                    bool playing = _media?.Current is not null;
+                    MediaPill.Visibility = Visible(playing);
+                    if (playing)
+                        Motion.Enter(MediaPill, new Vector3(12, 0, 0), 360, fromOpacity: 0, fromScale: .9f);
+                });
             }
             else
             {
@@ -246,6 +253,7 @@ public sealed partial class Dashboard
             return;
         }
         RenderMedia();
+        _islandClosing = false; // Reopened while it slid away: the pending close must not hide it.
         IslandLayer.Visibility = Visibility.Visible;
         PlayMenuSound(MenuCue.Open);
         // The island grows out of the bar, from its top-right corner, on a spring.
@@ -260,12 +268,24 @@ public sealed partial class Dashboard
 
     private void CloseIsland(bool animate)
     {
-        if (!IslandOpen)
+        if (IslandLayer.Visibility != Visibility.Visible || (animate && _islandClosing))
             return;
         if (animate && AnimationsEnabled)
-            Motion.Exit(IslandCard, new Vector3(0, -12, 0), 180, () => IslandLayer.Visibility = Visibility.Collapsed);
+        {
+            _islandClosing = true;
+            Motion.Exit(IslandCard, new Vector3(0, -12, 0), 180, () =>
+            {
+                if (!_islandClosing)
+                    return;
+                _islandClosing = false;
+                IslandLayer.Visibility = Visibility.Collapsed;
+            });
+        }
         else
+        {
+            _islandClosing = false;
             IslandLayer.Visibility = Visibility.Collapsed;
+        }
         if (MediaPill.Visibility == Visibility.Visible)
             MediaPill.Focus(FocusState.Programmatic);
     }

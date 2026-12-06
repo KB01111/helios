@@ -67,6 +67,7 @@ public sealed partial class Dashboard
         RecedeDesktop(true);
         PaletteQuery.Text = string.Empty;
         PlayMenuSound(MenuCue.Open);
+        Motion.Enter(PaletteLayer, Vector3.Zero, 200);
         if (AnimationsEnabled)
             Motion.Enter(PaletteCard, new Vector3(0, -14, 0), 300, fromOpacity: 0, fromScale: .97f);
         PaletteQuery.Focus(FocusState.Programmatic);
@@ -81,16 +82,21 @@ public sealed partial class Dashboard
             return;
         _paletteQuery?.Cancel();
         RecedeDesktop(ControlCenterOpen);
+        bool animated = animate && AnimationsEnabled;
         void Done()
         {
+            // Reopened while it slid away (OpenPalette clears the flag): the new palette must stay.
+            if (animated && !_paletteClosing)
+                return;
             _paletteClosing = false;
             PaletteLayer.Visibility = Visibility.Collapsed;
             PaletteList.ItemsSource = null;
         }
-        if (animate && AnimationsEnabled)
+        if (animated)
         {
             _paletteClosing = true;
-            Motion.Exit(PaletteCard, new Vector3(0, -10, 0), 160, Done);
+            Motion.Exit(PaletteCard, new Vector3(0, -10, 0), 160, () => { });
+            Motion.Exit(PaletteLayer, Vector3.Zero, 180, Done);
         }
         else
         {

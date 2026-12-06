@@ -69,6 +69,15 @@ public sealed partial class Dashboard
         _playSession = session;
         UpdateHero(game);
         HeroBrowse.Visibility = Visible(game is not null);
+        int playable = game is null ? _games.Count(entry => !entry.IsApp && entry.IsAvailable) : 0;
+        if (playable > 0)
+        {
+            // Nothing played yet, but the library is not empty: don't ask the person to import games they already have,
+            // and don't repeat the shelf's "Your games" title.
+            HeroTitle.Text = "Ready to play";
+            HeroDescription.Text = playable == 1 ? "1 game in your library. Pick it below to start."
+                : $"{playable} games in your library. Pick one below to start.";
+        }
         if (window is not null)
         {
             HeroDescription.Text = "Running";

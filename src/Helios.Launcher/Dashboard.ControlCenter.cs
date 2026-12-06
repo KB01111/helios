@@ -141,6 +141,8 @@ public sealed partial class Dashboard
         RenderControlTiles();
         _ = RefreshControlTilesAsync();
         ControlScroll.ChangeView(null, 0, null, disableAnimation: true);
+        // The last close faded the whole layer out; bring the scrim back with the card, or it stays invisible.
+        Motion.Enter(ControlLayer, Vector3.Zero, 220);
         if (AnimationsEnabled)
         {
             Motion.Enter(ControlCard, new Vector3(44, 0, 0), 380, fromOpacity: 0);
