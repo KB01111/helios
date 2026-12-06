@@ -25,10 +25,12 @@ pub enum WidgetKind {
     Projects,
     /// A matrix of pinned apps.
     QuickLaunch,
+    /// Now playing: whatever reports to Windows' media controls, washed in its cover art.
+    Media,
 }
 
 impl WidgetKind {
-    pub const ALL: [WidgetKind; 7] = [
+    pub const ALL: [WidgetKind; 8] = [
         WidgetKind::Clock,
         WidgetKind::Workspace,
         WidgetKind::Power,
@@ -36,6 +38,7 @@ impl WidgetKind {
         WidgetKind::Night,
         WidgetKind::Projects,
         WidgetKind::QuickLaunch,
+        WidgetKind::Media,
     ];
 
     pub fn title(self) -> &'static str {
@@ -47,6 +50,7 @@ impl WidgetKind {
             WidgetKind::Night => "Good night",
             WidgetKind::Projects => "Projects",
             WidgetKind::QuickLaunch => "Quick launch",
+            WidgetKind::Media => "Now playing",
         }
     }
 
@@ -55,7 +59,7 @@ impl WidgetKind {
         match self {
             WidgetKind::Clock => &[Footprint::Small, Footprint::Medium],
             WidgetKind::Workspace | WidgetKind::Power => &[Footprint::Small],
-            WidgetKind::Telemetry | WidgetKind::Night => &[Footprint::Medium, Footprint::Large],
+            WidgetKind::Telemetry | WidgetKind::Night | WidgetKind::Media => &[Footprint::Medium, Footprint::Large],
             WidgetKind::Projects | WidgetKind::QuickLaunch => &[Footprint::Medium, Footprint::Large],
         }
     }
@@ -63,7 +67,7 @@ impl WidgetKind {
     pub fn default_footprint(self) -> Footprint {
         match self {
             WidgetKind::Clock | WidgetKind::Workspace | WidgetKind::Power => Footprint::Small,
-            WidgetKind::Telemetry | WidgetKind::Night => Footprint::Medium,
+            WidgetKind::Telemetry | WidgetKind::Night | WidgetKind::Media => Footprint::Medium,
             WidgetKind::Projects | WidgetKind::QuickLaunch => Footprint::Large,
         }
     }
@@ -177,7 +181,8 @@ pub struct WidgetLayout {
 
 impl Default for WidgetLayout {
     /// The first desktop: a clock, the mode and quick controls across the top, the System strip, then Projects and
-    /// Good night. Quick launch starts hidden: the desktop icons already launch apps.
+    /// Now playing. Quick launch starts hidden (the desktop icons already launch apps), and so does Good night, which
+    /// only has something to say at bedtime; both are one right-click away.
     fn default() -> Self {
         let place = |kind: WidgetKind, column, row, hidden| PlacedWidget {
             kind,
@@ -194,8 +199,9 @@ impl Default for WidgetLayout {
                 place(WidgetKind::Power, 2, 0, false),
                 place(WidgetKind::Telemetry, 0, 1, false),
                 place(WidgetKind::Projects, 0, 2, false),
-                place(WidgetKind::Night, 0, 4, false),
-                place(WidgetKind::QuickLaunch, 0, 5, true),
+                place(WidgetKind::Media, 0, 4, false),
+                place(WidgetKind::Night, 0, 5, true),
+                place(WidgetKind::QuickLaunch, 0, 6, true),
             ],
         }
     }

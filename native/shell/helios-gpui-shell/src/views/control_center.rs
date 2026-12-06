@@ -11,13 +11,13 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AccessibleAction, Anchor as Corner, Context, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement,
-    IntoElement, MouseButton, Orientation, ParentElement, Render, Role, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Window, anchored, deferred, div, point, px,
+    AccessibleAction, Anchor as Corner, Animation, AnimationExt, Context, ElementId, Entity, FocusHandle, FontWeight,
+    InteractiveElement, IntoElement, MouseButton, Orientation, ParentElement, Render, Role, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, anchored, deferred, div, ease_out_quint, point, px,
 };
 
 use super::widgets::tooltip;
-use crate::quick::{self, Audio, Battery, SEGMENTS};
+use crate::quick::{self, Audio, Battery, SEGMENTS, VolumeChange};
 use crate::store::{Store, StoreEvent};
 use crate::theme::{ThemeGlobal, chip_hover, glyph, hsla, icon, mono, popover_surface, theme};
 use crate::win32;
@@ -26,7 +26,7 @@ pub const WIDTH: f32 = 348.;
 /// The width inside the panel's 12 px padding and 1 px border.
 const INNER: f32 = WIDTH - 2. * 12. - 2.;
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Generations {
     refresh: u64,
     edit: u64,
@@ -65,6 +65,23 @@ impl AudioEdit {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VolumeEventAction {
+    Apply,
+    DeferSync,
+    Ignore,
+}
+
+fn volume_event_action(change: VolumeChange, writing: bool) -> VolumeEventAction {
+    if !writing {
+        VolumeEventAction::Apply
+    } else if !change.from_helios {
+        VolumeEventAction::DeferSync
+    } else {
+        VolumeEventAction::Ignore
+    }
+}
+
 pub struct ControlCenter {
     store: Entity<Store>,
     focus: FocusHandle,
@@ -77,6 +94,8 @@ pub struct ControlCenter {
     audio_unconfirmed: bool,
     audio_generation: Generations,
     audio_writes: Writes<AudioEdit>,
+    /// An external volume or mute change arrived while our own audio writes were in flight; reconcile when drained.
+    audio_sync_needed: bool,
     bluetooth: Option<bool>,
     bluetooth_generation: Generations,
     bluetooth_busy: bool,
@@ -85,6 +104,10 @@ pub struct ControlCenter {
     brightness_generation: Generations,
     brightness_writes: Writes<u8>,
     g_helper: Option<PathBuf>,
+    /// Counts openings, so each one plays the entrance once.
+    opened: u64,
+    /// Opened from elsewhere (the dock): take keyboard focus at the next paint.
+    focus_pending: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -94,26 +117,39 @@ impl ControlCenter {
             cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
             cx.subscribe(&store, |this, _, event, cx| {
                 if matches!(event, StoreEvent::ResetView | StoreEvent::Drawer) && this.open {
-                    this.open = false;
-                    cx.notify();
+                    this.set_open(false, cx);
                 } else if *event == StoreEvent::Windowed && this.open {
                     cx.notify();
+                } else if *event == StoreEvent::OpenControlCenter && !this.open {
+                    this.set_open(true, cx);
+                    this.focus_pending = true;
+                    this.refresh(cx);
+                } else if *event == StoreEvent::Volume && this.open {
+                    // Volume keys or another app moved the volume: follow it live, or reconcile once queued writes finish.
+                    if let Some(change) = this.store.read(cx).last_volume {
+                        match volume_event_action(change, this.audio_writes.active) {
+                            VolumeEventAction::Apply => this.apply_volume_change(change, cx),
+                            VolumeEventAction::DeferSync => this.audio_sync_needed = true,
+                            VolumeEventAction::Ignore => {}
+                        }
+                    }
                 }
             }),
         ];
         // `HELIOS_SHELL_OPEN=control-center` opens it at start, for screenshots and checks.
-        let open = std::env::var("HELIOS_SHELL_OPEN").is_ok_and(|v| v == "control-center");
+        let open_at_start = std::env::var("HELIOS_SHELL_OPEN").is_ok_and(|v| v == "control-center");
         let mut center = Self {
             store,
             focus: cx.focus_handle(),
             trigger,
-            open,
+            open: false,
             closed_at: None,
             audio: None,
             confirmed_audio: None,
             audio_unconfirmed: false,
             audio_generation: Generations::default(),
             audio_writes: Writes::default(),
+            audio_sync_needed: false,
             bluetooth: None,
             bluetooth_generation: Generations::default(),
             bluetooth_busy: false,
@@ -122,9 +158,12 @@ impl ControlCenter {
             brightness_generation: Generations::default(),
             brightness_writes: Writes::default(),
             g_helper: None,
+            opened: 0,
+            focus_pending: false,
             _subscriptions: subscriptions,
         };
-        if open {
+        if open_at_start {
+            center.set_open(true, cx);
             center.refresh(cx);
         }
         center
@@ -139,7 +178,7 @@ impl ControlCenter {
             self.close(cx);
             window.focus(&self.trigger, cx);
         } else if self.closed_at.is_none_or(|at| at.elapsed() > Duration::from_millis(250)) {
-            self.open = true;
+            self.set_open(true, cx);
             window.focus(&self.focus, cx);
             self.refresh(cx);
             cx.notify();
@@ -148,8 +187,27 @@ impl ControlCenter {
 
     fn close(&mut self, cx: &mut Context<Self>) {
         if self.open {
-            self.open = false;
+            self.set_open(false, cx);
             self.closed_at = Some(Instant::now());
+        }
+    }
+
+    /// The one place the open state changes, so the store (and with it the volume OSD) always knows.
+    fn set_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.open = open;
+        if open {
+            self.opened += 1;
+        }
+        self.store.update(cx, |store, _| store.set_control_center_open(open));
+        cx.notify();
+    }
+
+    fn apply_volume_change(&mut self, change: VolumeChange, cx: &mut Context<Self>) {
+        let audio = Some(Audio { volume: change.volume, muted: change.muted });
+        self.confirmed_audio = audio;
+        self.audio_unconfirmed = false;
+        if self.audio != audio {
+            self.audio = audio;
             cx.notify();
         }
     }
@@ -224,13 +282,19 @@ impl ControlCenter {
         }
     }
 
-    fn confirm_audio(&mut self, confirmed: Option<Audio>, cx: &mut Context<Self>) {
+    fn finish_audio_writes(&mut self, confirmed: Option<Audio>, cx: &mut Context<Self>) {
         self.audio_unconfirmed = confirmed.is_none();
         if let Some(audio) = confirmed {
             self.audio = Some(audio);
             self.confirmed_audio = Some(audio);
         } else {
             self.audio = self.confirmed_audio;
+            self.refresh_audio(cx);
+        }
+        if std::mem::take(&mut self.audio_sync_needed) && self.open {
+            if let Some(change) = self.store.read(cx).last_volume.filter(|change| !change.from_helios) {
+                self.apply_volume_change(change, cx);
+            }
             self.refresh_audio(cx);
         }
     }
@@ -291,7 +355,7 @@ impl ControlCenter {
             AudioEdit::Volume(volume),
             |this| &mut this.audio_writes,
             AudioEdit::apply,
-            Self::confirm_audio,
+            Self::finish_audio_writes,
             false,
             cx,
         );
@@ -307,7 +371,7 @@ impl ControlCenter {
             AudioEdit::Mute(muted),
             |this| &mut this.audio_writes,
             AudioEdit::apply,
-            Self::confirm_audio,
+            Self::finish_audio_writes,
             false,
             cx,
         );
@@ -532,6 +596,9 @@ impl Render for ControlCenter {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.open {
             return div().into_any_element();
+        }
+        if std::mem::take(&mut self.focus_pending) {
+            window.focus(&self.focus, cx);
         }
         let t = theme(cx);
         let windowed = self.store.read(cx).state.windowed;
@@ -781,14 +848,20 @@ impl Render for ControlCenter {
                         .child(div().flex().flex_wrap().gap(px(8.)).children(tiles))
                         .when(has_sliders, |this| this.child(sliders))
                         .child(div().h(px(1.)).bg(hsla(t.color.divider)))
-                        .child(links),
+                        .child(links)
+                        // Drops in from the status cluster: a short fade and an 8 px slide, once per opening.
+                        .with_animation(
+                            ElementId::NamedInteger("control-center-enter".into(), self.opened),
+                            Animation::new(Duration::from_millis(if win32::animations_enabled() { 180 } else { 1 }))
+                                .with_easing(ease_out_quint()),
+                            |panel, delta| panel.opacity(delta).mt(px(-8. * (1. - delta))),
+                        ),
                 ),
         )
         .with_priority(2)
         .into_any_element()
     }
 }
-
 fn parse_slider_percent(data: &gpui::accesskit::ActionData) -> Option<f32> {
     match data {
         gpui::accesskit::ActionData::NumericValue(percent) if percent.is_finite() => {
@@ -804,8 +877,26 @@ fn parse_slider_percent(data: &gpui::accesskit::ActionData) -> Option<f32> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_slider_percent;
+    use super::*;
     use gpui::accesskit::ActionData;
+
+    #[test]
+    fn generations_skip_refresh_while_writing_and_invalidate_on_edit() {
+        let mut generations = Generations::default();
+        assert_eq!(generations.begin_refresh(true), None);
+        let first = generations.begin_refresh(false).expect("refresh starts when idle");
+        generations.edit += 1;
+        assert_ne!(generations, first, "local edit supersedes in-flight refresh");
+    }
+
+    #[test]
+    fn external_volume_changes_during_writes_are_deferred_for_reconciliation() {
+        let external = VolumeChange { volume: 0.8, muted: false, from_helios: false };
+        let own = VolumeChange { volume: 0.4, muted: false, from_helios: true };
+        assert_eq!(volume_event_action(external, false), VolumeEventAction::Apply);
+        assert_eq!(volume_event_action(external, true), VolumeEventAction::DeferSync);
+        assert_eq!(volume_event_action(own, true), VolumeEventAction::Ignore);
+    }
 
     #[test]
     fn slider_a11y_set_value_parses_numeric_and_string_percentages() {

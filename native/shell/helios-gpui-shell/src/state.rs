@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use helios_ipc::shell::ShellMode;
 use serde::{Deserialize, Serialize};
 
+use crate::wallpaper::WallpaperSource;
 use crate::widget_grid::WidgetLayout;
 
 pub const FILE_NAME: &str = "shell-state.json";
@@ -78,6 +79,8 @@ pub struct ShellState {
     pub wake: String,
     /// The desktop widgets: which show, where, and at what footprint.
     pub widgets: WidgetLayout,
+    /// What the desktop draws under everything: the Blue Space sky or the Windows wallpaper.
+    pub wallpaper: WallpaperSource,
 }
 
 impl Default for ShellState {
@@ -91,6 +94,7 @@ impl Default for ShellState {
             dock_apps: Vec::new(),
             wake: "07:00".into(),
             widgets: WidgetLayout::default(),
+            wallpaper: WallpaperSource::default(),
         }
     }
 }

@@ -42,12 +42,13 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND,
-    EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, EnumWindows, GA_ROOTOWNER,
-    GW_OWNER, GWL_EXSTYLE, GetAncestor, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, OBJID_WINDOW, PostMessageW,
-    SC_MONITORPOWER, SPI_GETCLIENTAREAANIMATION, SW_RESTORE, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    SetForegroundWindow, SetWindowLongPtrW, ShowWindowAsync, SystemParametersInfoW, WINEVENT_OUTOFCONTEXT,
-    WINEVENT_SKIPOWNPROCESS, WM_SYSCOMMAND, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, EnumWindows, FindWindowW,
+    GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetForegroundWindow, GetSystemMetrics, GetWindow,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed,
+    OBJID_WINDOW, PostMessageW, SC_MONITORPOWER, SM_CXSCREEN, SM_CYSCREEN, SPI_GETCLIENTAREAANIMATION,
+    SPI_GETDESKWALLPAPER, SW_RESTORE, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetForegroundWindow,
+    SetWindowLongPtrW, ShowWindowAsync, SystemParametersInfoW, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    WM_SYSCOMMAND, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 
@@ -478,6 +479,112 @@ pub fn animations_enabled() -> bool {
     enabled.as_bool()
 }
 
+/// The primary display's size in physical pixels (the shell is per-monitor DPI aware).
+pub fn primary_screen_pixels() -> (u32, u32) {
+    // SAFETY: plain metric queries.
+    let (width, height) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    (width.max(640) as u32, height.max(480) as u32)
+}
+
+/// The file Windows uses for the desktop wallpaper, when it uses one (not a solid color or Spotlight).
+pub fn desktop_wallpaper_path() -> Option<PathBuf> {
+    let mut buffer = [0u16; MAX_PATH as usize];
+    // SAFETY: SPI_GETDESKWALLPAPER writes at most `uiParam` UTF-16 units (NUL included) into the buffer.
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETDESKWALLPAPER,
+            buffer.len() as u32,
+            Some(buffer.as_mut_ptr().cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .ok()?;
+    }
+    let len = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+    (len > 0).then(|| PathBuf::from(String::from_utf16_lossy(&buffer[..len])))
+}
+
+/// Pure check for whether Explorer's taskbar is actually visible on its monitor and not covered by the shell window.
+pub fn taskbar_available(
+    visible: bool,
+    cloaked: bool,
+    tray: (i32, i32, i32, i32),
+    monitor: Option<(i32, i32, i32, i32)>,
+    shell_above_tray: Option<(i32, i32, i32, i32)>,
+) -> bool {
+    if !visible || cloaked || tray.2 <= tray.0 || tray.3 <= tray.1 {
+        return false;
+    }
+    if let Some(mon) = monitor {
+        let intersects = tray.0 < mon.2 && tray.2 > mon.0 && tray.1 < mon.3 && tray.3 > mon.1;
+        if !intersects {
+            return false;
+        }
+    }
+    if let Some(shell) = shell_above_tray {
+        let covered = shell.0 <= tray.0 && shell.1 <= tray.1 && shell.2 >= tray.2 && shell.3 >= tray.3;
+        if covered {
+            return false;
+        }
+    }
+    true
+}
+
+/// True when `top` sits above `bottom` in the desktop Z-order.
+unsafe fn window_is_above(top: HWND, bottom: HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::GW_HWNDNEXT;
+    let mut current = top;
+    for _ in 0..4096 {
+        // SAFETY: read-only walk of the top-level window Z-order.
+        let Ok(next) = (unsafe { GetWindow(current, GW_HWNDNEXT) }) else {
+            return false;
+        };
+        if next.is_invalid() {
+            return false;
+        }
+        if next == bottom {
+            return true;
+        }
+        current = next;
+    }
+    false
+}
+
+/// Whether Explorer's taskbar is unobscured on screen and able to show Windows' own volume flyout.
+/// Returns `false` when there is no taskbar, it is hidden/cloaked/off-screen, or the fullscreen shell covers it.
+pub fn explorer_taskbar_visible(shell: Option<HWND>) -> bool {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromWindow};
+    let rect = |r: RECT| (r.left, r.top, r.right, r.bottom);
+    // SAFETY: plain read-only Win32 and DWM queries on system/own window handles.
+    unsafe {
+        let Ok(tray) = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) else {
+            return false;
+        };
+        let visible = IsWindowVisible(tray).as_bool();
+        let mut cloaked = 0u32;
+        let is_cloaked =
+            DwmGetWindowAttribute(tray, DWMWA_CLOAKED, (&mut cloaked as *mut u32).cast(), 4).is_ok() && cloaked != 0;
+        let mut tray_rect = RECT::default();
+        if GetWindowRect(tray, &mut tray_rect).is_err() {
+            return false;
+        }
+        let monitor = MonitorFromWindow(tray, MONITOR_DEFAULTTONULL);
+        if monitor.is_invalid() {
+            return false;
+        }
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let monitor_rect = GetMonitorInfoW(monitor, &mut info).as_bool().then(|| rect(info.rcMonitor));
+        let shell_above_tray = shell.and_then(|shell| {
+            if !IsWindowVisible(shell).as_bool() || IsIconic(shell).as_bool() || !window_is_above(shell, tray) {
+                return None;
+            }
+            let mut shell_rect = RECT::default();
+            GetWindowRect(shell, &mut shell_rect).ok().map(|()| rect(shell_rect))
+        });
+        taskbar_available(visible, is_cloaked, rect(tray_rect), monitor_rect, shell_above_tray)
+    }
+}
+
 fn process_identity(pid: u32) -> Option<(String, Option<String>)> {
     // SAFETY: limited query access; the handle is closed before returning.
     unsafe {
@@ -724,5 +831,22 @@ mod tests {
         let mut vitals = Vitals::default();
         let first = vitals.sample().unwrap();
         assert!(first.memory > 0.0 && first.memory <= 1.0 && first.memory_total_gb > 0.0);
+    }
+
+    #[test]
+    fn taskbar_availability_respects_visibility_cloaking_bounds_and_fullscreen_shell() {
+        let monitor = (0, 0, 1920, 1080);
+        let tray = (0, 1032, 1920, 1080);
+        // Normal uncovered taskbar on screen.
+        assert!(taskbar_available(true, false, tray, Some(monitor), None));
+        // Windowed shell above taskbar does not cover it.
+        assert!(taskbar_available(true, false, tray, Some(monitor), Some((160, 60, 1760, 1020))));
+        // Fullscreen shell above taskbar covers it -> Explorer flyout unavailable.
+        assert!(!taskbar_available(true, false, tray, Some(monitor), Some(monitor)));
+        // Hidden, cloaked, empty, or off-screen taskbar -> unavailable.
+        assert!(!taskbar_available(false, false, tray, Some(monitor), None));
+        assert!(!taskbar_available(true, true, tray, Some(monitor), None));
+        assert!(!taskbar_available(true, false, (0, 1080, 1920, 1080), Some(monitor), None));
+        assert!(!taskbar_available(true, false, (0, 1080, 1920, 1128), Some(monitor), None));
     }
 }

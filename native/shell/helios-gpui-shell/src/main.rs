@@ -9,12 +9,14 @@ mod clock;
 mod fonts;
 mod icons;
 mod ipc;
+mod media;
 mod occlusion;
 mod quick;
 mod state;
 mod store;
 mod theme;
 mod views;
+mod wallpaper;
 mod widget_grid;
 mod win32;
 
