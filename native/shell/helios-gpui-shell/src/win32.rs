@@ -406,14 +406,14 @@ impl TaskWindow {
 }
 
 /// Brings forward a dock window, restoring it if minimized.
-pub fn focus_task_window(window: &TaskWindow) {
-    let Some(hwnd) = window.live_handle() else { return };
+pub fn focus_task_window(window: &TaskWindow) -> bool {
+    let Some(hwnd) = window.live_handle() else { return false };
     // SAFETY: plain window management calls; a stale handle only makes them fail.
     unsafe {
         if IsIconic(hwnd).as_bool() {
             let _ = ShowWindowAsync(hwnd, SW_RESTORE);
         }
-        let _ = SetForegroundWindow(hwnd);
+        SetForegroundWindow(hwnd).as_bool()
     }
 }
 

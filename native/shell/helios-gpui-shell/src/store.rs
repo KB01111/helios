@@ -671,8 +671,9 @@ impl Store {
 
     /// Switches to an open window (Quick Access, the dock).
     pub fn focus_window(&mut self, window: &TaskWindow) {
-        self.summoned_from = None;
-        win32::focus_task_window(window);
+        if win32::focus_task_window(window) {
+            self.summoned_from = None;
+        }
     }
 
     /// Open windows in Z order, frontmost first.

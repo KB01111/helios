@@ -322,15 +322,20 @@ impl Palette {
                 store.set_palette(false, cx);
                 let coding = store.coding_app().and_then(|app| app.target.clone());
                 let result = if modifiers.shift {
-                    super::cards::open_terminal(&folder);
-                    Ok(())
+                    super::cards::open_terminal(&folder)
                 } else if let (Some(ide), false) = (coding, modifiers.control) {
                     win32::shell_open(&ide, None, Some(&format!("\"{}\"", folder.display())), None)
                 } else {
                     win32::shell_open(&folder.display().to_string(), None, None, None)
                 };
-                if result.is_ok() {
-                    store.summoned_from = None;
+                match result {
+                    Ok(()) => store.summoned_from = None,
+                    Err(error) => {
+                        let message = format!("Could not open {}: {error}", folder.display());
+                        eprintln!("helios-gpui-shell: {message}");
+                        store.notice = Some(message);
+                        cx.emit(StoreEvent::Hub);
+                    }
                 }
             }),
             Target::Command(command) => self.run_command(command, window, cx),

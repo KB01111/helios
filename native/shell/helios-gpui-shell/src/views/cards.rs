@@ -71,11 +71,10 @@ impl ProjectsCard {
     }
 }
 
-pub(super) fn open_terminal(folder: &std::path::Path) {
+pub(super) fn open_terminal(folder: &std::path::Path) -> std::io::Result<()> {
     let quoted = format!("-d \"{}\"", folder.display());
-    if win32::shell_open("wt.exe", None, Some(&quoted), None).is_err() {
-        let _ = win32::shell_open("cmd.exe", None, None, Some(folder));
-    }
+    win32::shell_open("wt.exe", None, Some(&quoted), None)
+        .or_else(|_| win32::shell_open("cmd.exe", None, None, Some(folder)))
 }
 
 fn project_row(
@@ -191,7 +190,7 @@ fn project_row(
                     glyph::TERMINAL,
                     "Terminal here",
                     move |_, _| {
-                        open_terminal(&terminal);
+                        let _ = open_terminal(&terminal);
                     },
                 ))
                 .child(icon_button(
