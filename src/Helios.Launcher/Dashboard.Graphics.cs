@@ -118,6 +118,14 @@ public sealed partial class Dashboard
     {
         if (!AnimationsEnabled)
             return;
+        if (ReferenceEquals(pane, DesktopArea))
+        {
+            // The desktop container's Opacity, Scale and CenterPoint belong to RecedeDesktop's implicit transitions;
+            // animating it here would fight them and leave it receding around the wrong point. Move its contents.
+            AnimateDesktopEntrance(from);
+            StaggerTiles(to, 70);
+            return;
+        }
         bool forward = TabOrder(to) >= TabOrder(from);
         switch (_preferences.Transition)
         {

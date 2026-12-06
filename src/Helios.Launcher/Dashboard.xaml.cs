@@ -277,6 +277,8 @@ public sealed partial class Dashboard : Page
             PlayMenuSound(sound);
         var previous = _screen;
         _screen = screen;
+        if (changed)
+            CloseTransientPanels();
         if (screen != Screen.Settings)
             StopBluetoothScan();
         else if (changed && BluetoothPageOpen)
@@ -311,6 +313,17 @@ public sealed partial class Dashboard : Page
             QueueBackdrop(_featured);
         UpdateHints();
         DispatcherQueue.TryEnqueue(RestoreFocus);
+    }
+
+    /// <summary>
+    /// A shortcut or controller button can change screens (or Work and Play) under an open panel; the search palette,
+    /// the Control Center and the media island must not linger over the new view.
+    /// </summary>
+    private void CloseTransientPanels()
+    {
+        ClosePalette(animate: true);
+        CloseControlCenter(animate: true);
+        CloseIsland(animate: false);
     }
 
     // The selected tab's pill is drawn by the TabIndicator, which springs between tabs.
@@ -698,11 +711,20 @@ public sealed partial class Dashboard : Page
             Screen.Details => [select, back, favorite],
             _ => [InputHints.Of("Move", "Tab", string.Empty), select, back, InputHints.Of("Tabs", string.Empty, "LB RB")],
         };
-        InputHints.Render(Hints, hints, controllerHints);
+        // Many things refresh the hints; only a real change rebuilds them and plays the entrance, so the footer
+        // never blinks while nothing in it changed.
+        string key = (controllerHints ? "pad|" : "keys|") + string.Join("|", hints.Select(hint =>
+            $"{hint.Label}:{string.Join('+', hint.Keys)}:{string.Join('+', hint.Buttons)}"));
+        bool changed = key != _hintsKey;
+        _hintsKey = key;
+        if (changed)
+            InputHints.Render(Hints, hints, controllerHints);
         FitShellFooter();
-        if (AnimationsEnabled)
+        if (changed && AnimationsEnabled)
             Motion.Enter(Hints, new Vector3(0, 4, 0), 260, fromOpacity: .4f);
     }
+
+    private string? _hintsKey;
 
     private static Visibility Visible(bool show) => show ? Visibility.Visible : Visibility.Collapsed;
 

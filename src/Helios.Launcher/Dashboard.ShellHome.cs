@@ -30,7 +30,10 @@ public sealed partial class Dashboard
         if (changingView)
         {
             if (switchingHome)
+            {
                 PlayMenuSound(MenuCue.Switch);
+                CloseTransientPanels();
+            }
             _returnFocusId = null;
         }
         if (_shellHome)
