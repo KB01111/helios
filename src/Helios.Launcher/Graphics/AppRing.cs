@@ -824,12 +824,12 @@ internal sealed class AppRing : ISwitcherView
     }
 
     /// <summary>
-    /// The icon under a point in the stage, or -1. Uses each icon's resting target angle and scale (completely
-    /// independent of <see cref="Hovered"/>), so hovering never shifts an icon's hit box under the cursor and a click
-    /// during a turn lands on what the user aimed at.
+    /// The icon under a point in the stage, or -1. Hit boxes use resting target angles and scales so hover
+    /// emphasis never shifts the geometry. Clicks favor the focused icon, which is drawn in front.
     /// </summary>
-    public int ItemAt(Vector2 point)
+    public int ItemAt(Vector2 point, bool forClick = false)
     {
+        int foreground = forClick ? Focused : _selected;
         float best = float.MaxValue;
         int found = -1;
         for (int index = 0; index < _items.Count; index++)
@@ -842,10 +842,10 @@ internal sealed class AppRing : ISwitcherView
             var offset = Vector2.Abs(point - position);
             if (offset.X > halfEdge || offset.Y > halfEdge)
                 continue;
+            if (index == foreground)
+                return index;
             float distance = offset.LengthSquared();
-            if (index == _selected)
-                return index; // The 12-o'clock selected tile is largest and drawn above its neighbors.
-            if (distance < best)
+            if (index == _selected || (distance < best && (found < 0 || found != _selected)))
             {
                 best = distance;
                 found = index;

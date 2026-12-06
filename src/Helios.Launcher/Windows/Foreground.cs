@@ -72,7 +72,7 @@ internal static class Foreground
     private static (RectInt32 Monitor, RectInt32 WorkArea, double Scale) ReadMonitorMetrics(nint monitor)
     {
         if (monitor == 0)
-            return (default, default, 1);
+            return default;
         var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
         var bounds = default(RectInt32);
         var work = default(RectInt32);
@@ -83,7 +83,7 @@ internal static class Foreground
             bounds = new RectInt32(m.Left, m.Top, m.Right - m.Left, m.Bottom - m.Top);
             work = new RectInt32(w.Left, w.Top, w.Right - w.Left, w.Bottom - w.Top);
         }
-        double scale = GetDpiForMonitor(monitor, 0, out uint dpi, out _) == 0 && dpi > 0 ? dpi / 96.0 : 1;
+        double scale = GetDpiForMonitor(monitor, 0, out uint dpi, out _) == 0 ? dpi / 96.0 : 0;
         return (bounds, work, scale);
     }
 

@@ -184,10 +184,7 @@ public sealed partial class SwitcherWindow : Window
         if (_compactRing)
         {
             _ringLayout = RingLayout.WindowLayout(_windows.Count, monitor.Width / initialScale, monitor.Height / initialScale);
-            var placed = SwitcherPlacement.PlaceNearCursor(cursor, ToPixelRect(effectiveClamp), initialScale,
-                _ringLayout, centerInBounds: controller || Inspection.Enabled);
-            var windowRect = new RectInt32(placed.X, placed.Y, placed.Width, placed.Height);
-            AppWindow.MoveAndResize(Inspection.Enabled ? Inspection.OffScreen(windowRect) : windowRect);
+            PlaceCompactWindow(initialScale);
         }
         else
         {
@@ -229,10 +226,7 @@ public sealed partial class SwitcherWindow : Window
         if (_compactRing && monitorScale <= 0 && Math.Abs(scale - initialScale) > 0.01)
         {
             _ringLayout = RingLayout.WindowLayout(_windows.Count, monitor.Width / scale, monitor.Height / scale);
-            var placed = SwitcherPlacement.PlaceNearCursor(cursor, ToPixelRect(effectiveClamp), scale,
-                _ringLayout, centerInBounds: controller || Inspection.Enabled);
-            var windowRect = new RectInt32(placed.X, placed.Y, placed.Width, placed.Height);
-            AppWindow.MoveAndResize(Inspection.Enabled ? Inspection.OffScreen(windowRect) : windowRect);
+            PlaceCompactWindow(scale);
             Root.UpdateLayout();
         }
         double width = _compactRing
@@ -254,6 +248,11 @@ public sealed partial class SwitcherWindow : Window
         RenderHints();
         // In compact Ring mode CaptionBacking owns the single initial reveal; avoid double-sliding Caption inside it.
         UpdateCaption(0, animate: !_compactRing);
+        if (_compactRing && FitCompactCaption())
+        {
+            PlaceCompactWindow(scale);
+            Root.UpdateLayout();
+        }
         _open = true;
         if (!Inspection.Enabled)
         {
@@ -298,9 +297,8 @@ public sealed partial class SwitcherWindow : Window
             return;
         _appliedScale = scale;
         _ringLayout = RingLayout.WindowLayout(_windows.Count, _targetMonitor.Width / scale, _targetMonitor.Height / scale);
-        var placed = SwitcherPlacement.PlaceNearCursor(_cursor, ToPixelRect(_clampBounds), scale,
-            _ringLayout, centerInBounds: _controller);
-        AppWindow.MoveAndResize(new RectInt32(placed.X, placed.Y, placed.Width, placed.Height));
+        FitCompactCaption();
+        PlaceCompactWindow(scale);
         Layout(_ringLayout.WindowWidth, _ringLayout.WindowHeight);
         MeasureView();
         if (_preview is not null)
@@ -308,6 +306,14 @@ public sealed partial class SwitcherWindow : Window
     }
 
     private static PixelRect ToPixelRect(RectInt32 rect) => new(rect.X, rect.Y, rect.Width, rect.Height);
+
+    private void PlaceCompactWindow(double scale)
+    {
+        var placed = SwitcherPlacement.PlaceNearCursor(_cursor, ToPixelRect(_clampBounds), scale,
+            _ringLayout, centerInBounds: _controller || Inspection.Enabled);
+        var rect = new RectInt32(placed.X, placed.Y, placed.Width, placed.Height);
+        AppWindow.MoveAndResize(Inspection.Enabled ? Inspection.OffScreen(rect) : rect);
+    }
 
     /// <summary>
     /// The headless test run: frames through the opening, a turn to the next app, a pointer-style turn and the
@@ -570,9 +576,7 @@ public sealed partial class SwitcherWindow : Window
             double captionTop = Math.Min(_ringLayout.CaptionTop, Math.Max(0, height - _ringLayout.CaptionHeight));
             CaptionBacking.VerticalAlignment = VerticalAlignment.Top;
             CaptionBacking.Margin = new Thickness(16, captionTop, 16, 0);
-            var ringMargin = CaptionBacking.Margin;
-            var ringPadding = CaptionBacking.Padding;
-            WindowTitle.MaxWidth = Math.Max(160, width - ringMargin.Left - ringMargin.Right - ringPadding.Left - ringPadding.Right);
+            SetCompactCaptionWidth(width);
             return;
         }
 
@@ -590,6 +594,34 @@ public sealed partial class SwitcherWindow : Window
         var margin = CaptionBacking.Margin;
         var padding = CaptionBacking.Padding;
         WindowTitle.MaxWidth = Math.Max(200, width - margin.Left - margin.Right - padding.Left - padding.Right);
+    }
+
+    private void SetCompactCaptionWidth(double width)
+    {
+        var margin = CaptionBacking.Margin;
+        var padding = CaptionBacking.Padding;
+        var border = CaptionBacking.BorderThickness;
+        double available = width - margin.Left - margin.Right - padding.Left - padding.Right - border.Left - border.Right;
+        WindowTitle.MaxWidth = CompactHints.MaxWidth = Math.Max(0, available);
+    }
+
+    private bool FitCompactCaption()
+    {
+        if (CompactHints.Visibility != Visibility.Visible)
+            return false;
+
+        // Measure the full caption without the current window's height limit, including wrapped hints.
+        SetCompactCaptionWidth(_ringLayout.WindowWidth);
+        Caption.Measure(new global::Windows.Foundation.Size(CompactHints.MaxWidth, double.PositiveInfinity));
+        var padding = CaptionBacking.Padding;
+        var border = CaptionBacking.BorderThickness;
+        double height = Math.Ceiling(Caption.DesiredSize.Height + padding.Top + padding.Bottom + border.Top + border.Bottom);
+        double extra = height - _ringLayout.CaptionHeight;
+        if (extra <= 0)
+            return false;
+
+        _ringLayout = _ringLayout with { CaptionHeight = height, WindowHeight = _ringLayout.WindowHeight + extra };
+        return true;
     }
 
     private void ApplyCaptionChrome()
@@ -837,7 +869,7 @@ public sealed partial class SwitcherWindow : Window
     private void PressAt(global::Windows.Foundation.Point point)
     {
         var position = new Vector2((float)point.X, (float)point.Y);
-        int index = _view.ItemAt(position);
+        int index = _view.ItemAt(position, forClick: true);
         if (index >= 0)
         {
             Finish(animate: true, activate: _windows[index], chosen: index);

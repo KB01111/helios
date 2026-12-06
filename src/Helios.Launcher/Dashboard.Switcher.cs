@@ -136,7 +136,7 @@ public sealed partial class Dashboard
             var targetWork = pointer.WorkArea.Width > 0 ? pointer.WorkArea : (pointer.Monitor.Width > 0 ? pointer.Monitor : frontWork);
             bool coversTarget = front.CoversMonitor && targetMonitor == frontMonitor;
             clampBounds = coversTarget ? targetMonitor : targetWork;
-            targetScale = pointer.Scale > 0 ? pointer.Scale : frontScale;
+            targetScale = pointer.Scale;
             cursor = pointer.Cursor;
         }
 

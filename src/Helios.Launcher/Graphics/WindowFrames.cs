@@ -303,7 +303,7 @@ internal sealed class WindowFrames : ISwitcherView
         Motion.After(210, Finish);
     }
 
-    public int ItemAt(Vector2 point)
+    public int ItemAt(Vector2 point, bool forClick = false)
     {
         for (int index = 0; index < _frames.Count; index++)
         {
