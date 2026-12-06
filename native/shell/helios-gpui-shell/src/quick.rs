@@ -171,14 +171,16 @@ mod imp {
         })
     }
 
-    pub fn set_muted(muted: bool) -> Option<Audio> {
-        let _guard = AUDIO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    /// Reads and flips the default speaker's mute state under [`AUDIO_LOCK`], returning the confirmed [`Audio`] state.
+    pub fn toggle_muted_audio() -> Option<Audio> {
         with_mta(|| {
             let endpoint = endpoint().ok()?;
-            // SAFETY: as above.
-            unsafe {
-                let _ = endpoint.SetMute(muted, &CONTEXT);
-            }
+            // SAFETY: getters/setters on a live COM interface inside MTA.
+            toggle_muted_with(
+                || unsafe { Ok(endpoint.GetMute().map_err(|_| ())?.as_bool()) },
+                |muted| unsafe { endpoint.SetMute(muted, &CONTEXT).map_err(|_| ()) },
+            )
+            .ok()?;
             read_audio(&endpoint)
         })
     }

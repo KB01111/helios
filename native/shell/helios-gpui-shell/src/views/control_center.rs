@@ -153,14 +153,14 @@ impl<T> Default for Writes<T> {
 
 enum AudioEdit {
     Volume(f32),
-    Mute(bool),
+    ToggleMute,
 }
 
 impl AudioEdit {
     fn apply(self) -> Option<Audio> {
         match self {
             Self::Volume(volume) => quick::set_volume(volume),
-            Self::Mute(muted) => quick::set_muted(muted),
+            Self::ToggleMute => quick::toggle_muted_audio(),
         }
     }
 }
@@ -334,7 +334,7 @@ impl ControlCenter {
         let current = order.iter().position(|slot| self.handle(*slot).is_focused(window));
         let focused = current.map(|index| order[index]);
         let slider = match focused {
-            Some(Slot::Volume) => self.audio.map(|audio| (Slot::Volume, if audio.muted { 0. } else { audio.volume })),
+            Some(Slot::Volume) => self.audio.map(|audio| (Slot::Volume, audio.volume)),
             Some(Slot::Brightness) => self.brightness.map(|percent| (Slot::Brightness, f32::from(percent) / 100.)),
             _ => None,
         };
@@ -361,6 +361,7 @@ impl ControlCenter {
             _ => return,
         };
         if let Some(slot) = order.get(next) {
+            self.focus_target = None;
             window.focus(self.handle(*slot), cx);
         }
         cx.stop_propagation();
@@ -378,6 +379,14 @@ impl ControlCenter {
         self.open = open;
         if open {
             self.opened += 1;
+            if !self.audio_writes.active
+                && let Some(change) = self.store.read(cx).last_volume
+            {
+                let audio = Some(Audio { volume: change.volume, muted: change.muted });
+                self.audio = audio;
+                self.confirmed_audio = audio;
+                self.audio_unconfirmed = false;
+            }
         }
         self.store.update(cx, |store, _| store.set_control_center_open(open));
         cx.notify();
@@ -549,10 +558,9 @@ impl ControlCenter {
     fn toggle_mute(&mut self, cx: &mut Context<Self>) {
         let Some(audio) = self.audio.as_mut() else { return };
         audio.muted = !audio.muted;
-        let muted = audio.muted;
         self.audio_generation.edit += 1;
         self.queue_write(
-            AudioEdit::Mute(muted),
+            AudioEdit::ToggleMute,
             |this| &mut this.audio_writes,
             AudioEdit::apply,
             Self::finish_audio_writes,

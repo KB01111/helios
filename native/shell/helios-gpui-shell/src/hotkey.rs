@@ -122,14 +122,18 @@ pub fn keystroke(spec: &str) -> Option<String> {
             out.push_str(name);
         }
     }
-    out.push_str(&key.to_ascii_lowercase());
+    if is_function_key(hotkey.vk) {
+        out.push_str(&format!("f{}", hotkey.vk - 0x70 + 1));
+    } else {
+        out.push_str(&key.to_ascii_lowercase());
+    }
     Some(out)
 }
 
 /// Returns the existing shell feature that already owns `spec`, if any.
 pub fn shell_conflict(spec: &str) -> Option<&'static str> {
-    let canonical = keystroke(spec)?;
-    SHELL_BINDINGS.iter().find_map(|&(binding, owner)| (binding == canonical).then_some(owner))
+    let parsed = parse(spec).ok()?;
+    SHELL_BINDINGS.iter().find_map(|&(binding, owner)| (parse(binding).ok() == Some(parsed)).then_some(owner))
 }
 
 /// Returns a non-conflicting in-window fallback shortcut, avoiding `taken` if another app already owns it.
@@ -195,6 +199,8 @@ mod tests {
         assert_eq!(shell_conflict("ctrl-space"), Some("All apps drawer"));
         assert_eq!(shell_conflict("Shift-Ctrl-F"), Some("performance readout"));
         assert_eq!(shell_conflict("F11"), Some("Helios window mode"));
+        assert_eq!(shell_conflict("f011"), Some("Helios window mode"));
+        assert_eq!(keystroke("f011").as_deref(), Some("f11"));
         assert_eq!(shell_conflict("shift-f10"), Some("context menu"));
         assert_eq!(shell_conflict("alt-space"), None);
         assert_eq!(shell_conflict("ctrl-shift-k"), None);

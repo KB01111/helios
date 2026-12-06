@@ -295,12 +295,13 @@ impl Palette {
     }
 
     /// Re-ranks for the current query. Keeps the selected result when it is still there (a window opening in
-    /// the background must not move the highlight under the user).
+    /// the background must not move the highlight under the user, even if its title changed).
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let previous = self.results.get(self.selected).map(|e| e.target.target.clone());
         self.results = palette::rank(candidates(self.store.read(cx), &self.query), &self.query, LIMIT);
-        self.selected =
-            previous.and_then(|target| self.results.iter().position(|e| e.target.target == target)).unwrap_or(0);
+        self.selected = previous
+            .and_then(|target| self.results.iter().position(|e| same_target(&e.target.target, &target)))
+            .unwrap_or(0);
         self.scroll.scroll_to_item(self.selected);
         cx.notify();
     }
@@ -749,9 +750,17 @@ impl Render for Palette {
     }
 }
 
+fn same_target(left: &Target, right: &Target) -> bool {
+    match (left, right) {
+        (Target::Window(a), Target::Window(b)) => (a.hwnd, a.pid) == (b.hwnd, b.pid),
+        _ => left == right,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::is_local_drive_path;
+    use super::{Target, is_local_drive_path, same_target};
+    use crate::win32::TaskWindow;
     use std::path::Path;
 
     #[test]
@@ -761,5 +770,38 @@ mod tests {
         assert!(!is_local_drive_path(Path::new(r"\\server\share\helios")));
         assert!(!is_local_drive_path(Path::new(r"\\?\UNC\server\share")));
         assert!(!is_local_drive_path(Path::new("relative/path")));
+    }
+
+    #[test]
+    fn window_selection_matches_by_hwnd_and_pid_across_title_changes() {
+        let before = Target::Window(TaskWindow {
+            hwnd: 42,
+            pid: 900,
+            title: "Inbox (1)".into(),
+            exe: r"C:\app.exe".into(),
+            app_id: None,
+            focused: false,
+            minimized: false,
+        });
+        let renamed = Target::Window(TaskWindow {
+            hwnd: 42,
+            pid: 900,
+            title: "Inbox (2)".into(),
+            exe: r"C:\app.exe".into(),
+            app_id: None,
+            focused: false,
+            minimized: false,
+        });
+        let other = Target::Window(TaskWindow {
+            hwnd: 42,
+            pid: 901,
+            title: "Inbox (2)".into(),
+            exe: r"C:\app.exe".into(),
+            app_id: None,
+            focused: false,
+            minimized: false,
+        });
+        assert!(same_target(&before, &renamed));
+        assert!(!same_target(&before, &other));
     }
 }
