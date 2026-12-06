@@ -81,6 +81,9 @@ pub struct ShellState {
     pub widgets: WidgetLayout,
     /// What the desktop draws under everything: the Blue Space sky or the Windows wallpaper.
     pub wallpaper: WallpaperSource,
+    /// The system-wide Quick Access shortcut in GPUI's form (`alt-space`, `ctrl-shift-k`); empty disables the
+    /// global shortcut and keeps the in-window fallback (`ctrl-shift-p`). Read at start.
+    pub quick_access_shortcut: String,
 }
 
 impl Default for ShellState {
@@ -95,6 +98,7 @@ impl Default for ShellState {
             wake: "07:00".into(),
             widgets: WidgetLayout::default(),
             wallpaper: WallpaperSource::default(),
+            quick_access_shortcut: crate::hotkey::DEFAULT.into(),
         }
     }
 }
@@ -274,6 +278,19 @@ mod tests {
         assert!(!state.toggle_app("app"));
         state.save(&path).unwrap();
         assert_eq!(ShellState::load(&path).pinned_apps, Some(Vec::new()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn loads_legacy_state_without_quick_access_shortcut() {
+        let dir = scratch("legacy");
+        let path = dir.join(FILE_NAME);
+        std::fs::write(&path, r#"{"telemetryVisible":true,"wake":"08:30","windowed":true}"#).unwrap();
+        let loaded = ShellState::load(&path);
+        assert!(loaded.telemetry_visible);
+        assert!(loaded.windowed);
+        assert_eq!(loaded.wake, "08:30");
+        assert_eq!(loaded.quick_access_shortcut, crate::hotkey::DEFAULT);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

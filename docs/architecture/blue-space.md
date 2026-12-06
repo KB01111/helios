@@ -11,6 +11,7 @@ every surface, records where the two shells' tokens disagreed, and states the ru
 | Top bar, telemetry readout | GPUI | `views/top_bar.rs`, `views/telemetry.rs` |
 | Desktop widgets (grid canvas) | GPUI | `views/desktop.rs` (canvas), `views/cards.rs` (widget bodies), `widget_grid.rs` (layout rules) |
 | Desktop icons, All apps drawer | GPUI | `views/apps.rs` |
+| Quick Access palette | GPUI | `views/palette.rs`, `palette.rs`, `hotkey.rs` |
 | Dock and live window previews | GPUI + DWM | `views/dock.rs`, `views/dock_preview.rs` (`DwmRegisterThumbnail`) |
 | Menus and tooltips | GPUI | `views/widgets.rs` |
 | Hub: Settings, Library, console Home (Play/Games) | WinUI 3 | `src/Helios.Launcher/Dashboard*.cs`, `Dashboard.xaml` |
@@ -115,7 +116,10 @@ The hero banner and the scrolling card rail are gone. The right-hand side of the
   floating islands. The Helios menu and the workspace pills sit on the left, the clock and date in the center, and the
   telemetry micro-readout, status icons and the Control Center trigger on the right.
 - **Control Center:** a Layer 2 popover from the status cluster with toggles, sound and brightness sliders and
-  Settings links. It closes on Escape, on a click outside, on Home and when the drawer opens.
+  Settings links. It closes on Escape, on a click outside, on Home and when the drawer or Quick Access opens. It is
+  fully keyboard driven (Tab, arrows on sliders, Enter/Space) and Escape returns focus to where it came from.
+- **Quick Access:** a Layer 2 panel in the upper third (640 px, 48 px rows, a 140 ms fade and lift) over a light
+  scrim. The selected row takes the accent fill and outline; kind labels sit at the right, key hints in the footer.
 - **Dock:** a floating glass pill with the 16 px radius, running-app dots, restrained magnification and DWM live
   previews. The orb is a flat accent disc with no idle glow.
 - **Desktop icons:** hover brightens the hairline and lifts the glass a shade; the accent ring marks selection only.

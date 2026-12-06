@@ -61,7 +61,7 @@ impl TopBar {
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let from_index = index_of(store.read(cx).state.mode);
         let control_center_trigger = cx.focus_handle().tab_stop(true);
-        let control_center = cx.new(|cx| ControlCenter::new(store.clone(), control_center_trigger.clone(), cx));
+        let control_center = cx.new(|cx| ControlCenter::new(store.clone(), control_center_trigger.clone(), window, cx));
         let subscriptions = vec![
             cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
             cx.observe(&control_center, |_, _, cx| cx.notify()),
@@ -277,7 +277,17 @@ impl TopBar {
                 let window_mode = store.clone();
                 let readout = store.clone();
                 let home = store.clone();
+                let quick = store.clone();
+                let quick_shortcut = {
+                    let store = store.read(cx);
+                    store.quick_access_hotkey.as_deref().or(store.quick_access_local_shortcut.as_deref())
+                };
+                let quick_label = match quick_shortcut {
+                    Some(shortcut) => format!("Quick Access ({shortcut})"),
+                    None => "Quick Access".to_string(),
+                };
                 vec![
+                    MenuItem::new(quick_label, move |_, cx| quick.update(cx, |store, cx| store.set_palette(true, cx))),
                     MenuItem::new("Helios Settings…", move |_, cx| {
                         settings.update(cx, |store, cx| store.open_settings(None, cx));
                     }),
