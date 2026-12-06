@@ -71,11 +71,10 @@ impl ProjectsCard {
     }
 }
 
-fn open_terminal(folder: &std::path::Path) {
+pub(super) fn open_terminal(folder: &std::path::Path) -> std::io::Result<()> {
     let quoted = format!("-d \"{}\"", folder.display());
-    if win32::shell_open("wt.exe", None, Some(&quoted), None).is_err() {
-        let _ = win32::shell_open("cmd.exe", None, None, Some(folder));
-    }
+    win32::shell_open("wt.exe", None, Some(&quoted), None)
+        .or_else(|_| win32::shell_open("cmd.exe", None, None, Some(folder)))
 }
 
 fn find_terminal_command_in(command: &str, path_env: &std::ffi::OsStr) -> Option<std::path::PathBuf> {
@@ -99,7 +98,7 @@ fn find_terminal_command_in(command: &str, path_env: &std::ffi::OsStr) -> Option
     None
 }
 
-fn open_project_coding_app(app: &CodingApp, folder: &std::path::Path) -> std::io::Result<()> {
+pub(super) fn open_project_coding_app(app: &CodingApp, folder: &std::path::Path) -> std::io::Result<()> {
     if let Some(tool) = app.target.strip_prefix("terminal:") {
         // Mirror ProductivityApps.TerminalTools. Never pass arbitrary snapshot text to PowerShell.
         let command = match tool {
@@ -250,7 +249,7 @@ fn project_row(
                     glyph::TERMINAL,
                     "Terminal here",
                     move |_, _| {
-                        open_terminal(&terminal);
+                        let _ = open_terminal(&terminal);
                     },
                 ))
                 .child(icon_button(

@@ -1,0 +1,807 @@
+//! Quick Access: the keyboard palette for what you do all day. One field searches apps, open windows, pinned
+//! project folders and Helios commands; Enter runs the selected result. It opens from anywhere with the
+//! `quickAccessShortcut` (Alt+Space by default), and Escape hands the foreground back to the app it came from.
+//! Only "Helios settings" starts the WinUI hub; everything else happens here. Ranking lives in `crate::palette`.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    Animation, AnimationExt, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, FontWeight,
+    ImageSource, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, ease_out_quint, img, point, px,
+};
+use helios_ipc::shell::ShellMode;
+use helios_theme::Theme;
+
+use crate::palette::{self, Entry, Kind};
+use crate::store::{ControlCenterFocus, Store, StoreEvent};
+use crate::theme::{ThemeGlobal, glyph, hsla, icon, mono, theme};
+use crate::win32::{self, AppEntry, TaskWindow};
+
+const WIDTH: f32 = 640.;
+const ROW_HEIGHT: f32 = 48.;
+const VISIBLE_ROWS: usize = 8;
+const LIMIT: usize = 60;
+const MAX_QUERY: usize = 96;
+/// Apps on the empty palette, after windows and projects: the dock's and the desktop's pins.
+const FEATURED_APPS: usize = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Command {
+    ControlCenter,
+    Sound,
+    Mute,
+    AllApps,
+    Mode(ShellMode),
+    Home,
+    EditWidgets,
+    Telemetry,
+    Windowed,
+    HeliosSettings,
+    WindowsSettings,
+    Lock,
+    DisplayOff,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Target {
+    App(AppEntry),
+    Window(TaskWindow),
+    Project(PathBuf),
+    Command(Command),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Glyph {
+    Static(&'static str),
+    /// A shell icon, by cache key and parsing name (as the dock and the grid load them).
+    Shell {
+        key: String,
+        source: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Row {
+    target: Target,
+    glyph: Glyph,
+}
+
+fn command(title: &str, detail: &str, keywords: &str, glyph: &'static str, command: Command) -> Entry<Row> {
+    Entry {
+        kind: Kind::Command,
+        title: title.into(),
+        detail: detail.into(),
+        keywords: keywords.into(),
+        target: Row { target: Target::Command(command), glyph: Glyph::Static(glyph) },
+    }
+}
+
+fn commands(store: &Store) -> Vec<Entry<Row>> {
+    let state = &store.state;
+    let mode = |m: ShellMode, name: &str, glyph: &'static str| {
+        let current = state.mode == m;
+        command(
+            &format!("{name} mode"),
+            if current { "The current mode" } else { "Switch the desktop" },
+            "workspace mode desktop",
+            glyph,
+            Command::Mode(m),
+        )
+    };
+    vec![
+        command(
+            "Control Center",
+            "Wi-Fi, Bluetooth, sound and brightness",
+            "quick settings wifi bluetooth brightness battery",
+            glyph::CONTROLS,
+            Command::ControlCenter,
+        ),
+        command(
+            "Sound",
+            "Set the volume with the arrow keys",
+            "volume audio speaker loud quiet",
+            glyph::VOLUME,
+            Command::Sound,
+        ),
+        command("Mute or unmute", "The default speaker", "sound volume silence audio", glyph::MUTED, Command::Mute),
+        command(
+            "All apps",
+            "Browse every installed app",
+            "drawer start applications programs",
+            glyph::ALL_APPS,
+            Command::AllApps,
+        ),
+        mode(ShellMode::Work, "Work", glyph::CODE),
+        mode(ShellMode::Play, "Play", glyph::MUSIC),
+        mode(ShellMode::Games, "Games", glyph::PLAY),
+        command("Home", "Close overlays and scroll to the top", "desktop reset top", glyph::HOME, Command::Home),
+        command(
+            "Edit widgets",
+            "Move, add and hide desktop widgets",
+            "layout customize desktop",
+            glyph::ADD,
+            Command::EditWidgets,
+        ),
+        command(
+            if state.telemetry_visible { "Hide performance readout" } else { "Show performance readout" },
+            "Frames per second and frame time",
+            "fps telemetry performance frame",
+            glyph::PULSE,
+            Command::Telemetry,
+        ),
+        command(
+            if state.windowed { "Fill the screen" } else { "Show Helios in a window" },
+            "Helios mode (F11)",
+            "helios mode fullscreen windowed preview f11",
+            if state.windowed { glyph::FULL_SCREEN } else { glyph::WINDOWED },
+            Command::Windowed,
+        ),
+        command(
+            "Helios settings",
+            "Opens the Helios hub",
+            "preferences theme accent library xbox hub",
+            glyph::LOGO,
+            Command::HeliosSettings,
+        ),
+        command(
+            "Windows Settings",
+            "System settings",
+            "ms-settings control panel preferences",
+            glyph::SETTINGS,
+            Command::WindowsSettings,
+        ),
+        command("Lock", "Lock the PC", "sign out away", glyph::LOCK, Command::Lock),
+        command("Turn off display", "Wakes on input", "screen monitor sleep", glyph::DISPLAY, Command::DisplayOff),
+    ]
+}
+
+fn app_entry(app: &AppEntry) -> Entry<Row> {
+    let file = app.target.as_deref().and_then(|t| std::path::Path::new(t).file_stem()).map(|s| s.to_string_lossy());
+    Entry {
+        kind: Kind::App,
+        title: app.name.clone(),
+        detail: "App".into(),
+        keywords: file.map(|f| f.into_owned()).unwrap_or_default(),
+        target: Row {
+            target: Target::App(app.clone()),
+            glyph: Glyph::Shell { key: app.id.clone(), source: app.launch_uri() },
+        },
+    }
+}
+
+fn window_entries(store: &Store) -> Vec<Entry<Row>> {
+    store
+        .windows()
+        .iter()
+        .map(|window| {
+            let group = store.dock.iter().find(|group| group.windows.iter().any(|w| w.hwnd == window.hwnd));
+            let app_name = group.map(|g| g.title.clone()).unwrap_or_default();
+            let exe = std::path::Path::new(&window.exe).file_stem().map(|s| s.to_string_lossy().into_owned());
+            let glyph = match group {
+                Some(group) => Glyph::Shell { key: group.key.clone(), source: group.icon_source.clone() },
+                None => Glyph::Static(glyph::MONITOR),
+            };
+            Entry {
+                kind: Kind::Window,
+                title: window.title.clone(),
+                detail: if app_name.is_empty() || app_name == window.title {
+                    "Open window".into()
+                } else {
+                    format!("{app_name} · open window")
+                },
+                keywords: format!("{app_name} {}", exe.unwrap_or_default()),
+                target: Row { target: Target::Window(window.clone()), glyph },
+            }
+        })
+        .collect()
+}
+
+/// Local Windows drive roots only (such as `C:\dev\app`), rejecting UNC/network paths to avoid stalls and credential
+/// prompts when opening or scanning project folders.
+fn is_local_drive_path(path: &std::path::Path) -> bool {
+    let raw = path.to_string_lossy();
+    let bytes = raw.as_bytes();
+    bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && (bytes[2] == b'\\' || bytes[2] == b'/')
+}
+
+fn project_entries(store: &Store) -> Vec<Entry<Row>> {
+    store
+        .projects
+        .iter()
+        .filter(|project| is_local_drive_path(&project.path))
+        .map(|project| Entry {
+            kind: Kind::Project,
+            title: project.name.clone(),
+            detail: match &project.branch {
+                Some(branch) => format!("{} · {branch}", project.short_path),
+                None => project.short_path.clone(),
+            },
+            keywords: format!("{} project folder", project.short_path),
+            target: Row { target: Target::Project(project.path.clone()), glyph: Glyph::Static(glyph::FOLDER) },
+        })
+        .collect()
+}
+
+/// Everything the palette can search, and the shorter list it shows before you type.
+fn candidates(store: &Store, query: &str) -> Vec<Entry<Row>> {
+    let mut entries = window_entries(store);
+    entries.extend(project_entries(store));
+    if query.trim().is_empty() {
+        entries.extend(store.quick_launch_apps(FEATURED_APPS).iter().map(app_entry));
+        entries.extend(commands(store));
+    } else {
+        entries.extend(commands(store));
+        entries.extend(store.apps.iter().map(app_entry));
+    }
+    entries
+}
+
+fn kind_label(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Window => "Window",
+        Kind::App => "App",
+        Kind::Project => "Folder",
+        Kind::Command => "Helios",
+    }
+}
+
+pub struct Palette {
+    store: Entity<Store>,
+    focus: FocusHandle,
+    scroll: ScrollHandle,
+    query: String,
+    selected: usize,
+    results: Vec<Entry<Row>>,
+    /// Counts openings, so each plays the entrance once.
+    opened: u64,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Palette {
+    pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
+        let subscriptions = vec![
+            cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
+            cx.subscribe(&store, |this, store, event, cx| {
+                let open = store.read(cx).palette_open;
+                match event {
+                    StoreEvent::Palette if open => {
+                        this.opened += 1;
+                        this.query.clear();
+                        this.results.clear();
+                        this.selected = 0;
+                        this.refresh(cx);
+                    }
+                    StoreEvent::Apps | StoreEvent::Running | StoreEvent::Projects | StoreEvent::Mode if open => {
+                        this.refresh(cx)
+                    }
+                    StoreEvent::Icons if open => cx.notify(),
+                    _ => {}
+                }
+            }),
+        ];
+        Self {
+            store,
+            focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+            query: String::new(),
+            selected: 0,
+            results: Vec::new(),
+            opened: 0,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// Re-ranks for the current query. Keeps the selected result when it is still there (a window opening in
+    /// the background must not move the highlight under the user, even if its title changed).
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let previous = self.results.get(self.selected).map(|e| e.target.target.clone());
+        self.results = palette::rank(candidates(self.store.read(cx), &self.query), &self.query, LIMIT);
+        self.selected = previous
+            .and_then(|target| self.results.iter().position(|e| same_target(&e.target.target, &target)))
+            .unwrap_or(0);
+        self.scroll.scroll_to_item(self.selected);
+        cx.notify();
+    }
+
+    fn set_query(&mut self, query: String, cx: &mut Context<Self>) {
+        self.query = query;
+        self.selected = 0;
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        self.results = palette::rank(candidates(self.store.read(cx), &self.query), &self.query, LIMIT);
+        cx.notify();
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        self.store.update(cx, |store, cx| store.set_palette(false, cx));
+    }
+
+    fn run(&mut self, index: usize, modifiers: gpui::Modifiers, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.results.get(index).map(|e| e.target.target.clone()) else { return };
+        let store = self.store.clone();
+        match row {
+            Target::App(app) => store.update(cx, |store, cx| {
+                store.set_palette(false, cx);
+                store.launch(&app, modifiers.control && modifiers.shift, cx);
+            }),
+            Target::Window(task) => store.update(cx, |store, cx| {
+                store.set_palette(false, cx);
+                if !store.focus_window(&task) {
+                    let message = format!("Could not switch to {} — the window may have closed.", task.title);
+                    eprintln!("helios-gpui-shell: {message}");
+                    store.notice = Some(message);
+                    store.refresh_windows_now(cx);
+                    cx.emit(StoreEvent::Hub);
+                }
+            }),
+            Target::Project(folder) => store.update(cx, |store, cx| {
+                store.set_palette(false, cx);
+                let result = if !is_local_drive_path(&folder) {
+                    Err(std::io::Error::other("project folders must be on a local Windows drive"))
+                } else {
+                    let coding = store.coding_app.clone();
+                    if modifiers.shift {
+                        super::cards::open_terminal(&folder)
+                    } else if let (Some(app), false) = (coding, modifiers.control) {
+                        super::cards::open_project_coding_app(&app, &folder)
+                    } else {
+                        win32::shell_open(&folder.display().to_string(), None, None, None)
+                    }
+                };
+                match result {
+                    Ok(()) => store.clear_summoner(),
+                    Err(error) => {
+                        let message = format!("Could not open {}: {error}", folder.display());
+                        eprintln!("helios-gpui-shell: {message}");
+                        store.notice = Some(message);
+                        cx.emit(StoreEvent::Hub);
+                    }
+                }
+            }),
+            Target::Command(command) => self.run_command(command, window, cx),
+        }
+    }
+
+    fn run_command(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        self.store.update(cx, |store, cx| {
+            store.set_palette(false, cx);
+            match command {
+                Command::ControlCenter => store.open_control_center_at(ControlCenterFocus::First, cx),
+                Command::Sound => store.open_control_center_at(ControlCenterFocus::Volume, cx),
+                Command::Mute => {
+                    let summoner = store.summoned_from;
+                    let generation = store.summon_generation;
+                    let toggle = cx.background_spawn(async { crate::quick::toggle_muted() });
+                    cx.spawn(async move |this, cx| {
+                        let result = toggle.await;
+                        let _ = this.update(cx, |store, cx| match result {
+                            Ok(_) => {
+                                if summoner.is_some()
+                                    && store.summoned_from == summoner
+                                    && store.summon_generation == generation
+                                    && !store.palette_open
+                                    && !store.control_center_open
+                                    && store.drawer.is_none()
+                                {
+                                    store.return_to_summoner();
+                                }
+                            }
+                            Err(error) => {
+                                let message = format!("Could not toggle mute: {error}");
+                                eprintln!("helios-gpui-shell: {message}");
+                                store.notice = Some(message);
+                                cx.emit(StoreEvent::Hub);
+                            }
+                        });
+                    })
+                    .detach();
+                }
+                Command::AllApps => store.set_drawer(Some(Default::default()), cx),
+                Command::Mode(mode) => {
+                    store.clear_summoner();
+                    store.set_mode(mode, cx);
+                }
+                Command::Home => store.reset_view(cx),
+                Command::EditWidgets => store.set_editing_widgets(true, cx),
+                Command::Telemetry => store.toggle_telemetry(cx),
+                Command::Windowed => store.toggle_windowed(window, cx),
+                Command::HeliosSettings => store.open_settings(None, cx),
+                Command::WindowsSettings => match win32::shell_open("ms-settings:", None, None, None) {
+                    Ok(()) => store.clear_summoner(),
+                    Err(error) => {
+                        let message = format!("Could not open Windows Settings: {error}");
+                        eprintln!("helios-gpui-shell: {message}");
+                        store.notice = Some(message);
+                        cx.emit(StoreEvent::Hub);
+                    }
+                },
+                Command::Lock => match win32::lock() {
+                    Ok(()) => store.clear_summoner(),
+                    Err(error) => {
+                        let message = format!("Could not lock the PC: {error}");
+                        eprintln!("helios-gpui-shell: {message}");
+                        store.notice = Some(message);
+                        cx.emit(StoreEvent::Hub);
+                    }
+                },
+                Command::DisplayOff => {
+                    if let Some(hwnd) = store.hwnd {
+                        win32::display_off(hwnd);
+                    }
+                }
+            }
+        });
+    }
+
+    fn select(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index != self.selected {
+            self.selected = index;
+            self.scroll.scroll_to_item(index);
+            cx.notify();
+        }
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        let modifiers = keystroke.modifiers;
+        match keystroke.key.as_str() {
+            "enter" => self.run(self.selected, modifiers, window, cx),
+            key @ ("up" | "down" | "pageup" | "pagedown") => {
+                let next = palette::step(self.selected, self.results.len(), key, VISIBLE_ROWS - 1);
+                self.select(next, cx);
+            }
+            "tab" => {
+                let key = if modifiers.shift { "up" } else { "down" };
+                let next = palette::step(self.selected, self.results.len(), key, 1);
+                self.select(next, cx);
+            }
+            "n" | "j" if modifiers.control && !modifiers.shift && !modifiers.alt => {
+                let next = palette::step(self.selected, self.results.len(), "down", 1);
+                self.select(next, cx);
+            }
+            "p" | "k" if modifiers.control && !modifiers.shift && !modifiers.alt => {
+                let next = palette::step(self.selected, self.results.len(), "up", 1);
+                self.select(next, cx);
+            }
+            "backspace" if modifiers.control => self.set_query(String::new(), cx),
+            "backspace" => {
+                let mut query = self.query.clone();
+                query.pop();
+                self.set_query(query, cx);
+            }
+            _ => {
+                if modifiers.control || modifiers.alt || modifiers.platform {
+                    return;
+                }
+                if let Some(typed) = keystroke.key_char.as_ref().filter(|c| c.chars().all(|c| !c.is_control()))
+                    && self.query.chars().count() < MAX_QUERY
+                {
+                    let query = format!("{}{typed}", self.query);
+                    self.set_query(query, cx);
+                }
+            }
+        }
+        cx.stop_propagation();
+    }
+}
+
+impl Focusable for Palette {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+fn row_icon(t: &Theme, store: &Entity<Store>, glyph: &Glyph, cx: &mut App) -> gpui::Div {
+    let well = div()
+        .flex_none()
+        .size(px(30.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(t.metrics.control_radius + 2.))
+        .bg(gpui::white().opacity(0.06));
+    match glyph {
+        Glyph::Static(path) => well.child(icon(path, 15., hsla(t.color.text_body))),
+        Glyph::Shell { key, source } => match store.update(cx, |store, _| store.icon(key, source)) {
+            Some(image) => well.child(img(ImageSource::Render(image)).size(px(22.))),
+            None => well.child(icon(glyph::ALL_APPS, 14., hsla(t.color.text_secondary))),
+        },
+    }
+}
+
+fn hint(t: &Theme, keys: &'static str, label: &'static str) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .child(
+            mono(t)
+                .px(px(5.))
+                .py(px(1.))
+                .rounded(px(4.))
+                .bg(gpui::white().opacity(0.07))
+                .text_size(px(10.5))
+                .text_color(hsla(t.color.text_body))
+                .child(keys),
+        )
+        .child(div().text_size(px(11.)).text_color(hsla(t.color.text_secondary)).child(label))
+}
+
+impl Render for Palette {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        let focused = self.focus.is_focused(window);
+        let shortcut_hint = {
+            let store = self.store.read(cx);
+            if let Some(global) = &store.quick_access_hotkey {
+                Some(format!("{global} from any app"))
+            } else {
+                store.quick_access_local_shortcut.as_ref().map(|local| format!("{local} in Helios"))
+            }
+        };
+        let selected_kind = self.results.get(self.selected).map(|e| e.kind);
+        let accent = hsla(t.color.accent);
+        let rows = self
+            .results
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                let selected = index == self.selected;
+                div()
+                    .id(ElementId::NamedInteger("palette-row".into(), index as u64))
+                    .h(px(ROW_HEIGHT))
+                    .flex_none()
+                    .px(px(10.))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .rounded(px(t.metrics.control_radius + 2.))
+                    .cursor_pointer()
+                    .when(selected, |row| row.bg(accent.opacity(0.20)).border_1().border_color(accent.opacity(0.55)))
+                    .when(!selected, |row| row.border_1().border_color(gpui::transparent_black()))
+                    .hover(|s| s.bg(gpui::white().opacity(0.05)))
+                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                        this.selected = index;
+                        this.run(index, event.modifiers(), window, cx);
+                    }))
+                    .child(row_icon(&t, &self.store, &entry.target.glyph, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(t.type_scale.body))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(hsla(t.color.text_primary))
+                                    .child(entry.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(11.5))
+                                    .text_color(hsla(t.color.text_secondary))
+                                    .child(entry.detail.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if selected { hsla(t.color.text_body) } else { hsla(t.color.text_secondary) })
+                            .child(kind_label(entry.kind)),
+                    )
+            })
+            .collect::<Vec<_>>();
+        let empty = rows.is_empty();
+        let query: SharedString = if self.query.is_empty() {
+            "Search apps, windows, folders and commands".into()
+        } else {
+            self.query.clone().into()
+        };
+        let enter_hint: &'static str = match selected_kind {
+            Some(Kind::Window) => "Switch",
+            Some(Kind::Project) => "Open",
+            Some(Kind::Command) => "Run",
+            _ => "Open",
+        };
+        let close_store = self.store.clone();
+        let entity = cx.entity();
+        div()
+            .id("palette-backdrop")
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .pt(gpui::relative(0.14))
+            .bg(gpui::black().opacity(0.35))
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| close_store.update(cx, |s, cx| s.set_palette(false, cx)))
+            .child(
+                div()
+                    .id("palette")
+                    .key_context("QuickAccess")
+                    .track_focus(&self.focus)
+                    .on_key_down(cx.listener(Self::on_key))
+                    .on_action(move |_: &crate::CloseOverlay, _, cx| {
+                        cx.stop_propagation();
+                        entity.update(cx, |this, cx| {
+                            if this.query.is_empty() {
+                                this.close(cx);
+                                this.store.update(cx, |store, _| store.return_to_summoner());
+                            } else {
+                                this.set_query(String::new(), cx);
+                            }
+                        });
+                    })
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .w(px(WIDTH))
+                    .max_w_full()
+                    .flex()
+                    .flex_col()
+                    .rounded(px(t.metrics.popover_radius))
+                    .bg(hsla(t.color.glass_elevated))
+                    .border_1()
+                    .border_color(hsla(t.color.hairline_hover))
+                    .shadow(crate::theme::glass_shadow(&t))
+                    .child(
+                        div()
+                            .h(px(52.))
+                            .px(px(18.))
+                            .flex()
+                            .items_center()
+                            .gap(px(12.))
+                            .border_b_1()
+                            .border_color(hsla(t.color.divider))
+                            .child(icon(
+                                glyph::SEARCH,
+                                16.,
+                                if focused { hsla(t.color.accent_bright) } else { hsla(t.color.text_secondary) },
+                            ))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(16.))
+                                            .text_color(if self.query.is_empty() {
+                                                hsla(t.color.text_secondary)
+                                            } else {
+                                                hsla(t.color.text_primary)
+                                            })
+                                            .child(query),
+                                    )
+                                    // The caret: the field takes typing whenever the palette is open.
+                                    .when(focused && !self.query.is_empty(), |this| {
+                                        this.child(
+                                            div().ml(px(1.)).w(px(2.)).h(px(18.)).bg(hsla(t.color.accent_bright)),
+                                        )
+                                    }),
+                            )
+                            .child(hint(&t, "Esc", "Close")),
+                    )
+                    .child(
+                        div()
+                            .id("palette-results")
+                            .max_h(px(ROW_HEIGHT * VISIBLE_ROWS as f32 + 16.))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .p(px(8.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .children(rows)
+                            .when(empty, |this| {
+                                this.child(
+                                    div()
+                                        .h(px(ROW_HEIGHT))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_size(px(13.))
+                                        .text_color(hsla(t.color.text_secondary))
+                                        .child("Nothing matches. Backspace to edit, Escape to clear."),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .h(px(36.))
+                            .px(px(16.))
+                            .flex()
+                            .items_center()
+                            .gap(px(16.))
+                            .border_t_1()
+                            .border_color(hsla(t.color.divider))
+                            .child(hint(&t, "↑↓", "Move"))
+                            .child(hint(&t, "Enter", enter_hint))
+                            .when(selected_kind == Some(Kind::Project), |this| {
+                                this.child(hint(&t, "Ctrl+Enter", "File Explorer")).child(hint(
+                                    &t,
+                                    "Shift+Enter",
+                                    "Terminal",
+                                ))
+                            })
+                            .when(selected_kind == Some(Kind::App), |this| {
+                                this.child(hint(&t, "Ctrl+Shift+Enter", "As administrator"))
+                            })
+                            .child(div().flex_1())
+                            .children(shortcut_hint.map(|hint_text| {
+                                div().text_size(px(11.)).text_color(hsla(t.color.text_secondary)).child(hint_text)
+                            })),
+                    )
+                    // Drops in with a short fade and lift, once per opening.
+                    .with_animation(
+                        ElementId::NamedInteger("palette-enter".into(), self.opened),
+                        Animation::new(Duration::from_millis(if win32::animations_enabled() { 140 } else { 1 }))
+                            .with_easing(ease_out_quint()),
+                        |panel, delta| panel.opacity(delta).mt(px(-6. * (1. - delta))),
+                    ),
+            )
+    }
+}
+
+fn same_target(left: &Target, right: &Target) -> bool {
+    match (left, right) {
+        (Target::Window(a), Target::Window(b)) => (a.hwnd, a.pid) == (b.hwnd, b.pid),
+        _ => left == right,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Target, is_local_drive_path, same_target};
+    use crate::win32::TaskWindow;
+    use std::path::Path;
+
+    #[test]
+    fn project_filter_accepts_only_local_drive_paths() {
+        assert!(is_local_drive_path(Path::new(r"C:\dev\helios")));
+        assert!(is_local_drive_path(Path::new("D:/work/app")));
+        assert!(!is_local_drive_path(Path::new(r"\\server\share\helios")));
+        assert!(!is_local_drive_path(Path::new(r"\\?\UNC\server\share")));
+        assert!(!is_local_drive_path(Path::new("relative/path")));
+    }
+
+    #[test]
+    fn window_selection_matches_by_hwnd_and_pid_across_title_changes() {
+        let before = Target::Window(TaskWindow {
+            hwnd: 42,
+            pid: 900,
+            title: "Inbox (1)".into(),
+            exe: r"C:\app.exe".into(),
+            app_id: None,
+            focused: false,
+            minimized: false,
+        });
+        let renamed = Target::Window(TaskWindow {
+            hwnd: 42,
+            pid: 900,
+            title: "Inbox (2)".into(),
+            exe: r"C:\app.exe".into(),
+            app_id: None,
+            focused: false,
+            minimized: false,
+        });
+        let other = Target::Window(TaskWindow {
+            hwnd: 42,
+            pid: 901,
+            title: "Inbox (2)".into(),
+            exe: r"C:\app.exe".into(),
+            app_id: None,
+            focused: false,
+            minimized: false,
+        });
+        assert!(same_target(&before, &renamed));
+        assert!(!same_target(&before, &other));
+    }
+}

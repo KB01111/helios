@@ -76,9 +76,38 @@ Data folder:
 3. Otherwise, when running a development build of the shell beside an installed hub, its `%LOCALAPPDATA%\Packages\KB01111.HeliosLauncher_<hash>\LocalState`.
 4. Otherwise `%LOCALAPPDATA%\HeliosLauncher`, which is the hub's own unpackaged fallback.
 
-The shell keeps its mode, window presentation, telemetry toggle, pinned apps, dock apps, widgets, and sleep window in `shell-state.json`.
+The shell keeps its mode, window presentation, telemetry toggle, pinned apps, dock apps, widgets, sleep window, and `quickAccessShortcut` (see Quick Access below) in `shell-state.json`.
 
 The hub owns workspace projects in SQLite. It imports old GPUI folder pins once and writes an atomic `shell-projects.json` projection whenever the workspace list or effective coding app changes. GPUI reads that file even with the hub closed. Folder drops and unpins go back to the hub on the same-user pipe. When needed, the shell opens the hub first and sends the edit after its handshake. It keeps edits in order and replays unconfirmed edits after reconnecting. The hub acknowledges an edit after SQLite commits it and sends rejections back to the desktop.
+
+## Quick Access
+
+GPUI is the way in to what you do every day; only deep settings start the WinUI hub.
+
+- **Palette** (`views/palette.rs`, ranking in `palette.rs`): one field searches open windows, apps, pinned project
+  folders and Helios commands (Control Center, Sound, Mute, All apps, Work / Play / Games, Home, Edit widgets, the
+  performance readout, Helios mode, Lock, Turn off display, Windows Settings, and Helios settings, which is the one
+  command that opens the hub). Before you type it lists open windows (front to back), projects, the dock and desktop
+  pins and the commands. Ranking: exact, prefix (shorter names first), word start, initials (`vsc`), substring, then
+  loose subsequence; every word of the query has to match; ties go Window, App, Folder, Command. The All apps drawer
+  searches with the same rules.
+- **Keys:** type to search, Up/Down (also Tab, Ctrl+N/P, Page Up/Down) to move, Enter to run. On a folder Enter opens
+  the coding app, Ctrl+Enter File Explorer and Shift+Enter Terminal; on an app Ctrl+Shift+Enter runs it as
+  administrator. Escape clears the query, then closes.
+- **Shortcut:** `quickAccessShortcut` in `shell-state.json`, in GPUI's form (`alt-space`, the default;
+  `ctrl-shift-k`; `win-alt-p`; F-keys alone). It needs Ctrl, Alt or Win so it never swallows typing; an empty string
+  turns off the system-wide hotkey and keeps the in-window fallback (`Ctrl+Shift+P`). It is read at start, bound
+  inside the window and registered system-wide with `RegisterHotKey` on a thread of its own (`hotkey.rs`,
+  `win32::start_hotkey`), so the palette opens from any app with the hub closed. If the configured value does not
+  parse, conflicts with an existing shell binding (`Ctrl+Space`, `Ctrl+Shift+F`, `F11`, `Shift+F10`), or is already
+  owned by another app, Helios binds a non-conflicting in-window fallback (`Ctrl+Shift+P`, or `Ctrl+Alt+Space` if
+  `Ctrl+Shift+P` itself was taken) and says why in the notice line. The Helios menu has a Quick Access item for the
+  mouse.
+- **Focus round trip:** the shortcut remembers the window that was in front, brings the shell forward and opens the
+  palette. Escape (from the palette, from a Control Center opened by it, or on the bare desktop) gives the
+  foreground back to that window. Launching, switching, a mouse click in the shell or the shell losing activation
+  forgets it; losing activation also closes the palette.
+- `HELIOS_SHELL_OPEN=quick-access` opens it at start, for screenshots.
 
 ## Rendering and the frame budget
 
@@ -136,7 +165,7 @@ The hub owns workspace projects in SQLite. It imports old GPUI folder pins once 
 
 - **Margins:** 24 px at the sides and 20 px at the top.
 - **Top bar:** one 32 px Layer 1 glass rail across the full width. Left: the Helios menu and the Work / Play / Games pills (the indicator slides in 180 ms). Center: the clock and date in mono figures. Right: the performance readout when shown, the status cluster (network, sound, battery) that opens the Control Center, and Power.
-- **Control Center** (`views/control_center.rs`, system side in `quick.rs`): Wi-Fi, a Bluetooth toggle (WinRT `Windows.Devices.Radios`), the Helios window mode and G-Helper on ASUS laptops (found running, from a Start menu shortcut or in the usual folders; opened from its own folder so a tray copy shows its window). Sound (Core Audio endpoint volume and mute) and brightness (WMI, built-in panels only) sliders, and links into Windows Settings. Values are read on worker threads each time it opens.
+- **Control Center** (`views/control_center.rs`, system side in `quick.rs`): Wi-Fi, a Bluetooth toggle (WinRT `Windows.Devices.Radios`), the Helios window mode and G-Helper on ASUS laptops (found running, from a Start menu shortcut or in the usual folders; opened from its own folder so a tray copy shows its window). Sound (Core Audio endpoint volume and mute) and brightness (WMI, built-in panels only) sliders, and links into Windows Settings. Values are read on worker threads each time it opens. Every tile, slider and link is a focus stop: Tab and Shift+Tab cycle inside the panel, arrows move between controls and change a focused slider by one 5 % segment (Page Up/Down four, Home/End off/full), Enter or Space presses a tile, and Escape closes it and returns focus to where it was (or to the app Quick Access was summoned from). Opened from the dock it focuses the first tile; from Quick Access's Sound command, the volume slider.
 - **Dock:** a floating Layer 1 glass pill with the popover radius (16 px), running dots under open apps (the focused one in the accent), and restrained magnification (at most 1.25× with a 4 px lift).
 - **Body:** the desktop icons on the left; the widget canvas on the right, as many whole 164 px cells (12 px gaps) as fit about a third of the width and the height above the dock.
 - **Dock clearance:** everything above the dock reserves `dockHeight + dockBottomMargin + dockClearance` (60 + 24 + 28 px), so no card or tile is ever drawn behind it. The grid scrolls inside that space; widgets that do not fit wait off the canvas (Edit mode names them) until there is room.

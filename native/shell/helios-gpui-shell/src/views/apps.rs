@@ -324,13 +324,11 @@ impl Drawer {
     fn matches(&self, cx: &App) -> Vec<AppEntry> {
         let store = self.store.read(cx);
         let query = store.drawer.as_ref().map(|d| d.query.to_lowercase()).unwrap_or_default();
-        let mut found: Vec<AppEntry> =
-            store.apps.iter().filter(|a| query.is_empty() || a.name.to_lowercase().contains(&query)).cloned().collect();
-        if !query.is_empty() {
-            // Names that start with the query first.
-            found.sort_by_key(|a| !a.name.to_lowercase().starts_with(&query));
-        }
-        found
+        // The same ranking as Quick Access: prefixes, then word starts, initials, substrings and loose matches.
+        let mut found: Vec<(u32, &AppEntry)> =
+            store.apps.iter().filter_map(|a| crate::palette::score(&query, &a.name).map(|s| (s, a))).collect();
+        found.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+        found.into_iter().map(|(_, app)| app.clone()).collect()
     }
 
     fn set_query(&mut self, query: String, cx: &mut Context<Self>) {

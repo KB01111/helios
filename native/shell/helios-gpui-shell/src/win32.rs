@@ -43,12 +43,12 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND,
     EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, EnumWindows, FindWindowW,
-    GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetForegroundWindow, GetSystemMetrics, GetWindow,
-    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed,
-    OBJID_WINDOW, PostMessageW, SC_MONITORPOWER, SM_CXSCREEN, SM_CYSCREEN, SPI_GETCLIENTAREAANIMATION,
-    SPI_GETDESKWALLPAPER, SW_RESTORE, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetForegroundWindow,
-    SetWindowLongPtrW, ShowWindowAsync, SystemParametersInfoW, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
-    WM_SYSCOMMAND, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindow,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
+    IsZoomed, MSG, OBJID_WINDOW, PostMessageW, PostThreadMessageW, SC_MONITORPOWER, SM_CXSCREEN, SM_CYSCREEN,
+    SPI_GETCLIENTAREAANIMATION, SPI_GETDESKWALLPAPER, SW_RESTORE, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    SetForegroundWindow, SetWindowLongPtrW, ShowWindow, ShowWindowAsync, SystemParametersInfoW, WINEVENT_OUTOFCONTEXT,
+    WINEVENT_SKIPOWNPROCESS, WM_HOTKEY, WM_QUIT, WM_SYSCOMMAND, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 
@@ -418,15 +418,105 @@ pub fn present_window(hwnd: HWND) {
 }
 
 /// Brings forward a dock window, restoring it if minimized.
-pub fn focus_task_window(window: &TaskWindow) {
-    let Some(hwnd) = window.live_handle() else { return };
+pub fn focus_task_window(window: &TaskWindow) -> bool {
+    let Some(hwnd) = window.live_handle() else { return false };
     // SAFETY: plain window management calls; a stale handle only makes them fail.
     unsafe {
         if IsIconic(hwnd).as_bool() {
             let _ = ShowWindowAsync(hwnd, SW_RESTORE);
         }
+        SetForegroundWindow(hwnd).as_bool()
+    }
+}
+
+/// Brings the shell's own window to the front (restoring it if minimized), for the Quick Access shortcut.
+/// Windows lets the process that received the hotkey take the foreground.
+pub fn bring_forward(hwnd: HWND) {
+    // SAFETY: window management calls on our own window.
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
         let _ = SetForegroundWindow(hwnd);
     }
+}
+
+/// Gives the foreground back to a window the shell was summoned from, when it still exists and is visible.
+pub fn restore_foreground(hwnd: isize) {
+    let hwnd = HWND(hwnd as *mut c_void);
+    // SAFETY: these calls accept stale handles and fail for a destroyed window.
+    unsafe {
+        if IsWindow(Some(hwnd)).as_bool() && IsWindowVisible(hwnd).as_bool() {
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+}
+
+/// The Quick Access shortcut's thread. Dropping it unregisters the shortcut.
+pub struct HotkeyThread {
+    thread_id: u32,
+}
+
+impl Drop for HotkeyThread {
+    fn drop(&mut self) {
+        // SAFETY: posting WM_QUIT to our own message-loop thread.
+        unsafe {
+            let _ = PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// Returns `true` when no other app has globally registered `hotkey`, so a local in-window binding can receive it.
+pub fn hotkey_available(hotkey: crate::hotkey::Hotkey) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
+    };
+    const PROBE_ID: i32 = 0x4852; // "HR"
+    // SAFETY: balanced RegisterHotKey/UnregisterHotKey pair on the calling thread with no HWND.
+    unsafe {
+        let modifiers = HOT_KEY_MODIFIERS(hotkey.modifiers) | MOD_NOREPEAT;
+        if RegisterHotKey(None, PROBE_ID, modifiers, hotkey.vk).is_ok() {
+            let _ = UnregisterHotKey(None, PROBE_ID);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Registers a system-wide shortcut on a thread of its own (`RegisterHotKey` posts `WM_HOTKEY` to the registering
+/// thread's queue) and sends the window that was in front on `pressed` for each press. Returns the registration
+/// error when another app already owns the shortcut.
+pub fn start_hotkey(
+    hotkey: crate::hotkey::Hotkey,
+    pressed: futures::channel::mpsc::UnboundedSender<isize>,
+) -> io::Result<HotkeyThread> {
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
+    };
+    const ID: i32 = 0x4851; // "HQ"
+    let (ready, registered) = std::sync::mpsc::channel::<io::Result<u32>>();
+    std::thread::Builder::new().name("helios-shell-hotkey".into()).spawn(move || {
+        // SAFETY: registration, message loop and unregistration all on this thread, as the API requires.
+        unsafe {
+            let modifiers = HOT_KEY_MODIFIERS(hotkey.modifiers) | MOD_NOREPEAT;
+            if let Err(error) = RegisterHotKey(None, ID, modifiers, hotkey.vk) {
+                let _ = ready.send(Err(io::Error::other(error)));
+                return;
+            }
+            let _ = ready.send(Ok(GetCurrentThreadId()));
+            let mut message = MSG::default();
+            while GetMessageW(&mut message, None, 0, 0).as_bool() {
+                if message.message == WM_HOTKEY && message.wParam.0 == ID as usize {
+                    let _ = pressed.unbounded_send(GetForegroundWindow().0 as isize);
+                }
+            }
+            let _ = UnregisterHotKey(None, ID);
+        }
+    })?;
+    let thread_id = registered.recv().map_err(io::Error::other)??;
+    Ok(HotkeyThread { thread_id })
 }
 
 /// True when the shell's desktop cannot be seen: it is minimized, or the foreground window is maximized or full
