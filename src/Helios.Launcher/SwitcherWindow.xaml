@@ -12,8 +12,7 @@
             <Grid x:Name="Root" RequestedTheme="Dark" PreviewKeyDown="RootKeyDown" PointerWheelChanged="RootWheel"
                   PointerPressed="RootPressed" PointerReleased="RootReleased" PointerCanceled="RootTouchCanceled"
                   PointerCaptureLost="RootTouchCanceled" PointerMoved="RootPointerMoved" SizeChanged="RootResized" Background="Transparent">
-                <!-- The window is see-through (Graphics/TransparentBackdrop): this dims whatever is behind, and fading it out
-                     reveals the chosen app. -->
+                <!-- Full-screen dimming is used only by Frames mode; Ring mode floats compactly over the desktop. -->
                 <Rectangle x:Name="Scrim" Fill="#88050914" IsHitTestVisible="False" />
                 <Rectangle x:Name="Vignette" IsHitTestVisible="False">
                     <Rectangle.Fill>
@@ -24,32 +23,46 @@
                     </Rectangle.Fill>
                 </Rectangle>
 
-                <!-- The ring: composition track and halo underneath, icon tiles on top (Graphics/AppRing). -->
-                <Grid x:Name="Stage" IsHitTestVisible="True">
-                    <Grid x:Name="DecorHost" IsHitTestVisible="False" />
-                    <Canvas x:Name="Icons" />
-                    <!-- Live preview area. DWM draws the window preview here; the frame and the icon show when it can't. -->
-                    <Border x:Name="PreviewFrame" CornerRadius="14" BorderThickness="1" BorderBrush="#30FFFFFF" Background="#660B1222"
-                            HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False">
-                        <Grid>
-                            <Image x:Name="PreviewIcon" Width="96" Height="96" Opacity=".9" />
-                            <TextBlock x:Name="PreviewHint" FontSize="13" Foreground="#BCD9E2F5" HorizontalAlignment="Center"
-                                       VerticalAlignment="Bottom" Margin="0,0,0,14" />
-                        </Grid>
+                <!-- Inner layer for entrance/exit opacity & motion: Root carries HdrBlackLevel's interop visual, so
+                     XAML Scale/Translation facades must never run on Root itself. -->
+                <Grid x:Name="ContentLayer">
+                    <!-- The ring or frame strip: composition track/plate/halo underneath, tiles on top. -->
+                    <Grid x:Name="Stage" IsHitTestVisible="True">
+                        <Grid x:Name="DecorHost" IsHitTestVisible="False" />
+                        <Canvas x:Name="Icons" />
+                        <!-- Live preview area. DWM draws the window preview here; the frame and the icon show when it can't. -->
+                        <Border x:Name="PreviewFrame" CornerRadius="12" BorderThickness="1"
+                                BorderBrush="{ThemeResource HeliosShellEdge}" Background="{ThemeResource HeliosCard}"
+                                HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False">
+                            <Grid>
+                                <Image x:Name="PreviewIcon" Width="56" Height="56" Opacity=".9" />
+                                <TextBlock x:Name="PreviewHint" FontFamily="{StaticResource HeliosFontUi}" FontSize="11"
+                                           Foreground="{ThemeResource HeliosMuted}" HorizontalAlignment="Center"
+                                           VerticalAlignment="Bottom" Margin="0,0,0,6" />
+                            </Grid>
+                        </Border>
+                    </Grid>
+
+                    <!-- Floating Blue Space glass caption pill tucked under the compact wheel (or pinned bottom in Frames). -->
+                    <Border x:Name="CaptionBacking" VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="24,0,24,26"
+                            Padding="14,7" CornerRadius="14" Background="{ThemeResource HeliosPanel}"
+                            BorderBrush="{ThemeResource HeliosShellEdge}" BorderThickness="1" IsHitTestVisible="False">
+                        <StackPanel x:Name="Caption" Spacing="2">
+                            <TextBlock x:Name="AppName" FontFamily="{StaticResource HeliosFontUiSemiBold}" FontSize="11"
+                                       FontWeight="SemiBold" CharacterSpacing="100" HorizontalAlignment="Center"
+                                       Foreground="{ThemeResource HeliosAccentText}" />
+                            <TextBlock x:Name="WindowTitle" AutomationProperties.LiveSetting="Polite"
+                                       FontFamily="{StaticResource HeliosFontUiSemiBold}" FontSize="15" FontWeight="SemiBold"
+                                       HorizontalAlignment="Center" TextAlignment="Center"
+                                       Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                                       TextTrimming="CharacterEllipsis" MaxLines="1" MaxWidth="340" />
+                            <TextBlock x:Name="CompactHints" FontFamily="{StaticResource HeliosFontMono}" FontSize="10.5"
+                                       HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap"
+                                       Foreground="{ThemeResource HeliosMuted}" Margin="0,2,0,0" Visibility="Collapsed" />
+                            <StackPanel x:Name="Hints" Orientation="Horizontal" Spacing="18" HorizontalAlignment="Center" Margin="0,10,0,0" />
+                        </StackPanel>
                     </Border>
                 </Grid>
-
-                <!-- Caption and hints, below the ring. -->
-                <Border x:Name="CaptionBacking" VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="24,0,24,26"
-                        Padding="16,8" CornerRadius="14" Background="{ThemeResource HeliosBase}" IsHitTestVisible="False">
-                    <StackPanel x:Name="Caption" Spacing="4">
-                        <TextBlock x:Name="AppName" FontSize="13" FontWeight="SemiBold" CharacterSpacing="160" HorizontalAlignment="Center"
-                                   Foreground="{ThemeResource HeliosAccentText}" />
-                        <TextBlock x:Name="WindowTitle" AutomationProperties.LiveSetting="Polite" FontSize="26" FontWeight="Bold" HorizontalAlignment="Center" TextAlignment="Center"
-                                   TextTrimming="CharacterEllipsis" MaxLines="1" MaxWidth="900" />
-                        <StackPanel x:Name="Hints" Orientation="Horizontal" Spacing="18" HorizontalAlignment="Center" Margin="0,10,0,0" />
-                    </StackPanel>
-                </Border>
             </Grid>
         </Grid>
         <Grid x:Name="HdrHost" IsHitTestVisible="False" />
