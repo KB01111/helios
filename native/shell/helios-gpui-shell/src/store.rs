@@ -41,8 +41,21 @@ pub enum StoreEvent {
     Volume,
     /// The wallpaper source or picture changed.
     Wallpaper,
-    /// Something asked for the Control Center (the dock's quick settings button).
+    /// Something asked for the Control Center (the dock's quick settings button, Quick Access); see
+    /// [`Store::control_center_focus`].
     OpenControlCenter,
+    /// Quick Access opened or closed.
+    Palette,
+}
+
+/// Where the Control Center puts keyboard focus when something else opens it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ControlCenterFocus {
+    /// The first tile.
+    #[default]
+    First,
+    /// The volume slider (Quick Access's Sound command).
+    Volume,
 }
 
 /// A dock entry: an app with open windows, or a pinned one.
@@ -85,6 +98,14 @@ pub struct Store {
     pub dock: Rc<[DockApp]>,
     windows: Vec<TaskWindow>,
     pub drawer: Option<Drawer>,
+    /// Quick Access is open.
+    pub palette_open: bool,
+    /// The window that was in front when the Quick Access shortcut brought the shell forward. Escape gives the
+    /// foreground back to it; launching or switching to something else forgets it.
+    pub summoned_from: Option<isize>,
+    pub control_center_focus: ControlCenterFocus,
+    /// The Quick Access shortcut as hints write it (`Alt+Space`), while it is registered system-wide.
+    pub quick_access_hotkey: Option<String>,
     pub hub: Option<String>,
     hub_sessions: BTreeMap<u64, String>,
     pub ipc: Option<ShellIpc>,
@@ -186,6 +207,10 @@ impl Store {
             dock: Rc::default(),
             windows: Vec::new(),
             drawer: None,
+            palette_open: false,
+            summoned_from: None,
+            control_center_focus: ControlCenterFocus::First,
+            quick_access_hotkey: None,
             hub: None,
             hub_sessions: BTreeMap::new(),
             ipc,
@@ -431,6 +456,11 @@ impl Store {
     }
 
     pub fn open_control_center(&mut self, cx: &mut Context<Self>) {
+        self.open_control_center_at(ControlCenterFocus::First, cx);
+    }
+
+    pub fn open_control_center_at(&mut self, focus: ControlCenterFocus, cx: &mut Context<Self>) {
+        self.control_center_focus = focus;
         cx.emit(StoreEvent::OpenControlCenter);
     }
 
@@ -547,6 +577,7 @@ impl Store {
     // Apps --------------------------------------------------------------------------------------------------
 
     pub fn launch(&mut self, app: &AppEntry, elevated: bool, cx: &mut Context<Self>) {
+        self.summoned_from = None;
         let result = match (&app.target, elevated) {
             (Some(target), true) => win32::shell_open(target, Some("runas"), None, None),
             _ => win32::shell_open(&app.launch_uri(), None, None, None),
@@ -580,10 +611,61 @@ impl Store {
     }
 
     pub fn set_drawer(&mut self, drawer: Option<Drawer>, cx: &mut Context<Self>) {
+        if drawer.is_some() {
+            self.set_palette(false, cx);
+        }
         if self.drawer != drawer {
             self.drawer = drawer;
             cx.emit(StoreEvent::Drawer);
         }
+    }
+
+    // Quick Access ------------------------------------------------------------------------------------------------
+
+    pub fn set_palette(&mut self, open: bool, cx: &mut Context<Self>) {
+        if open {
+            self.set_drawer(None, cx);
+        }
+        if self.palette_open != open {
+            self.palette_open = open;
+            cx.emit(StoreEvent::Palette);
+        }
+    }
+
+    /// The Quick Access shortcut, pressed while `foreground` was in front. From another app it brings the shell
+    /// forward with the palette open; pressed again over the open palette it closes it and goes back.
+    pub fn summon(&mut self, foreground: isize, cx: &mut Context<Self>) {
+        let own = self.hwnd.map(|hwnd| hwnd.0 as isize);
+        if self.palette_open && Some(foreground) == own {
+            self.set_palette(false, cx);
+            self.return_to_summoner();
+            return;
+        }
+        if foreground != 0 && Some(foreground) != own {
+            self.summoned_from = Some(foreground);
+        }
+        if let Some(hwnd) = self.hwnd {
+            win32::bring_forward(hwnd);
+        }
+        self.set_palette(true, cx);
+    }
+
+    /// Escape out of the shell's last overlay: give the foreground back to the app Quick Access was summoned from.
+    pub fn return_to_summoner(&mut self) {
+        if let Some(hwnd) = self.summoned_from.take() {
+            win32::restore_foreground(hwnd);
+        }
+    }
+
+    /// Switches to an open window (Quick Access, the dock).
+    pub fn focus_window(&mut self, window: &TaskWindow) {
+        self.summoned_from = None;
+        win32::focus_task_window(window);
+    }
+
+    /// Open windows in Z order, frontmost first.
+    pub fn windows(&self) -> &[TaskWindow] {
+        &self.windows
     }
 
     // Desktop widgets ---------------------------------------------------------------------------------------------
@@ -613,6 +695,8 @@ impl Store {
     pub fn reset_view(&mut self, cx: &mut Context<Self>) {
         self.set_editing_widgets(false, cx);
         self.set_drawer(None, cx);
+        self.set_palette(false, cx);
+        self.summoned_from = None;
         self.set_mode(ShellMode::Work, cx);
         cx.emit(StoreEvent::ResetView);
     }

@@ -31,6 +31,9 @@ pub struct ShellState {
     pub widgets: WidgetLayout,
     /// What the desktop draws under everything: the Blue Space sky or the Windows wallpaper.
     pub wallpaper: WallpaperSource,
+    /// The system-wide Quick Access shortcut in GPUI's form (`alt-space`, `ctrl-shift-k`); empty turns it off and
+    /// leaves only the in-window binding. Read at start.
+    pub quick_access_shortcut: String,
 }
 
 impl Default for ShellState {
@@ -45,6 +48,7 @@ impl Default for ShellState {
             wake: "07:00".into(),
             widgets: WidgetLayout::default(),
             wallpaper: WallpaperSource::default(),
+            quick_access_shortcut: crate::hotkey::DEFAULT.into(),
         }
     }
 }

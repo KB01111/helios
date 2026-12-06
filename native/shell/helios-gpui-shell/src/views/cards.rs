@@ -71,7 +71,7 @@ impl ProjectsCard {
     }
 }
 
-fn open_terminal(folder: &std::path::Path) {
+pub(super) fn open_terminal(folder: &std::path::Path) {
     let quoted = format!("-d \"{}\"", folder.display());
     if win32::shell_open("wt.exe", None, Some(&quoted), None).is_err() {
         let _ = win32::shell_open("cmd.exe", None, None, Some(folder));

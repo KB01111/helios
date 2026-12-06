@@ -11,6 +11,7 @@ mod dock;
 mod dock_preview;
 mod media;
 mod osd;
+mod palette;
 mod telemetry;
 mod top_bar;
 mod widgets;
@@ -29,7 +30,7 @@ use helios_theme::Theme;
 use crate::clock::{self, Minute};
 use crate::store::{Store, StoreEvent};
 use crate::theme::{ThemeGlobal, hsla, theme};
-use crate::{CloseOverlay, OpenDrawer, ToggleTelemetry, ToggleWindowed};
+use crate::{CloseOverlay, OpenDrawer, OpenQuickAccess, ToggleTelemetry, ToggleWindowed};
 
 /// Local time as minutes since midnight. `HELIOS_SHELL_TIME=HH:MM` pins it, for screenshots and checks.
 pub fn now_minute() -> Minute {
@@ -211,6 +212,7 @@ pub struct HomeView {
     widgets: Entity<desktop::DesktopCanvas>,
     dock: Entity<dock::Dock>,
     drawer: Entity<apps::Drawer>,
+    palette: Entity<palette::Palette>,
     osd: Entity<osd::VolumeOsd>,
     _subscriptions: Vec<Subscription>,
 }
@@ -224,16 +226,31 @@ impl HomeView {
             cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
             // Only layout-level changes repaint the root: the drawer opening or closing.
             cx.subscribe_in(&store, window, |this, _, event, window, cx| match event {
-                StoreEvent::Drawer => {
-                    if this.store.read(cx).drawer.is_some() {
+                StoreEvent::Drawer | StoreEvent::Palette => {
+                    let store = this.store.read(cx);
+                    if store.palette_open {
+                        window.focus(&this.palette.read(cx).focus_handle(cx), cx);
+                    } else if store.drawer.is_some() {
                         window.focus(&this.drawer.read(cx).focus_handle(cx), cx);
-                    } else {
+                    } else if this.palette.read(cx).focus_handle(cx).contains_focused(window, cx)
+                        || this.drawer.read(cx).focus_handle(cx).contains_focused(window, cx)
+                        || window.focused(cx).is_none()
+                    {
                         window.focus(&this.grid.read(cx).focus_handle(cx), cx);
                     }
                     cx.notify();
                 }
                 StoreEvent::Windowed => cx.notify(),
                 _ => {}
+            }),
+            // Quick Access is a transient surface: switching away closes it and forgets where it was summoned from.
+            cx.observe_window_activation(window, |this, window, cx| {
+                if !window.is_window_active() {
+                    this.store.update(cx, |store, cx| {
+                        store.summoned_from = None;
+                        store.set_palette(false, cx);
+                    });
+                }
             }),
         ];
         Self {
@@ -243,6 +260,7 @@ impl HomeView {
             widgets: cx.new(|cx| desktop::DesktopCanvas::new(store.clone(), window, cx)),
             dock: cx.new(|cx| dock::Dock::new(store.clone(), window, cx)),
             drawer: cx.new(|cx| apps::Drawer::new(store.clone(), cx)),
+            palette: cx.new(|cx| palette::Palette::new(store.clone(), cx)),
             grid,
             store,
             focus,
@@ -270,6 +288,7 @@ impl Render for HomeView {
         }
         let canvas_width = desktop::canvas_width(&t, cells.0);
         let drawer_open = self.store.read(cx).drawer.is_some();
+        let palette_open = self.store.read(cx).palette_open;
         let mut ui = div().font_family(SharedString::from(t.font.ui.clone())).font_features(crate::theme::tabular());
         ui.text_style().font_fallbacks = Some(crate::theme::ui_fallbacks());
 
@@ -279,6 +298,7 @@ impl Render for HomeView {
             .on_key_down(move |event, window, cx| {
                 let key = &event.keystroke;
                 if !drawer_open
+                    && !palette_open
                     && key.key == "tab"
                     && !key.modifiers.control
                     && !key.modifiers.alt
@@ -301,9 +321,26 @@ impl Render for HomeView {
             .on_action(cx.listener(|this, _: &OpenDrawer, _, cx| {
                 this.store.update(cx, |store, cx| store.set_drawer(Some(Default::default()), cx));
             }))
+            .on_action(cx.listener(|this, _: &OpenQuickAccess, _, cx| {
+                this.store.update(cx, |store, cx| {
+                    let open = !store.palette_open;
+                    store.set_palette(open, cx);
+                });
+            }))
             .on_action(cx.listener(|this, _: &CloseOverlay, _, cx| {
-                this.store.update(cx, |store, cx| store.set_drawer(None, cx));
+                this.store.update(cx, |store, cx| {
+                    // Escape with nothing left open hands the foreground back to the app Quick Access came from.
+                    if store.drawer.is_some() {
+                        store.set_drawer(None, cx);
+                    } else {
+                        store.return_to_summoner();
+                    }
+                });
                 this.dock.update(cx, |dock, cx| dock.dismiss(cx));
+            }))
+            // Pointer use means the user stayed: Escape no longer jumps back to the summoning app.
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                this.store.update(cx, |store, _| store.summoned_from = None);
             }))
             .size_full()
             .relative()
@@ -376,6 +413,7 @@ impl Render for HomeView {
                     .child(self.osd.clone()),
             )
             .when(drawer_open, |this| this.child(div().absolute().inset_0().child(self.drawer.clone())))
+            .when(palette_open, |this| this.child(div().absolute().inset_0().child(self.palette.clone())))
     }
 }
 

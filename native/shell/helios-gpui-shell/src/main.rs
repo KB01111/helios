@@ -7,10 +7,12 @@
 
 mod clock;
 mod fonts;
+mod hotkey;
 mod icons;
 mod ipc;
 mod media;
 mod occlusion;
+mod palette;
 mod quick;
 mod state;
 mod store;
@@ -35,7 +37,7 @@ use helios_theme::Theme;
 use crate::ipc::Inbound;
 use crate::theme::ThemeGlobal;
 
-actions!(helios_shell, [ToggleTelemetry, ToggleWindowed, OpenDrawer, CloseOverlay, Quit]);
+actions!(helios_shell, [ToggleTelemetry, ToggleWindowed, OpenDrawer, OpenQuickAccess, CloseOverlay, Quit]);
 
 struct Args {
     data_dir: Option<PathBuf>,
@@ -68,6 +70,53 @@ fn load_theme(path: &std::path::Path) -> (Theme, Option<String>) {
         Ok(theme) => (theme, None),
         Err(error) => (Theme::default(), Some(error.to_string())),
     }
+}
+
+/// Binds the Quick Access shortcut inside the window and registers it system-wide, so it opens the palette from
+/// any app. A shortcut another app already owns, or one that does not parse, keeps the in-window binding (when it
+/// has one) and says why in the shell's notice line.
+fn start_quick_access(store: &gpui::Entity<store::Store>, cx: &mut App) {
+    let spec = store.read(cx).state.quick_access_shortcut.trim().to_string();
+    if spec.is_empty() {
+        return;
+    }
+    if let Some(keys) = hotkey::keystroke(&spec) {
+        // KeyBinding wants a 'static string; this runs once per start.
+        cx.bind_keys([KeyBinding::new(Box::leak(keys.into_boxed_str()), OpenQuickAccess, None)]);
+    }
+    let failure = match hotkey::parse(&spec) {
+        Err(reason) => format!(
+            "Quick Access shortcut \"{spec}\" is not valid ({reason}); fix quickAccessShortcut in shell-state.json."
+        ),
+        Ok(key) => {
+            let (pressed, mut presses) = unbounded::<isize>();
+            match win32::start_hotkey(key, pressed) {
+                Ok(thread) => {
+                    store.update(cx, |store, _| store.quick_access_hotkey = Some(hotkey::label(&spec)));
+                    let weak = store.downgrade();
+                    cx.spawn(async move |cx| {
+                        let _thread = thread;
+                        while let Some(foreground) = presses.next().await {
+                            if weak.update(cx, |store, cx| store.summon(foreground, cx)).is_err() {
+                                break;
+                            }
+                        }
+                    })
+                    .detach();
+                    return;
+                }
+                Err(error) => format!(
+                    "{} is taken by another app ({error}); Quick Access opens with it only while Helios is in front.                      Change quickAccessShortcut in shell-state.json.",
+                    hotkey::label(&spec)
+                ),
+            }
+        }
+    };
+    eprintln!("helios-gpui-shell: {failure}");
+    store.update(cx, |store, cx| {
+        store.notice = Some(failure);
+        cx.emit(store::StoreEvent::Hub);
+    });
 }
 
 fn main() {
@@ -179,6 +228,11 @@ fn main() {
         }
         // Keep the WinEvent hooks alive for the life of the app.
         std::mem::forget(window_events);
+        start_quick_access(&store, cx);
+        // `HELIOS_SHELL_OPEN=quick-access` opens Quick Access at start, for screenshots and checks.
+        if std::env::var("HELIOS_SHELL_OPEN").is_ok_and(|v| v == "quick-access") {
+            store.update(cx, |store, cx| store.set_palette(true, cx));
+        }
 
         cx.on_action(|_: &Quit, cx| cx.quit());
     });

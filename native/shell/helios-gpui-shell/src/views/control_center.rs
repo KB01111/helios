@@ -4,6 +4,11 @@
 //!
 //! System values are read on background threads each time it opens (`crate::quick`), painted from the last known
 //! values meanwhile, and changed optimistically: a slider moves at once and the system catches up.
+//!
+//! Keyboard: every tile, slider and link is a focus stop. Tab and Shift+Tab cycle inside the panel, the arrow keys
+//! move between controls and change a focused slider by one segment (Home/End: off/full, Page Up/Down: four
+//! segments), Enter or Space presses the focused tile, and Escape closes the panel and gives focus back to where
+//! it came from (the app Quick Access was summoned from, when that is how it opened).
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -12,15 +17,75 @@ use std::time::{Duration, Instant};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Anchor as Corner, Animation, AnimationExt, Context, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Window, anchored, deferred, div, ease_out_quint, point, px,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window, anchored, deferred, div, ease_out_quint, point, px,
 };
 
 use super::widgets::tooltip;
 use crate::quick::{self, Audio, Battery, SEGMENTS};
-use crate::store::{Store, StoreEvent};
+use crate::store::{ControlCenterFocus, Store, StoreEvent};
 use crate::theme::{ThemeGlobal, chip_hover, glyph, hsla, icon, mono, popover_surface, theme};
 use crate::win32;
+
+/// One keyboard stop in the panel, in Tab order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Slot {
+    WiFi,
+    Bluetooth,
+    Window,
+    /// G-Helper, or the Power settings tile when there is no G-Helper.
+    Power,
+    Mute,
+    Volume,
+    Brightness,
+    Link(u8),
+}
+
+const LINKS: u8 = 9;
+
+impl Slot {
+    fn index(self) -> usize {
+        match self {
+            Self::WiFi => 0,
+            Self::Bluetooth => 1,
+            Self::Window => 2,
+            Self::Power => 3,
+            Self::Mute => 4,
+            Self::Volume => 5,
+            Self::Brightness => 6,
+            Self::Link(i) => 7 + usize::from(i),
+        }
+    }
+}
+
+const SLOTS: usize = 7 + LINKS as usize;
+
+/// The next stop for Tab (`forward`) or Shift+Tab, wrapping; from no stop, the first or the last.
+fn cycle(count: usize, current: Option<usize>, forward: bool) -> usize {
+    match (current, forward) {
+        _ if count == 0 => 0,
+        (None, true) => 0,
+        (None, false) => count - 1,
+        (Some(i), true) => (i + 1) % count,
+        (Some(i), false) => (i + count - 1) % count,
+    }
+}
+
+/// A slider's new value (0–1) for `key`, snapped to the segment grid, or `None` for keys that are not slider keys.
+fn nudge(value: f32, key: &str) -> Option<f32> {
+    let step = 1. / SEGMENTS as f32;
+    let snapped = (value.clamp(0., 1.) * SEGMENTS as f32).round() / SEGMENTS as f32;
+    let next = match key {
+        "right" | "up" => snapped + step,
+        "left" | "down" => snapped - step,
+        "pageup" => snapped + 4. * step,
+        "pagedown" => snapped - 4. * step,
+        "home" => 0.,
+        "end" => 1.,
+        _ => return None,
+    };
+    Some((next.clamp(0., 1.) * 100.).round() / 100.)
+}
 
 pub const WIDTH: f32 = 348.;
 /// The width inside the panel's 12 px padding and 1 px border.
@@ -84,24 +149,37 @@ pub struct ControlCenter {
     g_helper: Option<PathBuf>,
     /// Counts openings, so each one plays the entrance once.
     opened: u64,
-    /// Opened from elsewhere (the dock): take keyboard focus at the next paint.
-    focus_pending: bool,
+    /// One focus handle per [`Slot`].
+    handles: Vec<FocusHandle>,
+    /// Where focus was before the panel opened; Escape puts it back.
+    previous_focus: Option<FocusHandle>,
+    /// Opened from elsewhere (the dock, Quick Access): the control to focus at the next paint that shows it.
+    focus_target: Option<Slot>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl ControlCenter {
-    pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
+    pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![
             cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
-            cx.subscribe(&store, |this, _, event, cx| {
-                if matches!(event, StoreEvent::ResetView | StoreEvent::Drawer) && this.open {
-                    this.set_open(false, cx);
+            cx.subscribe_in(&store, window, |this, store, event, window, cx| {
+                let palette = *event == StoreEvent::Palette && store.read(cx).palette_open;
+                if (matches!(event, StoreEvent::ResetView | StoreEvent::Drawer) || palette) && this.open {
+                    this.close_restoring_focus(window, cx);
                 } else if *event == StoreEvent::Windowed && this.open {
                     cx.notify();
-                } else if *event == StoreEvent::OpenControlCenter && !this.open {
-                    this.set_open(true, cx);
-                    this.focus_pending = true;
-                    this.refresh(cx);
+                } else if *event == StoreEvent::OpenControlCenter {
+                    let target = match store.read(cx).control_center_focus {
+                        ControlCenterFocus::First => Slot::WiFi,
+                        ControlCenterFocus::Volume => Slot::Volume,
+                    };
+                    if !this.open {
+                        this.previous_focus = window.focused(cx);
+                        this.set_open(true, cx);
+                        this.refresh(cx);
+                    }
+                    this.focus_target = Some(target);
+                    cx.notify();
                 } else if *event == StoreEvent::Volume && this.open && !this.audio_writes.active {
                     // Volume keys or another app moved the volume: follow it live.
                     if let Some(change) = this.store.read(cx).last_volume {
@@ -133,7 +211,9 @@ impl ControlCenter {
             brightness_writes: Writes::default(),
             g_helper: None,
             opened: 0,
-            focus_pending: false,
+            handles: (0..SLOTS).map(|_| cx.focus_handle()).collect(),
+            previous_focus: None,
+            focus_target: None,
             _subscriptions: subscriptions,
         };
         if open {
@@ -150,11 +230,83 @@ impl ControlCenter {
         if self.open {
             self.close(cx);
         } else if self.closed_at.is_none_or(|at| at.elapsed() > Duration::from_millis(250)) {
+            self.previous_focus = window.focused(cx);
             self.set_open(true, cx);
             window.focus(&self.focus, cx);
+            self.focus_target = Some(Slot::WiFi);
             self.refresh(cx);
             cx.notify();
         }
+    }
+
+    fn handle(&self, slot: Slot) -> &FocusHandle {
+        &self.handles[slot.index()]
+    }
+
+    /// The stops that are on screen, in Tab order.
+    fn order(&self) -> Vec<Slot> {
+        let mut order = vec![Slot::WiFi, Slot::Bluetooth, Slot::Window, Slot::Power];
+        if self.audio.is_some() {
+            order.extend([Slot::Mute, Slot::Volume]);
+        }
+        if self.brightness.is_some() {
+            order.push(Slot::Brightness);
+        }
+        order.extend((0..LINKS).map(Slot::Link));
+        order
+    }
+
+    /// Closes the panel and, when focus was inside it, returns focus to where it was before it opened.
+    fn close_restoring_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let inside = self.focus.contains_focused(window, cx);
+        self.close(cx);
+        if inside {
+            match self.previous_focus.take() {
+                Some(previous) => window.focus(&previous, cx),
+                None => window.blur(cx),
+            }
+        }
+        self.focus_target = None;
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        let modifiers = keystroke.modifiers;
+        if modifiers.control || modifiers.alt || modifiers.platform {
+            return;
+        }
+        let key = keystroke.key.as_str();
+        let order = self.order();
+        let current = order.iter().position(|slot| self.handle(*slot).is_focused(window));
+        let focused = current.map(|index| order[index]);
+        let slider = match focused {
+            Some(Slot::Volume) => self.audio.map(|audio| (Slot::Volume, if audio.muted { 0. } else { audio.volume })),
+            Some(Slot::Brightness) => self.brightness.map(|percent| (Slot::Brightness, f32::from(percent) / 100.)),
+            _ => None,
+        };
+        if let Some((slot, value)) = slider
+            && let Some(next) = nudge(value, key)
+        {
+            if slot == Slot::Volume {
+                self.set_volume(next, cx);
+            } else {
+                self.set_brightness(next, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
+        let next = match key {
+            "tab" => cycle(order.len(), current, !modifiers.shift),
+            "right" | "down" => cycle(order.len(), current, true),
+            "left" | "up" => cycle(order.len(), current, false),
+            "home" => 0,
+            "end" => order.len().saturating_sub(1),
+            _ => return,
+        };
+        if let Some(slot) = order.get(next) {
+            window.focus(self.handle(*slot), cx);
+        }
+        cx.stop_propagation();
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
@@ -329,14 +481,18 @@ impl ControlCenter {
 fn tile(
     t: &helios_theme::Theme,
     id: &'static str,
+    focus: &FocusHandle,
     glyph: &'static str,
     label: &'static str,
     state: impl Into<SharedString>,
     active: bool,
 ) -> gpui::Stateful<gpui::Div> {
     let accent = hsla(t.color.accent);
+    let ring = hsla(t.color.accent_bright);
     div()
         .id(id)
+        .track_focus(focus)
+        .focus_visible(move |s| s.border_color(ring))
         .w(px((INNER - 8.) / 2.))
         .h(px(52.))
         .px(px(10.))
@@ -417,12 +573,18 @@ fn slider(
 fn link(
     t: &helios_theme::Theme,
     id: &'static str,
+    focus: &FocusHandle,
     glyph: &'static str,
     label: &'static str,
     target: &'static str,
 ) -> impl IntoElement {
+    let ring = hsla(t.color.accent_bright);
     div()
         .id(id)
+        .track_focus(focus)
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .focus_visible(move |s| s.border_color(ring))
         .w(px((INNER - 12.) / 3.))
         .h(px(52.))
         .flex()
@@ -439,6 +601,20 @@ fn link(
         })
         .child(icon(glyph, 15., hsla(t.color.text_body)))
         .child(div().text_size(px(11.)).text_color(hsla(t.color.text_body)).child(label))
+}
+
+/// The keyboard stop around a slider: a ring when it has keyboard focus, nothing otherwise.
+fn focus_ring(t: &helios_theme::Theme, id: &'static str, focus: &FocusHandle) -> gpui::Stateful<gpui::Div> {
+    let ring = hsla(t.color.accent_bright);
+    div()
+        .id(id)
+        .track_focus(focus)
+        .flex_1()
+        .px(px(4.))
+        .rounded(px(t.metrics.control_radius))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .focus_visible(move |s| s.border_color(ring))
 }
 
 fn section(t: &helios_theme::Theme) -> gpui::Div {
@@ -458,12 +634,25 @@ impl Render for ControlCenter {
         if !self.open {
             return div().into_any_element();
         }
-        if std::mem::take(&mut self.focus_pending) {
+        if let Some(target) = self.focus_target
+            && self.order().contains(&target)
+        {
+            self.focus_target = None;
+            window.focus(&self.handles[target.index()], cx);
+        } else if self.focus_target.is_some() && !self.focus.contains_focused(window, cx) {
+            // The control is not on screen yet (the first audio read is still running): hold the panel itself.
             window.focus(&self.focus, cx);
         }
         let t = theme(cx);
+        let ring = hsla(t.color.accent_bright);
         let windowed = self.store.read(cx).state.windowed;
         let entity = cx.entity();
+        // Before the first audio read lands, show the last level Core Audio reported.
+        if self.audio.is_none()
+            && let Some(change) = self.store.read(cx).last_volume
+        {
+            self.audio = Some(Audio { volume: change.volume, muted: change.muted });
+        }
 
         let header = div()
             .flex()
@@ -503,18 +692,27 @@ impl Render for ControlCenter {
         let toggle_bluetooth = entity.clone();
         let toggle_window = self.store.clone();
         let mut tiles = vec![
-            tile(&t, "cc-wifi", glyph::WIFI, "Wi-Fi", "Networks", false)
+            tile(&t, "cc-wifi", self.handle(Slot::WiFi), glyph::WIFI, "Wi-Fi", "Networks", false)
                 .tooltip(tooltip("Choose a network"))
                 .on_click(|_, _, _| {
                     let _ = win32::shell_open("ms-availablenetworks:", None, None, None);
                 })
                 .into_any_element(),
-            tile(&t, "cc-bluetooth", glyph::BLUETOOTH, "Bluetooth", bluetooth_state, self.bluetooth == Some(true))
-                .on_click(move |_, _, cx| toggle_bluetooth.update(cx, |this, cx| this.toggle_bluetooth(cx)))
-                .into_any_element(),
+            tile(
+                &t,
+                "cc-bluetooth",
+                self.handle(Slot::Bluetooth),
+                glyph::BLUETOOTH,
+                "Bluetooth",
+                bluetooth_state,
+                self.bluetooth == Some(true),
+            )
+            .on_click(move |_, _, cx| toggle_bluetooth.update(cx, |this, cx| this.toggle_bluetooth(cx)))
+            .into_any_element(),
             tile(
                 &t,
                 "cc-window",
+                self.handle(Slot::Window),
                 if windowed { glyph::FULL_SCREEN } else { glyph::WINDOWED },
                 "Helios mode",
                 if windowed { "Windowed" } else { "Full screen" },
@@ -525,7 +723,7 @@ impl Render for ControlCenter {
         ];
         match self.g_helper.clone() {
             Some(path) => tiles.push(
-                tile(&t, "cc-g-helper", glyph::GAUGE, "G-Helper", "Fans, power, GPU", false)
+                tile(&t, "cc-g-helper", self.handle(Slot::Power), glyph::GAUGE, "G-Helper", "Fans, power, GPU", false)
                     .tooltip(tooltip(path.display().to_string()))
                     .on_click(move |_, _, _| {
                         let _ = quick::open_g_helper(&path);
@@ -533,7 +731,7 @@ impl Render for ControlCenter {
                     .into_any_element(),
             ),
             None => tiles.push(
-                tile(&t, "cc-power", glyph::BATTERY, "Power", "Battery and sleep", false)
+                tile(&t, "cc-power", self.handle(Slot::Power), glyph::BATTERY, "Power", "Battery and sleep", false)
                     .on_click(|_, _, _| {
                         let _ = win32::shell_open("ms-settings:powersleep", None, None, None);
                     })
@@ -553,6 +751,10 @@ impl Render for ControlCenter {
                     .child(
                         div()
                             .id("cc-mute")
+                            .track_focus(self.handle(Slot::Mute))
+                            .border_1()
+                            .border_color(gpui::transparent_black())
+                            .focus_visible(move |s| s.border_color(ring))
                             .flex_none()
                             .size(px(26.))
                             .flex()
@@ -569,9 +771,15 @@ impl Render for ControlCenter {
                                 hsla(t.color.text_body),
                             )),
                     )
-                    .child(slider(&t, "cc-volume", audio.volume, audio.muted, move |value, _, cx| {
-                        set.update(cx, |this, cx| this.set_volume(value, cx));
-                    }))
+                    .child(focus_ring(&t, "cc-volume-focus", self.handle(Slot::Volume)).child(slider(
+                        &t,
+                        "cc-volume",
+                        audio.volume,
+                        audio.muted,
+                        move |value, _, cx| {
+                            set.update(cx, |this, cx| this.set_volume(value, cx));
+                        },
+                    )))
                     .child(
                         mono(&t)
                             .w(px(34.))
@@ -599,9 +807,15 @@ impl Render for ControlCenter {
                         15.,
                         hsla(t.color.text_body),
                     )))
-                    .child(slider(&t, "cc-brightness", f32::from(percent) / 100., false, move |value, _, cx| {
-                        set.update(cx, |this, cx| this.set_brightness(value, cx));
-                    }))
+                    .child(focus_ring(&t, "cc-brightness-focus", self.handle(Slot::Brightness)).child(slider(
+                        &t,
+                        "cc-brightness",
+                        f32::from(percent) / 100.,
+                        false,
+                        move |value, _, cx| {
+                            set.update(cx, |this, cx| this.set_brightness(value, cx));
+                        },
+                    )))
                     .child(
                         mono(&t)
                             .w(px(34.))
@@ -620,17 +834,42 @@ impl Render for ControlCenter {
             .flex()
             .flex_wrap()
             .gap(px(6.))
-            .child(link(&t, "cc-settings", glyph::SETTINGS, "Settings", "ms-settings:"))
-            .child(link(&t, "cc-display", glyph::MONITOR, "Display", "ms-settings:display"))
-            .child(link(&t, "cc-sound", glyph::VOLUME, "Sound", "ms-settings:sound"))
-            .child(link(&t, "cc-devices", glyph::BLUETOOTH, "Devices", "ms-settings:bluetooth"))
-            .child(link(&t, "cc-battery", glyph::BATTERY, "Power", "ms-settings:powersleep"))
-            .child(link(&t, "cc-network", glyph::WIFI, "Network", "ms-settings:network"))
-            .child(link(&t, "cc-personalize", glyph::PALETTE, "Personalize", "ms-settings:personalization"))
-            .child(link(&t, "cc-apps", glyph::ALL_APPS, "Apps", "ms-settings:appsfeatures"))
+            .child(link(&t, "cc-settings", self.handle(Slot::Link(0)), glyph::SETTINGS, "Settings", "ms-settings:"))
+            .child(link(&t, "cc-display", self.handle(Slot::Link(1)), glyph::MONITOR, "Display", "ms-settings:display"))
+            .child(link(&t, "cc-sound", self.handle(Slot::Link(2)), glyph::VOLUME, "Sound", "ms-settings:sound"))
+            .child(link(
+                &t,
+                "cc-devices",
+                self.handle(Slot::Link(3)),
+                glyph::BLUETOOTH,
+                "Devices",
+                "ms-settings:bluetooth",
+            ))
+            .child(link(
+                &t,
+                "cc-battery",
+                self.handle(Slot::Link(4)),
+                glyph::BATTERY,
+                "Power",
+                "ms-settings:powersleep",
+            ))
+            .child(link(&t, "cc-network", self.handle(Slot::Link(5)), glyph::WIFI, "Network", "ms-settings:network"))
+            .child(link(
+                &t,
+                "cc-personalize",
+                self.handle(Slot::Link(6)),
+                glyph::PALETTE,
+                "Personalize",
+                "ms-settings:personalization",
+            ))
+            .child(link(&t, "cc-apps", self.handle(Slot::Link(7)), glyph::ALL_APPS, "Apps", "ms-settings:appsfeatures"))
             .child(
                 div()
                     .id("cc-helios")
+                    .track_focus(self.handle(Slot::Link(8)))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .focus_visible(move |s| s.border_color(ring))
                     .w(px((INNER - 12.) / 3.))
                     .h(px(52.))
                     .flex()
@@ -649,6 +888,7 @@ impl Render for ControlCenter {
 
         let close_outside = entity.clone();
         let close_escape = entity.clone();
+        let keys = entity.clone();
         let viewport = window.viewport_size();
         let m = &t.metrics;
         deferred(
@@ -666,11 +906,19 @@ impl Render for ControlCenter {
                         .flex()
                         .flex_col()
                         .gap(px(10.))
-                        .on_action(move |_: &crate::CloseOverlay, _, cx| {
+                        .on_action(move |_: &crate::CloseOverlay, window, cx| {
                             cx.stop_propagation();
-                            close_escape.update(cx, |this, cx| this.close(cx));
+                            close_escape.update(cx, |this, cx| {
+                                this.close_restoring_focus(window, cx);
+                                this.store.update(cx, |store, _| store.return_to_summoner());
+                            });
                         })
-                        .on_mouse_down_out(move |_, _, cx| close_outside.update(cx, |this, cx| this.close(cx)))
+                        .on_key_down(move |event, window, cx| {
+                            keys.update(cx, |this, cx| this.on_key(event, window, cx))
+                        })
+                        .on_mouse_down_out(move |_, window, cx| {
+                            close_outside.update(cx, |this, cx| this.close_restoring_focus(window, cx))
+                        })
                         .child(header)
                         .child(div().flex().flex_wrap().gap(px(8.)).children(tiles))
                         .when(has_sliders, |this| this.child(sliders))
@@ -687,5 +935,35 @@ impl Render for ControlCenter {
         )
         .with_priority(2)
         .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{cycle, nudge};
+
+    #[test]
+    fn tab_cycles_and_wraps() {
+        assert_eq!(cycle(5, None, true), 0);
+        assert_eq!(cycle(5, None, false), 4);
+        assert_eq!(cycle(5, Some(4), true), 0);
+        assert_eq!(cycle(5, Some(0), false), 4);
+        assert_eq!(cycle(5, Some(2), true), 3);
+        assert_eq!(cycle(0, None, true), 0);
+    }
+
+    #[test]
+    fn slider_keys_move_one_segment_and_snap() {
+        assert_eq!(nudge(0.5, "right"), Some(0.55));
+        assert_eq!(nudge(0.5, "down"), Some(0.45));
+        // An off-grid level (set elsewhere) snaps to the grid first.
+        assert_eq!(nudge(0.52, "up"), Some(0.55));
+        assert_eq!(nudge(0.98, "right"), Some(1.0));
+        assert_eq!(nudge(0.02, "left"), Some(0.0));
+        assert_eq!(nudge(0.5, "pageup"), Some(0.7));
+        assert_eq!(nudge(0.1, "pagedown"), Some(0.0));
+        assert_eq!(nudge(0.5, "home"), Some(0.0));
+        assert_eq!(nudge(0.5, "end"), Some(1.0));
+        assert_eq!(nudge(0.5, "tab"), None);
     }
 }
