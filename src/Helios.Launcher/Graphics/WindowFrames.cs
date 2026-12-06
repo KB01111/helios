@@ -159,6 +159,8 @@ internal sealed class WindowFrames : ISwitcherView
     public void Clear()
     {
         HidePreviews();
+        _strip.StopAnimation("Scroll");
+        _strip.StopAnimation("RingX");
         _settleGeneration++;
         _settling = false;
         _frames.Clear();
@@ -171,22 +173,29 @@ internal sealed class WindowFrames : ISwitcherView
     public void AnimateOpen()
     {
         _glow.IsVisible = _graphics.Profile.RingGlow;
+        _strip.StopAnimation("Open");
+        _glow.StopAnimation("Scale");
+        _glow.StopAnimation("Opacity");
         if (!Motion.Enabled)
         {
             _strip.InsertScalar("Open", 1);
+            _glow.Scale = Vector3.One;
+            _glow.Opacity = .65f;
             return;
         }
-        _strip.InsertScalar("Open", 0);
-        Spring(_strip, "Open", 1, damping: .72f, periodMs: 60);
-        int farthest = 0;
-        for (int index = 0; index < _frames.Count; index++)
-            farthest = Math.Max(farthest, Math.Min(Math.Abs(index - _selected), 6));
-        HoldPreviews(20 + farthest * 34 + 420); // The last card's delay plus its rise.
+        const double duration = 220;
+        const double stagger = 14;
+        const int staggerLimit = 4;
+        _strip.InsertScalar("Open", .68f);
+        Motion.Scalar(_strip, "Open", 1, duration, Motion.Decelerate);
+        int farthest = Math.Max(_selected, _frames.Count - 1 - _selected);
+        var lastDelay = Motion.Ms(Math.Min(farthest, staggerLimit) * stagger);
+        HoldPreviews(Motion.Transition(duration) + lastDelay);
         for (int index = 0; index < _frames.Count; index++)
         {
             int distance = Math.Abs(index - _selected);
-            Motion.Enter(_frames[index].Element, new Vector3(0, 46, 0), 420, delayMs: 20 + Math.Min(distance, 6) * 34,
-                fromOpacity: 0, fromScale: .92f);
+            Motion.Enter(_frames[index].Element, new Vector3(0, 14, 0), duration, delayMs: Math.Min(distance, staggerLimit) * stagger,
+                fromOpacity: 0, fromScale: .97f);
         }
         Pulse(strong: true);
     }
@@ -251,7 +260,7 @@ internal sealed class WindowFrames : ISwitcherView
     {
         if (!Motion.Enabled)
             return;
-        Spring(_strip, "Open", .4f, damping: 1, periodMs: 45);
+        Motion.Scalar(_strip, "Open", .62f, 150, Motion.EaseIn);
         foreach (var frame in _frames)
             Motion.SpringScale(frame.Element, .96f, damping: 1, periodMs: 45);
     }
@@ -314,10 +323,14 @@ internal sealed class WindowFrames : ISwitcherView
         {
             _scroll = next;
             if (Motion.Enabled)
+            {
                 Spring(_strip, "Scroll", next, damping: .82f, periodMs: 55);
+                HoldPreviews(260);
+            }
             else
+            {
                 _strip.InsertScalar("Scroll", next);
-            HoldPreviews(260);
+            }
         }
         UpdateEmphasis();
     }
@@ -326,12 +339,14 @@ internal sealed class WindowFrames : ISwitcherView
     /// DWM previews sit in fixed screen rectangles and cannot ride compositor animations: they step aside while cards
     /// move and come back where the cards land. The newest hold wins.
     /// </summary>
-    private void HoldPreviews(double milliseconds)
+    private void HoldPreviews(double milliseconds) => HoldPreviews(Motion.Ms(milliseconds));
+
+    private void HoldPreviews(TimeSpan duration)
     {
         int generation = ++_settleGeneration;
         DisposePreviews();
         _settling = true;
-        Motion.After(Motion.Enabled ? milliseconds : 0, () =>
+        Motion.After(duration, () =>
         {
             if (generation != _settleGeneration)
                 return;
@@ -358,7 +373,7 @@ internal sealed class WindowFrames : ISwitcherView
         var scale = compositor.CreateVector3KeyFrameAnimation();
         scale.InsertKeyFrame(0, new Vector3(strong ? .6f : 1.12f, strong ? .6f : 1.12f, 1));
         scale.InsertKeyFrame(1, Vector3.One, Motion.EaseOut);
-        scale.Duration = TimeSpan.FromMilliseconds(strong ? 560 : 340);
+        scale.Duration = Motion.Transition(strong ? 300 : 240);
         _glow.StartAnimation("Scale", scale);
         var opacity = compositor.CreateScalarKeyFrameAnimation();
         opacity.InsertKeyFrame(0, 1);

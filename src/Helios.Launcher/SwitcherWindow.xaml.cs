@@ -24,6 +24,7 @@ namespace Helios_Launcher;
 public sealed partial class SwitcherWindow : Window
 {
     private const double CaptionSpace = 128;
+    private const double PreviewEnterMs = 200;
     private readonly nint _handle;
     private readonly GraphicsEngine _graphics;
     private readonly AppRing _ring;
@@ -42,6 +43,7 @@ public sealed partial class SwitcherWindow : Window
     private int _previewOpacity;
     private int _generation;
     private bool _open, _closing, _activated, _controller, _allowClose;
+    private bool _ringPreviewReady;
     private global::Windows.Foundation.Point? _lastPointer;
     private global::Windows.Foundation.Point? _turnAnchor;
     private DispatcherQueueTimer? _dwell;
@@ -105,6 +107,7 @@ public sealed partial class SwitcherWindow : Window
     }
 
     internal nint Handle => _handle;
+    internal nint ReturnTo => _returnTo;
 
     /// <summary>Keeps the switcher's dark tones deep while its display is in HDR.</summary>
     internal HdrBlackLevel BlackLevel { get; }
@@ -114,6 +117,9 @@ public sealed partial class SwitcherWindow : Window
     /// <summary>Brings the chosen window forward. The dashboard handles Helios's own window (it may need full screen).</summary>
     internal Func<TaskWindow, bool>? ActivateWindow { get; set; }
 
+    /// <summary>Input stops as soon as dismissal starts, even while the exit animation is visible.</summary>
+    internal event Action? Dismissing;
+
     /// <summary>The switcher finished hiding.</summary>
     internal event Action? Hidden;
 
@@ -122,6 +128,7 @@ public sealed partial class SwitcherWindow : Window
         double monitorScale, bool controller, global::Windows.UI.Color accent, SwitcherStyle style = SwitcherStyle.Ring)
     {
         _generation++;
+        _open = false;
         if (style != _style)
         {
             _view.Clear();
@@ -138,29 +145,24 @@ public sealed partial class SwitcherWindow : Window
         _controller = controller;
         _closing = false;
         _activated = false;
+        _ringPreviewReady = !Motion.Enabled;
+        _touchStart = null;
         _lastPointer = null;
         _turnAnchor = null;
         StopDwell();
         DisposePreview();
+        PreviewIcon.Source = null;
         _view.Clear();
         AppWindow.MoveAndResize(Inspection.Enabled ? Inspection.OffScreen(monitor) : monitor);
         _view.SetAccent(accent);
 
-        // Explicit from-values: the last close faded these out on the compositor.
-        Motion.Enter(Root, Vector3.Zero, 140, fromOpacity: .5f);
-        Motion.Enter(Scrim, Vector3.Zero, 200);
-        Motion.Enter(Vignette, Vector3.Zero, 260);
-        _open = true;
-        if (Inspection.Enabled)
-        {
-            AppWindow.Show(false); // Off-screen and never the foreground: see Inspection.
-        }
-        else
-        {
-            AppWindow.Show(true);
-            Activate();
-            Foreground.Take(_handle);
-        }
+        // Establish the overlay's Z order independently of whether Windows grants keyboard focus.
+        Motion.Enter(Root, Vector3.Zero, 140);
+        Motion.Enter(Scrim, Vector3.Zero, 190, fromOpacity: .35f);
+        Motion.Enter(Vignette, Vector3.Zero, 240);
+        AppWindow.Show(false);
+        if (!Inspection.Enabled)
+            AppWindow.MoveInZOrderAtTop();
 
         // Measure the window as XAML sees it now that it is on its monitor: the DPI there decides the layout.
         Root.UpdateLayout();
@@ -172,15 +174,30 @@ public sealed partial class SwitcherWindow : Window
         MeasureView();
         _view.Populate(_windows, selected, scale);
         _view.AnimateOpen();
+        if (style == SwitcherStyle.Ring)
+            Motion.Enter(PreviewFrame, Vector3.Zero, PreviewEnterMs, fromScale: .97f);
         RenderHints();
         UpdateCaption(0);
-        int generation = _generation;
-        // Let the icons burst out before the preview appears in the middle; DWM draws it above everything.
-        Motion.After(Motion.Enabled ? 170 : 0, () =>
+        _open = true;
+        if (!Inspection.Enabled)
         {
-            if (generation == _generation && IsOpen)
-                ShowPreview();
-        });
+            Activate();
+            if (!_activated)
+                Foreground.Take(_handle);
+        }
+        ShowPreview();
+        if (style == SwitcherStyle.Ring && !_ringPreviewReady)
+        {
+            int generation = _generation;
+            // The thumbnail is in window coordinates. Wait for the XAML preview frame to settle around it.
+            Motion.After(Motion.Transition(PreviewEnterMs), () =>
+            {
+                if (generation != _generation || !IsOpen)
+                    return;
+                _ringPreviewReady = true;
+                ShowRingThumbnail(_windows[_view.Focused]);
+            });
+        }
         if (Inspection.Enabled)
             RecordInspection();
     }
@@ -316,8 +333,10 @@ public sealed partial class SwitcherWindow : Window
     internal void Shutdown()
     {
         _allowClose = true;
+        _generation++;
+        _open = false;
+        StopDwell();
         DisposePreview();
-        _previewRamp.Stop();
         Close();
     }
 
@@ -328,8 +347,11 @@ public sealed partial class SwitcherWindow : Window
         if (!_open || _closing)
             return;
         _closing = true;
+        _touchStart = null;
+        Root.ReleasePointerCaptures();
         StopDwell();
         int generation = ++_generation;
+        Dismissing?.Invoke();
         DisposePreview();
         bool motion = animate && Motion.Enabled;
         if (motion)
@@ -338,18 +360,6 @@ public sealed partial class SwitcherWindow : Window
                 _view.AnimateCancel();
             else
                 _view.AnimateCommit(chosen >= 0 ? chosen : _view.Focused);
-        }
-        // Bring the app forward while the ring is still dissolving, so it is already there as the ring clears.
-        if (activate is { } target)
-        {
-            if (motion)
-                Motion.After(cancelled ? 40 : 90, () =>
-                {
-                    if (generation == _generation)
-                        ActivateTarget(target);
-                });
-            else
-                ActivateTarget(target);
         }
         void Done()
         {
@@ -363,8 +373,14 @@ public sealed partial class SwitcherWindow : Window
             Hidden?.Invoke();
         }
         if (motion)
-            Motion.Exit(Root, Vector3.Zero, cancelled ? 170 : 240, Done);
-        else
+            Motion.Exit(Root, Vector3.Zero, cancelled ? 150 : 190, Done);
+
+        // Transfer focus while the topmost overlay fades. A second Alt+Tab can now start over the new app.
+        if (activate is { } target)
+            ActivateTarget(target);
+        else if (cancelled && _activated && !Inspection.Enabled)
+            Foreground.Give(_returnTo);
+        if (!motion)
             Done();
     }
 
@@ -405,8 +421,11 @@ public sealed partial class SwitcherWindow : Window
         _center = new Vector2((float)width / 2, (float)ringHeight / 2 + 12);
         PreviewFrame.Width = _metrics.PreviewWidth;
         PreviewFrame.Height = _metrics.PreviewHeight;
+        PreviewFrame.CenterPoint = new Vector3(_metrics.PreviewWidth / 2, _metrics.PreviewHeight / 2, 0);
         PreviewFrame.Margin = new Thickness(_center.X - _metrics.PreviewWidth / 2, _center.Y - _metrics.PreviewHeight / 2, 0, 0);
-        WindowTitle.MaxWidth = Math.Max(200, width - 48);
+        var margin = CaptionBacking.Margin;
+        var padding = CaptionBacking.Padding;
+        WindowTitle.MaxWidth = Math.Max(200, width - margin.Left - margin.Right - padding.Left - padding.Right);
     }
 
     // ---- Caption and preview ----
@@ -423,7 +442,7 @@ public sealed partial class SwitcherWindow : Window
             ?.RaiseAutomationEvent(Microsoft.UI.Xaml.Automation.Peers.AutomationEvents.LiveRegionChanged);
         PreviewHint.Text = selected.Minimized ? "Minimized" : string.Empty;
         if (Motion.Enabled)
-            Motion.Enter(Caption, new Vector3(direction * 18, direction == 0 ? 10 : 0, 0), 280, fromOpacity: .15f);
+            Motion.Enter(Caption, new Vector3(direction * 10, direction == 0 ? 8 : 0, 0), 195, fromOpacity: .35f);
     }
 
     private string DescribeApp(TaskWindow window)
@@ -455,25 +474,32 @@ public sealed partial class SwitcherWindow : Window
     /// </summary>
     private void ShowPreview()
     {
+        if (!IsOpen)
+            return;
         if (_style == SwitcherStyle.Frames)
         {
             // Each frame keeps its own preview; re-placing them is cheap and never flickers.
-            if (IsOpen)
-                _frames.ShowPreviews();
+            _frames.ShowPreviews();
             return;
         }
         DisposePreview();
-        if (!IsOpen || _windows.Count == 0)
+        if (_windows.Count == 0)
             return;
         var selected = _windows[_view.Focused];
         _ = ShowPreviewIconAsync(selected, _generation);
+        if (_ringPreviewReady)
+            ShowRingThumbnail(selected);
+    }
+
+    private void ShowRingThumbnail(TaskWindow selected)
+    {
         // Inspection renders off-screen without DWM; the live preview is DWM-only.
         if (!_graphics.Profile.LivePreview || selected.Minimized || Inspection.Enabled)
             return;
         _preview = DwmThumbnail.Create(_handle, selected.Handle);
         if (_preview is null)
             return;
-        PreviewIcon.Opacity = 0;
+        Motion.Fade(PreviewIcon, 0, 80);
         _previewOpacity = Motion.Enabled ? 0 : 255;
         PlacePreview();
         if (Motion.Enabled)
@@ -511,11 +537,11 @@ public sealed partial class SwitcherWindow : Window
     {
         PreviewIcon.Opacity = _preview is null ? .9 : 0;
         var icon = await ShellIcons.GetAsync(window.IconSource, 96);
-        if (generation != _generation || icon is null)
+        if (icon is null || generation != _generation || _windows[_view.Focused].Handle != window.Handle)
             return;
         var bitmap = new WriteableBitmap(icon.Width, icon.Height);
         using (var stream = System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.AsStream(bitmap.PixelBuffer))
-            await stream.WriteAsync(icon.Bgra);
+            stream.Write(icon.Bgra);
         bitmap.Invalidate();
         PreviewIcon.Source = bitmap;
     }
@@ -609,32 +635,19 @@ public sealed partial class SwitcherWindow : Window
 
     private void PressAt(global::Windows.Foundation.Point point)
     {
-        int index = _view.ItemAt(new Vector2((float)point.X, (float)point.Y));
+        var position = new Vector2((float)point.X, (float)point.Y);
+        int index = _view.ItemAt(position);
         if (index >= 0)
         {
-            // Spin the clicked app to the top, then dive into it. Already at the top: dive straight in.
-            StopDwell();
-            int generation = _generation;
-            if (_view.TurnTo(index) && Motion.Enabled)
-            {
-                UpdateCaption(0);
-                SelectionChanged?.Invoke();
-                _turnAnchor = point;
-                Motion.After(230, () =>
-                {
-                    if (generation == _generation && IsOpen)
-                        Commit();
-                });
-            }
-            else
-            {
-                Commit();
-            }
+            Finish(animate: true, activate: _windows[index], chosen: index);
+            return;
         }
-        else if (_style == SwitcherStyle.Frames
-            || Vector2.Distance(new Vector2((float)point.X, (float)point.Y), _center) > _metrics.Radius + _metrics.IconSize)
+
+        // Only the center preview and the app tiles belong to the ring. Gaps and the dimmed backdrop dismiss it.
+        var offset = Vector2.Abs(position - _center);
+        if (_style == SwitcherStyle.Frames || offset.X > _metrics.PreviewWidth / 2 || offset.Y > _metrics.PreviewHeight / 2)
         {
-            Cancel(); // A click on the dimmed screen outside the ring or the frames.
+            Cancel();
         }
     }
 

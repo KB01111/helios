@@ -292,7 +292,7 @@ internal static class Motion
 
     internal static void After(double durationMs, Action action) => After(Ms(durationMs), action);
 
-    private static void After(TimeSpan duration, Action action)
+    internal static void After(TimeSpan duration, Action action)
     {
         var timer = IdleTimers.Count > 0 ? IdleTimers.Pop() : DispatcherQueue.GetForCurrentThread().CreateTimer();
         timer.Interval = duration;
