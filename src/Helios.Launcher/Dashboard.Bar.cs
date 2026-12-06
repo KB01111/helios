@@ -268,7 +268,7 @@ public sealed partial class Dashboard
 
     private void CloseIsland(bool animate)
     {
-        if (!IslandOpen)
+        if (IslandLayer.Visibility != Visibility.Visible || (animate && _islandClosing))
             return;
         if (animate && AnimationsEnabled)
         {
