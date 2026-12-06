@@ -42,6 +42,8 @@ internal static class Foreground
 
         nint monitor = MonitorFromWindow(window, MonitorDefaultToNearest);
         var (bounds, workArea, scale) = ReadMonitorMetrics(monitor);
+        // Full screen and borderless games cover the whole monitor, taskbar included (the shared occlusion rule with the
+        // maximized case left out on purpose: a maximized editor is not a game).
         bool covers = bounds.Width > 0 && GetWindowRect(window, out var rect) && !IsDesktopWindow(window)
             && DesktopFeel.Occluded(
                 (rect.Left, rect.Top, rect.Right, rect.Bottom),

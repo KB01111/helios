@@ -23,8 +23,8 @@ internal sealed class AppRing : ISwitcherView
     private const float Radians = MathF.PI / 180f;
     private const float DetentRimArc = .105f;   // ~38° luminous rim detent crowning 12 o'clock.
     private const float DetentTrackArc = .17f;  // ~61° accent cradle along the orbital track behind 12 o'clock.
-    private const float HaloRestOpacity = .62f;
-    private const float DetentRestOpacity = .82f;
+    private const float HaloRestOpacity = .62f;   // Accent halo behind the focused icon at rest; pulses up on each step.
+    private const float DetentRestOpacity = .82f; // 12-o'clock detent at rest; flashes to 1 on each step.
     private const double MaxEntranceStaggerMs = 36;
     private const double StepPulseMs = 160;
     private const double CommitMs = 125;

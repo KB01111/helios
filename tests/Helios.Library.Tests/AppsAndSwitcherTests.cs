@@ -229,7 +229,7 @@ public sealed class SwitcherTests
         Assert.True(extent <= Math.Min(width, height), $"ring {extent} exceeds {Math.Min(width, height)}");
         Assert.True(extent <= 360f, $"compact ring diameter {extent} exceeds 360 DIPs");
 
-        float spacing = 2 * MathF.PI * metrics.Radius / Math.Max(count, RingLayout.FullCircleCount);
+        float spacing = 2 * metrics.Radius * MathF.Sin(MathF.PI / Math.Max(count, RingLayout.FullCircleCount));
         Assert.True(metrics.IconSize * 1.25f <= spacing, $"icons would touch ({metrics.IconSize * 1.25f} > {spacing})");
 
         float halfDiagonal = MathF.Sqrt(metrics.PreviewWidth * metrics.PreviewWidth + metrics.PreviewHeight * metrics.PreviewHeight) / 2;
@@ -245,10 +245,22 @@ public sealed class SwitcherTests
     public void RingKeepsIconsSeparatedBeyondMaxItems(int count)
     {
         var metrics = RingLayout.Measure(1920, 1080, count);
-        float spacing = 2 * MathF.PI * metrics.Radius / Math.Max(count, RingLayout.FullCircleCount);
+        float spacing = 2 * metrics.Radius * MathF.Sin(MathF.PI / Math.Max(count, RingLayout.FullCircleCount));
         Assert.True(metrics.IconSize * 1.25f <= spacing, $"icons overlap at count={count}");
         float halfDiagonal = MathF.Sqrt(metrics.PreviewWidth * metrics.PreviewWidth + metrics.PreviewHeight * metrics.PreviewHeight) / 2;
         Assert.True(halfDiagonal + metrics.IconSize * RingLayout.MaxScale / 2 <= metrics.Radius);
+    }
+
+    [Theory]
+    [InlineData(8, 1280, 400)]
+    [InlineData(12, 960, 360)]
+    public void WindowLayoutShrinksToFitAShortMonitor(int count, double monitorW, double monitorH)
+    {
+        var layout = RingLayout.WindowLayout(count, monitorW, monitorH);
+
+        Assert.True(layout.WindowHeight <= monitorH - 2 * RingLayout.EdgeMarginDip,
+            $"window {layout.WindowHeight} exceeds {monitorH} minus margins");
+        Assert.True(layout.Ring.Radius + layout.Ring.IconSize * RingLayout.MaxScale / 2 <= layout.PlateRadius);
     }
 
     [Fact]

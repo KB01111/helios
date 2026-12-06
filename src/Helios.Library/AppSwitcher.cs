@@ -115,6 +115,12 @@ public static class RingLayout
     private const double BottomPadDip = 18.0;
     private const double MinWindowWidthDip = 360.0;
 
+    /// <summary>Gap kept between the floating window and its work-area edge (see <see cref="SwitcherPlacement"/>).</summary>
+    public const int EdgeMarginDip = 16;
+
+    // The wheel never shrinks below this share of its natural size to fit a short monitor.
+    private const double MinFitScale = .55;
+
     public static bool IsFullCircle(int count) => count >= FullCircleCount;
 
     /// <summary>Degrees between neighbors.</summary>
@@ -167,7 +173,8 @@ public static class RingLayout
         float maxRadiusForViewport = (shortest * .86f - baseIcon * MaxScale) / 2f;
         float radius = Math.Min(Math.Clamp(106f + countBonus + screenBonus, 100f, 126f), Math.Max(90f, maxRadiusForViewport));
 
-        float spacing = 2f * MathF.PI * radius / slots;
+        // Neighbouring icons are separated by the chord between their centers, which is shorter than the arc.
+        float spacing = 2f * radius * MathF.Sin(MathF.PI / slots);
         float icon = Math.Max(28f, Math.Min(baseIcon, spacing / 1.30f));
 
         // A 16:9 rectangle whose half-diagonal clears the expanded (MaxScale) icons with breathing room.
@@ -185,6 +192,18 @@ public static class RingLayout
         var ring = Measure(monitorLogicalWidth, monitorLogicalHeight, Math.Max(1, count));
         double outerIconRadius = ring.Radius + ring.IconSize * MaxScale / 2.0;
         double plateRadius = Math.Ceiling(outerIconRadius + PlateMarginDip);
+
+        // On a short or high-DPI monitor the window would not fit its work area (placement only centers an oversized
+        // window), so shrink the wheel uniformly until wheel, caption and edge margins fit the logical height.
+        const double FixedHeightDip = PlateOuterPadDip + CaptionGapDip + CaptionPillHeightDip + BottomPadDip;
+        double heightBudget = monitorLogicalHeight - 2.0 * EdgeMarginDip;
+        double wheelHeight = 2.0 * plateRadius;
+        if (wheelHeight + FixedHeightDip > heightBudget && heightBudget > FixedHeightDip)
+        {
+            float fit = (float)Math.Max(MinFitScale, (heightBudget - FixedHeightDip) / wheelHeight);
+            ring = new RingMetrics(ring.Radius * fit, ring.IconSize * fit, ring.PreviewWidth * fit, ring.PreviewHeight * fit);
+            plateRadius = Math.Ceiling((ring.Radius + ring.IconSize * MaxScale / 2.0) + PlateMarginDip * fit);
+        }
         double wheelHalf = plateRadius + PlateOuterPadDip;
 
         double windowWidth = Math.Max(MinWindowWidthDip, Math.Ceiling(wheelHalf * 2.0));
@@ -217,7 +236,7 @@ public static class SwitcherPlacement
         double dpiScale,
         RingWindowMetrics layout,
         bool centerInBounds,
-        int edgeMarginDip = 16)
+        int edgeMarginDip = RingLayout.EdgeMarginDip)
     {
         double scale = double.IsFinite(dpiScale) && dpiScale > 1.0 ? dpiScale : 1.0;
         int width = Math.Max(1, (int)Math.Round(layout.WindowWidth * scale));
