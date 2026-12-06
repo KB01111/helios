@@ -367,9 +367,9 @@ impl Store {
         self.hub_sessions.remove(&session);
         if self.project_edit_session == Some(session) {
             self.project_edit_session = None;
-            if let Some(session) = self.project_hub_session() {
-                self.send_pending_project(session);
-            }
+        }
+        if let Some(session) = self.project_hub_session() {
+            self.send_pending_project(session);
         }
         let hub = self.hub_sessions.last_key_value().map(|(_, client)| client.clone());
         if self.hub != hub {

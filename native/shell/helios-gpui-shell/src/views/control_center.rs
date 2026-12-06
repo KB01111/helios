@@ -73,6 +73,7 @@ pub struct ControlCenter {
     /// When it last closed: a click on the trigger that closed it (as a click outside) must not reopen it.
     closed_at: Option<Instant>,
     audio: Option<Audio>,
+    confirmed_audio: Option<Audio>,
     audio_unconfirmed: bool,
     audio_generation: Generations,
     audio_writes: Writes<AudioEdit>,
@@ -109,6 +110,7 @@ impl ControlCenter {
             open,
             closed_at: None,
             audio: None,
+            confirmed_audio: None,
             audio_unconfirmed: false,
             audio_generation: Generations::default(),
             audio_writes: Writes::default(),
@@ -204,9 +206,15 @@ impl ControlCenter {
                 let audio = executor.spawn(async { quick::audio() }).await;
                 let _ = this.update(cx, |this, cx| {
                     if this.audio_generation == generation {
-                        if audio.is_some() || !this.audio_unconfirmed {
-                            this.audio = audio;
+                        if let Some(audio) = audio {
+                            this.audio = Some(audio);
+                            this.confirmed_audio = Some(audio);
                             this.audio_unconfirmed = false;
+                        } else if !this.audio_unconfirmed {
+                            this.audio = None;
+                            this.confirmed_audio = None;
+                        } else {
+                            this.audio = this.confirmed_audio;
                         }
                         cx.notify();
                     }
@@ -220,7 +228,9 @@ impl ControlCenter {
         self.audio_unconfirmed = confirmed.is_none();
         if let Some(audio) = confirmed {
             self.audio = Some(audio);
+            self.confirmed_audio = Some(audio);
         } else {
+            self.audio = self.confirmed_audio;
             self.refresh_audio(cx);
         }
     }
@@ -441,8 +451,8 @@ fn slider(
             set_dec((value - 0.05).clamp(0., 1.), window, cx);
         })
         .on_a11y_action(AccessibleAction::SetValue, move |data, window, cx| {
-            if let Some(gpui::accesskit::ActionData::NumericValue(percent)) = data {
-                set_val(((*percent as f32) / 100.).clamp(0., 1.), window, cx);
+            if let Some(level) = data.and_then(parse_slider_percent) {
+                set_val(level, window, cx);
             }
         })
         .flex_1()
@@ -776,5 +786,34 @@ impl Render for ControlCenter {
         )
         .with_priority(2)
         .into_any_element()
+    }
+}
+
+fn parse_slider_percent(data: &gpui::accesskit::ActionData) -> Option<f32> {
+    match data {
+        gpui::accesskit::ActionData::NumericValue(percent) if percent.is_finite() => {
+            Some(((*percent as f32) / 100.).clamp(0., 1.))
+        }
+        gpui::accesskit::ActionData::Value(text) => {
+            let value = text.trim().trim_end_matches('%').trim().parse::<f32>().ok()?;
+            value.is_finite().then_some((value / 100.).clamp(0., 1.))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_slider_percent;
+    use gpui::accesskit::ActionData;
+
+    #[test]
+    fn slider_a11y_set_value_parses_numeric_and_string_percentages() {
+        assert_eq!(parse_slider_percent(&ActionData::NumericValue(75.0)), Some(0.75));
+        assert_eq!(parse_slider_percent(&ActionData::NumericValue(140.0)), Some(1.0));
+        assert_eq!(parse_slider_percent(&ActionData::Value("75".into())), Some(0.75));
+        assert_eq!(parse_slider_percent(&ActionData::Value(" 40% ".into())), Some(0.4));
+        assert_eq!(parse_slider_percent(&ActionData::Value("not-a-number".into())), None);
+        assert_eq!(parse_slider_percent(&ActionData::Value("NaN".into())), None);
     }
 }

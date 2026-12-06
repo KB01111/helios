@@ -98,6 +98,7 @@ fn main() {
 
     gpui_platform::application().with_assets(icons::Assets).run(move |cx: &mut App| {
         // Register file watchers before initial reads so replacements during startup are not missed.
+        let _ = std::fs::create_dir_all(&data_dir);
         let (theme_tx, mut theme_changes) = unbounded::<()>();
         let theme_watcher = theme::watch(&theme_path, theme_tx).ok();
         let (projects_tx, mut projects_changes) = unbounded::<()>();

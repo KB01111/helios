@@ -78,17 +78,47 @@ fn open_terminal(folder: &std::path::Path) {
     }
 }
 
+fn find_terminal_command_in(command: &str, path_env: &std::ffi::OsStr) -> Option<std::path::PathBuf> {
+    for entry in std::env::split_paths(path_env) {
+        let trimmed = entry.to_string_lossy();
+        let trimmed = trimmed.trim().trim_matches('"');
+        if trimmed.is_empty() || trimmed.starts_with(r"\\") {
+            continue;
+        }
+        let dir = std::path::Path::new(trimmed);
+        if !dir.is_absolute() {
+            continue;
+        }
+        for ext in [".exe", ".cmd"] {
+            let candidate = dir.join(format!("{command}{ext}"));
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
 fn open_project_coding_app(app: &CodingApp, folder: &std::path::Path) -> std::io::Result<()> {
     if let Some(tool) = app.target.strip_prefix("terminal:") {
         // Mirror ProductivityApps.TerminalTools. Never pass arbitrary snapshot text to PowerShell.
-        let arguments = match tool {
-            "codex" => "-NoLogo -NoProfile -NoExit -Command codex",
-            "claude" => "-NoLogo -NoProfile -NoExit -Command claude",
-            "opencode" => "-NoLogo -NoProfile -NoExit -Command opencode",
-            "gemini" => "-NoLogo -NoProfile -NoExit -Command gemini",
-            "aider" => "-NoLogo -NoProfile -NoExit -Command aider",
+        let command = match tool {
+            "codex" => "codex",
+            "claude" => "claude",
+            "opencode" => "opencode",
+            "gemini" => "gemini",
+            "aider" => "aider",
             _ => return Err(std::io::Error::other("Unknown terminal tool")),
         };
+        let path_env = std::env::var_os("PATH").unwrap_or_default();
+        let executable = find_terminal_command_in(command, &path_env).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("{command} is no longer on PATH. Refresh the library after reinstalling it."),
+            )
+        })?;
+        let escaped = executable.to_string_lossy().replace('\'', "''");
+        let arguments = format!("-NoLogo -NoProfile -NoExit -Command \"& '{escaped}'\"");
         let mut system = [0; 260];
         // SAFETY: system is writable for the duration of the call.
         let len = unsafe { windows::Win32::System::SystemInformation::GetSystemDirectoryW(Some(&mut system)) } as usize;
@@ -96,7 +126,7 @@ fn open_project_coding_app(app: &CodingApp, folder: &std::path::Path) -> std::io
             return Err(std::io::Error::other("Could not find Windows PowerShell"));
         }
         let powershell = format!(r"{}\WindowsPowerShell\v1.0\powershell.exe", String::from_utf16_lossy(&system[..len]));
-        win32::shell_open(&powershell, None, Some(arguments), Some(folder))
+        win32::shell_open(&powershell, None, Some(&arguments), Some(folder))
     } else if !app.accepts_folder {
         win32::shell_open(&app.target, None, None, None)
     } else if std::path::Path::new(&app.target).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("lnk")) {
@@ -609,5 +639,30 @@ impl Render for VitalsCard {
                 .into_any_element(),
         };
         card(&t, Hue::Signal).child(card_header(&t, glyph::PULSE, "System", Hue::Signal, open_task_manager)).child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::find_terminal_command_in;
+
+    #[test]
+    fn terminal_command_lookup_skips_ps1_and_prefers_exe_or_cmd() {
+        let dir = std::env::temp_dir().join(format!("helios-cards-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("codex.ps1"), "exit 1").unwrap();
+        let cmd = dir.join("codex.cmd");
+        std::fs::write(&cmd, "@echo off").unwrap();
+
+        let found = find_terminal_command_in("codex", dir.as_os_str());
+        assert_eq!(found.as_deref(), Some(cmd.as_path()));
+
+        let exe = dir.join("codex.exe");
+        std::fs::write(&exe, "").unwrap();
+        let found = find_terminal_command_in("codex", dir.as_os_str());
+        assert_eq!(found.as_deref(), Some(exe.as_path()));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

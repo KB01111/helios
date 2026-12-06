@@ -70,6 +70,7 @@ public sealed partial class Dashboard
                 Status.Text = $"Could not import legacy project pins. {migrationError}";
             _workspaces = _persistedWorkspaces = workspaces;
             _activeWorkspaceId = workspaces.Any(workspace => workspace.Id == active) ? active : null;
+            _shellProjectsLoadFailed = false;
             _shellProjectsLoaded = true;
             while (_pendingShellProjects.TryDequeue(out var edit))
                 _ = ApplyShellProjectEditAsync(edit);
@@ -79,6 +80,9 @@ public sealed partial class Dashboard
         catch (Exception error) when (IsLocalError(error))
         {
             Status.Text = $"Could not load workspaces. {error.Message}";
+            _shellProjectsLoadFailed = true;
+            while (_pendingShellProjects.TryDequeue(out var edit))
+                _ = ReplyToProjectEditAsync(edit.Link, edit.RequestId, "Could not load projects in Helios Launcher.");
         }
         RenderWorkspaces();
         ShowApps();

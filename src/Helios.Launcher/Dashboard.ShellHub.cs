@@ -23,21 +23,23 @@ public sealed partial class Dashboard
     private FileSystemWatcher? _shellThemeWatcher;
     private ShellLink? _shellLink;
     private bool _shellProjectsLoaded;
+    private bool _shellProjectsLoadFailed;
     private readonly Queue<ShellProjectEdit> _pendingShellProjects = new();
     private sealed record ShellProjectEdit(ShellLink Link, ulong? RequestId, string Root, bool Pin);
 
     private string ShellThemePath => Path.Combine(_window.DataDirectory, ShellThemeFile.FileName);
 
-    private void OpenDesktopShellClicked(object sender, RoutedEventArgs args)
+    private async void OpenDesktopShellClicked(object sender, RoutedEventArgs args)
     {
         if (_shellLink is { IsConnected: true } link)
         {
-            _ = SendToShellAsync(token => link.SendAsync(writer =>
+            bool sent = await SendToShellAsync(token => link.SendAsync(writer =>
             {
                 writer.WriteString("type", "show");
                 writer.WriteBoolean("windowed", true);
             }, token));
-            return;
+            if (sent || _closed)
+                return;
         }
         if (!DesktopShellStartup.TryOpen(out string? error))
             Status.Text = error;
@@ -187,6 +189,9 @@ public sealed partial class Dashboard
                 var edit = new ShellProjectEdit(link, requestId, root, message.Type == "pin_folder");
                 if (_shellProjectsLoaded)
                     _ = ApplyShellProjectEditAsync(edit);
+                else if (_shellProjectsLoadFailed)
+                    _ = ReplyToProjectEditAsync(link, requestId,
+                        "Could not load projects in Helios Launcher.");
                 else if (_pendingShellProjects.Count < 32)
                     _pendingShellProjects.Enqueue(edit);
                 else
@@ -265,16 +270,18 @@ public sealed partial class Dashboard
         }
     }
 
-    private static async Task SendToShellAsync(Func<CancellationToken, Task> send)
+    private static async Task<bool> SendToShellAsync(Func<CancellationToken, Task> send)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(1));
         try
         {
             await send(timeout.Token).ConfigureAwait(false);
+            return true;
         }
         catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException)
         {
             // The shell went away; the link loop reconnects.
+            return false;
         }
     }
 
