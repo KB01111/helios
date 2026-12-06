@@ -345,10 +345,10 @@ public sealed partial class Dashboard
             menu.Items.Add(item);
         }
         Add("Open", () => _ = OpenWorkspaceAsync(id));
-        if (workspace.ProjectRoot is { } projectRoot)
+        if (workspace.ProjectRoot is not null)
         {
             Add("Change project folder…", () => _ = SetProjectFolderAsync(id));
-            Add("Unpin project folder", () => ApplyShellProjectEdit(projectRoot, pin: false));
+            Add("Unpin project folder", () => UpdateWorkspace(id, current => current with { ProjectRoot = null }));
         }
         Add("Rename", () => RenameWorkspace(pill, workspace));
         Add("Duplicate", () => _ = SaveWorkspaces([.. _workspaces.Take(index + 1),

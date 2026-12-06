@@ -54,6 +54,7 @@ pub fn apply_hub_message(store: &mut Store, session: u64, message: ShellMessage,
         ShellMessage::ProjectEditResult { request_id, error, retryable } => {
             store.project_edit_result(session, request_id, error, retryable, cx);
         }
+        ShellMessage::Show { windowed } => store.request_present(windowed, cx),
         ShellMessage::Launch { target } => {
             let _ = crate::win32::shell_open(&target, None, None, None);
         }
@@ -187,6 +188,17 @@ impl HomeView {
                         window.focus(&this.grid.read(cx).focus_handle(cx), cx);
                     }
                     cx.notify();
+                }
+                StoreEvent::Present => {
+                    if let Some(windowed) = this.store.update(cx, |store, _| store.take_pending_present()) {
+                        if let Some(windowed) = windowed {
+                            this.store.update(cx, |store, cx| store.set_windowed(windowed, window, cx));
+                        }
+                        if let Some(hwnd) = this.store.read(cx).hwnd {
+                            crate::win32::present_window(hwnd);
+                        }
+                        window.activate_window();
+                    }
                 }
                 StoreEvent::Windowed => cx.notify(),
                 _ => {}

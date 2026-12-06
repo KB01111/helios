@@ -31,7 +31,8 @@ public sealed class ShellProjectFileTests : IDisposable
     {
         var project = ShellProjectFile.CreateProject([], @"C:\dev\Sample");
         string path = Path.Combine(_directory, ShellProjectFile.FileName);
-        ShellProjectFile.Write(_directory, [project], new GameEntry("coding", "Editor", GameSource.App, @"C:\apps\editor.exe"));
+        string editor = Path.Combine(_directory, "editor.exe");
+        ShellProjectFile.Write(_directory, [project], new GameEntry("coding", "Editor", GameSource.App, editor));
         using (var json = JsonDocument.Parse(File.ReadAllText(path)))
         {
             Assert.Equal(project.ProjectRoot, json.RootElement.GetProperty("projects")[0].GetProperty("path").GetString());
@@ -44,6 +45,25 @@ public sealed class ShellProjectFileTests : IDisposable
         var app = updated.RootElement.GetProperty("codingApp");
         Assert.Equal(@"shell:AppsFolder\Editor_company!App", app.GetProperty("target").GetString());
         Assert.False(app.GetProperty("acceptsFolder").GetBoolean());
+    }
+
+    [Fact]
+    public void ImportLegacyPinsThrowsOnMalformedOrOversizedState()
+    {
+        string statePath = Path.Combine(_directory, "shell-state.json");
+        File.WriteAllText(statePath, "{not valid json");
+        Assert.ThrowsAny<JsonException>(() => ShellProjectFile.ImportLegacyPins(_directory, []));
+
+        File.WriteAllText(statePath, new string(' ', 256 * 1024 + 1));
+        Assert.Throws<InvalidDataException>(() => ShellProjectFile.ImportLegacyPins(_directory, []));
+    }
+
+    [Fact]
+    public void CreateProjectUsesDriveRootWhenFolderHasNoLeafName()
+    {
+        var project = ShellProjectFile.CreateProject([], @"C:\");
+        Assert.Equal(@"C:\", project.Name);
+        Assert.Equal(@"C:\", project.ProjectRoot);
     }
 
     [Theory]

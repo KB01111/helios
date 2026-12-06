@@ -15,7 +15,7 @@ public static class ShellProjectFile
         {
             using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             if (file.Length > 256 * 1024)
-                return current;
+                throw new InvalidDataException("shell-state.json exceeds the 256 KiB import limit.");
             using var json = JsonDocument.Parse(file);
             if (json.RootElement.ValueKind != JsonValueKind.Object
                 || !json.RootElement.TryGetProperty("pinnedFolders", out var folders)
@@ -40,11 +40,20 @@ public static class ShellProjectFile
 
     public static Workspace CreateProject(IReadOnlyList<Workspace> workspaces, string root, string? displayName = null)
     {
-        string name = string.IsNullOrWhiteSpace(displayName) ? Path.GetFileName(root) : displayName;
+        string name = string.IsNullOrWhiteSpace(displayName) ? FolderName(root) : displayName;
         if (string.IsNullOrWhiteSpace(name))
             name = root;
         return new Workspace(Workspace.NewId(name, workspaces.Select(workspace => workspace.Id)),
             name[..Math.Min(name.Length, Workspace.MaxNameLength)], Workspace.Icons[0], [], ProjectRoot: root);
+    }
+
+    private static string FolderName(string root)
+    {
+        string trimmed = root.TrimEnd('\\', '/');
+        if (trimmed.Length == 2 && trimmed[1] == ':')
+            return root;
+        int separator = trimmed.LastIndexOfAny(['\\', '/']);
+        return separator >= 0 ? trimmed[(separator + 1)..] : trimmed;
     }
 
     public static void Write(string directory, IReadOnlyList<Workspace> workspaces, GameEntry? codingApp)

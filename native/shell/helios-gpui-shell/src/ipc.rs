@@ -11,7 +11,7 @@ use std::time::Duration;
 use futures::channel::mpsc::UnboundedSender;
 use helios_ipc::shell::{SHELL_PROTOCOL_VERSION, ShellMessage, read_shell_async, write_shell_async};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
+use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions};
 use tokio::sync::broadcast;
 
 use crate::win32::PipeSecurity;
@@ -39,9 +39,38 @@ impl ShellIpc {
     pub fn send(&self, message: ShellMessage) {
         let _ = self.outbound.send((None, message));
     }
-    pub fn send_to(&self, session: u64, message: ShellMessage) {
-        let _ = self.outbound.send((Some(session), message));
+    pub fn send_to(&self, session: u64, message: ShellMessage) -> bool {
+        self.outbound.send((Some(session), message)).is_ok()
     }
+}
+
+/// Connects to an already-running shell's pipe and asks it to come forward (and optionally switch
+/// between windowed and desktop presentation). Bounded by a short timeout so a hung instance never stalls launch.
+pub fn handoff_show(name: &str, windowed: Option<bool>) -> io::Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_io().enable_time().build()?;
+    runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            let mut client = loop {
+                match ClientOptions::new().open(name) {
+                    Ok(client) => break client,
+                    Err(error) if error.raw_os_error() == Some(231) => {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                    Err(error) => return Err(error),
+                }
+            };
+            let hello = ShellMessage::Hello { protocol: SHELL_PROTOCOL_VERSION, client: "helios-gpui-shell".into() };
+            write_shell_async(&mut client, &hello).await.map_err(io::Error::other)?;
+            match read_shell_async(&mut client).await.map_err(io::Error::other)? {
+                Some(ShellMessage::Hello { protocol, .. }) if protocol == SHELL_PROTOCOL_VERSION => {}
+                _ => return Err(io::Error::other("unexpected shell handshake")),
+            }
+            write_shell_async(&mut client, &ShellMessage::Show { windowed }).await.map_err(io::Error::other)?;
+            Ok(())
+        })
+        .await
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "timed out handing off to running shell"))?
+    })
 }
 
 fn create(name: &str, security: &PipeSecurity, first: bool) -> io::Result<NamedPipeServer> {
@@ -207,5 +236,29 @@ mod tests {
         })
         .await
         .expect("the session makes progress in both directions");
+    }
+
+    #[test]
+    fn handoff_show_delivers_windowed_request_to_existing_pipe() {
+        let name = format!(r"\\.\pipe\helios-shell-test-{}-handoff", std::process::id());
+        let (inbound, mut events) = futures::channel::mpsc::unbounded();
+        let _ipc = start(name.clone(), inbound).unwrap();
+
+        handoff_show(&name, Some(true)).unwrap();
+
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                assert!(
+                    matches!(events.next().await, Some(Inbound::Connected(1, client)) if client == "helios-gpui-shell")
+                );
+                assert!(matches!(
+                    events.next().await,
+                    Some(Inbound::Message(1, ShellMessage::Show { windowed: Some(true) }))
+                ));
+            })
+            .await
+            .expect("running shell receives show handoff");
+        });
     }
 }

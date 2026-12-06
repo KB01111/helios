@@ -30,6 +30,8 @@ pub enum StoreEvent {
     /// Home: close overlays and scroll back to the top.
     ResetView,
     Hub,
+    /// Bring the shell window forward and optionally switch windowed/desktop mode.
+    Present,
     /// The widget layout or the Edit widgets mode changed.
     Widgets,
 }
@@ -83,6 +85,7 @@ pub struct Store {
     hub_sessions: BTreeMap<u64, String>,
     pub ipc: Option<ShellIpc>,
     pub hwnd: Option<HWND>,
+    pending_present: Option<Option<bool>>,
     pub notice: Option<String>,
     /// Edit widgets mode: widgets can be dragged, and hidden ones added.
     pub editing_widgets: bool,
@@ -175,6 +178,7 @@ impl Store {
             hub_sessions: BTreeMap::new(),
             ipc,
             hwnd: None,
+            pending_present: None,
             notice: None,
             editing_widgets: false,
             widget_canvas: (3, 5),
@@ -306,13 +310,29 @@ impl Store {
 
     /// Switches between the desktop (frameless, the whole monitor, out of Alt+Tab) and a preview window.
     pub fn toggle_windowed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.state.windowed = !self.state.windowed;
+        self.set_windowed(!self.state.windowed, window, cx);
+    }
+
+    pub fn set_windowed(&mut self, windowed: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.windowed == windowed {
+            return;
+        }
+        self.state.windowed = windowed;
         self.save();
         window.toggle_fullscreen();
         if let Some(hwnd) = self.hwnd {
             win32::style_shell_window(hwnd, !self.state.windowed);
         }
         cx.emit(StoreEvent::Windowed);
+    }
+
+    pub fn request_present(&mut self, windowed: Option<bool>, cx: &mut Context<Self>) {
+        self.pending_present = Some(windowed);
+        cx.emit(StoreEvent::Present);
+    }
+
+    pub fn take_pending_present(&mut self) -> Option<Option<bool>> {
+        self.pending_present.take()
     }
 
     pub fn send(&self, message: ShellMessage) {
@@ -404,23 +424,26 @@ impl Store {
         self.hub_sessions.iter().rev().find_map(|(&id, client)| (client == "helios-hub").then_some(id))
     }
 
-    fn send_pending_project(&mut self, session: u64) {
+    fn send_pending_project(&mut self, session: u64) -> bool {
         if self.project_edit_session.is_some() {
-            return;
+            return true;
         }
-        let Some((id, path, pin)) = self.pending_projects.front() else { return };
+        let Some((id, path, pin)) = self.pending_projects.front() else { return true };
         // Broadcast is only a handoff to the pipe task. Keep the oldest edit until the hub replies,
         // and send one at a time so reconnect cannot reorder pin/unpin pairs.
-        self.project_edit_session = Some(session);
         let request_id = Some(*id);
         let path = path.clone();
-        if let Some(ipc) = &self.ipc {
-            let edit = if *pin {
-                ShellMessage::PinFolder { path, request_id }
-            } else {
-                ShellMessage::UnpinFolder { path, request_id }
-            };
-            ipc.send_to(session, edit);
+        let Some(ipc) = &self.ipc else { return false };
+        let edit = if *pin {
+            ShellMessage::PinFolder { path, request_id }
+        } else {
+            ShellMessage::UnpinFolder { path, request_id }
+        };
+        if ipc.send_to(session, edit) {
+            self.project_edit_session = Some(session);
+            true
+        } else {
+            false
         }
     }
 
@@ -472,9 +495,11 @@ impl Store {
                 self.pending_projects.push_back((self.next_project_edit, folder.into(), pin));
             }
         }
-        if let Some(session) = self.project_hub_session() {
-            self.send_pending_project(session);
-        } else if let Err(error) = win32::shell_open("helios-launcher://home", None, None, None) {
+        let delivered = self.project_hub_session().is_some_and(|session| self.send_pending_project(session));
+        if !delivered
+            && self.project_edit_session.is_none()
+            && let Err(error) = win32::shell_open("helios-launcher://home", None, None, None)
+        {
             self.notice = Some(format!("Could not open Helios Launcher: {error}"));
             cx.emit(StoreEvent::Hub);
         }
@@ -563,9 +588,11 @@ impl Store {
 
     // Running windows ---------------------------------------------------------------------------------------
 
-    /// Rescans windows only while the dock can be seen. Foreground changes wake the scan on return.
+    /// Rescans windows only while the dock can be seen. Foreground or restore changes wake the scan on return.
     pub fn refresh_windows(&mut self, cx: &mut Context<Self>) {
-        if self.hwnd.is_none_or(win32::desktop_occluded) {
+        let occluded = self.hwnd.is_none_or(win32::desktop_occluded);
+        win32::set_window_scan_skipped(occluded);
+        if occluded {
             return;
         }
         let windows = win32::task_windows();

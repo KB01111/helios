@@ -78,6 +78,11 @@ pub enum ShellMessage {
         #[serde(default)]
         retryable: bool,
     },
+    /// Hub or secondary shell instance → shell: bring the shell forward and optionally switch presentation mode.
+    Show {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        windowed: Option<bool>,
+    },
     /// Hub → shell: launch a file, folder, URL or `shell:AppsFolder\…` target from the shell.
     Launch {
         target: String,
@@ -209,6 +214,8 @@ mod tests {
             json!({ "type": "open_settings", "page": "desktop" })
         );
         assert_eq!(shape(&ShellMessage::ThemeChanged), json!({ "type": "theme_changed" }));
+        assert_eq!(shape(&ShellMessage::Show { windowed: None }), json!({ "type": "show" }));
+        assert_eq!(shape(&ShellMessage::Show { windowed: Some(true) }), json!({ "type": "show", "windowed": true }));
         assert_eq!(shape(&ShellMessage::HubClosing), json!({ "type": "hub_closing" }));
         assert_eq!(
             shape(&ShellMessage::PinFolder { path: r"C:\src".into(), request_id: Some(7) }),

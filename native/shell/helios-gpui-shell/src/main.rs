@@ -75,13 +75,21 @@ fn main() {
 
     let (inbound_tx, mut inbound) = unbounded::<Inbound>();
     let pipe = win32::current_user_sid().map(|sid| helios_ipc::shell::shell_pipe_name(&sid));
-    let ipc = match pipe.and_then(|name| ipc::start(name, inbound_tx)) {
-        Ok(ipc) => Some(ipc),
-        Err(error) if error.raw_os_error() == Some(5) || error.raw_os_error() == Some(231) => {
-            // ERROR_ACCESS_DENIED / ERROR_PIPE_BUSY on a first instance: another shell owns the pipe.
-            eprintln!("helios-gpui-shell is already running for this user.");
-            return;
-        }
+    let ipc = match pipe {
+        Ok(name) => match ipc::start(name.clone(), inbound_tx) {
+            Ok(ipc) => Some(ipc),
+            Err(error) if error.raw_os_error() == Some(5) || error.raw_os_error() == Some(231) => {
+                // ERROR_ACCESS_DENIED / ERROR_PIPE_BUSY on a first instance: another shell owns the pipe.
+                if let Err(handoff) = ipc::handoff_show(&name, args.windowed) {
+                    eprintln!("helios-gpui-shell is already running (could not forward launch: {handoff}).");
+                }
+                return;
+            }
+            Err(error) => {
+                eprintln!("helios-gpui-shell: the hub link is unavailable ({error}); continuing without it.");
+                None
+            }
+        },
         Err(error) => {
             eprintln!("helios-gpui-shell: the hub link is unavailable ({error}); continuing without it.");
             None
@@ -89,6 +97,12 @@ fn main() {
     };
 
     gpui_platform::application().with_assets(icons::Assets).run(move |cx: &mut App| {
+        // Register file watchers before initial reads so replacements during startup are not missed.
+        let (theme_tx, mut theme_changes) = unbounded::<()>();
+        let theme_watcher = theme::watch(&theme_path, theme_tx).ok();
+        let (projects_tx, mut projects_changes) = unbounded::<()>();
+        let projects_watcher = theme::watch(&data_dir.join(state::PROJECTS_FILE_NAME), projects_tx).ok();
+
         let (theme, error) = load_theme(&theme_path);
         fonts::register(cx);
         let installed_fonts = cx.text_system().all_font_names();
@@ -120,10 +134,8 @@ fn main() {
         .detach();
 
         // theme.json hot reload, debounced: editors write in bursts.
-        let (theme_tx, mut theme_changes) = unbounded::<()>();
-        let watcher = theme::watch(&theme_path, theme_tx).ok();
         cx.spawn(async move |cx| {
-            let _watcher = watcher;
+            let _watcher = theme_watcher;
             while theme_changes.next().await.is_some() {
                 cx.background_executor().timer(Duration::from_millis(120)).await;
                 while theme_changes.try_recv().is_ok() {}
@@ -132,11 +144,9 @@ fn main() {
         })
         .detach();
 
-        let (projects_tx, mut projects_changes) = unbounded::<()>();
-        let watcher = theme::watch(&data_dir.join(state::PROJECTS_FILE_NAME), projects_tx).ok();
         let weak = store.downgrade();
         cx.spawn(async move |cx| {
-            let _watcher = watcher;
+            let _watcher = projects_watcher;
             while projects_changes.next().await.is_some() {
                 cx.background_executor().timer(Duration::from_millis(120)).await;
                 while projects_changes.try_recv().is_ok() {}

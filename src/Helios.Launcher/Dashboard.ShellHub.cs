@@ -30,6 +30,15 @@ public sealed partial class Dashboard
 
     private void OpenDesktopShellClicked(object sender, RoutedEventArgs args)
     {
+        if (_shellLink is { IsConnected: true } link)
+        {
+            _ = SendToShellAsync(token => link.SendAsync(writer =>
+            {
+                writer.WriteString("type", "show");
+                writer.WriteBoolean("windowed", true);
+            }, token));
+            return;
+        }
         if (!DesktopShellStartup.TryOpen(out string? error))
             Status.Text = error;
     }
@@ -242,7 +251,7 @@ public sealed partial class Dashboard
         await _libraryWrites.WaitAsync();
         try
         {
-            var coding = CodingApp;
+            var coding = PersistedCodingApp;
             await Task.Run(() => ShellProjectFile.Write(_window.DataDirectory, store.ReadWorkspaces(), coding));
         }
         catch (Exception error) when (IsLocalError(error))

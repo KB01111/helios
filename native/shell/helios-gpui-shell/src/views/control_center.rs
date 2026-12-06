@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor as Corner, Context, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
-    anchored, deferred, div, point, px,
+    AccessibleAction, Anchor as Corner, Context, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement,
+    IntoElement, MouseButton, Orientation, ParentElement, Render, Role, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Window, anchored, deferred, div, point, px,
 };
 
 use super::widgets::tooltip;
@@ -399,16 +399,29 @@ fn tile(
 fn slider(
     t: &helios_theme::Theme,
     id: &'static str,
+    label: &'static str,
     value: f32,
+    value_text: impl Into<SharedString>,
     dimmed: bool,
     on_set: impl Fn(f32, &mut Window, &mut gpui::App) + Clone + 'static,
 ) -> impl IntoElement {
     let lit = quick::lit_segments(value);
     let on = if dimmed { hsla(t.color.text_secondary) } else { hsla(t.color.text_primary) };
     let set_key = on_set.clone();
+    let set_inc = on_set.clone();
+    let set_dec = on_set.clone();
+    let set_val = on_set.clone();
     div()
         .id(id)
         .tab_index(0)
+        .role(Role::Slider)
+        .aria_label(label)
+        .aria_orientation(Orientation::Horizontal)
+        .aria_min_numeric_value(0.)
+        .aria_max_numeric_value(100.)
+        .aria_numeric_value_step(5.)
+        .aria_numeric_value(f64::from((value * 100.).round()))
+        .aria_value(value_text)
         .focus_visible(|s| s.border_1().border_color(hsla(t.color.accent_bright)))
         .on_key_down(move |event, window, cx| {
             let next = match event.keystroke.key.as_str() {
@@ -421,11 +434,22 @@ fn slider(
             cx.stop_propagation();
             set_key(next.clamp(0., 1.), window, cx);
         })
+        .on_a11y_action(AccessibleAction::Increment, move |_, window, cx| {
+            set_inc((value + 0.05).clamp(0., 1.), window, cx);
+        })
+        .on_a11y_action(AccessibleAction::Decrement, move |_, window, cx| {
+            set_dec((value - 0.05).clamp(0., 1.), window, cx);
+        })
+        .on_a11y_action(AccessibleAction::SetValue, move |data, window, cx| {
+            if let Some(gpui::accesskit::ActionData::NumericValue(percent)) = data {
+                set_val(((*percent as f32) / 100.).clamp(0., 1.), window, cx);
+            }
+        })
         .flex_1()
-        .h(px(20.))
+        .h(px(24.))
+        .mx(px(-1.))
         .flex()
         .items_center()
-        .gap(px(2.))
         .children((0..SEGMENTS).map(move |index| {
             let set_down = on_set.clone();
             let set_drag = on_set.clone();
@@ -434,6 +458,7 @@ fn slider(
                 .id(ElementId::NamedInteger(id.into(), index as u64))
                 .flex_1()
                 .h_full()
+                .px(px(1.))
                 .flex()
                 .items_center()
                 .cursor_pointer()
@@ -580,11 +605,18 @@ impl Render for ControlCenter {
 
         let mut sliders = section(&t);
         if self.audio_unconfirmed {
-            sliders = sliders.child(div().text_sm().child("Could not confirm audio settings."));
+            sliders = sliders.child(
+                div().text_size(px(11.)).text_color(hsla(t.color.warn)).child("Could not confirm audio settings."),
+            );
         }
         if let Some(audio) = self.audio {
             let mute = entity.clone();
             let set = entity.clone();
+            let volume_text = if audio.muted {
+                format!("{:.0}%, muted", audio.volume * 100.)
+            } else {
+                format!("{:.0}%", audio.volume * 100.)
+            };
             sliders = sliders.child(
                 div()
                     .flex()
@@ -611,9 +643,17 @@ impl Render for ControlCenter {
                                 hsla(t.color.text_body),
                             )),
                     )
-                    .child(slider(&t, "cc-volume", audio.volume, audio.muted, move |value, _, cx| {
-                        set.update(cx, |this, cx| this.set_volume(value, cx));
-                    }))
+                    .child(slider(
+                        &t,
+                        "cc-volume",
+                        "Volume",
+                        audio.volume,
+                        volume_text,
+                        audio.muted,
+                        move |value, _, cx| {
+                            set.update(cx, |this, cx| this.set_volume(value, cx));
+                        },
+                    ))
                     .child(
                         mono(&t)
                             .w(px(34.))
@@ -641,9 +681,17 @@ impl Render for ControlCenter {
                         15.,
                         hsla(t.color.text_body),
                     )))
-                    .child(slider(&t, "cc-brightness", f32::from(percent) / 100., false, move |value, _, cx| {
-                        set.update(cx, |this, cx| this.set_brightness(value, cx));
-                    }))
+                    .child(slider(
+                        &t,
+                        "cc-brightness",
+                        "Brightness",
+                        f32::from(percent) / 100.,
+                        format!("{percent}%"),
+                        false,
+                        move |value, _, cx| {
+                            set.update(cx, |this, cx| this.set_brightness(value, cx));
+                        },
+                    ))
                     .child(
                         mono(&t)
                             .w(px(34.))

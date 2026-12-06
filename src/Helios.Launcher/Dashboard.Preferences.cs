@@ -479,7 +479,7 @@ public sealed partial class Dashboard
 
     private void ResetPreferencesClicked(object sender, RoutedEventArgs args)
     {
-        ApplyPreferences(UiPreferences.Default, persist: true);
+        ApplyPreferences(UiPreferences.Default, persist: true, selectHome: true);
         Status.Text = "Motion, sound and display options reset";
     }
 }

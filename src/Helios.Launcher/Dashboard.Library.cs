@@ -59,8 +59,9 @@ public sealed partial class Dashboard
             LoadSwitcherSetting(saved.Settings);
             _games = saved.Games;
             string? codingApp = saved.Settings.GetValueOrDefault(CodingAppSetting);
-            _preferredCodingApp = ProductivityApps.CodingAppIds.Contains(codingApp) && codingApp != ProductivityApps.DefaultCodingAppId
-                ? codingApp : null;
+            _preferredCodingApp = _persistedCodingApp =
+                ProductivityApps.CodingAppIds.Contains(codingApp) && codingApp != ProductivityApps.DefaultCodingAppId
+                    ? codingApp : null;
             var theme = SavedTheme(saved.Settings.GetValueOrDefault(ThemeSetting), saved.Settings.GetValueOrDefault(AccentRevisionSetting),
                 out bool adopted);
             ApplyTheme(theme ?? ConsoleTheme.Default, persist: false);

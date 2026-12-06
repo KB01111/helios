@@ -170,23 +170,39 @@ public sealed partial class Dashboard
 
     private async void ProjectCodingClicked(object sender, RoutedEventArgs args)
     {
-        if (CodingApp is { } app && Path.IsPathFullyQualified(app.Target)
-            && app.Target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+        if (CodingApp is { } app)
         {
-            await RunProjectActionAsync(path =>
+            if (ProductivityApps.TerminalCommand(app.Target) is { } command)
             {
-                var start = new System.Diagnostics.ProcessStartInfo(app.Target)
+                await RunProjectActionAsync(path => TerminalToolLaunch.Open(command, path));
+                return;
+            }
+            if (Path.IsPathFullyQualified(app.Target) && app.Target.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            {
+                await RunProjectActionAsync(path =>
                 {
-                    UseShellExecute = false,
-                    WorkingDirectory = path,
-                };
-                start.ArgumentList.Add(path);
-                using var process = System.Diagnostics.Process.Start(start);
-            });
+                    var start = new System.Diagnostics.ProcessStartInfo(app.Target)
+                    {
+                        UseShellExecute = false,
+                        WorkingDirectory = path,
+                    };
+                    start.ArgumentList.Add(path);
+                    using var process = System.Diagnostics.Process.Start(start);
+                });
+                return;
+            }
+            if (Path.IsPathFullyQualified(app.Target) && app.Target.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase))
+            {
+                await RunProjectActionAsync(path => GameLaunch.Open(app.Target, path, QuoteShellArgument(path)));
+                return;
+            }
         }
-        else
-        {
-            await OpenCodingAppAsync();
-        }
+        await OpenCodingAppAsync();
+    }
+
+    private static string QuoteShellArgument(string value)
+    {
+        int trailingBackslashes = value.Length - value.TrimEnd('\\').Length;
+        return $"\"{value}{new string('\\', trailingBackslashes)}\"";
     }
 }
