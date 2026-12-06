@@ -1,0 +1,148 @@
+name: Release
+
+# Every push to master builds the Helios Launcher MSIX, tags the commit with the next version and publishes a
+# GitHub release. The version starts from Package.appxmanifest and moves to the next patch when that version is
+# already taken, so nothing needs bumping by hand. Bump Major.Minor in the manifest to start a new line.
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-master
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and publish the MSIX
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Choose the release version
+        id: version
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          [xml]$manifest = Get-Content src/Helios.Launcher/Package.appxmanifest -Raw
+          $current = ($manifest.Package.Identity.Version -split '\.')[0..2] -join '.'
+          $releases = @(gh api --paginate "repos/$env:GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
+          $remote = @(git ls-remote --tags "https://github.com/$env:GITHUB_REPOSITORY.git")
+          $tags = @($remote | ForEach-Object { ($_ -split '\s+')[1] -replace '^refs/tags/', '' -replace '\^\{\}$', '' })
+          $tagged = @($remote | Where-Object { ($_ -split '\s+')[0] -eq $env:GITHUB_SHA } |
+            ForEach-Object { ($_ -split '\s+')[1] -replace '^refs/tags/', '' -replace '\^\{\}$', '' })
+          $version = ./scripts/Resolve-ReleaseVersion.ps1 -Current $current -Existing ($releases + $tags) -Tagged $tagged
+          "value=$version" >> $env:GITHUB_OUTPUT
+          Write-Host "Releasing v$version"
+
+      - name: Look for a published release
+        id: released
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          $published = gh api --paginate "repos/$env:GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == `"v$env:VERSION`" and .draft == false) | .tag_name"
+          "exists=$([bool]$published)".ToLower() >> $env:GITHUB_OUTPUT
+
+      - name: Stamp the version into the manifest
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          $path = 'src/Helios.Launcher/Package.appxmanifest'
+          $text = Get-Content $path -Raw
+          $text = [regex]::Replace($text, '(<Identity[^>]*?\sVersion=")[^"]+(")', "`${1}$env:VERSION.0`${2}")
+          Set-Content $path $text -NoNewline -Encoding utf8BOM
+
+      - name: Build Helios Core, plugins and Desktop
+        shell: pwsh
+        run: ./scripts/Build-Native.ps1 -Desktop
+
+      - name: Tests
+        run: dotnet test tests/Helios.Library.Tests/Helios.Library.Tests.csproj -c Release -p:Platform=x64
+
+      - name: Package the launcher
+        shell: pwsh
+        run: |
+          dotnet build src/Helios.Launcher/Helios.Launcher.csproj -c Release -p:Platform=x64 -p:SelfContained=true -p:WindowsAppSDKSelfContained=true -p:GenerateAppxPackageOnBuild=true -p:AppxBundle=Never -p:UapAppxPackageBuildMode=SideloadOnly -p:AppxSymbolPackageEnabled=false
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Uses the HELIOS_SIGNING_PFX secret (base64 PFX) and HELIOS_SIGNING_PASSWORD when set, so every release
+      # shares one certificate and installs as an in-place update. Without them a throwaway certificate is made
+      # and its public half is attached as Helios-Preview.cer.
+      - name: Sign and collect the release files
+        id: package
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+          PFX_BASE64: ${{ secrets.HELIOS_SIGNING_PFX }}
+          PFX_PASSWORD: ${{ secrets.HELIOS_SIGNING_PASSWORD }}
+        run: |
+          $package = Get-ChildItem src/Helios.Launcher/AppPackages -Recurse -Filter 'Helios.Launcher_*_x64.msix' | Select-Object -First 1
+          if (-not $package) { throw 'Launcher MSIX is missing.' }
+          New-Item -ItemType Directory -Force artifacts | Out-Null
+          $msix = "artifacts/Helios-Launcher-$env:VERSION-x64.msix"
+          Copy-Item $package.FullName $msix
+
+          $pfx = Join-Path $env:RUNNER_TEMP 'helios-signing.pfx'
+          if ($env:PFX_BASE64) {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:PFX_BASE64))
+            $password = $env:PFX_PASSWORD
+            $cert = Get-PfxCertificate -FilePath $pfx -Password (ConvertTo-SecureString $password -AsPlainText -Force)
+          } else {
+            $password = [guid]::NewGuid().ToString('N')
+            $cert = New-SelfSignedCertificate -Type Custom -Subject 'CN=Helios Launcher' -KeyUsage DigitalSignature `
+              -FriendlyName 'Helios Preview' -CertStoreLocation 'Cert:\CurrentUser\My' `
+              -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}')
+            Export-PfxCertificate -Cert $cert -FilePath $pfx -Password (ConvertTo-SecureString $password -AsPlainText -Force) | Out-Null
+          }
+          Export-Certificate -Cert $cert -FilePath artifacts/Helios-Preview.cer | Out-Null
+
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}/Windows Kits/10/bin" -Recurse -Filter signtool.exe |
+            Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName -Descending | Select-Object -First 1
+          & $signtool.FullName sign /fd SHA256 /f $pfx /p $password $msix
+          if ($LASTEXITCODE -ne 0) { throw 'signtool failed.' }
+          Remove-Item $pfx -Force
+          Copy-Item scripts/Install-Helios.ps1 artifacts/Install-Helios.ps1
+
+      - name: Create the tag and publish the release
+        if: steps.released.outputs.exists == 'false'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          $tag = "v$env:VERSION"
+          $ref = git ls-remote --tags "https://github.com/$env:GITHUB_REPOSITORY.git" "refs/tags/$tag"
+          if (-not $ref) {
+            gh api --method POST "repos/$env:GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$env:GITHUB_SHA"
+            if ($LASTEXITCODE -ne 0) { throw 'Could not create the tag.' }
+          }
+          $files = Get-ChildItem artifacts -File | ForEach-Object FullName
+          if (gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null) {
+            gh release upload $tag @files --clobber --repo $env:GITHUB_REPOSITORY
+            gh release edit $tag --draft=false --latest --repo $env:GITHUB_REPOSITORY
+          } else {
+            gh release create $tag @files --repo $env:GITHUB_REPOSITORY --title "Helios $env:VERSION" --generate-notes --verify-tag --latest
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'Could not publish the release.' }
+
+      - name: Attach the package to this run
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: helios-${{ steps.version.outputs.value }}
+          path: artifacts/*
+          if-no-files-found: warn
+          retention-days: 30
