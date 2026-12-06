@@ -183,14 +183,20 @@ mod imp {
         })
     }
 
+    pub(super) fn toggle_muted_with<E>(
+        read: impl FnOnce() -> Result<bool, E>,
+        write: impl FnOnce(bool) -> Result<(), E>,
+    ) -> Result<bool, E> {
+        super::toggle_serialized(&AUDIO_LOCK, read, write)
+    }
+
     /// Reads and flips the default speaker's mute state under [`AUDIO_LOCK`], returning the new mute state or an
     /// error message when no audio endpoint is available.
     pub fn toggle_muted() -> Result<bool, String> {
         with_mta(|| {
             let endpoint = endpoint().map_err(|error| format!("no default speaker ({error})"))?;
             // SAFETY: getters/setters on a live COM interface inside MTA.
-            super::toggle_serialized(
-                &AUDIO_LOCK,
+            toggle_muted_with(
                 || unsafe { Ok(endpoint.GetMute().map_err(|error| error.to_string())?.as_bool()) },
                 |muted| unsafe { endpoint.SetMute(muted, &CONTEXT).map_err(|error| error.to_string()) },
             )
@@ -542,21 +548,20 @@ mod tests {
         assert!(candidates.contains(&Path::new("L").join("GHelper").join("GHelper.exe")));
         assert!(candidates.iter().all(|p| is_g_helper(p)));
     }
+    #[cfg(windows)]
     #[test]
     fn concurrent_mute_toggles_serialize_and_produce_two_changes() {
         use std::sync::atomic::{AtomicBool, Ordering};
-        use std::sync::{Arc, Barrier, Mutex};
+        use std::sync::{Arc, Barrier};
 
-        let lock = Arc::new(Mutex::new(()));
         let muted = Arc::new(AtomicBool::new(false));
         let barrier = Arc::new(Barrier::new(2));
         let mut handles = Vec::new();
         for _ in 0..2 {
-            let (lock, muted, barrier) = (lock.clone(), muted.clone(), barrier.clone());
+            let (muted, barrier) = (muted.clone(), barrier.clone());
             handles.push(std::thread::spawn(move || {
                 barrier.wait();
-                toggle_serialized::<&str>(
-                    &lock,
+                imp::toggle_muted_with::<&str>(
                     || {
                         let current = muted.load(Ordering::SeqCst);
                         std::thread::sleep(std::time::Duration::from_millis(15));
@@ -574,7 +579,7 @@ mod tests {
         assert_eq!(results, vec![false, true]);
         assert!(!muted.load(Ordering::SeqCst), "two toggles return to the original state");
 
-        let failed = toggle_serialized(&lock, || Err("no audio endpoint"), |_| Ok(()));
+        let failed = imp::toggle_muted_with(|| Err("no audio endpoint"), |_| Ok(()));
         assert_eq!(failed, Err("no audio endpoint"));
     }
 

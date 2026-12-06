@@ -466,6 +466,24 @@ impl Drop for HotkeyThread {
     }
 }
 
+/// Returns `true` when no other app has globally registered `hotkey`, so a local in-window binding can receive it.
+pub fn hotkey_available(hotkey: crate::hotkey::Hotkey) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
+    };
+    const PROBE_ID: i32 = 0x4852; // "HR"
+    // SAFETY: balanced RegisterHotKey/UnregisterHotKey pair on the calling thread with no HWND.
+    unsafe {
+        let modifiers = HOT_KEY_MODIFIERS(hotkey.modifiers) | MOD_NOREPEAT;
+        if RegisterHotKey(None, PROBE_ID, modifiers, hotkey.vk).is_ok() {
+            let _ = UnregisterHotKey(None, PROBE_ID);
+            true
+        } else {
+            false
+        }
+    }
+}
+
 /// Registers a system-wide shortcut on a thread of its own (`RegisterHotKey` posts `WM_HOTKEY` to the registering
 /// thread's queue) and sends the window that was in front on `pressed` for each press. Returns the registration
 /// error when another app already owns the shortcut.

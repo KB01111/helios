@@ -74,36 +74,57 @@ fn load_theme(path: &std::path::Path) -> (Theme, Option<String>) {
 
 /// Binds the Quick Access shortcut inside the window and registers it system-wide, so it opens the palette from
 /// any app. When the configured shortcut is empty, invalid, conflicts with an existing shell binding, or is already
-/// owned by another app, Helios binds a non-conflicting in-window fallback (`Ctrl+Shift+P`, or `Ctrl+Alt+Space` if
-/// `Ctrl+Shift+P` itself was taken) and explains why in the shell's notice line.
+/// owned by another app, Helios probes non-conflicting in-window fallback chords (`Ctrl+Shift+P`, then
+/// `Ctrl+Alt+Space`), binds the first one that is not globally owned by another app, and explains why in the
+/// shell's notice line.
 fn start_quick_access(store: &gpui::Entity<store::Store>, cx: &mut App) {
-    let bind_local = |keys: &'static str, store: &gpui::Entity<store::Store>, cx: &mut App| {
-        cx.bind_keys([KeyBinding::new(keys, OpenQuickAccess, None)]);
-        store.update(cx, |store, _| store.quick_access_local_shortcut = Some(hotkey::label(keys)));
-    };
+    let bind_local_fallback =
+        |skip: Option<&str>, store: &gpui::Entity<store::Store>, cx: &mut App| -> Option<String> {
+            let primary = hotkey::local_fallback_for(skip);
+            let secondary =
+                if primary == hotkey::LOCAL_FALLBACK { hotkey::ALT_LOCAL_FALLBACK } else { hotkey::LOCAL_FALLBACK };
+            let chosen = [primary, secondary].into_iter().find(|&candidate| {
+                skip.is_none_or(|taken| !taken.eq_ignore_ascii_case(candidate))
+                    && hotkey::parse(candidate).is_ok_and(win32::hotkey_available)
+            })?;
+            cx.bind_keys([KeyBinding::new(chosen, OpenQuickAccess, None)]);
+            let label = hotkey::label(chosen);
+            store.update(cx, |store, _| store.quick_access_local_shortcut = Some(label.clone()));
+            Some(label)
+        };
     let spec = store.read(cx).state.quick_access_shortcut.trim().to_string();
     if spec.is_empty() {
-        bind_local(hotkey::LOCAL_FALLBACK, store, cx);
+        if bind_local_fallback(None, store, cx).is_none() {
+            let notice = "Quick Access fallback shortcuts are owned by other apps; open Quick Access from the Helios menu or set quickAccessShortcut in shell-state.json.".to_string();
+            eprintln!("helios-gpui-shell: {notice}");
+            store.update(cx, |store, cx| {
+                store.notice = Some(notice);
+                cx.emit(store::StoreEvent::Hub);
+            });
+        }
         return;
     }
     let failure = if let Some(owner) = hotkey::shell_conflict(&spec) {
-        let fallback = hotkey::LOCAL_FALLBACK;
-        bind_local(fallback, store, cx);
-        format!(
-            "Quick Access shortcut {} conflicts with Helios's {owner} shortcut; using {} inside Helios. Change quickAccessShortcut in shell-state.json.",
-            hotkey::label(&spec),
-            hotkey::label(fallback),
-        )
+        match bind_local_fallback(None, store, cx) {
+            Some(fallback) => format!(
+                "Quick Access shortcut {} conflicts with Helios's {owner} shortcut; using {fallback} inside Helios. Change quickAccessShortcut in shell-state.json.",
+                hotkey::label(&spec),
+            ),
+            None => format!(
+                "Quick Access shortcut {} conflicts with Helios's {owner} shortcut and fallback shortcuts are unavailable; open Quick Access from the Helios menu or change quickAccessShortcut in shell-state.json.",
+                hotkey::label(&spec),
+            ),
+        }
     } else {
         match hotkey::parse(&spec) {
-            Err(reason) => {
-                let fallback = hotkey::LOCAL_FALLBACK;
-                bind_local(fallback, store, cx);
-                format!(
-                    "Quick Access shortcut \"{spec}\" is not valid ({reason}); using {} inside Helios. Fix quickAccessShortcut in shell-state.json.",
-                    hotkey::label(fallback),
-                )
-            }
+            Err(reason) => match bind_local_fallback(None, store, cx) {
+                Some(fallback) => format!(
+                    "Quick Access shortcut \"{spec}\" is not valid ({reason}); using {fallback} inside Helios. Fix quickAccessShortcut in shell-state.json.",
+                ),
+                None => format!(
+                    "Quick Access shortcut \"{spec}\" is not valid ({reason}) and fallback shortcuts are unavailable; open Quick Access from the Helios menu or fix quickAccessShortcut in shell-state.json.",
+                ),
+            },
             Ok(key) => {
                 let (pressed, mut presses) = unbounded::<isize>();
                 match win32::start_hotkey(key, pressed) {
@@ -131,13 +152,16 @@ fn start_quick_access(store: &gpui::Entity<store::Store>, cx: &mut App) {
                     }
                     Err(error) => {
                         let taken = hotkey::keystroke(&spec);
-                        let fallback = hotkey::local_fallback_for(taken.as_deref());
-                        bind_local(fallback, store, cx);
-                        format!(
-                            "{} is unavailable system-wide ({error}); use {} while Helios is in front, or change quickAccessShortcut in shell-state.json.",
-                            hotkey::label(&spec),
-                            hotkey::label(fallback),
-                        )
+                        match bind_local_fallback(taken.as_deref(), store, cx) {
+                            Some(fallback) => format!(
+                                "{} is unavailable system-wide ({error}); use {fallback} while Helios is in front, or change quickAccessShortcut in shell-state.json.",
+                                hotkey::label(&spec),
+                            ),
+                            None => format!(
+                                "{} is unavailable system-wide ({error}) and fallback shortcuts are also owned by other apps; open Quick Access from the Helios menu or change quickAccessShortcut in shell-state.json.",
+                                hotkey::label(&spec),
+                            ),
+                        }
                     }
                 }
             }

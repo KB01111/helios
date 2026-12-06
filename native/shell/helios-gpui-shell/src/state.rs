@@ -282,6 +282,19 @@ mod tests {
     }
 
     #[test]
+    fn loads_legacy_state_without_quick_access_shortcut() {
+        let dir = scratch("legacy");
+        let path = dir.join(FILE_NAME);
+        std::fs::write(&path, r#"{"telemetryVisible":true,"wake":"08:30","windowed":true}"#).unwrap();
+        let loaded = ShellState::load(&path);
+        assert!(loaded.telemetry_visible);
+        assert!(loaded.windowed);
+        assert_eq!(loaded.wake, "08:30");
+        assert_eq!(loaded.quick_access_shortcut, crate::hotkey::DEFAULT);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn saves_and_loads_and_survives_garbage() {
         let dir = scratch("state");
         let path = dir.join(FILE_NAME);

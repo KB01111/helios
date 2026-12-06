@@ -135,7 +135,7 @@ fn commands(store: &Store) -> Vec<Entry<Row>> {
         command(
             if state.windowed { "Fill the screen" } else { "Show Helios in a window" },
             "Helios mode (F11)",
-            "fullscreen windowed preview f11",
+            "helios mode fullscreen windowed preview f11",
             if state.windowed { glyph::FULL_SCREEN } else { glyph::WINDOWED },
             Command::Windowed,
         ),
@@ -199,10 +199,19 @@ fn window_entries(store: &Store) -> Vec<Entry<Row>> {
         .collect()
 }
 
+/// Local Windows drive roots only (such as `C:\dev\app`), rejecting UNC/network paths to avoid stalls and credential
+/// prompts when opening or scanning project folders.
+fn is_local_drive_path(path: &std::path::Path) -> bool {
+    let raw = path.to_string_lossy();
+    let bytes = raw.as_bytes();
+    bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && (bytes[2] == b'\\' || bytes[2] == b'/')
+}
+
 fn project_entries(store: &Store) -> Vec<Entry<Row>> {
     store
         .projects
         .iter()
+        .filter(|project| is_local_drive_path(&project.path))
         .map(|project| Entry {
             kind: Kind::Project,
             title: project.name.clone(),
@@ -261,6 +270,8 @@ impl Palette {
                     StoreEvent::Palette if open => {
                         this.opened += 1;
                         this.query.clear();
+                        this.results.clear();
+                        this.selected = 0;
                         this.refresh(cx);
                     }
                     StoreEvent::Apps | StoreEvent::Running | StoreEvent::Projects | StoreEvent::Mode if open => {
@@ -316,20 +327,30 @@ impl Palette {
             }),
             Target::Window(task) => store.update(cx, |store, cx| {
                 store.set_palette(false, cx);
-                store.focus_window(&task);
+                if !store.focus_window(&task) {
+                    let message = format!("Could not switch to {} — the window may have closed.", task.title);
+                    eprintln!("helios-gpui-shell: {message}");
+                    store.notice = Some(message);
+                    store.refresh_windows_now(cx);
+                    cx.emit(StoreEvent::Hub);
+                }
             }),
             Target::Project(folder) => store.update(cx, |store, cx| {
                 store.set_palette(false, cx);
-                let coding = store.coding_app.clone();
-                let result = if modifiers.shift {
-                    super::cards::open_terminal(&folder)
-                } else if let (Some(app), false) = (coding, modifiers.control) {
-                    super::cards::open_project_coding_app(&app, &folder)
+                let result = if !is_local_drive_path(&folder) {
+                    Err(std::io::Error::other("project folders must be on a local Windows drive"))
                 } else {
-                    win32::shell_open(&folder.display().to_string(), None, None, None)
+                    let coding = store.coding_app.clone();
+                    if modifiers.shift {
+                        super::cards::open_terminal(&folder)
+                    } else if let (Some(app), false) = (coding, modifiers.control) {
+                        super::cards::open_project_coding_app(&app, &folder)
+                    } else {
+                        win32::shell_open(&folder.display().to_string(), None, None, None)
+                    }
                 };
                 match result {
-                    Ok(()) => store.summoned_from = None,
+                    Ok(()) => store.clear_summoner(),
                     Err(error) => {
                         let message = format!("Could not open {}: {error}", folder.display());
                         eprintln!("helios-gpui-shell: {message}");
@@ -349,11 +370,23 @@ impl Palette {
                 Command::ControlCenter => store.open_control_center_at(ControlCenterFocus::First, cx),
                 Command::Sound => store.open_control_center_at(ControlCenterFocus::Volume, cx),
                 Command::Mute => {
+                    let summoner = store.summoned_from;
+                    let generation = store.summon_generation;
                     let toggle = cx.background_spawn(async { crate::quick::toggle_muted() });
                     cx.spawn(async move |this, cx| {
                         let result = toggle.await;
                         let _ = this.update(cx, |store, cx| match result {
-                            Ok(_) => store.return_to_summoner(),
+                            Ok(_) => {
+                                if summoner.is_some()
+                                    && store.summoned_from == summoner
+                                    && store.summon_generation == generation
+                                    && !store.palette_open
+                                    && !store.control_center_open
+                                    && store.drawer.is_none()
+                                {
+                                    store.return_to_summoner();
+                                }
+                            }
                             Err(error) => {
                                 let message = format!("Could not toggle mute: {error}");
                                 eprintln!("helios-gpui-shell: {message}");
@@ -365,22 +398,33 @@ impl Palette {
                     .detach();
                 }
                 Command::AllApps => store.set_drawer(Some(Default::default()), cx),
-                Command::Mode(mode) => store.set_mode(mode, cx),
+                Command::Mode(mode) => {
+                    store.clear_summoner();
+                    store.set_mode(mode, cx);
+                }
                 Command::Home => store.reset_view(cx),
                 Command::EditWidgets => store.set_editing_widgets(true, cx),
                 Command::Telemetry => store.toggle_telemetry(cx),
                 Command::Windowed => store.toggle_windowed(window, cx),
                 Command::HeliosSettings => store.open_settings(None, cx),
-                Command::WindowsSettings => {
-                    if win32::shell_open("ms-settings:", None, None, None).is_ok() {
-                        store.summoned_from = None;
+                Command::WindowsSettings => match win32::shell_open("ms-settings:", None, None, None) {
+                    Ok(()) => store.clear_summoner(),
+                    Err(error) => {
+                        let message = format!("Could not open Windows Settings: {error}");
+                        eprintln!("helios-gpui-shell: {message}");
+                        store.notice = Some(message);
+                        cx.emit(StoreEvent::Hub);
                     }
-                }
-                Command::Lock => {
-                    if win32::lock().is_ok() {
-                        store.summoned_from = None;
+                },
+                Command::Lock => match win32::lock() {
+                    Ok(()) => store.clear_summoner(),
+                    Err(error) => {
+                        let message = format!("Could not lock the PC: {error}");
+                        eprintln!("helios-gpui-shell: {message}");
+                        store.notice = Some(message);
+                        cx.emit(StoreEvent::Hub);
                     }
-                }
+                },
                 Command::DisplayOff => {
                     if let Some(hwnd) = store.hwnd {
                         win32::display_off(hwnd);
@@ -702,5 +746,20 @@ impl Render for Palette {
                         |panel, delta| panel.opacity(delta).mt(px(-6. * (1. - delta))),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_local_drive_path;
+    use std::path::Path;
+
+    #[test]
+    fn project_filter_accepts_only_local_drive_paths() {
+        assert!(is_local_drive_path(Path::new(r"C:\dev\helios")));
+        assert!(is_local_drive_path(Path::new("D:/work/app")));
+        assert!(!is_local_drive_path(Path::new(r"\\server\share\helios")));
+        assert!(!is_local_drive_path(Path::new(r"\\?\UNC\server\share")));
+        assert!(!is_local_drive_path(Path::new("relative/path")));
     }
 }

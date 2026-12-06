@@ -110,6 +110,9 @@ pub struct Store {
     /// The window that was in front when the Quick Access shortcut brought the shell forward. Escape gives the
     /// foreground back to it; launching or switching to something else forgets it.
     pub summoned_from: Option<isize>,
+    /// Incremented whenever the summon/interaction context changes, so async commands (like Mute) do not
+    /// return focus after the user has reopened Quick Access or moved on inside Helios.
+    pub summon_generation: u64,
     pub control_center_focus: ControlCenterFocus,
     /// The Quick Access shortcut as hints write it (`Alt+Space`), while it is registered system-wide.
     pub quick_access_hotkey: Option<String>,
@@ -225,6 +228,7 @@ impl Store {
             drawer: None,
             palette_open: false,
             summoned_from: None,
+            summon_generation: 0,
             control_center_focus: ControlCenterFocus::First,
             quick_access_hotkey: None,
             quick_access_local_shortcut: None,
@@ -829,12 +833,21 @@ impl Store {
 
     // Quick Access ------------------------------------------------------------------------------------------------
 
+    pub fn clear_summoner(&mut self) {
+        self.summoned_from = None;
+        self.summon_generation = self.summon_generation.wrapping_add(1);
+    }
+
     pub fn set_palette(&mut self, open: bool, cx: &mut Context<Self>) {
         if open {
             self.set_drawer(None, cx);
+            self.refresh_windows_now(cx);
         }
         if self.palette_open != open {
             self.palette_open = open;
+            if open {
+                self.summon_generation = self.summon_generation.wrapping_add(1);
+            }
             cx.emit(StoreEvent::Palette);
         }
     }
@@ -848,6 +861,7 @@ impl Store {
             self.return_to_summoner();
             return;
         }
+        self.summon_generation = self.summon_generation.wrapping_add(1);
         if foreground != 0 && Some(foreground) != own {
             self.summoned_from = Some(foreground);
         }
@@ -860,14 +874,18 @@ impl Store {
     /// Escape out of the shell's last overlay: give the foreground back to the app Quick Access was summoned from.
     pub fn return_to_summoner(&mut self) {
         if let Some(hwnd) = self.summoned_from.take() {
+            self.summon_generation = self.summon_generation.wrapping_add(1);
             win32::restore_foreground(hwnd);
         }
     }
 
-    /// Switches to an open window (Quick Access, the dock).
-    pub fn focus_window(&mut self, window: &TaskWindow) {
+    /// Switches to an open window (Quick Access, the dock). Returns `false` if the window closed or refused focus.
+    pub fn focus_window(&mut self, window: &TaskWindow) -> bool {
         if win32::focus_task_window(window) {
-            self.summoned_from = None;
+            self.clear_summoner();
+            true
+        } else {
+            false
         }
     }
 
@@ -918,6 +936,11 @@ impl Store {
         if occluded {
             return;
         }
+        self.refresh_windows_now(cx);
+    }
+
+    /// Unconditionally scans open task windows (used when Quick Access opens or recovers from a stale window).
+    pub fn refresh_windows_now(&mut self, cx: &mut Context<Self>) {
         let windows = win32::task_windows();
         if windows != self.windows {
             self.windows = windows;

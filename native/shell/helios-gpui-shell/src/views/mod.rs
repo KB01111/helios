@@ -262,7 +262,7 @@ impl HomeView {
             cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
                     this.store.update(cx, |store, cx| {
-                        store.summoned_from = None;
+                        store.clear_summoner();
                         store.set_palette(false, cx);
                     });
                 }
@@ -355,7 +355,7 @@ impl Render for HomeView {
             }))
             // Pointer use means the user stayed: Escape no longer jumps back to the summoning app.
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
-                this.store.update(cx, |store, _| store.summoned_from = None);
+                this.store.update(cx, |store, _| store.clear_summoner());
             }))
             .size_full()
             .relative()
