@@ -196,6 +196,9 @@ public sealed class SwitcherTests
     [Fact]
     public void EmphasisPeaksAtTheTopAndFallsOffQuickly()
     {
+        Assert.Equal(1.28f, RingLayout.MaxScale, 3);
+        Assert.Equal(0.80f, RingLayout.MinScale, 3);
+        Assert.Equal(0.50f, RingLayout.MinOpacity, 3);
         Assert.Equal(RingLayout.MaxScale, RingLayout.ScaleAt(0), 3);
         Assert.Equal(RingLayout.MinScale, RingLayout.ScaleAt(180), 3);
         Assert.Equal(RingLayout.ScaleAt(40), RingLayout.ScaleAt(-40), 4);
@@ -205,20 +208,229 @@ public sealed class SwitcherTests
     }
 
     [Theory]
+    [InlineData(853, 533, 1)]
     [InlineData(853, 533, 3)]
+    [InlineData(853, 533, 8)]
+    [InlineData(853, 533, 12)]
+    [InlineData(1280, 800, 5)]
     [InlineData(1280, 800, 12)]
+    [InlineData(1920, 1080, 3)]
     [InlineData(1920, 1080, 6)]
+    [InlineData(1920, 1080, 12)]
+    [InlineData(3840, 2160, 6)]
     [InlineData(3840, 2160, 12)]
     public void TheRingFitsTheScreenAndThePreviewFitsTheRing(double width, double height, int count)
     {
         var metrics = RingLayout.Measure(width, height, count);
+        Assert.InRange(metrics.Radius, 100f, 126f);
+        Assert.InRange(metrics.IconSize, 44f, 52f);
+
         float extent = 2 * metrics.Radius + metrics.IconSize * RingLayout.MaxScale;
         Assert.True(extent <= Math.Min(width, height), $"ring {extent} exceeds {Math.Min(width, height)}");
+        Assert.True(extent <= 360f, $"compact ring diameter {extent} exceeds 360 DIPs");
+
         float spacing = 2 * MathF.PI * metrics.Radius / Math.Max(count, RingLayout.FullCircleCount);
-        Assert.True(metrics.IconSize * 1.25f <= spacing, "icons would touch");
+        Assert.True(metrics.IconSize * 1.25f <= spacing, $"icons would touch ({metrics.IconSize * 1.25f} > {spacing})");
+
         float halfDiagonal = MathF.Sqrt(metrics.PreviewWidth * metrics.PreviewWidth + metrics.PreviewHeight * metrics.PreviewHeight) / 2;
         Assert.True(halfDiagonal + metrics.IconSize * RingLayout.MaxScale / 2 <= metrics.Radius, "preview overlaps the icons");
-        Assert.True(metrics.PreviewWidth > 120);
+        Assert.True(metrics.PreviewWidth > 120f, $"preview {metrics.PreviewWidth} too small");
+        Assert.InRange(metrics.PreviewWidth, 124f, 152f);
+        Assert.Equal(metrics.PreviewWidth * 9f / 16f, metrics.PreviewHeight, 3);
+    }
+
+    [Theory]
+    [InlineData(13)]
+    [InlineData(16)]
+    public void RingKeepsIconsSeparatedBeyondMaxItems(int count)
+    {
+        var metrics = RingLayout.Measure(1920, 1080, count);
+        float spacing = 2 * MathF.PI * metrics.Radius / Math.Max(count, RingLayout.FullCircleCount);
+        Assert.True(metrics.IconSize * 1.25f <= spacing, $"icons overlap at count={count}");
+        float halfDiagonal = MathF.Sqrt(metrics.PreviewWidth * metrics.PreviewWidth + metrics.PreviewHeight * metrics.PreviewHeight) / 2;
+        Assert.True(halfDiagonal + metrics.IconSize * RingLayout.MaxScale / 2 <= metrics.Radius);
+    }
+
+    [Fact]
+    public void CompactRingScalesGentlyWithItemCount()
+    {
+        var few = RingLayout.Measure(1920, 1080, 3);
+        var mid = RingLayout.Measure(1920, 1080, 8);
+        var many = RingLayout.Measure(1920, 1080, 12);
+        Assert.True(few.Radius < mid.Radius && mid.Radius < many.Radius);
+    }
+
+    [Theory]
+    [InlineData(1, 853, 533)]
+    [InlineData(3, 853, 533)]
+    [InlineData(12, 853, 533)]
+    [InlineData(6, 1280, 800)]
+    [InlineData(6, 1920, 1080)]
+    [InlineData(12, 1920, 1080)]
+    [InlineData(12, 3840, 2160)]
+    public void WindowLayoutFitsWheelPlatePaddingAndCaption(int count, double monitorW, double monitorH)
+    {
+        var layout = RingLayout.WindowLayout(count, monitorW, monitorH);
+        double outerIconRadius = layout.Ring.Radius + layout.Ring.IconSize * RingLayout.MaxScale / 2.0;
+
+        Assert.InRange(layout.WindowWidth, 360.0, 410.0);
+        Assert.InRange(layout.WindowHeight, 410.0, 470.0);
+        Assert.Equal(layout.WindowWidth / 2.0, layout.WheelCenterX, 3);
+
+        // Glass plate encloses expanded icons and fits cleanly inside the floating window with glow/zoom pad.
+        Assert.True(layout.PlateRadius > outerIconRadius);
+        Assert.True(layout.WheelCenterX - outerIconRadius >= 36.0);
+        Assert.True(layout.WheelCenterY - outerIconRadius >= 36.0);
+        Assert.True(layout.WheelCenterX - layout.PlateRadius >= 20.0);
+        Assert.True(layout.WheelCenterY - layout.PlateRadius >= 20.0);
+        Assert.True(layout.WheelCenterX + layout.PlateRadius <= layout.WindowWidth - 20.0);
+
+        // Caption pill sits cleanly below the glass plate without overlapping the wheel or clipping the bottom.
+        double plateBottom = layout.WheelCenterY + layout.PlateRadius;
+        Assert.InRange(layout.CaptionTop - plateBottom, 10.0, 14.0);
+        Assert.InRange(layout.CaptionHeight, 56.0, 64.0);
+        Assert.True(layout.CaptionTop + layout.CaptionHeight < layout.WindowHeight);
+    }
+
+    [Fact]
+    public void PlaceNearCursorCentersWheelHubDirectlyOnCursor()
+    {
+        var layout = RingLayout.WindowLayout(6, 1920, 1080);
+        var bounds = new PixelRect(0, 0, 1920, 1040);
+        var cursor = new PixelPoint(960, 520);
+
+        var rect = SwitcherPlacement.PlaceNearCursor(cursor, bounds, dpiScale: 1.0, layout, centerInBounds: false);
+
+        Assert.Equal((int)Math.Round(layout.WindowWidth), rect.Width);
+        Assert.Equal((int)Math.Round(layout.WindowHeight), rect.Height);
+        Assert.Equal(cursor.X, rect.X + (int)Math.Round(layout.WheelCenterX));
+        Assert.Equal(cursor.Y, rect.Y + (int)Math.Round(layout.WheelCenterY));
+    }
+
+    [Theory]
+    [InlineData(0, 0)]             // Top-left corner
+    [InlineData(1919, 0)]          // Top-right corner
+    [InlineData(0, 1039)]          // Bottom-left corner
+    [InlineData(1919, 1039)]       // Bottom-right corner
+    [InlineData(5, 500)]           // Left edge
+    [InlineData(1915, 500)]        // Right edge
+    [InlineData(960, 2)]           // Top edge
+    [InlineData(960, 1035)]        // Bottom edge
+    public void PlaceNearCursorClampsStrictlyInsideAllEdges(int cursorX, int cursorY)
+    {
+        var layout = RingLayout.WindowLayout(8, 1920, 1080);
+        var bounds = new PixelRect(0, 0, 1920, 1040);
+        const int margin = 16;
+
+        var rect = SwitcherPlacement.PlaceNearCursor(new PixelPoint(cursorX, cursorY), bounds, dpiScale: 1.0, layout, centerInBounds: false, edgeMarginDip: margin);
+
+        Assert.True(rect.X >= bounds.X + margin);
+        Assert.True(rect.Y >= bounds.Y + margin);
+        Assert.True(rect.X + rect.Width <= bounds.X + bounds.Width - margin);
+        Assert.True(rect.Y + rect.Height <= bounds.Y + bounds.Height - margin);
+    }
+
+    [Theory]
+    [InlineData(-1920, 0, 1920, 1040, -1000, 500, false)]      // Left secondary monitor, hub on cursor
+    [InlineData(-1920, 0, 1920, 1040, -1918, 10, true)]        // Left secondary monitor, top-left clamp
+    [InlineData(-1920, 0, 1920, 1040, -2, 1030, true)]         // Left secondary monitor, bottom-right clamp (never crosses 0 into primary)
+    [InlineData(0, -1080, 1920, 1080, 960, -540, false)]       // Top secondary monitor, hub on cursor
+    [InlineData(0, -1080, 1920, 1080, 10, -1075, true)]        // Top secondary monitor, top-left clamp
+    [InlineData(-2560, -1440, 2560, 1440, -20, -10, true)]     // Top-left secondary monitor, bottom-right clamp
+    public void PlaceNearCursorHandlesNegativeMultiMonitorCoordinates(
+        int bx, int by, int bw, int bh, int cx, int cy, bool clamped)
+    {
+        var layout = RingLayout.WindowLayout(6, bw, bh);
+        var bounds = new PixelRect(bx, by, bw, bh);
+        const int margin = 16;
+
+        var rect = SwitcherPlacement.PlaceNearCursor(new PixelPoint(cx, cy), bounds, dpiScale: 1.0, layout, centerInBounds: false, edgeMarginDip: margin);
+
+        Assert.True(rect.X >= bounds.X + margin);
+        Assert.True(rect.Y >= bounds.Y + margin);
+        Assert.True(rect.X + rect.Width <= bounds.X + bounds.Width - margin);
+        Assert.True(rect.Y + rect.Height <= bounds.Y + bounds.Height - margin);
+        if (!clamped)
+        {
+            Assert.Equal(cx, rect.X + (int)Math.Round(layout.WheelCenterX));
+            Assert.Equal(cy, rect.Y + (int)Math.Round(layout.WheelCenterY));
+        }
+    }
+
+    [Theory]
+    [InlineData(1.25, 2400, 1350)]
+    [InlineData(1.5, 2880, 1620)]
+    [InlineData(2.0, 3840, 2160)]
+    public void PlaceNearCursorScalesSizeHubAndMarginByDpi(double dpiScale, int boundsW, int boundsH)
+    {
+        var layout = RingLayout.WindowLayout(10, boundsW / dpiScale, boundsH / dpiScale);
+        var bounds = new PixelRect(0, 0, boundsW, boundsH);
+        const int marginDip = 16;
+        int expectedMarginPx = (int)Math.Round(marginDip * dpiScale);
+
+        // Center cursor: hub lands directly on physical cursor.
+        var midCursor = new PixelPoint(boundsW / 2, boundsH / 2);
+        var centered = SwitcherPlacement.PlaceNearCursor(midCursor, bounds, dpiScale, layout, centerInBounds: false, edgeMarginDip: marginDip);
+        Assert.Equal((int)Math.Round(layout.WindowWidth * dpiScale), centered.Width);
+        Assert.Equal((int)Math.Round(layout.WindowHeight * dpiScale), centered.Height);
+        Assert.Equal(midCursor.X, centered.X + (int)Math.Round(layout.WheelCenterX * dpiScale));
+        Assert.Equal(midCursor.Y, centered.Y + (int)Math.Round(layout.WheelCenterY * dpiScale));
+
+        // Edge cursor: clamped by scaled physical margin.
+        var corner = SwitcherPlacement.PlaceNearCursor(new PixelPoint(boundsW, boundsH), bounds, dpiScale, layout, centerInBounds: false, edgeMarginDip: marginDip);
+        Assert.Equal(boundsW - expectedMarginPx - corner.Width, corner.X);
+        Assert.Equal(boundsH - expectedMarginPx - corner.Height, corner.Y);
+    }
+
+    [Fact]
+    public void PlaceNearCursorCentersWhenRequestedOrCursorMissing()
+    {
+        var layout = RingLayout.WindowLayout(6, 1920, 1080);
+        var bounds = new PixelRect(100, 50, 1820, 990);
+
+        var forcedCenter = SwitcherPlacement.PlaceNearCursor(new PixelPoint(120, 70), bounds, dpiScale: 1.0, layout, centerInBounds: true);
+        var nullCursor = SwitcherPlacement.PlaceNearCursor(null, bounds, dpiScale: 1.0, layout, centerInBounds: false);
+
+        int expectedX = bounds.X + (bounds.Width - forcedCenter.Width) / 2;
+        int expectedY = bounds.Y + (bounds.Height - forcedCenter.Height) / 2;
+        Assert.Equal(expectedX, forcedCenter.X);
+        Assert.Equal(expectedY, forcedCenter.Y);
+        Assert.Equal(forcedCenter, nullCursor);
+    }
+
+    [Theory]
+    [InlineData(390, 450)] // Smaller than window + 2*margin, larger than window
+    [InlineData(300, 320)] // Smaller than window itself
+    public void PlaceNearCursorHandlesSmallAndUltraSmallBoundsWithoutThrowing(int boundsW, int boundsH)
+    {
+        var layout = RingLayout.WindowLayout(6, 1920, 1080);
+        var bounds = new PixelRect(20, 10, boundsW, boundsH);
+
+        var rect = SwitcherPlacement.PlaceNearCursor(new PixelPoint(25, 15), bounds, dpiScale: 1.0, layout, centerInBounds: false, edgeMarginDip: 16);
+
+        Assert.Equal(bounds.X + (bounds.Width - rect.Width) / 2, rect.X);
+        Assert.Equal(bounds.Y + (bounds.Height - rect.Height) / 2, rect.Y);
+        if (rect.Width <= bounds.Width)
+        {
+            Assert.True(rect.X >= bounds.X);
+            Assert.True(rect.X + rect.Width <= bounds.X + bounds.Width);
+        }
+        if (rect.Height <= bounds.Height)
+        {
+            Assert.True(rect.Y >= bounds.Y);
+            Assert.True(rect.Y + rect.Height <= bounds.Y + bounds.Height);
+        }
+    }
+
+    [Fact]
+    public void PlaceNearCursorGuardsNonPositiveDpiScale()
+    {
+        var layout = RingLayout.WindowLayout(4, 1920, 1080);
+        var bounds = new PixelRect(0, 0, 1920, 1080);
+
+        var zeroScale = SwitcherPlacement.PlaceNearCursor(new PixelPoint(960, 540), bounds, dpiScale: 0, layout, centerInBounds: false);
+        var oneScale = SwitcherPlacement.PlaceNearCursor(new PixelPoint(960, 540), bounds, dpiScale: 1.0, layout, centerInBounds: false);
+        Assert.Equal(oneScale, zeroScale);
     }
 }
 

@@ -16,12 +16,15 @@ internal static class Motion
 {
     private static Compositor? _compositor;
     private static CompositionEasingFunction? _out, _in, _inOut, _overshoot, _expo, _decelerate;
+    private static ScalarKeyFrameAnimation? _opacitySnap;
     private static MotionCurve _curve = MotionCurve.Fluent;
+    private static double _durationScale = 1;
 
     // Animations are templates: StartAnimation copies them, so one object per spring shape serves every element.
     // Tiles retarget springs on every hover and focus change; reusing the templates avoids a pair of composition
     // objects (and their finalizers) per event.
     private static readonly Dictionary<(string Target, float Damping, double Period), SpringVector3NaturalMotionAnimation> Springs = [];
+    private static readonly Dictionary<(float Damping, double Period), SpringScalarNaturalMotionAnimation> ScalarSprings = [];
 
     // One-shot delays reuse idle timers instead of creating a WinRT timer per call.
     private static readonly Stack<DispatcherQueueTimer> IdleTimers = new();
@@ -34,7 +37,18 @@ internal static class Motion
     internal static bool Enabled { get; set; } = true;
 
     /// <summary>Settings > Motion > Animation speed: multiplies every duration, delay and spring period.</summary>
-    internal static double DurationScale { get; set; } = 1;
+    internal static double DurationScale
+    {
+        get => _durationScale;
+        set
+        {
+            if (_durationScale == value)
+                return;
+            _durationScale = value;
+            Springs.Clear();
+            ScalarSprings.Clear();
+        }
+    }
 
     /// <summary>The emphasized curve for big arrivals: a long, decelerating glide that lands without a bump.</summary>
     internal static CompositionEasingFunction EaseOutExpo => _expo ??= Compositor.CreateCubicBezierEasingFunction(new(.19f, 1f), new(.22f, 1f));
@@ -92,21 +106,25 @@ internal static class Motion
     /// first, so a skipped or interrupted animation always lands in the right place.
     /// </summary>
     internal static void Enter(UIElement element, Vector3 offset, double durationMs = 420, double delayMs = 0,
-        float fromOpacity = 0, float fromScale = 1)
+        float fromOpacity = 0, float fromScale = 1, bool useWorkDesktopClamp = true)
     {
-        element.Opacity = 1;
         element.Translation = Vector3.Zero;
         if (fromScale != 1)
             element.Scale = Vector3.One;
         if (!Enabled)
+        {
+            SnapOpacity(element, 1);
             return;
+        }
+        element.Opacity = 1;
 
         var compositor = Compositor;
+        var duration = useWorkDesktopClamp ? Transition(durationMs) : Ms(durationMs);
         var opacity = compositor.CreateScalarKeyFrameAnimation();
         opacity.Target = "Opacity";
         opacity.InsertKeyFrame(0, fromOpacity);
         opacity.InsertKeyFrame(1, 1, Decelerate);
-        opacity.Duration = Transition(durationMs * .75);
+        opacity.Duration = useWorkDesktopClamp ? Transition(durationMs * .75) : Ms(durationMs * .75);
         Delay(opacity, delayMs);
         element.StartAnimation(opacity);
 
@@ -116,7 +134,7 @@ internal static class Motion
             move.Target = "Translation";
             move.InsertKeyFrame(0, offset);
             move.InsertKeyFrame(1, Vector3.Zero, EaseOut);
-            move.Duration = Transition(durationMs);
+            move.Duration = duration;
             Delay(move, delayMs);
             element.StartAnimation(move);
         }
@@ -127,21 +145,22 @@ internal static class Motion
             scale.Target = "Scale";
             scale.InsertKeyFrame(0, new Vector3(fromScale, fromScale, 1));
             scale.InsertKeyFrame(1, Vector3.One, EaseOut);
-            scale.Duration = Transition(durationMs);
+            scale.Duration = duration;
             Delay(scale, delayMs);
             element.StartAnimation(scale);
         }
     }
 
     /// <summary>Fades an element out toward an offset, then runs <paramref name="completed"/> on the UI thread.</summary>
-    internal static void Exit(UIElement element, Vector3 offset, double durationMs, Action completed)
+    internal static void Exit(UIElement element, Vector3 offset, double durationMs, Action completed,
+        bool useWorkDesktopClamp = true)
     {
         if (!Enabled)
         {
             completed();
             return;
         }
-        var duration = Transition(durationMs);
+        var duration = useWorkDesktopClamp ? Transition(durationMs) : Ms(durationMs);
         var compositor = Compositor;
         var opacity = compositor.CreateScalarKeyFrameAnimation();
         opacity.Target = "Opacity";
@@ -193,18 +212,45 @@ internal static class Motion
     }
 
     /// <summary>Animates an element's opacity from wherever it is now.</summary>
-    internal static void Fade(UIElement element, float to, double durationMs)
+    internal static void Fade(UIElement element, float to, double durationMs, bool useWorkDesktopClamp = true)
     {
         if (!Enabled)
         {
-            element.Opacity = to;
+            SnapOpacity(element, to);
             return;
         }
         var opacity = Compositor.CreateScalarKeyFrameAnimation();
         opacity.Target = "Opacity";
         opacity.InsertKeyFrame(1, to, Decelerate);
-        opacity.Duration = Transition(durationMs);
+        opacity.Duration = useWorkDesktopClamp ? Transition(durationMs) : Ms(durationMs);
         element.StartAnimation(opacity);
+    }
+
+    /// <summary>
+    /// Snaps an element's opacity immediately on both XAML and the compositor without calling
+    /// <c>ElementCompositionPreview.GetElementVisual</c> (which permanently forbids XAML <c>Scale</c> and
+    /// <c>Translation</c> facades on that element). Safely overrides a completed <see cref="Fade"/> or <see cref="Exit"/>
+    /// animation whose compositor opacity differs from the unchanged XAML <c>Opacity</c> dependency property.
+    /// </summary>
+    internal static void SnapOpacity(UIElement element, double opacity)
+    {
+        var snap = _opacitySnap ??= CreateOpacitySnap();
+        float value = (float)opacity;
+        snap.InsertKeyFrame(0, value);
+        snap.InsertKeyFrame(1, value);
+        element.StopAnimation(snap);
+        if (element.Opacity == opacity)
+            element.Opacity = opacity > .5 ? opacity - .001 : opacity + .001;
+        element.Opacity = opacity;
+        element.StartAnimation(snap);
+    }
+
+    private static ScalarKeyFrameAnimation CreateOpacitySnap()
+    {
+        var animation = Compositor.CreateScalarKeyFrameAnimation();
+        animation.Target = "Opacity";
+        animation.Duration = TimeSpan.FromMilliseconds(1);
+        return animation;
     }
 
     internal static void SpringTranslation(UIElement element, Vector3 target, float damping = .7f, double periodMs = 45)
@@ -288,6 +334,98 @@ internal static class Motion
         animation.Duration = Transition(durationMs);
         Delay(animation, delayMs);
         target.StartAnimation(property, animation);
+    }
+
+    /// <summary>
+    /// Animates a composition object's scalar property cleanly from <paramref name="from"/> to <paramref name="to"/>,
+    /// inserting both endpoints so delayed or retargeted animations never flash a stale value before starting.
+    /// Set <paramref name="useWorkDesktopClamp"/> to false for short micro-fades and fast exits that must remain
+    /// quicker than entrances even on the Work desktop.
+    /// </summary>
+    internal static void ScalarFrom(CompositionObject target, string property, float from, float to, double durationMs,
+        CompositionEasingFunction? easing = null, double delayMs = 0, bool useWorkDesktopClamp = true)
+    {
+        if (!Enabled)
+        {
+            target.StopAnimation(property);
+            if (target is CompositionPropertySet properties)
+                properties.InsertScalar(property, to);
+            return;
+        }
+        var animation = Compositor.CreateScalarKeyFrameAnimation();
+        animation.InsertKeyFrame(0, from);
+        animation.InsertKeyFrame(1, to, easing ?? EaseOut);
+        animation.Duration = useWorkDesktopClamp ? Transition(durationMs) : Ms(durationMs);
+        Delay(animation, delayMs);
+        target.StartAnimation(property, animation);
+    }
+
+    /// <summary>
+    /// Animates a composition scalar property from its live value to <paramref name="to"/> using <see cref="Ms"/>
+    /// directly (without the Work desktop's 120 ms floor), for crisp micro-fades and fast exits.
+    /// </summary>
+    internal static void ScalarFast(CompositionObject target, string property, float to, double durationMs,
+        CompositionEasingFunction? easing = null, double delayMs = 0)
+    {
+        if (!Enabled)
+        {
+            target.StopAnimation(property);
+            if (target is CompositionPropertySet properties)
+                properties.InsertScalar(property, to);
+            return;
+        }
+        var animation = Compositor.CreateScalarKeyFrameAnimation();
+        animation.InsertKeyFrame(1, to, easing ?? EaseOut);
+        animation.Duration = Ms(durationMs);
+        Delay(animation, delayMs);
+        target.StartAnimation(property, animation);
+    }
+
+    /// <summary>
+    /// Springs a composition scalar property toward <paramref name="to"/> using a cached, critically-near-damped spring
+    /// template. Springs carry their velocity, so rapid retargeting stays smooth and instantaneous. Respects
+    /// <see cref="Enabled"/>, <see cref="DurationScale"/>, and <see cref="Curve"/> (when <paramref name="respectCurve"/>
+    /// is true). When motion is disabled, stops any active animation and snaps <see cref="CompositionPropertySet"/>
+    /// scalars directly to <paramref name="to"/>.
+    /// </summary>
+    internal static void SpringScalar(CompositionObject target, string property, float to,
+        float damping = .76f, double periodMs = 38, bool respectCurve = true)
+    {
+        if (!Enabled)
+        {
+            target.StopAnimation(property);
+            if (target is CompositionPropertySet properties)
+                properties.InsertScalar(property, to);
+            return;
+        }
+        var (effectiveDamping, effectivePeriod) = respectCurve ? TuneSpring(damping, periodMs) : (damping, periodMs);
+        var spring = GetScalarSpring(effectiveDamping, effectivePeriod);
+        spring.FinalValue = to;
+        target.StartAnimation(property, spring);
+    }
+
+    private static (float Damping, double PeriodMs) TuneSpring(float damping, double periodMs) => _curve switch
+    {
+        MotionCurve.Gentle => (Math.Clamp(damping + .14f, .55f, 1f), periodMs * 1.12),
+        MotionCurve.Crisp => (Math.Clamp(damping + .08f, .55f, .96f), periodMs * .88),
+        MotionCurve.Expressive => (Math.Clamp(damping - .06f, .56f, .96f), periodMs),
+        MotionCurve.Springy => (Math.Clamp(damping - .12f, .52f, .96f), periodMs * 1.04),
+        MotionCurve.Bouncy => (Math.Clamp(damping - .16f, .48f, .96f), periodMs * 1.06),
+        _ => (damping, periodMs),
+    };
+
+    private static SpringScalarNaturalMotionAnimation GetScalarSpring(float damping, double periodMs)
+    {
+        float keyDamping = MathF.Round(damping, 3);
+        double keyPeriod = Math.Round(periodMs, 1);
+        if (ScalarSprings.TryGetValue((keyDamping, keyPeriod), out var spring))
+            return spring;
+        spring = Compositor.CreateSpringScalarAnimation();
+        spring.DampingRatio = keyDamping;
+        spring.Period = Ms(keyPeriod);
+        if (ScalarSprings.Count < 32)
+            ScalarSprings[(keyDamping, keyPeriod)] = spring;
+        return spring;
     }
 
     internal static void After(double durationMs, Action action) => After(Ms(durationMs), action);

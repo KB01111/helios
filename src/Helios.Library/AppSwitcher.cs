@@ -64,6 +64,31 @@ public static class SwitcherPolicy
 /// <param name="PreviewHeight">The preview's height, 16:9.</param>
 public readonly record struct RingMetrics(float Radius, float IconSize, float PreviewWidth, float PreviewHeight);
 
+/// <summary>The compact floating ring window's geometry in logical DIPs.</summary>
+/// <param name="WindowWidth">Total floating window width, including outer padding for glow and commit zoom.</param>
+/// <param name="WindowHeight">Total floating window height, wheel plus floating caption pill.</param>
+/// <param name="WheelCenterX">Horizontal center of the radial wheel within the floating window.</param>
+/// <param name="WheelCenterY">Vertical center of the radial wheel within the floating window.</param>
+/// <param name="PlateRadius">Radius of the translucent radial glass disc behind the wheel.</param>
+/// <param name="CaptionTop">Top edge of the floating caption pill tucked below the wheel plate.</param>
+/// <param name="CaptionHeight">Height of the floating caption pill.</param>
+/// <param name="Ring">Underlying ring radius, rest icon size, and live preview dimensions.</param>
+public readonly record struct RingWindowMetrics(
+    double WindowWidth,
+    double WindowHeight,
+    double WheelCenterX,
+    double WheelCenterY,
+    double PlateRadius,
+    double CaptionTop,
+    double CaptionHeight,
+    RingMetrics Ring);
+
+/// <summary>An axis-aligned rectangle in physical screen pixels.</summary>
+public readonly record struct PixelRect(int X, int Y, int Width, int Height);
+
+/// <summary>A point in physical screen pixels.</summary>
+public readonly record struct PixelPoint(int X, int Y);
+
 /// <summary>
 /// Geometry for the app-switcher ring: icons sit on a circle, the selected one at the top, and the ring turns to bring
 /// the next selection up. The same curves drive the compositor expressions, so they are tested here.
@@ -74,12 +99,21 @@ public static class RingLayout
     public const int FullCircleCount = 5;
 
     /// <summary>Selected icons grow to this scale; the farthest ones shrink to <see cref="MinScale"/>.</summary>
-    public const float MaxScale = 1.3f;
-    public const float MinScale = .78f;
-    public const float MinOpacity = .45f;
+    public const float MaxScale = 1.28f;
+    public const float MinScale = .80f;
+    public const float MinOpacity = .50f;
 
     /// <summary>How sharply emphasis falls off with distance from the top of the ring.</summary>
     public const float Falloff = 6;
+
+    // 16:9 half-diagonal factor: sqrt(1 + (9/16)^2).
+    private const float PreviewDiagonalFactor = 1.1474f;
+    private const double PlateMarginDip = 14.0;
+    private const double PlateOuterPadDip = 26.0;
+    private const double CaptionGapDip = 12.0;
+    private const double CaptionPillHeightDip = 62.0;
+    private const double BottomPadDip = 18.0;
+    private const double MinWindowWidthDip = 360.0;
 
     public static bool IsFullCircle(int count) => count >= FullCircleCount;
 
@@ -119,21 +153,109 @@ public static class RingLayout
     public static float OpacityAt(float degrees) => MinOpacity + (1 - MinOpacity) * Emphasis(degrees);
 
     /// <summary>
-    /// Fits the ring on screen (from a 7-inch handheld to a TV), keeps icons from touching when many apps are open, and
-    /// sizes the live preview to sit inside the ring.
+    /// Computes compact, well-proportioned ring geometry for a viewport (from a 7-inch handheld to a 4K display),
+    /// keeps icons separated even with 12+ open apps, and fits the 16:9 live preview inside the hub without overlap.
     /// </summary>
     public static RingMetrics Measure(double width, double height, int count)
     {
         float shortest = (float)Math.Max(320, Math.Min(width, height));
-        float icon = Math.Clamp(shortest * .11f, 64, 104);
-        float radius = Math.Clamp((shortest * .84f - icon * MaxScale) / 2, 140, 360);
         int slots = Math.Max(count, FullCircleCount);
-        float spacing = 2 * MathF.PI * radius / slots;
-        icon = Math.Max(44, Math.Min(icon, spacing / 1.3f));
-        // A 16:9 rectangle whose half-diagonal clears the icons: half-diagonal = width / 2 * 1.1474.
-        float clear = radius - icon * MaxScale * .62f;
-        float previewWidth = Math.Max(0, 2 * clear / 1.1474f * .94f);
-        return new RingMetrics(radius, icon, previewWidth, previewWidth * 9 / 16);
+
+        float baseIcon = Math.Clamp(44f + (shortest - 360f) * .0085f, 44f, 52f);
+        float countBonus = Math.Clamp(slots - FullCircleCount, 0, 7) * 2f;
+        float screenBonus = Math.Clamp((shortest - 500f) * .01f, 0f, 6f);
+        float maxRadiusForViewport = (shortest * .86f - baseIcon * MaxScale) / 2f;
+        float radius = Math.Min(Math.Clamp(106f + countBonus + screenBonus, 100f, 126f), Math.Max(90f, maxRadiusForViewport));
+
+        float spacing = 2f * MathF.PI * radius / slots;
+        float icon = Math.Max(28f, Math.Min(baseIcon, spacing / 1.30f));
+
+        // A 16:9 rectangle whose half-diagonal clears the expanded (MaxScale) icons with breathing room.
+        float innerClearance = radius - icon * MaxScale / 2f;
+        float previewWidth = Math.Clamp(2f * (innerClearance * .935f) / PreviewDiagonalFactor, 0f, 152f);
+        return new RingMetrics(radius, icon, previewWidth, previewWidth * 9f / 16f);
+    }
+
+    /// <summary>
+    /// Computes the compact floating window bounds, radial glass plate radius, wheel hub center, and floating caption
+    /// pill slot in logical DIPs for the given item count and target monitor logical dimensions.
+    /// </summary>
+    public static RingWindowMetrics WindowLayout(int count, double monitorLogicalWidth, double monitorLogicalHeight)
+    {
+        var ring = Measure(monitorLogicalWidth, monitorLogicalHeight, Math.Max(1, count));
+        double outerIconRadius = ring.Radius + ring.IconSize * MaxScale / 2.0;
+        double plateRadius = Math.Ceiling(outerIconRadius + PlateMarginDip);
+        double wheelHalf = plateRadius + PlateOuterPadDip;
+
+        double windowWidth = Math.Max(MinWindowWidthDip, Math.Ceiling(wheelHalf * 2.0));
+        double wheelCenterX = windowWidth / 2.0;
+        double wheelCenterY = wheelHalf;
+        double captionTop = wheelCenterY + plateRadius + CaptionGapDip;
+        double windowHeight = captionTop + CaptionPillHeightDip + BottomPadDip;
+
+        return new RingWindowMetrics(
+            windowWidth,
+            windowHeight,
+            wheelCenterX,
+            wheelCenterY,
+            plateRadius,
+            captionTop,
+            CaptionPillHeightDip,
+            ring);
+    }
+}
+
+/// <summary>
+/// Places the compact floating switcher window near the pointer (with the wheel hub directly on the cursor) or
+/// centered inside the target monitor's bounds, strictly clamped for multi-monitor and high-DPI setups.
+/// </summary>
+public static class SwitcherPlacement
+{
+    public static PixelRect PlaceNearCursor(
+        PixelPoint? cursor,
+        PixelRect clampBounds,
+        double dpiScale,
+        RingWindowMetrics layout,
+        bool centerInBounds,
+        int edgeMarginDip = 16)
+    {
+        double scale = double.IsFinite(dpiScale) && dpiScale > 1.0 ? dpiScale : 1.0;
+        int width = Math.Max(1, (int)Math.Round(layout.WindowWidth * scale));
+        int height = Math.Max(1, (int)Math.Round(layout.WindowHeight * scale));
+        int margin = (int)Math.Round(Math.Max(0, edgeMarginDip) * scale);
+
+        int boundsWidth = Math.Max(0, clampBounds.Width);
+        int boundsHeight = Math.Max(0, clampBounds.Height);
+
+        int desiredX;
+        int desiredY;
+        if (centerInBounds || cursor is not { } pointer)
+        {
+            desiredX = clampBounds.X + (boundsWidth - width) / 2;
+            desiredY = clampBounds.Y + (boundsHeight - height) / 2;
+        }
+        else
+        {
+            int wheelCenterPxX = (int)Math.Round(layout.WheelCenterX * scale);
+            int wheelCenterPxY = (int)Math.Round(layout.WheelCenterY * scale);
+            desiredX = pointer.X - wheelCenterPxX;
+            desiredY = pointer.Y - wheelCenterPxY;
+        }
+
+        int x = ClampAxis(desiredX, clampBounds.X, boundsWidth, width, margin);
+        int y = ClampAxis(desiredY, clampBounds.Y, boundsHeight, height, margin);
+        return new PixelRect(x, y, width, height);
+    }
+
+    private static int ClampAxis(int desired, int boundsStart, int boundsLength, int size, int margin)
+    {
+        if (boundsLength <= 0)
+            return boundsStart;
+        int min = boundsStart + margin;
+        int max = boundsStart + boundsLength - margin - size;
+        if (min <= max)
+            return Math.Clamp(desired, min, max);
+        return boundsStart + (boundsLength - size) / 2;
     }
 }
 

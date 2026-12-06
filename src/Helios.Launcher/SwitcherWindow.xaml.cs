@@ -23,14 +23,25 @@ namespace Helios_Launcher;
 /// </summary>
 public sealed partial class SwitcherWindow : Window
 {
-    private const double CaptionSpace = 128;
-    private const double PreviewEnterMs = 200;
+    private const double FramesCaptionSpace = 128;
+    private const double PreviewEnterMs = 120;
+    private const double RingCommitExitMs = 130;
+    private const double RingCancelExitMs = 115;
+    private const double FramesCommitExitMs = 190;
+    private const double FramesCancelExitMs = 150;
     private readonly nint _handle;
     private readonly GraphicsEngine _graphics;
     private readonly AppRing _ring;
     private readonly WindowFrames _frames;
     private ISwitcherView _view;
     private SwitcherStyle _style = SwitcherStyle.Ring;
+    private bool _compactRing = true;
+    private RingWindowMetrics _ringLayout;
+    private RectInt32 _targetMonitor;
+    private RectInt32 _clampBounds;
+    private PixelPoint? _cursor;
+    private double _appliedScale = 1;
+    private XamlRoot? _trackedXamlRoot;
     private FrameMetrics _frameMetrics;
     private readonly DispatcherQueueTimer _previewRamp;
     private readonly Dictionary<string, string> _appNames = new(StringComparer.OrdinalIgnoreCase);
@@ -50,7 +61,7 @@ public sealed partial class SwitcherWindow : Window
     private int _dwellIndex = -1;
 
     /// <summary>Resting on an icon this long turns the ring to it.</summary>
-    private const double DwellMs = 420;
+    private const double DwellMs = 360;
 
     /// <summary>After a pointer turn, the pointer must travel this far before it can highlight or turn again.</summary>
     private const double TurnRearmDistance = 36;
@@ -123,9 +134,14 @@ public sealed partial class SwitcherWindow : Window
     /// <summary>The switcher finished hiding.</summary>
     internal event Action? Hidden;
 
-    /// <summary>Opens over <paramref name="monitor"/> with the given windows, most recently used first.</summary>
-    internal void Open(IReadOnlyList<TaskWindow> windows, int selected, nint returnTo, nint heliosWindow, RectInt32 monitor,
-        double monitorScale, bool controller, global::Windows.UI.Color accent, SwitcherStyle style = SwitcherStyle.Ring)
+    /// <summary>
+    /// Opens the switcher with the given windows (most recently used first). Ring mode floats compactly near
+    /// <paramref name="cursor"/> clamped within <paramref name="clampBounds"/> (or centered when driven by a
+    /// controller or headless inspection); Frames mode fills <paramref name="monitor"/>.
+    /// </summary>
+    internal void Open(IReadOnlyList<TaskWindow> windows, int selected, nint returnTo, nint heliosWindow,
+        RectInt32 monitor, RectInt32 clampBounds, double monitorScale, PixelPoint? cursor, bool controller,
+        global::Windows.UI.Color accent, SwitcherStyle style = SwitcherStyle.Ring)
     {
         _generation++;
         _open = false;
@@ -136,8 +152,11 @@ public sealed partial class SwitcherWindow : Window
             _view = style == SwitcherStyle.Frames ? _frames : _ring;
             _view.Attach();
         }
-        // The ring has one preview in its middle; frames carry their own.
-        PreviewFrame.Visibility = style == SwitcherStyle.Ring ? Visibility.Visible : Visibility.Collapsed;
+        _compactRing = style == SwitcherStyle.Ring;
+        // Ring mode floats compactly without dimming the whole desktop; Frames mode keeps the full-monitor scrim.
+        Scrim.Visibility = _compactRing ? Visibility.Collapsed : Visibility.Visible;
+        Vignette.Visibility = _compactRing ? Visibility.Collapsed : Visibility.Visible;
+        PreviewFrame.Visibility = _compactRing ? Visibility.Visible : Visibility.Collapsed;
         _frames.LivePreviews = _graphics.Profile.LivePreview && !Inspection.Enabled;
         _windows = [.. windows];
         _returnTo = returnTo;
@@ -153,31 +172,88 @@ public sealed partial class SwitcherWindow : Window
         DisposePreview();
         PreviewIcon.Source = null;
         _view.Clear();
-        AppWindow.MoveAndResize(Inspection.Enabled ? Inspection.OffScreen(monitor) : monitor);
+
+        ApplyCaptionChrome();
+
+        double initialScale = monitorScale > 0 ? monitorScale : 1.0;
+        var effectiveClamp = clampBounds.Width > 0 && clampBounds.Height > 0 ? clampBounds : monitor;
+        _targetMonitor = monitor;
+        _clampBounds = effectiveClamp;
+        _cursor = cursor;
+        _appliedScale = initialScale;
+        if (_compactRing)
+        {
+            _ringLayout = RingLayout.WindowLayout(_windows.Count, monitor.Width / initialScale, monitor.Height / initialScale);
+            var placed = SwitcherPlacement.PlaceNearCursor(cursor, ToPixelRect(effectiveClamp), initialScale,
+                _ringLayout, centerInBounds: controller || Inspection.Enabled);
+            var windowRect = new RectInt32(placed.X, placed.Y, placed.Width, placed.Height);
+            AppWindow.MoveAndResize(Inspection.Enabled ? Inspection.OffScreen(windowRect) : windowRect);
+        }
+        else
+        {
+            AppWindow.MoveAndResize(Inspection.Enabled ? Inspection.OffScreen(monitor) : monitor);
+        }
         _view.SetAccent(accent);
 
+        // Keep Root free of Scale/Translation facades (HdrBlackLevel attaches a handout visual to Root in HDR).
+        Root.Opacity = 1;
+        Motion.SnapOpacity(ContentLayer, 1);
+        Motion.SnapOpacity(PreviewFrame, 1);
+        Motion.SnapOpacity(CaptionBacking, 1);
+        Motion.SnapOpacity(Scrim, 1);
+        Motion.SnapOpacity(Vignette, 1);
+        CaptionBacking.Translation = Vector3.Zero;
+
         // Establish the overlay's Z order independently of whether Windows grants keyboard focus.
-        Motion.Enter(Root, Vector3.Zero, 140);
-        Motion.Enter(Scrim, Vector3.Zero, 190, fromOpacity: .35f);
-        Motion.Enter(Vignette, Vector3.Zero, 240);
+        if (_compactRing)
+        {
+            Motion.Enter(ContentLayer, Vector3.Zero, 105, fromOpacity: 0f, useWorkDesktopClamp: false);
+        }
+        else
+        {
+            Motion.Enter(ContentLayer, Vector3.Zero, 140);
+            Motion.Enter(Scrim, Vector3.Zero, 190, fromOpacity: .35f);
+            Motion.Enter(Vignette, Vector3.Zero, 240);
+        }
         AppWindow.Show(false);
         if (!Inspection.Enabled)
             AppWindow.MoveInZOrderAtTop();
 
-        // Measure the window as XAML sees it now that it is on its monitor: the DPI there decides the layout.
+        // Measure the window as XAML sees it now that it is on its monitor; track XamlRoot.Changed for live DPI shifts.
         Root.UpdateLayout();
-        double scale = Root.XamlRoot?.RasterizationScale is > 0 and var rasterization ? rasterization : monitorScale;
-        double width = Root.ActualWidth > 0 ? Root.ActualWidth : AppWindow.ClientSize.Width / scale;
-        double height = Root.ActualHeight > 0 ? Root.ActualHeight : AppWindow.ClientSize.Height / scale;
+        EnsureXamlRootTracked();
+        double scale = _compactRing && monitorScale > 0 && !Inspection.Enabled
+            ? initialScale
+            : (Root.XamlRoot?.RasterizationScale is > 0 and var rasterization ? rasterization : initialScale);
+        _appliedScale = scale;
+        if (_compactRing && monitorScale <= 0 && Math.Abs(scale - initialScale) > 0.01)
+        {
+            _ringLayout = RingLayout.WindowLayout(_windows.Count, monitor.Width / scale, monitor.Height / scale);
+            var placed = SwitcherPlacement.PlaceNearCursor(cursor, ToPixelRect(effectiveClamp), scale,
+                _ringLayout, centerInBounds: controller || Inspection.Enabled);
+            var windowRect = new RectInt32(placed.X, placed.Y, placed.Width, placed.Height);
+            AppWindow.MoveAndResize(Inspection.Enabled ? Inspection.OffScreen(windowRect) : windowRect);
+            Root.UpdateLayout();
+        }
+        double width = _compactRing
+            ? _ringLayout.WindowWidth
+            : (Root.ActualWidth > 0 ? Root.ActualWidth : AppWindow.ClientSize.Width / scale);
+        double height = _compactRing
+            ? _ringLayout.WindowHeight
+            : (Root.ActualHeight > 0 ? Root.ActualHeight : AppWindow.ClientSize.Height / scale);
         Layout(width, height);
         // Measure first: the icons are built at the size this screen needs.
         MeasureView();
         _view.Populate(_windows, selected, scale);
         _view.AnimateOpen();
-        if (style == SwitcherStyle.Ring)
-            Motion.Enter(PreviewFrame, Vector3.Zero, PreviewEnterMs, fromScale: .97f);
+        if (_compactRing)
+        {
+            Motion.Enter(PreviewFrame, Vector3.Zero, PreviewEnterMs, fromOpacity: 0f, fromScale: .88f, useWorkDesktopClamp: false);
+            Motion.Enter(CaptionBacking, new Vector3(0, 6, 0), 135, delayMs: 20, fromOpacity: 0f, useWorkDesktopClamp: false);
+        }
         RenderHints();
-        UpdateCaption(0);
+        // In compact Ring mode CaptionBacking owns the single initial reveal; avoid double-sliding Caption inside it.
+        UpdateCaption(0, animate: !_compactRing);
         _open = true;
         if (!Inspection.Enabled)
         {
@@ -186,11 +262,11 @@ public sealed partial class SwitcherWindow : Window
                 Foreground.Take(_handle);
         }
         ShowPreview();
-        if (style == SwitcherStyle.Ring && !_ringPreviewReady)
+        if (_compactRing && !_ringPreviewReady)
         {
             int generation = _generation;
             // The thumbnail is in window coordinates. Wait for the XAML preview frame to settle around it.
-            Motion.After(Motion.Transition(PreviewEnterMs), () =>
+            Motion.After(Motion.Ms(PreviewEnterMs), () =>
             {
                 if (generation != _generation || !IsOpen)
                     return;
@@ -201,6 +277,37 @@ public sealed partial class SwitcherWindow : Window
         if (Inspection.Enabled)
             RecordInspection();
     }
+
+    private void EnsureXamlRootTracked()
+    {
+        var xamlRoot = Root.XamlRoot;
+        if (xamlRoot is null || ReferenceEquals(xamlRoot, _trackedXamlRoot))
+            return;
+        if (_trackedXamlRoot is not null)
+            _trackedXamlRoot.Changed -= XamlRootChanged;
+        _trackedXamlRoot = xamlRoot;
+        xamlRoot.Changed += XamlRootChanged;
+    }
+
+    private void XamlRootChanged(XamlRoot sender, XamlRootChangedEventArgs args)
+    {
+        if (!IsOpen || !_compactRing || Inspection.Enabled)
+            return;
+        double scale = sender.RasterizationScale;
+        if (scale <= 0 || Math.Abs(scale - _appliedScale) <= 0.01)
+            return;
+        _appliedScale = scale;
+        _ringLayout = RingLayout.WindowLayout(_windows.Count, _targetMonitor.Width / scale, _targetMonitor.Height / scale);
+        var placed = SwitcherPlacement.PlaceNearCursor(_cursor, ToPixelRect(_clampBounds), scale,
+            _ringLayout, centerInBounds: _controller);
+        AppWindow.MoveAndResize(new RectInt32(placed.X, placed.Y, placed.Width, placed.Height));
+        Layout(_ringLayout.WindowWidth, _ringLayout.WindowHeight);
+        MeasureView();
+        if (_preview is not null)
+            PlacePreview();
+    }
+
+    private static PixelRect ToPixelRect(RectInt32 rect) => new(rect.X, rect.Y, rect.Width, rect.Height);
 
     /// <summary>
     /// The headless test run: frames through the opening, a turn to the next app, a pointer-style turn and the
@@ -335,6 +442,11 @@ public sealed partial class SwitcherWindow : Window
         _allowClose = true;
         _generation++;
         _open = false;
+        if (_trackedXamlRoot is not null)
+        {
+            _trackedXamlRoot.Changed -= XamlRootChanged;
+            _trackedXamlRoot = null;
+        }
         StopDwell();
         DisposePreview();
         Close();
@@ -370,10 +482,33 @@ public sealed partial class SwitcherWindow : Window
             AppWindow.Hide();
             _view.Clear();
             PreviewIcon.Source = null;
+            Motion.SnapOpacity(ContentLayer, 1);
+            Motion.SnapOpacity(PreviewFrame, 1);
+            Motion.SnapOpacity(CaptionBacking, 1);
+            CaptionBacking.Translation = Vector3.Zero;
+            Motion.SnapOpacity(Scrim, 1);
+            Motion.SnapOpacity(Vignette, 1);
             Hidden?.Invoke();
         }
         if (motion)
-            Motion.Exit(Root, Vector3.Zero, cancelled ? 150 : 190, Done);
+        {
+            double exitMs = _compactRing
+                ? (cancelled ? RingCancelExitMs : RingCommitExitMs)
+                : (cancelled ? FramesCancelExitMs : FramesCommitExitMs);
+            if (_compactRing)
+            {
+                // Fade caption and preview slightly ahead of the shell so nothing orphan-lingers past the wheel.
+                Motion.Fade(PreviewFrame, 0, cancelled ? 85 : 95, useWorkDesktopClamp: false);
+                Motion.Fade(CaptionBacking, 0, cancelled ? 90 : 100, useWorkDesktopClamp: false);
+                Motion.Exit(ContentLayer, Vector3.Zero, exitMs, Done, useWorkDesktopClamp: false);
+            }
+            else
+            {
+                Motion.Fade(Scrim, 0, exitMs);
+                Motion.Fade(Vignette, 0, exitMs);
+                Motion.Exit(ContentLayer, Vector3.Zero, exitMs, Done);
+            }
+        }
 
         // Transfer focus while the topmost overlay fades. A second Alt+Tab can now start over the new app.
         if (activate is { } target)
@@ -394,7 +529,7 @@ public sealed partial class SwitcherWindow : Window
 
     private void RootResized(object sender, SizeChangedEventArgs args)
     {
-        if (!_open || args.NewSize.Width <= 0)
+        if (!IsOpen || args.NewSize.Width <= 0)
             return;
         Layout(args.NewSize.Width, args.NewSize.Height);
         MeasureView();
@@ -409,28 +544,88 @@ public sealed partial class SwitcherWindow : Window
         if (_style == SwitcherStyle.Frames)
             _frames.Measure(_stage, _frameMetrics);
         else
-            _ring.Measure(_center, _metrics);
+            _ring.Measure(_center, _metrics, (float)_ringLayout.PlateRadius);
     }
 
     private void Layout(double width, double height)
     {
-        double ringHeight = Math.Max(240, height - CaptionSpace);
-        _stage = new Vector2((float)width, (float)ringHeight);
-        _frameMetrics = FrameStripLayout.Measure(width, ringHeight, Math.Max(1, _windows.Count));
-        _metrics = RingLayout.Measure(width, ringHeight, Math.Max(1, _windows.Count));
-        _center = new Vector2((float)width / 2, (float)ringHeight / 2 + 12);
+        if (_compactRing)
+        {
+            _metrics = _ringLayout.Ring;
+            double availableWheelHeight = Math.Max(140, height - _ringLayout.CaptionHeight);
+            bool exact = Math.Abs(width - _ringLayout.WindowWidth) <= 2 && Math.Abs(height - _ringLayout.WindowHeight) <= 2;
+            _center = exact
+                ? new Vector2((float)_ringLayout.WheelCenterX, (float)_ringLayout.WheelCenterY)
+                : new Vector2((float)width / 2, (float)Math.Min(_ringLayout.WheelCenterY, availableWheelHeight / 2));
+            _stage = new Vector2((float)width, (float)availableWheelHeight);
+
+            PreviewFrame.Width = _metrics.PreviewWidth;
+            PreviewFrame.Height = _metrics.PreviewHeight;
+            PreviewFrame.CenterPoint = new Vector3(_metrics.PreviewWidth / 2, _metrics.PreviewHeight / 2, 0);
+            PreviewFrame.Margin = new Thickness(_center.X - _metrics.PreviewWidth / 2, _center.Y - _metrics.PreviewHeight / 2, 0, 0);
+            double iconSide = Math.Clamp(_metrics.PreviewHeight * 0.56, 36, 72);
+            PreviewIcon.Width = iconSide;
+            PreviewIcon.Height = iconSide;
+
+            double captionTop = Math.Min(_ringLayout.CaptionTop, Math.Max(0, height - _ringLayout.CaptionHeight));
+            CaptionBacking.VerticalAlignment = VerticalAlignment.Top;
+            CaptionBacking.Margin = new Thickness(16, captionTop, 16, 0);
+            var ringMargin = CaptionBacking.Margin;
+            var ringPadding = CaptionBacking.Padding;
+            WindowTitle.MaxWidth = Math.Max(160, width - ringMargin.Left - ringMargin.Right - ringPadding.Left - ringPadding.Right);
+            return;
+        }
+
+        double stageHeight = Math.Max(240, height - FramesCaptionSpace);
+        _stage = new Vector2((float)width, (float)stageHeight);
+        _frameMetrics = FrameStripLayout.Measure(width, stageHeight, Math.Max(1, _windows.Count));
+        _metrics = RingLayout.Measure(width, stageHeight, Math.Max(1, _windows.Count));
+        _center = new Vector2((float)width / 2, (float)stageHeight / 2 + 12);
         PreviewFrame.Width = _metrics.PreviewWidth;
         PreviewFrame.Height = _metrics.PreviewHeight;
         PreviewFrame.CenterPoint = new Vector3(_metrics.PreviewWidth / 2, _metrics.PreviewHeight / 2, 0);
         PreviewFrame.Margin = new Thickness(_center.X - _metrics.PreviewWidth / 2, _center.Y - _metrics.PreviewHeight / 2, 0, 0);
+        CaptionBacking.VerticalAlignment = VerticalAlignment.Bottom;
+        CaptionBacking.Margin = new Thickness(24, 0, 24, 26);
         var margin = CaptionBacking.Margin;
         var padding = CaptionBacking.Padding;
         WindowTitle.MaxWidth = Math.Max(200, width - margin.Left - margin.Right - padding.Left - padding.Right);
     }
 
+    private void ApplyCaptionChrome()
+    {
+        if (_compactRing)
+        {
+            CaptionBacking.Padding = new Thickness(14, 6, 14, 6);
+            CaptionBacking.CornerRadius = new CornerRadius(12);
+            Caption.Spacing = 2;
+            AppName.FontSize = 11;
+            AppName.CharacterSpacing = 100;
+            WindowTitle.FontSize = 15;
+            WindowTitle.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+            Hints.Visibility = Visibility.Collapsed;
+            PreviewHint.FontSize = 11;
+            PreviewHint.Margin = new Thickness(0, 0, 0, 6);
+        }
+        else
+        {
+            CaptionBacking.Padding = new Thickness(16, 8, 16, 8);
+            CaptionBacking.CornerRadius = new CornerRadius(14);
+            Caption.Spacing = 4;
+            AppName.FontSize = 13;
+            AppName.CharacterSpacing = 160;
+            WindowTitle.FontSize = 26;
+            WindowTitle.FontWeight = Microsoft.UI.Text.FontWeights.Bold;
+            Hints.Visibility = Visibility.Visible;
+            CompactHints.Visibility = Visibility.Collapsed;
+            PreviewHint.FontSize = 13;
+            PreviewHint.Margin = new Thickness(0, 0, 0, 14);
+        }
+    }
+
     // ---- Caption and preview ----
 
-    private void UpdateCaption(int direction)
+    private void UpdateCaption(int direction, bool animate = true)
     {
         if (_windows.Count == 0)
             return;
@@ -441,8 +636,13 @@ public sealed partial class SwitcherWindow : Window
         Microsoft.UI.Xaml.Automation.Peers.FrameworkElementAutomationPeer.FromElement(WindowTitle)
             ?.RaiseAutomationEvent(Microsoft.UI.Xaml.Automation.Peers.AutomationEvents.LiveRegionChanged);
         PreviewHint.Text = selected.Minimized ? "Minimized" : string.Empty;
-        if (Motion.Enabled)
-            Motion.Enter(Caption, new Vector3(direction * 10, direction == 0 ? 8 : 0, 0), 195, fromOpacity: .35f);
+        if (animate && Motion.Enabled)
+        {
+            if (_compactRing)
+                Motion.Enter(Caption, new Vector3(direction * 8, direction == 0 ? 5 : 0, 0), 125, fromOpacity: .35f, useWorkDesktopClamp: false);
+            else
+                Motion.Enter(Caption, new Vector3(direction * 10, direction == 0 ? 8 : 0, 0), 195, fromOpacity: .35f);
+        }
     }
 
     private string DescribeApp(TaskWindow window)
@@ -499,9 +699,10 @@ public sealed partial class SwitcherWindow : Window
         _preview = DwmThumbnail.Create(_handle, selected.Handle);
         if (_preview is null)
             return;
-        Motion.Fade(PreviewIcon, 0, 80);
-        _previewOpacity = Motion.Enabled ? 0 : 255;
+        // Start slightly visible and fade icon out cleanly so switching previews never dips to black.
+        _previewOpacity = Motion.Enabled ? 48 : 255;
         PlacePreview();
+        Motion.Fade(PreviewIcon, 0, 65, useWorkDesktopClamp: false);
         if (Motion.Enabled)
             _previewRamp.Start();
     }
@@ -510,13 +711,13 @@ public sealed partial class SwitcherWindow : Window
     {
         if (_preview is null)
             return;
-        double scale = Root.XamlRoot?.RasterizationScale ?? 1;
-        const int inset = 6;
+        double scale = Root.XamlRoot?.RasterizationScale is > 0 and var r ? r : _appliedScale;
+        int inset = _compactRing ? Math.Max(2, (int)Math.Round(3 * scale)) : 6;
         var bounds = new RectInt32(
             (int)Math.Round((_center.X - _metrics.PreviewWidth / 2) * scale) + inset,
             (int)Math.Round((_center.Y - _metrics.PreviewHeight / 2) * scale) + inset,
-            (int)Math.Round(_metrics.PreviewWidth * scale) - inset * 2,
-            (int)Math.Round(_metrics.PreviewHeight * scale) - inset * 2);
+            Math.Max(1, (int)Math.Round(_metrics.PreviewWidth * scale) - inset * 2),
+            Math.Max(1, (int)Math.Round(_metrics.PreviewHeight * scale) - inset * 2));
         _preview.Show(bounds, (byte)_previewOpacity);
     }
 
@@ -527,7 +728,7 @@ public sealed partial class SwitcherWindow : Window
             _previewRamp.Stop();
             return;
         }
-        _previewOpacity = Math.Min(255, _previewOpacity + 52);
+        _previewOpacity = Math.Min(255, _previewOpacity + 64);
         _preview.SetOpacity((byte)_previewOpacity);
         if (_previewOpacity >= 255)
             _previewRamp.Stop();
@@ -535,7 +736,7 @@ public sealed partial class SwitcherWindow : Window
 
     private async Task ShowPreviewIconAsync(TaskWindow window, int generation)
     {
-        PreviewIcon.Opacity = _preview is null ? .9 : 0;
+        Motion.SnapOpacity(PreviewIcon, _preview is null ? .9 : 0);
         var icon = await ShellIcons.GetAsync(window.IconSource, 96);
         if (icon is null || generation != _generation || _windows[_view.Focused].Handle != window.Handle)
             return;
@@ -643,12 +844,32 @@ public sealed partial class SwitcherWindow : Window
             return;
         }
 
-        // Only the center preview and the app tiles belong to the ring. Gaps and the dimmed backdrop dismiss it.
-        var offset = Vector2.Abs(position - _center);
-        if (_style == SwitcherStyle.Frames || offset.X > _metrics.PreviewWidth / 2 || offset.Y > _metrics.PreviewHeight / 2)
+        if (_compactRing)
         {
+            var offset = Vector2.Abs(position - _center);
+            if (offset.X <= _metrics.PreviewWidth / 2 && offset.Y <= _metrics.PreviewHeight / 2)
+            {
+                // Clicking the center live preview commits the currently focused app.
+                Commit();
+                return;
+            }
+            if (_ring.IsInsidePlate(position))
+                return; // Inside the wheel glass plate between icons: stay open.
+            if (CaptionBacking.ActualWidth > 0 && CaptionBacking.ActualHeight > 0)
+            {
+                var captionOrigin = CaptionBacking.TransformToVisual(Root).TransformPoint(default);
+                if (point.X >= captionOrigin.X && point.X <= captionOrigin.X + CaptionBacking.ActualWidth
+                    && point.Y >= captionOrigin.Y && point.Y <= captionOrigin.Y + CaptionBacking.ActualHeight)
+                {
+                    Commit();
+                    return;
+                }
+            }
             Cancel();
+            return;
         }
+
+        Cancel();
     }
 
     private void RootPointerMoved(object sender, PointerRoutedEventArgs args)
@@ -726,11 +947,21 @@ public sealed partial class SwitcherWindow : Window
         _dwellIndex = -1;
     }
 
-    private void RenderHints() => InputHints.Render(Hints,
-    [
-        InputHints.Of("Switch", "Enter", "A"),
-        InputHints.Of("Move", "← →", "◀ ▶"),
-        InputHints.Of("Close app", "Del", "X"),
-        InputHints.Of("Cancel", "Esc", "B"),
-    ], _controller);
+    private void RenderHints()
+    {
+        if (_compactRing)
+        {
+            bool showCompact = _controller && _ringLayout.CaptionHeight >= 60;
+            CompactHints.Text = showCompact ? "A Switch  ·  X Close  ·  B Back" : string.Empty;
+            CompactHints.Visibility = showCompact ? Visibility.Visible : Visibility.Collapsed;
+            return;
+        }
+        InputHints.Render(Hints,
+        [
+            InputHints.Of("Switch", "Enter", "A"),
+            InputHints.Of("Move", "← →", "◀ ▶"),
+            InputHints.Of("Close app", "Del", "X"),
+            InputHints.Of("Cancel", "Esc", "B"),
+        ], _controller);
+    }
 }
