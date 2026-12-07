@@ -10,8 +10,8 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyView, App, AppContext, Context, DragMoveEvent, ElementId, Entity, FontWeight, ImageSource, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
-    Subscription, Task, Window, div, img, px,
+    IntoElement, MouseButton, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, StyleRefinement,
+    Styled, Subscription, Task, Window, div, img, px,
 };
 use helios_ipc::shell::ShellMode;
 use helios_theme::Theme;
@@ -259,6 +259,8 @@ impl DesktopCanvas {
             let store = store.clone();
             active_pill(t)
                 .id("widgets-done")
+                .role(Role::Button)
+                .aria_label("Done editing widgets")
                 .h(px(24.))
                 .px(px(12.))
                 .flex()
@@ -274,6 +276,8 @@ impl DesktopCanvas {
             let store = store.clone();
             chip(t)
                 .id("widgets-edit")
+                .role(Role::Button)
+                .aria_label("Edit widgets")
                 .cursor_pointer()
                 .hover(chip_hover(t))
                 .tooltip(tooltip("Move, resize, add or hide widgets"))
@@ -283,6 +287,8 @@ impl DesktopCanvas {
         let waiting = unplaced.into_iter().map(|kind| {
             chip(t)
                 .id(ElementId::Name(format!("waiting-{kind:?}").into()))
+                .role(Role::Label)
+                .aria_label(format!("{}: no room on the canvas", kind.title()))
                 .text_color(hsla(t.color.text_secondary))
                 .tooltip(tooltip("No room on the canvas: make space, resize a widget or hide one"))
                 .child(format!("{} · no room", kind.title()))
@@ -291,6 +297,8 @@ impl DesktopCanvas {
             let store = store.clone();
             chip(t)
                 .id(ElementId::Name(format!("add-{kind:?}").into()))
+                .role(Role::Button)
+                .aria_label(format!("Add {}", kind.title()))
                 .cursor_pointer()
                 .hover(chip_hover(t))
                 .on_click(move |_, _, cx| {
@@ -620,6 +628,9 @@ impl Render for WorkspaceWidget {
             let store = self.store.clone();
             let base = if segment == mode { active_pill(&t) } else { div().rounded(px(t.metrics.control_radius)) };
             base.id(ElementId::NamedInteger("mode-pill".into(), index as u64))
+                .role(Role::Tab)
+                .aria_label(format!("{text} mode"))
+                .aria_selected(segment == mode)
                 .flex_1()
                 .h(px(24.))
                 .flex()
@@ -643,7 +654,7 @@ impl Render for WorkspaceWidget {
                     .text_color(hsla(t.color.text_primary))
                     .child(label),
             )
-            .child(div().flex().gap(px(4.)).children(pills))
+            .child(div().id("mode-pills").role(Role::TabList).aria_label("Mode").flex().gap(px(4.)).children(pills))
     }
 }
 
@@ -667,6 +678,8 @@ impl Render for PowerWidget {
         let tile = |id: &'static str, glyph: &'static str, label: &'static str, action: Rc<dyn Fn(&mut App)>| {
             div()
                 .id(id)
+                .role(Role::Button)
+                .aria_label(label)
                 .flex_1()
                 .h_full()
                 .flex()
@@ -767,6 +780,9 @@ impl Render for QuickLaunchWidget {
             let launch = app.clone();
             div()
                 .id(ElementId::NamedInteger("quick-app".into(), index as u64))
+                .role(Role::Button)
+                .aria_label(app.name.clone())
+                .aria_description("Open app")
                 .w(gpui::relative(0.25))
                 .h(px(76.))
                 .flex()

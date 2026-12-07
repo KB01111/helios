@@ -6,8 +6,8 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext, Context, ElementId, FocusHandle, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred,
-    div, px,
+    MouseButton, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, anchored,
+    deferred, div, px,
 };
 use helios_theme::Theme;
 
@@ -100,10 +100,18 @@ pub fn render_menu(
     let selected = menu.selected.get().filter(|index| enabled.contains(index)).or_else(|| enabled.first().copied());
     menu.selected.set(selected);
     let selection = menu.selected.clone();
+    let count = items.len();
     let rows = items.iter().cloned().enumerate().map(|(index, item)| {
         let close = close.clone();
         div()
             .id(ElementId::NamedInteger(SharedString::from("menu-item"), index as u64))
+            .role(Role::MenuItem)
+            .aria_label(item.label.clone())
+            .aria_position_in_set(index + 1)
+            .aria_size_of_set(count)
+            .when(!item.enabled, |row| row.aria_description("Unavailable"))
+            // The menu keeps keyboard focus; the highlighted row is what a screen reader announces.
+            .when(item.enabled && selected == Some(index), |row| row.aria_active_descendant())
             .h(px(28.))
             .px(px(10.))
             .flex()
@@ -133,6 +141,7 @@ pub fn render_menu(
         anchored().position(menu.anchor).snap_to_window_with_margin(px(8.)).child(
             div()
                 .id(id)
+                .role(Role::Menu)
                 .track_focus(&menu.focus)
                 .on_action(move |_: &crate::CloseOverlay, window, cx| {
                     cx.stop_propagation();
@@ -199,8 +208,11 @@ pub fn icon_button(
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
     let hover_fill = gpui::white().opacity(0.08);
+    let label = label.into();
     div()
         .id(id.into())
+        .role(Role::Button)
+        .aria_label(label.clone())
         .size(px(28.))
         .flex_none()
         .flex()

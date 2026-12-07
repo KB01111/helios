@@ -4,7 +4,7 @@
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, Context, ElementId, Entity, FocusHandle, Focusable, FontWeight, ImageSource, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Render, ScrollHandle, SharedString,
+    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Render, Role, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, img, point, px,
 };
 use helios_theme::Theme;
@@ -53,6 +53,11 @@ fn tile(
     let accent = hsla(t.color.accent_bright);
     div()
         .id(id)
+        .role(Role::ListBoxOption)
+        .aria_label(app.name.clone())
+        .aria_selected(selected)
+        // The grid keeps keyboard focus; the selected tile is what a screen reader announces.
+        .when(selected, |tile| tile.aria_active_descendant())
         .relative()
         .w(px(m.tile_width))
         .h(px(m.tile_height))
@@ -260,6 +265,8 @@ impl Render for AppGrid {
         let empty = apps.is_empty() && self.store.read(cx).apps_loaded;
         div()
             .id("app-grid")
+            .role(Role::ListBox)
+            .aria_label("Apps")
             .size_full()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
@@ -463,6 +470,8 @@ impl Render for Drawer {
             .child(
                 div()
                     .id("drawer")
+                    .role(Role::Dialog)
+                    .aria_label("All apps")
                     .track_focus(&self.focus)
                     .on_key_down(cx.listener(Self::on_key))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -518,6 +527,8 @@ impl Render for Drawer {
                     .child(
                         div()
                             .id("drawer-scroll")
+                            .role(Role::ListBox)
+                            .aria_label("Apps")
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()

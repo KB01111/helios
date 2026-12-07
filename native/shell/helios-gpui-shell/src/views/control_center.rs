@@ -18,7 +18,8 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AccessibleAction, Anchor as Corner, Animation, AnimationExt, Context, ElementId, Entity, FocusHandle, FontWeight,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, Orientation, ParentElement, Render, Role, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, anchored, deferred, div, ease_out_quint, point, px,
+    StatefulInteractiveElement, Styled, Subscription, Toggled, Window, anchored, deferred, div, ease_out_quint, point,
+    px,
 };
 
 use super::widgets::tooltip;
@@ -622,8 +623,12 @@ fn tile(
 ) -> gpui::Stateful<gpui::Div> {
     let accent = hsla(t.color.accent);
     let ring = hsla(t.color.accent_bright);
+    let state = state.into();
     div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .aria_description(state.clone())
         .track_focus(focus)
         .focus_visible(move |s| s.border_color(ring))
         .w(px((INNER - 8.) / 2.))
@@ -661,9 +666,7 @@ fn tile(
                         .text_color(hsla(t.color.text_primary))
                         .child(label),
                 )
-                .child(
-                    div().truncate().text_size(px(11.)).text_color(hsla(t.color.text_secondary)).child(state.into()),
-                ),
+                .child(div().truncate().text_size(px(11.)).text_color(hsla(t.color.text_secondary)).child(state)),
         )
 }
 
@@ -755,6 +758,8 @@ fn link(
     let ring = hsla(t.color.accent_bright);
     div()
         .id(id)
+        .role(Role::Link)
+        .aria_label(format!("{label} settings"))
         .track_focus(focus)
         .border_1()
         .border_color(gpui::transparent_black())
@@ -863,6 +868,9 @@ impl Render for ControlCenter {
                 bluetooth_state,
                 self.bluetooth == Some(true),
             )
+            .when_some(self.bluetooth.filter(|_| !self.bluetooth_busy), |tile, on| {
+                tile.role(Role::Switch).aria_toggled(if on { Toggled::True } else { Toggled::False })
+            })
             .on_click(move |_, _, cx| toggle_bluetooth.update(cx, |this, cx| this.toggle_bluetooth(cx)))
             .into_any_element(),
             tile(
@@ -917,6 +925,9 @@ impl Render for ControlCenter {
                     .child(
                         div()
                             .id("cc-mute")
+                            .role(Role::Switch)
+                            .aria_label("Mute")
+                            .aria_toggled(if audio.muted { Toggled::True } else { Toggled::False })
                             .track_focus(self.handle(Slot::Mute))
                             .border_1()
                             .border_color(gpui::transparent_black())
@@ -1038,6 +1049,8 @@ impl Render for ControlCenter {
             .child(
                 div()
                     .id("cc-helios")
+                    .role(Role::Link)
+                    .aria_label("Helios settings")
                     .track_focus(self.handle(Slot::Link(8)))
                     .border_1()
                     .border_color(gpui::transparent_black())
@@ -1071,6 +1084,8 @@ impl Render for ControlCenter {
                 .child(
                     popover_surface(&t)
                         .id("control-center")
+                        .role(Role::Dialog)
+                        .aria_label("Control Center")
                         .track_focus(&self.focus)
                         .tab_group()
                         .occlude()

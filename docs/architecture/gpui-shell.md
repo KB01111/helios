@@ -223,6 +223,26 @@ wallpaper, is never activated, and is pinned to the bottom of the z-order. It fo
 that appears gets a window, and one that is removed or changes bounds loses it. The bar and the dock stay on the
 primary display.
 
+## Accessibility
+
+gpui-fast builds an AccessKit tree whenever a UI Automation client (Narrator, Inspect, a test) asks for one, and
+hands it to Windows through `accesskit_windows`; nothing is built while no client is attached. An element is in the
+tree only if it has an id and a role, so every interactive surface sets both and a label:
+
+- the bar is a toolbar of buttons (Helios, clock, Control Center with its battery state, Power), with the modes as a
+  tab list and the notice line as a status;
+- the dock is a toolbar of buttons, one per app, with a description of what is running ("Running, 2 windows");
+- Quick Access is a combo box whose value is the query, with the results as a list box. Typing stays on the field,
+  and the highlighted result claims the accessibility focus (`aria_active_descendant`), so Narrator reads each
+  result as you move. The All apps grid and context menus work the same way;
+- the Control Center is a dialog: tiles are buttons (Bluetooth and Mute are switches with their state), sliders
+  report value, range and step and accept Increment, Decrement and SetValue, and the Settings shortcuts are links;
+- cards and widgets label their buttons and list items.
+
+An accessible Click is delivered as a real click at the element's center, so every click and mouse-down handler
+works from Narrator, voice access and UIA tests unchanged. To list the tree, start the shell and walk it with
+`System.Windows.Automation` (no input is sent).
+
 ## Look
 
 - **Brand mark:** the Helios mark (`assets/icons/helios.svg`, original artwork) is an H whose crossbar is the sun, with the stems curving around it. It sits at the start of the top bar and in the dock's orb. Every other icon is Lucide, at a 1.75 px stroke.

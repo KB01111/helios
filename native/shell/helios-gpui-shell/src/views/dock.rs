@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Bounds, Context, Entity, FontWeight, ImageSource, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, Point, Render, RenderImage, SharedString, StatefulInteractiveElement,
+    MouseDownEvent, ParentElement, Pixels, Point, Render, RenderImage, Role, SharedString, StatefulInteractiveElement,
     Styled, Subscription, Task, Window, WindowVisibility, anchored, deferred, div, img, point, px, size,
 };
 
@@ -429,6 +429,9 @@ impl Render for Dock {
         let orb_store = self.store.clone();
         let orb = div()
             .id("orb")
+            .role(Role::Button)
+            .aria_label("Search apps")
+            .aria_keyshortcuts("Control+Space")
             .size(px(40.))
             .flex_none()
             .flex()
@@ -452,6 +455,9 @@ impl Render for Dock {
         let all_store = self.store.clone();
         let all_apps = div()
             .id("all-apps")
+            .role(Role::Button)
+            .aria_label("All apps")
+            .aria_expanded(drawer_open)
             .flex_none()
             .h(px(40.))
             .px(px(8.))
@@ -527,8 +533,19 @@ impl Render for Dock {
                                 ),
                         ),
                     });
+                let description = match (entry.windows.len(), entry.focused) {
+                    (0, _) => "Pinned".to_string(),
+                    (_, true) => "Running, in front".to_string(),
+                    (1, false) => "Running".to_string(),
+                    (count, false) => format!("Running, {count} windows"),
+                };
                 div()
                     .id(id)
+                    .role(Role::Button)
+                    .aria_label(entry.title.clone())
+                    .aria_description(description)
+                    .aria_position_in_set(index + 1)
+                    .aria_size_of_set(entries.len())
                     .tab_index(0)
                     .focus_visible(|s| s.rounded(px(6.)).border_1().border_color(accent_bright))
                     .relative()
@@ -608,6 +625,8 @@ impl Render for Dock {
         let slots = self.slots.clone();
         let rail = div()
             .id("dock-apps")
+            .role(Role::Toolbar)
+            .aria_label("Dock")
             // The scroll surface has room for the lifted artwork above the shelf.
             .h(px(t.metrics.dock_height + 24.))
             .mt(px(-24.))

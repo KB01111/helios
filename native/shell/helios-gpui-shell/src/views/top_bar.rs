@@ -9,8 +9,8 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Animation, AnimationExt, AnyView, App, AppContext, Context, ElementId, Entity, FocusHandle, FontWeight,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement,
-    StyleRefinement, Styled, Subscription, Task, Window, div, ease_out_quint, px,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, Role, SharedString,
+    StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Task, Window, div, ease_out_quint, px,
 };
 use helios_ipc::shell::ShellMode;
 
@@ -143,6 +143,9 @@ impl TopBar {
             let segment_mode = *segment_mode;
             div()
                 .id(ElementId::NamedInteger("mode".into(), index as u64))
+                .role(Role::Tab)
+                .aria_label(format!("{label} mode"))
+                .aria_selected(active)
                 .w(px(SEGMENT_WIDTH))
                 .h(px(26.))
                 .flex()
@@ -158,13 +161,24 @@ impl TopBar {
                 }))
                 .child(*label)
         });
-        div().relative().flex().items_center().child(indicator).children(segments)
+        div()
+            .id("modes")
+            .role(Role::TabList)
+            .aria_label("Mode")
+            .relative()
+            .flex()
+            .items_center()
+            .child(indicator)
+            .children(segments)
     }
 
     fn clock(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         div()
             .id("bar-clock")
+            .role(Role::Button)
+            .aria_label(format!("{}, {}", clock::format_clock(self.now, self.twenty_four_hour), self.date))
+            .aria_description("Date and time settings")
             .h(px(26.))
             .px(px(10.))
             .flex()
@@ -200,6 +214,14 @@ impl TopBar {
         let tint = hsla(t.color.text_body);
         div()
             .id("control-center-trigger")
+            .role(Role::Button)
+            .aria_label("Control Center")
+            .aria_description(match self.battery {
+                Some(battery) if battery.charging => format!("Wi-Fi, sound and battery, {}% charging", battery.percent),
+                Some(battery) => format!("Wi-Fi, sound and battery, {}%", battery.percent),
+                None => "Wi-Fi, sound and brightness".to_string(),
+            })
+            .aria_expanded(open)
             .track_focus(&self.control_center_trigger)
             .tab_index(0)
             .focus_visible(|s| s.border_1().border_color(hsla(t.color.accent_bright)))
@@ -246,6 +268,9 @@ impl TopBar {
         let open = self.menu.as_ref().is_some_and(|(_, k)| *k == kind);
         div()
             .id(id)
+            .role(Role::Button)
+            .aria_label(label)
+            .aria_expanded(open)
             .tab_index(0)
             .focus_visible(|s| s.border_1().border_color(hsla(t.color.accent_bright)))
             .h(px(26.))
@@ -362,6 +387,8 @@ impl Render for TopBar {
         let status = self.status(cx).into_any_element();
         div()
             .id(SharedString::from("top-bar"))
+            .role(Role::Toolbar)
+            .aria_label("Helios bar")
             .size_full()
             .px(px(t.metrics.margin_x - 8.))
             .flex()
@@ -383,6 +410,8 @@ impl Render for TopBar {
                     .children(notice.map(|message| {
                         div()
                             .id("shell-notice")
+                            .role(Role::Status)
+                            .aria_label(message.clone())
                             .max_w(px(190.))
                             .truncate()
                             .text_size(px(t.type_scale.label))

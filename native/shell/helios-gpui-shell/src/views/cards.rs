@@ -6,8 +6,8 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, Context, ElementId, Entity, ExternalPaths, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, PathPromptOptions, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
-    Window, div, px,
+    ParentElement, PathPromptOptions, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    Task, Window, div, px,
 };
 
 use super::widgets::{icon_button, tooltip};
@@ -156,6 +156,12 @@ fn project_row(
         coding.as_ref().map_or_else(|| "Choose a coding app in Launcher".into(), |app| format!("Open {}", app.name));
     div()
         .id(ElementId::NamedInteger("project".into(), index as u64))
+        .role(Role::ListItem)
+        .aria_label(project.name.clone())
+        .aria_description(match &project.branch {
+            Some(branch) => format!("{}, branch {branch}", project.short_path),
+            None => project.short_path.clone(),
+        })
         .group("project")
         .flex()
         .items_center()
@@ -290,6 +296,8 @@ impl Render for ProjectsCard {
         let projects = self.store.read(cx).projects.clone();
         let pin = chip(&t)
             .id("pin-folder")
+            .role(Role::Button)
+            .aria_label("Pin folder")
             .cursor_pointer()
             .hover(chip_hover(&t))
             .tooltip(tooltip("Pin a folder (or drop one on this card)"))
@@ -329,6 +337,8 @@ impl Render for ProjectsCard {
         } else {
             div()
                 .id("project-list")
+                .role(Role::List)
+                .aria_label("Projects")
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
@@ -425,6 +435,8 @@ impl Render for SleepCard {
         let button = |id: &'static str, glyph: &'static str, label: &'static str| {
             div()
                 .id(id)
+                .role(Role::Button)
+                .aria_label(label)
                 .flex_1()
                 .h(px(28.))
                 .flex()
@@ -615,6 +627,8 @@ impl Render for VitalsCard {
         let t = theme(cx);
         let open_task_manager = div()
             .id("task-manager")
+            .role(Role::Button)
+            .aria_label("Task Manager")
             .child(chip(&t).cursor_pointer().hover(chip_hover(&t)).child("Task Manager").child(icon(
                 glyph::CHEVRON,
                 12.,
