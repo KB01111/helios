@@ -22,14 +22,15 @@ const WTS_REMOTE_DISCONNECT: u32 = 4;
 const WTS_SESSION_LOCK: u32 = 7;
 const WTS_SESSION_UNLOCK: u32 = 8;
 
-/// The session's visibility after a `WM_WTSSESSION_CHANGE` reason code, or `None` when the code does not change it.
-/// A reconnect does not make it visible by itself: a reconnected session shows the lock screen until unlocked, and
-/// Windows sends an unlock then.
-pub fn hidden_after(reason: u32, hidden: bool) -> bool {
+/// The session's visibility after a `WM_WTSSESSION_CHANGE` reason code. `now` asks Windows for the present state.
+/// A reconnect usually lands on the lock screen, and Windows sends an unlock later; but a session that was never
+/// locked (Remote Desktop without the lock-on-disconnect policy) resumes unlocked with no unlock to come, so a
+/// reconnect asks rather than assumes.
+pub fn hidden_after(reason: u32, hidden: bool, now: impl FnOnce() -> Option<bool>) -> bool {
     match reason {
         WTS_SESSION_LOCK | WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT => true,
         WTS_SESSION_UNLOCK => false,
-        WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT => hidden,
+        WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT => now().unwrap_or(hidden),
         _ => hidden,
     }
 }
@@ -65,7 +66,7 @@ fn hidden_now() -> Option<bool> {
 
 pub fn on_session_change(reason: u32) {
     let hidden = HIDDEN.load(Ordering::Relaxed);
-    HIDDEN.store(hidden_after(reason, hidden), Ordering::Relaxed);
+    HIDDEN.store(hidden_after(reason, hidden, hidden_now), Ordering::Relaxed);
 }
 
 /// True while the session is locked or disconnected.
@@ -79,10 +80,18 @@ mod tests {
 
     #[test]
     fn locking_and_disconnecting_hide_the_desktop_until_unlock() {
-        assert!(hidden_after(WTS_SESSION_LOCK, false));
-        assert!(hidden_after(WTS_REMOTE_DISCONNECT, false));
-        assert!(hidden_after(WTS_REMOTE_CONNECT, true), "a reconnect lands on the lock screen");
-        assert!(!hidden_after(WTS_SESSION_UNLOCK, true));
-        assert!(!hidden_after(5 /* logon */, false));
+        let unknown = || None;
+        assert!(hidden_after(WTS_SESSION_LOCK, false, unknown));
+        assert!(hidden_after(WTS_REMOTE_DISCONNECT, false, unknown));
+        assert!(!hidden_after(WTS_SESSION_UNLOCK, true, unknown));
+        assert!(!hidden_after(5 /* logon */, false, unknown));
+    }
+
+    #[test]
+    fn a_reconnect_takes_the_state_windows_reports() {
+        assert!(hidden_after(WTS_REMOTE_CONNECT, true, || Some(true)), "back on the lock screen");
+        assert!(!hidden_after(WTS_REMOTE_CONNECT, true, || Some(false)), "resumed unlocked: no unlock will follow");
+        assert!(!hidden_after(WTS_CONSOLE_CONNECT, true, || Some(false)));
+        assert!(hidden_after(WTS_REMOTE_CONNECT, true, || None), "Windows cannot say: keep what we had");
     }
 }

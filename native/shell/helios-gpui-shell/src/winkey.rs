@@ -137,11 +137,13 @@ mod hook {
         static STATE: RefCell<Option<HookState>> = const { RefCell::new(None) };
     }
 
-    /// Starts the hook thread. Each tap sends the window that was in front, like the Quick Access hotkey does.
+    /// Starts the hook thread. Each tap sends the window that was in front, like the Quick Access hotkey does. Returns
+    /// once the hook is installed, or the reason it could not be.
     pub fn start(mode: WinKeyMode, taps: futures::channel::mpsc::UnboundedSender<isize>) -> io::Result<()> {
         if mode == WinKeyMode::Windows {
             return Ok(());
         }
+        let (installed, outcome) = std::sync::mpsc::sync_channel::<io::Result<()>>(1);
         std::thread::Builder::new().name("helios-shell-winkey".into()).spawn(move || {
             // SAFETY: the hook, its callback and the message loop all live on this thread.
             unsafe {
@@ -150,9 +152,15 @@ mod hook {
                         Some(HookState { detector: TapDetector::default(), mode, thread: GetCurrentThreadId() })
                 });
                 let module = GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0));
-                let Ok(hook) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(callback), module, 0) else {
-                    eprintln!("helios-gpui-shell: the Win key hook is unavailable");
-                    return;
+                let hook = match SetWindowsHookExW(WH_KEYBOARD_LL, Some(callback), module, 0) {
+                    Ok(hook) => {
+                        let _ = installed.send(Ok(()));
+                        hook
+                    }
+                    Err(error) => {
+                        let _ = installed.send(Err(error.into()));
+                        return;
+                    }
                 };
                 let mut message = MSG::default();
                 while GetMessageW(&mut message, None, 0, 0).as_bool() {
@@ -166,7 +174,7 @@ mod hook {
                 let _ = UnhookWindowsHookEx(hook);
             }
         })?;
-        Ok(())
+        outcome.recv().unwrap_or_else(|_| Err(io::Error::other("the Win key hook thread ended before installing")))
     }
 
     unsafe extern "system" fn callback(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -185,8 +193,12 @@ mod hook {
                         // SAFETY: reads the asynchronous key state, which already reflects every earlier event.
                         state.detector.forget_released(|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0);
                     }
+                    // Taking the tap swallows Win's release and sends it again afterwards; when the window in front is
+                    // elevated, Windows silently drops that input and Win would stay held, so Start keeps the tap there.
                     if state.detector.key(event.vkCode, down) != Verdict::Tap
                         || !takes_tap(state.mode, taskbar_visible())
+                        // SAFETY: reads the foreground window handle.
+                        || !crate::win32::input_reaches(unsafe { GetForegroundWindow() })
                     {
                         return None;
                     }
