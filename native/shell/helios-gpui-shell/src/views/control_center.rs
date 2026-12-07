@@ -868,8 +868,14 @@ impl Render for ControlCenter {
                 bluetooth_state,
                 self.bluetooth == Some(true),
             )
-            .when_some(self.bluetooth.filter(|_| !self.bluetooth_busy), |tile, on| {
-                tile.role(Role::Switch).aria_toggled(if on { Toggled::True } else { Toggled::False })
+            // A switch whenever the radio is known, mid-change too, so a screen reader keeps the same control under the
+            // user: switching reads as mixed (indeterminate) until the radio settles. No radio: a button to Settings.
+            .when_some(self.bluetooth, |tile, on| {
+                tile.role(Role::Switch).aria_toggled(match (self.bluetooth_busy, on) {
+                    (true, _) => Toggled::Mixed,
+                    (false, true) => Toggled::True,
+                    (false, false) => Toggled::False,
+                })
             })
             .on_click(move |_, _, cx| toggle_bluetooth.update(cx, |this, cx| this.toggle_bluetooth(cx)))
             .into_any_element(),

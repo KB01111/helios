@@ -17,7 +17,7 @@ use helios_ipc::shell::ShellMode;
 use helios_theme::Theme;
 
 use super::cards::{ProjectsCard, SleepCard, VitalsCard};
-use super::widgets::{MenuItem, MenuState, icon_button, render_menu, tab_step, tooltip};
+use super::widgets::{MenuItem, MenuState, icon_button, render_menu, tab_key, tooltip};
 use super::{now_minute, until_next_minute};
 use crate::clock::{self, Minute};
 use crate::store::{Store, StoreEvent};
@@ -671,13 +671,9 @@ impl Render for WorkspaceWidget {
                     .role(Role::TabList)
                     .aria_label("Mode")
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                        let modifiers = &event.keystroke.modifiers;
-                        if modifiers.control || modifiers.alt || modifiers.shift || modifiers.platform {
-                            return;
-                        }
                         let mode = this.store.read(cx).state.mode;
                         let current = MODES.iter().position(|(m, _)| *m == mode).unwrap_or(0);
-                        if let Some(next) = tab_step(&event.keystroke.key, current, MODES.len()) {
+                        if let Some(next) = tab_key(event, current, MODES.len()) {
                             this.store.update(cx, |store, cx| store.select_mode(MODES[next].0, cx));
                             window.focus(&this.focus[next], cx);
                             cx.stop_propagation();

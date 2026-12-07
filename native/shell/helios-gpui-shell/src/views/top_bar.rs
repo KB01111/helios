@@ -16,7 +16,7 @@ use helios_ipc::shell::ShellMode;
 
 use super::control_center::ControlCenter;
 use super::telemetry::{self, Telemetry};
-use super::widgets::{MenuItem, MenuState, render_menu, tab_step, tooltip};
+use super::widgets::{MenuItem, MenuState, render_menu, tab_key, tooltip};
 use super::{now_minute, until_next_minute};
 use crate::clock::{self, Minute};
 use crate::quick::{self, Battery};
@@ -174,12 +174,8 @@ impl TopBar {
             .role(Role::TabList)
             .aria_label("Mode")
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                let modifiers = &event.keystroke.modifiers;
-                if modifiers.control || modifiers.alt || modifiers.shift || modifiers.platform {
-                    return;
-                }
                 let current = index_of(this.store.read(cx).state.mode);
-                if let Some(next) = tab_step(&event.keystroke.key, current, MODES.len()) {
+                if let Some(next) = tab_key(event, current, MODES.len()) {
                     this.store.update(cx, |store, cx| store.select_mode(MODES[next].0, cx));
                     window.focus(&this.mode_focus[next], cx);
                     cx.stop_propagation();

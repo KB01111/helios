@@ -216,6 +216,15 @@ pub fn tab_step(key: &str, current: usize, count: usize) -> Option<usize> {
     }
 }
 
+/// [`tab_step`] for a key press in a tab list: modified keys (Ctrl+Right and the like) belong to someone else.
+pub fn tab_key(event: &gpui::KeyDownEvent, current: usize, count: usize) -> Option<usize> {
+    let modifiers = &event.keystroke.modifiers;
+    if modifiers.control || modifiers.alt || modifiers.shift || modifiers.platform {
+        return None;
+    }
+    tab_step(&event.keystroke.key, current, count)
+}
+
 /// A 28×28 icon button with the control radius, a faint hover fill and a tooltip. A tab stop: Enter and Space press
 /// it once focused.
 pub fn icon_button(
