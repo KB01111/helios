@@ -119,7 +119,8 @@ try {
         Write-Host 'Developer Mode turned on for the install.'
     }
     if ($AppInstaller) {
-        Add-AppxPackage -AppInstallerFile $AppInstaller -ForceApplicationShutdown
+        # The App Installer parameter set has no -ForceApplicationShutdown; this is its equivalent.
+        Add-AppxPackage -AppInstallerFile $AppInstaller -ForceTargetApplicationShutdown
         Write-Host 'Helios Launcher installed. Windows checks the release feed for updates.'
     } else {
         Add-AppxPackage -Path $Package -ForceApplicationShutdown

@@ -28,12 +28,17 @@ pub const AFTER_ARG: &str = "--after";
 pub const MIN_UPTIME: Duration = Duration::from_secs(60);
 
 static STARTED: OnceLock<Instant> = OnceLock::new();
-/// The arguments a restarted shell gets: the data folder, then the presentation once startup resolved it.
+/// The arguments a restarted shell gets: the data folder and the presentation (the one asked for on the command line
+/// from the start, the one startup resolved once it has).
 static RESTART_ARGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-pub fn install(data_dir: &Path) {
+/// `windowed`: `--windowed` or `--desktop` from the command line, so a restart before startup resolves the
+/// presentation still honors it.
+pub fn install(data_dir: &Path, windowed: Option<bool>) {
     STARTED.get_or_init(Instant::now);
-    set_restart_args(vec!["--data-dir".into(), data_dir.to_string_lossy().into_owned()]);
+    let mut args = vec!["--data-dir".into(), data_dir.to_string_lossy().into_owned()];
+    args.extend(windowed.map(|windowed| presentation_arg(windowed).to_string()));
+    set_restart_args(args);
     let log = data_dir.join(LOG_FILE_NAME);
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -67,8 +72,12 @@ pub fn set_presentation(windowed: bool) {
         return;
     };
     let mut args: Vec<String> = args.into_iter().filter(|a| a != "--windowed" && a != "--desktop").collect();
-    args.push(if windowed { "--windowed" } else { "--desktop" }.into());
+    args.push(presentation_arg(windowed).into());
     set_restart_args(args);
+}
+
+fn presentation_arg(windowed: bool) -> &'static str {
+    if windowed { "--windowed" } else { "--desktop" }
 }
 
 fn set_restart_args(args: Vec<String>) {

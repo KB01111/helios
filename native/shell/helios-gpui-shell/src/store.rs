@@ -16,7 +16,7 @@ use windows::Win32::Foundation::HWND;
 use crate::ipc::ShellIpc;
 use crate::media::{MediaCommand, MediaHandle, NowPlaying};
 use crate::quick::{AudioWatcher, VolumeChange};
-use crate::state::{self, CodingApp, Project, SharedProjects, ShellState};
+use crate::state::{self, CodingApp, Project, SafeStart, SharedProjects, ShellState};
 use crate::wallpaper::{LoadOutcome, Picture, WallpaperSource};
 use crate::win32::{self, AppEntry, TaskWindow};
 
@@ -186,15 +186,25 @@ impl Store {
             ))
         } else if restarted {
             // Before anything reads the wallpaper or the widgets.
-            let kept = state.safe_start(&state_path);
-            let mut text = format!(
-                "Helios Desktop restarted after a problem, with the default wallpaper and widgets. Details are in {}.",
-                crate::crash::LOG_FILE_NAME
-            );
-            if let Some(kept) = kept {
-                text.push_str(&format!(" Your previous settings are kept in {}.", file_name(&kept)));
-            }
-            Some(text)
+            let log = crate::crash::LOG_FILE_NAME;
+            Some(match state.safe_start(&state_path) {
+                SafeStart::Kept(kept) => format!(
+                    "Helios Desktop restarted after a problem, with the default wallpaper and widgets. Details are in \
+                     {log}. Your previous settings are kept in {}.",
+                    file_name(&kept)
+                ),
+                SafeStart::Reset => format!(
+                    "Helios Desktop restarted after a problem, with the default wallpaper and widgets. Details are in \
+                     {log}."
+                ),
+                SafeStart::NotKept(error) => {
+                    eprintln!("helios-gpui-shell: could not copy the settings aside ({error}); keeping them unchanged");
+                    format!(
+                        "Helios Desktop restarted after a problem. Your settings could not be backed up, so they are \
+                         unchanged. Details are in {log}."
+                    )
+                }
+            })
         } else {
             None
         };

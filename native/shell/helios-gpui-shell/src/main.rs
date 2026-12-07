@@ -211,7 +211,7 @@ fn main() {
     let data_dir = win32::data_dir(args.data_dir);
     let theme_path = data_dir.join(helios_theme::FILE_NAME);
     let _ = std::fs::create_dir_all(&data_dir);
-    crash::install(&data_dir);
+    crash::install(&data_dir, args.windowed);
 
     let (inbound_tx, mut inbound) = unbounded::<Inbound>();
     let pipe = win32::current_user_sid().map(|sid| helios_ipc::shell::shell_pipe_name(&sid));
