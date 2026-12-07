@@ -17,8 +17,10 @@ const fn page(title: &'static str, uri: &'static str, keywords: &'static str) ->
     SettingsPage { title, uri, keywords }
 }
 
-/// Documented `ms-settings:` pages (learn.microsoft.com, "Launch the Windows Settings app") that exist on every
-/// Windows 11 edition. Pages that only some hardware has (pen, touchpad) open the nearest existing page there.
+/// Documented `ms-settings:` pages (learn.microsoft.com, "Launch the Windows Settings app"). Most exist on every
+/// Windows 11 PC; a few depend on the edition or the hardware (Remote Desktop needs Pro or better; pen, touchpad,
+/// mobile hotspot). Where a page is missing, Settings opens on its nearest page or its home, and a URI Windows
+/// refuses outright is reported like any other failed open.
 pub const SETTINGS_PAGES: &[SettingsPage] = &[
     page("Display", "ms-settings:display", "screen resolution scale monitor brightness hdr night light"),
     page("Night light", "ms-settings:nightlight", "blue light warm color evening"),

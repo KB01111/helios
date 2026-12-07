@@ -357,9 +357,7 @@ impl Palette {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let previous = self.results.get(self.selected).map(|e| e.target.target.clone());
         self.results = palette::rank(candidates(self.store.read(cx), &self.query), &self.query, LIMIT);
-        self.selected = previous
-            .and_then(|target| self.results.iter().position(|e| same_target(&e.target.target, &target)))
-            .unwrap_or(0);
+        self.selected = reselect(previous.as_ref(), self.results.iter().map(|e| &e.target.target));
         self.scroll.scroll_to_item(self.selected);
         cx.notify();
     }
@@ -837,11 +835,17 @@ fn same_target(left: &Target, right: &Target) -> bool {
     }
 }
 
+/// Where the highlight goes after a re-rank: onto `previous` wherever it moved, else the top result.
+fn reselect<'a>(previous: Option<&Target>, mut ranked: impl Iterator<Item = &'a Target>) -> usize {
+    previous.and_then(|previous| ranked.position(|target| same_target(target, previous))).unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Target, is_local_drive_path, same_target};
+    use super::{Target, is_local_drive_path, reselect, same_target};
     use crate::win32::TaskWindow;
     use std::path::Path;
+    use std::path::PathBuf;
 
     #[test]
     fn project_filter_accepts_only_local_drive_paths() {
@@ -883,5 +887,16 @@ mod tests {
         });
         assert!(same_target(&before, &renamed));
         assert!(!same_target(&before, &other));
+    }
+
+    #[test]
+    fn the_highlight_follows_a_recent_file_when_the_list_reorders() {
+        let file = |name: &str| Target::File(PathBuf::from(format!(r"C:\Users\me\Recent\{name}.lnk")));
+        let (report, notes) = (file("report"), file("notes"));
+        // Recent files changed under an open palette: the highlighted file moved from first to second.
+        assert_eq!(reselect(Some(&report), [&notes, &report].into_iter()), 1);
+        // Gone from the list: back to the top. Nothing highlighted before: the top.
+        assert_eq!(reselect(Some(&report), [&notes].into_iter()), 0);
+        assert_eq!(reselect(None, [&notes, &report].into_iter()), 0);
     }
 }
