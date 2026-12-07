@@ -7,7 +7,11 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::Win32::Foundation::HWND;
-use windows::Win32::System::RemoteDesktop::{NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification};
+use windows::Win32::System::RemoteDesktop::{
+    NOTIFY_FOR_THIS_SESSION, WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK, WTSDisconnected, WTSFreeMemory, WTSINFOEXW,
+    WTSQuerySessionInformationW, WTSRegisterSessionNotification, WTSSessionInfoEx,
+};
+use windows::core::PWSTR;
 
 static HIDDEN: AtomicBool = AtomicBool::new(false);
 
@@ -34,6 +38,28 @@ pub fn register(hwnd: HWND) {
     // SAFETY: registers our own window for this session's notifications; it is unregistered with the window.
     unsafe {
         let _ = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
+    }
+    // A session locked before the registration sends no notification for it, so start from its present state. A lock
+    // or unlock that raced the query arrives as a notification afterwards and wins.
+    if let Some(hidden) = hidden_now() {
+        HIDDEN.store(hidden, Ordering::Relaxed);
+    }
+}
+
+/// Whether this session is locked or disconnected right now, or `None` when Windows cannot say.
+fn hidden_now() -> Option<bool> {
+    let mut buffer = PWSTR::null();
+    let mut bytes = 0u32;
+    // SAFETY: Windows allocates the buffer, which is read as the documented WTSINFOEXW and freed with WTSFreeMemory.
+    unsafe {
+        WTSQuerySessionInformationW(None, WTS_CURRENT_SESSION, WTSSessionInfoEx, &mut buffer, &mut bytes).ok()?;
+        let hidden = (bytes as usize >= size_of::<WTSINFOEXW>()).then(|| {
+            let info = &*(buffer.0 as *const WTSINFOEXW);
+            let level = &info.Data.WTSInfoExLevel1;
+            level.SessionState == WTSDisconnected || level.SessionFlags as u32 == WTS_SESSIONSTATE_LOCK
+        });
+        WTSFreeMemory(buffer.0.cast());
+        hidden
     }
 }
 

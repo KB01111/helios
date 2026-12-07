@@ -137,6 +137,16 @@ impl ShellState {
         (state, quarantined)
     }
 
+    /// The safe start after a crash: the Windows wallpaper and custom widgets are the likeliest culprits, so this run
+    /// uses the Blue Space sky and the default widgets. The file as it was is copied aside first so nothing is lost;
+    /// returns the copy's path when there was a file to keep.
+    pub fn safe_start(&mut self, path: &Path) -> Option<PathBuf> {
+        self.wallpaper = WallpaperSource::default();
+        self.widgets = WidgetLayout::default();
+        let aside = path.with_extension("before-restart.json");
+        std::fs::copy(path, &aside).ok().map(|_| aside)
+    }
+
     /// Writes through a temporary file, so a crash mid-write never leaves half a file.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {

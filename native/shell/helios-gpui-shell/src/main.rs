@@ -46,12 +46,14 @@ actions!(helios_shell, [ToggleTelemetry, ToggleWindowed, OpenDrawer, OpenQuickAc
 struct Args {
     data_dir: Option<PathBuf>,
     windowed: Option<bool>,
-    /// Windows restarted the shell after a crash (see `crash.rs`).
+    /// The shell restarted after a crash (see `crash.rs`).
     restarted: bool,
+    /// The crashed shell to wait for before starting.
+    after: Option<u32>,
 }
 
 fn parse_args() -> Args {
-    let mut args = Args { data_dir: None, windowed: None, restarted: false };
+    let mut args = Args { data_dir: None, windowed: None, restarted: false, after: None };
     let mut iter = std::env::args().skip(1);
     while let Some(arg) = iter.next() {
         match arg.as_str() {
@@ -59,6 +61,7 @@ fn parse_args() -> Args {
             "--windowed" => args.windowed = Some(true),
             "--desktop" => args.windowed = Some(false),
             crash::RESTARTED_ARG => args.restarted = true,
+            crash::AFTER_ARG => args.after = iter.next().and_then(|pid| pid.parse().ok()),
             "--help" | "-h" => {
                 println!("helios-gpui-shell [--data-dir <folder>] [--windowed | --desktop]");
                 std::process::exit(0);
@@ -202,6 +205,9 @@ fn start_win_key(store: &gpui::Entity<store::Store>, cx: &mut App) {
 
 fn main() {
     let args = parse_args();
+    if let Some(pid) = args.after {
+        crash::wait_for(pid);
+    }
     let data_dir = win32::data_dir(args.data_dir);
     let theme_path = data_dir.join(helios_theme::FILE_NAME);
     let _ = std::fs::create_dir_all(&data_dir);
@@ -248,16 +254,10 @@ fn main() {
             error: error.map(Into::into),
         });
 
-        let (store, window_events) = store::create(&data_dir, ipc, cx);
-        if args.restarted {
-            store.update(cx, |store, _| {
-                store.notice.get_or_insert_with(|| {
-                    format!("Helios Desktop restarted after a problem. Details are in {}.", crash::LOG_FILE_NAME)
-                });
-            });
-        }
+        let (store, window_events) = store::create(&data_dir, ipc, args.restarted, cx);
         let windowed = args.windowed.unwrap_or(store.read(cx).state.windowed);
         store.update(cx, |store, _| store.state.windowed = windowed);
+        crash::set_presentation(windowed);
 
         // Hub messages.
         let weak = store.downgrade();

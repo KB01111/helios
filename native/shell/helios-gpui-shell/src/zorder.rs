@@ -7,7 +7,7 @@
 //!
 //! In a window (`--windowed`, F11) the shell is an ordinary app and nothing here applies.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
@@ -21,6 +21,8 @@ static DESKTOP: AtomicBool = AtomicBool::new(false);
 /// The shell was summoned to the front and may stay there until it loses activation.
 static RAISED: AtomicBool = AtomicBool::new(false);
 static INSTALLED: AtomicBool = AtomicBool::new(false);
+/// Counts summons, so a settle posted for an earlier one cannot undo a newer one.
+static SUMMONS: AtomicUsize = AtomicUsize::new(0);
 
 const SUBCLASS_ID: usize = 0x4845_4C5A; // "HELZ"
 const WM_SETTLE: u32 = WM_APP + 0x51;
@@ -50,7 +52,13 @@ pub fn set_desktop(hwnd: HWND, desktop: bool) {
 
 /// Lets the next activation bring the shell to the front (Quick Access, a hub request).
 pub fn raise() {
+    SUMMONS.fetch_add(1, Ordering::Relaxed);
     RAISED.store(true, Ordering::Relaxed);
+}
+
+/// Whether a settle posted during summon `posted` still applies now.
+pub fn settle_applies(posted: usize, current: usize) -> bool {
+    posted == current
 }
 
 /// Puts the desktop behind every other window now.
@@ -83,15 +91,18 @@ unsafe extern "system" fn subclass(
             }
         }
         WM_ACTIVATE if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE && RAISED.load(Ordering::Relaxed) => {
-            // Settle after the activation change has finished, not inside it.
+            // Settle after the activation change has finished, not inside it, and only if no new summon came first.
+            let summon = SUMMONS.load(Ordering::Relaxed);
             // SAFETY: posting to our own window.
             unsafe {
-                let _ = PostMessageW(Some(hwnd), WM_SETTLE, WPARAM(0), LPARAM(0));
+                let _ = PostMessageW(Some(hwnd), WM_SETTLE, WPARAM(summon), LPARAM(0));
             }
         }
         WM_WTSSESSION_CHANGE => crate::session::on_session_change(wparam.0 as u32),
         WM_SETTLE => {
-            settle(hwnd);
+            if settle_applies(wparam.0, SUMMONS.load(Ordering::Relaxed)) {
+                settle(hwnd);
+            }
             return LRESULT(0);
         }
         _ => {}
@@ -102,7 +113,13 @@ unsafe extern "system" fn subclass(
 
 #[cfg(test)]
 mod tests {
-    use super::force_bottom;
+    use super::{force_bottom, settle_applies};
+
+    #[test]
+    fn a_settle_from_an_earlier_summon_is_dropped() {
+        assert!(settle_applies(3, 3));
+        assert!(!settle_applies(3, 4), "Quick Access was summoned again before the settle ran");
+    }
 
     #[test]
     fn the_desktop_stays_at_the_bottom_unless_summoned() {

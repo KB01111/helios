@@ -40,6 +40,9 @@ pub enum Verdict {
 pub struct TapDetector {
     win_down: Option<u32>,
     chorded: bool,
+    /// Other keys that are down right now, so Shift held before Win makes Win+Shift a chord even when no repeat of
+    /// Shift arrives while Win is down.
+    held: Vec<u32>,
 }
 
 impl TapDetector {
@@ -48,11 +51,16 @@ impl TapDetector {
         let is_win = vk == VK_LWIN || vk == VK_RWIN;
         match (is_win, down) {
             (true, true) => {
-                if self.win_down.is_none() {
-                    self.win_down = Some(vk);
-                    self.chorded = false;
+                match self.win_down {
+                    None => {
+                        self.win_down = Some(vk);
+                        self.chorded = !self.held.is_empty();
+                    }
+                    // The other Win key going down while one is held is a chord.
+                    Some(held) if held != vk => self.chorded = true,
+                    // Auto-repeat of a held Win is not a new press.
+                    Some(_) => {}
                 }
-                // Auto-repeat of a held Win is not a new press.
                 Verdict::Pass
             }
             (true, false) => {
@@ -67,10 +75,22 @@ impl TapDetector {
                 if self.win_down.is_some() {
                     self.chorded = true;
                 }
+                if !self.held.contains(&vk) {
+                    self.held.push(vk);
+                }
                 Verdict::Pass
             }
-            (false, false) => Verdict::Pass,
+            (false, false) => {
+                self.held.retain(|&key| key != vk);
+                Verdict::Pass
+            }
         }
+    }
+
+    /// Drops held keys that are no longer down. A release the hook never saw (one made on the secure desktop, for
+    /// example after Ctrl+Alt+Del) would otherwise turn every later Win tap into a chord.
+    pub fn forget_released(&mut self, still_down: impl Fn(u32) -> bool) {
+        self.held.retain(|&key| still_down(key));
     }
 }
 
@@ -95,7 +115,8 @@ mod hook {
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY,
+        GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
+        VIRTUAL_KEY,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, FindWindowW, GetForegroundWindow, GetMessageW, HC_ACTION, IsWindowVisible, KBDLLHOOKSTRUCT,
@@ -160,6 +181,10 @@ mod hook {
                 let swallow = STATE.with(|cell| {
                     let mut state = cell.borrow_mut();
                     let state = state.as_mut()?;
+                    if down && (event.vkCode == super::VK_LWIN || event.vkCode == super::VK_RWIN) {
+                        // SAFETY: reads the asynchronous key state, which already reflects every earlier event.
+                        state.detector.forget_released(|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0);
+                    }
                     if state.detector.key(event.vkCode, down) != Verdict::Tap
                         || !takes_tap(state.mode, taskbar_visible())
                     {
@@ -242,11 +267,35 @@ mod tests {
     }
 
     #[test]
+    fn a_key_held_before_win_is_a_chord_without_a_repeat() {
+        let mut keys = TapDetector::default();
+        keys.key(0x10, true); // Shift down, then Win down and up with no further Shift event.
+        keys.key(VK_LWIN, true);
+        assert_eq!(keys.key(VK_LWIN, false), Verdict::Pass);
+        keys.key(0x10, false);
+        keys.key(VK_LWIN, true);
+        assert_eq!(keys.key(VK_LWIN, false), Verdict::Tap, "Shift is up again");
+    }
+
+    #[test]
+    fn a_release_the_hook_missed_is_forgotten() {
+        let mut keys = TapDetector::default();
+        keys.key(0x11, true); // Ctrl's release happened on the secure desktop.
+        keys.forget_released(|_| false);
+        keys.key(VK_LWIN, true);
+        assert_eq!(keys.key(VK_LWIN, false), Verdict::Tap);
+    }
+
+    #[test]
     fn both_win_keys_together_are_a_chord() {
         let mut keys = TapDetector::default();
         keys.key(VK_LWIN, true);
         keys.key(VK_RWIN, true);
         assert_eq!(keys.key(VK_RWIN, false), Verdict::Pass);
+        // And in the other release order.
+        keys.key(VK_LWIN, true);
+        keys.key(VK_RWIN, true);
+        assert_eq!(keys.key(VK_LWIN, false), Verdict::Pass);
     }
 
     #[test]

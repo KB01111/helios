@@ -28,4 +28,14 @@ try {
 }
 if ($writes.Count -ne 0) { throw 'Invalid usage changed Windows settings.' }
 
+foreach ($arguments in @(@{}, @{ Package = 'a.msix'; AppInstaller = 'Helios.appinstaller' })) {
+    try {
+        & $installer @arguments
+        throw 'Install accepted neither or both of -Package and -AppInstaller.'
+    } catch {
+        if ($_.Exception.Message -notlike 'Give either -Package*') { throw }
+    }
+}
+if ($writes.Count -ne 0) { throw 'Invalid usage changed Windows settings.' }
+
 Write-Output 'Installer argument checks passed.'

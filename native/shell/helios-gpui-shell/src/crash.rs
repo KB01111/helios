@@ -2,24 +2,38 @@
 //! leave a record and bring the desktop back:
 //!
 //! - Every panic, on any thread, is appended to `shell-crash.log` in the data folder with its location and backtrace.
-//! - A panic on the main (UI) thread then aborts instead of unwinding, so Windows Error Reporting sees a crash and
-//!   restarts the shell through `RegisterApplicationRestart` (Windows does this only for a process that ran at least
-//!   60 seconds, which also stops a crash loop at startup). The restarted shell gets `--restarted` and says so.
+//! - A panic on the main (UI) thread starts a fresh shell and then aborts. The fresh shell gets `--restarted` (it
+//!   starts safe and says so) and `--after <pid>`, so it waits for this process to be gone before taking the hub pipe.
+//!   Only a shell that ran at least [`MIN_UPTIME`] restarts itself, which stops a crash loop at startup.
+//! - `RegisterApplicationRestart` stays as the fallback for what a panic hook never sees (a hang, a fatal OS
+//!   exception): Windows Error Reporting restarts such a process after it ran 60 seconds. The command line it holds
+//!   follows the shell's data folder and its presentation (desktop or preview window).
 //! - A panic on a worker thread (media, icons, wallpaper) ends only that worker: it is logged and the desktop keeps
 //!   running without that feature.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const LOG_FILE_NAME: &str = "shell-crash.log";
 const LOG_LIMIT: u64 = 512 * 1024;
 
 /// The argument a restarted shell receives.
 pub const RESTARTED_ARG: &str = "--restarted";
+/// Followed by the process id of the shell that crashed, which the new one waits for.
+pub const AFTER_ARG: &str = "--after";
+/// How long a shell must have run before a crash restarts it.
+pub const MIN_UPTIME: Duration = Duration::from_secs(60);
+
+static STARTED: OnceLock<Instant> = OnceLock::new();
+/// The arguments a restarted shell gets: the data folder, then the presentation once startup resolved it.
+static RESTART_ARGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 pub fn install(data_dir: &Path) {
+    STARTED.get_or_init(Instant::now);
+    set_restart_args(vec!["--data-dir".into(), data_dir.to_string_lossy().into_owned()]);
     let log = data_dir.join(LOG_FILE_NAME);
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -36,13 +50,68 @@ pub fn install(data_dir: &Path) {
         append(&log, &entry(name, &message, &location, &backtrace.to_string()));
         previous(info);
         if name == "main" {
-            // Unwinding out of the UI thread would end the process with a plain exit code that Windows does not treat
-            // as a crash. Aborting reports it, and the restart registration brings the desktop back.
+            // Unwinding out of the UI thread would leave a desktop that no longer draws. Start a fresh one, then abort
+            // so Windows still records the crash.
+            if STARTED.get().is_some_and(|started| started.elapsed() >= MIN_UPTIME) && restart_now() {
+                unregister_restart();
+            }
             std::process::abort();
         }
     }));
-    register_restart(data_dir);
 }
+
+/// Records whether the shell runs as a preview window or as the desktop, so a restart comes back the same way. Called
+/// once startup has resolved it and again whenever it changes.
+pub fn set_presentation(windowed: bool) {
+    let Ok(args) = RESTART_ARGS.lock().map(|args| args.clone()) else {
+        return;
+    };
+    let mut args: Vec<String> = args.into_iter().filter(|a| a != "--windowed" && a != "--desktop").collect();
+    args.push(if windowed { "--windowed" } else { "--desktop" }.into());
+    set_restart_args(args);
+}
+
+fn set_restart_args(args: Vec<String>) {
+    register_restart(&restart_command_line(&args));
+    if let Ok(mut current) = RESTART_ARGS.lock() {
+        *current = args;
+    }
+}
+
+/// Starts a fresh shell that waits for this one to end. False when it could not be started.
+fn restart_now() -> bool {
+    // try_lock: the panic may have happened while the lock was held.
+    let Ok(args) = RESTART_ARGS.try_lock().map(|args| args.clone()) else {
+        return false;
+    };
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    std::process::Command::new(exe)
+        .args(&args)
+        .arg(RESTARTED_ARG)
+        .arg(AFTER_ARG)
+        .arg(std::process::id().to_string())
+        .spawn()
+        .is_ok()
+}
+
+/// Waits (up to a few seconds) for the crashed shell to be gone, so the new one can take its pipe and its windows.
+#[cfg(windows)]
+pub fn wait_for(pid: u32) {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+    // SAFETY: a handle we own, closed after the wait.
+    unsafe {
+        if let Ok(process) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            WaitForSingleObject(process, 10_000);
+            let _ = CloseHandle(process);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn wait_for(_: u32) {}
 
 fn entry(thread: &str, message: &str, location: &str, backtrace: &str) -> String {
     let seconds = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -67,32 +136,81 @@ fn append(path: &PathBuf, text: &str) {
 }
 
 /// The command line Windows passes back on restart (it supplies the executable itself).
-pub fn restart_command_line(data_dir: &Path) -> String {
-    format!("--data-dir \"{}\" {RESTARTED_ARG}", data_dir.display())
+pub fn restart_command_line(args: &[String]) -> String {
+    args.iter().map(|arg| quote(arg)).chain(std::iter::once(RESTARTED_ARG.to_string())).collect::<Vec<_>>().join(" ")
+}
+
+/// Quotes one argument the way `CommandLineToArgvW` and the C runtime read it back: backslashes are literal except
+/// before a quote, so the ones before an escaped or the closing quote are doubled.
+fn quote(arg: &str) -> String {
+    if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
+        return arg.to_string();
+    }
+    let mut quoted = String::from('"');
+    let mut backslashes = 0;
+    for c in arg.chars() {
+        match c {
+            '\\' => backslashes += 1,
+            '"' => {
+                quoted.push_str(&"\\".repeat(backslashes * 2 + 1));
+                quoted.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                quoted.push_str(&"\\".repeat(backslashes));
+                quoted.push(c);
+                backslashes = 0;
+            }
+        }
+    }
+    quoted.push_str(&"\\".repeat(backslashes * 2));
+    quoted.push('"');
+    quoted
 }
 
 #[cfg(windows)]
-fn register_restart(data_dir: &Path) {
+fn register_restart(command: &str) {
     use windows::Win32::System::Recovery::{RESTART_NO_PATCH, RESTART_NO_REBOOT, RegisterApplicationRestart};
     use windows::core::{HSTRING, PCWSTR};
-    let command = HSTRING::from(restart_command_line(data_dir));
+    let command = HSTRING::from(command);
     // SAFETY: the string outlives the call. Updates and reboots are left to the startup task, not to WER.
     let _ = unsafe { RegisterApplicationRestart(PCWSTR(command.as_ptr()), RESTART_NO_PATCH | RESTART_NO_REBOOT) };
 }
 
+#[cfg(windows)]
+fn unregister_restart() {
+    // SAFETY: no arguments; the shell restarted itself, so Windows must not start a second one.
+    let _ = unsafe { windows::Win32::System::Recovery::UnregisterApplicationRestart() };
+}
+
 #[cfg(not(windows))]
-fn register_restart(_: &Path) {}
+fn register_restart(_: &str) {}
+
+#[cfg(not(windows))]
+fn unregister_restart() {}
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn line(args: &[&str]) -> String {
+        restart_command_line(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>())
+    }
+
     #[test]
-    fn the_restart_command_keeps_the_data_folder() {
+    fn the_restart_command_keeps_the_data_folder_and_the_presentation() {
         assert_eq!(
-            restart_command_line(Path::new("C:\\Users\\a b\\LocalState")),
-            "--data-dir \"C:\\Users\\a b\\LocalState\" --restarted"
+            line(&["--data-dir", "C:\\Users\\a b\\LocalState", "--windowed"]),
+            "--data-dir \"C:\\Users\\a b\\LocalState\" --windowed --restarted"
         );
+        assert_eq!(line(&["--data-dir", "C:\\Data"]), "--data-dir C:\\Data --restarted");
+    }
+
+    #[test]
+    fn a_trailing_backslash_does_not_swallow_the_closing_quote() {
+        assert_eq!(line(&["--data-dir", "C:\\a b\\", "--desktop"]), "--data-dir \"C:\\a b\\\\\" --desktop --restarted");
+        assert_eq!(quote("say \"hi\""), "\"say \\\"hi\\\"\"");
+        assert_eq!(quote(""), "\"\"");
     }
 
     #[test]

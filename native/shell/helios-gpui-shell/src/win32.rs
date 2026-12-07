@@ -411,11 +411,16 @@ impl TaskWindow {
 pub fn present_window(hwnd: HWND) {
     crate::zorder::raise();
     // SAFETY: plain window management calls on our own HWND.
-    unsafe {
+    let activated = unsafe {
         if IsIconic(hwnd).as_bool() {
             let _ = ShowWindowAsync(hwnd, SW_RESTORE);
         }
-        let _ = SetForegroundWindow(hwnd);
+        SetForegroundWindow(hwnd).as_bool()
+    };
+    if !activated {
+        // Windows refused the foreground, so no deactivation will clear the permission: drop it now, or a later click
+        // on the desktop would raise it over apps.
+        crate::zorder::settle(hwnd);
     }
 }
 
@@ -436,11 +441,15 @@ pub fn focus_task_window(window: &TaskWindow) -> bool {
 pub fn bring_forward(hwnd: HWND) {
     crate::zorder::raise();
     // SAFETY: window management calls on our own window.
-    unsafe {
+    let activated = unsafe {
         if IsIconic(hwnd).as_bool() {
             let _ = ShowWindow(hwnd, SW_RESTORE);
         }
-        let _ = SetForegroundWindow(hwnd);
+        SetForegroundWindow(hwnd).as_bool()
+    };
+    if !activated {
+        // As in `present_window`: a refused activation must not leave the shell allowed to come forward.
+        crate::zorder::settle(hwnd);
     }
 }
 

@@ -174,15 +174,30 @@ fn skip_app(name: &str) -> bool {
 }
 
 impl Store {
-    pub fn new(data_dir: &Path, ipc: Option<ShellIpc>, cx: &mut Context<Self>) -> Self {
+    /// `restarted`: Windows restarted the shell after a crash, so it starts safe (see [`ShellState::safe_start`]).
+    pub fn new(data_dir: &Path, ipc: Option<ShellIpc>, restarted: bool, cx: &mut Context<Self>) -> Self {
         let state_path = data_dir.join(state::FILE_NAME);
-        let (state, quarantined) = ShellState::load_checked(&state_path);
-        let notice = quarantined.map(|aside| {
-            format!(
+        let (mut state, quarantined) = ShellState::load_checked(&state_path);
+        let file_name = |path: &Path| path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let notice = if let Some(aside) = quarantined {
+            Some(format!(
                 "shell-state.json could not be read, so the desktop starts fresh. The old file is kept as {}.",
-                aside.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-            )
-        });
+                file_name(&aside)
+            ))
+        } else if restarted {
+            // Before anything reads the wallpaper or the widgets.
+            let kept = state.safe_start(&state_path);
+            let mut text = format!(
+                "Helios Desktop restarted after a problem, with the default wallpaper and widgets. Details are in {}.",
+                crate::crash::LOG_FILE_NAME
+            );
+            if let Some(kept) = kept {
+                text.push_str(&format!(" Your previous settings are kept in {}.", file_name(&kept)));
+            }
+            Some(text)
+        } else {
+            None
+        };
         let (icon_requests, icon_jobs) = unbounded::<(String, String)>();
         let (icon_results, mut icon_done) = unbounded::<(String, Option<win32::IconPixels>)>();
         std::thread::Builder::new()
@@ -397,6 +412,7 @@ impl Store {
         }
         self.state.windowed = windowed;
         self.save();
+        crate::crash::set_presentation(windowed);
         // Leave the desktop z-order rules before GPUI resizes the window, so the preview does not open behind apps.
         if let Some(hwnd) = self.hwnd.filter(|_| windowed) {
             crate::zorder::set_desktop(hwnd, false);
@@ -1094,8 +1110,13 @@ pub fn find_player_app<'a>(apps: &'a [AppEntry], app_id: &str) -> Option<&'a App
 }
 
 /// Creates the store and wires window events into it.
-pub fn create(data_dir: &Path, ipc: Option<ShellIpc>, cx: &mut App) -> (Entity<Store>, win32::WindowEvents) {
-    let store = cx.new(|cx| Store::new(data_dir, ipc, cx));
+pub fn create(
+    data_dir: &Path,
+    ipc: Option<ShellIpc>,
+    restarted: bool,
+    cx: &mut App,
+) -> (Entity<Store>, win32::WindowEvents) {
+    let store = cx.new(|cx| Store::new(data_dir, ipc, restarted, cx));
     let (poke, mut pokes) = unbounded::<()>();
     let events = win32::WindowEvents::install(poke);
     let weak = store.downgrade();
