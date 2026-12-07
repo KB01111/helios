@@ -20,13 +20,15 @@ const DRAWER_WIDTH: f32 = 1040.;
 const DRAWER_PADDING: f32 = 24.;
 const DRAWER_BORDER: f32 = 1.;
 
-/// One tile. `selected` is keyboard focus (a crisp accent border and halo); hover lifts it 2px.
+/// One tile. `selected` is keyboard focus (a crisp accent border and halo); hover lifts it 2px. `place` is the tile's
+/// index and the number of tiles, which a screen reader reads as "3 of 40".
 fn tile(
     t: &Theme,
     store: &Entity<Store>,
     app: &AppEntry,
     id: ElementId,
     selected: bool,
+    place: (usize, usize),
     cx: &mut App,
 ) -> gpui::Stateful<gpui::Div> {
     let m = &t.metrics;
@@ -56,6 +58,8 @@ fn tile(
         .role(Role::ListBoxOption)
         .aria_label(app.name.clone())
         .aria_selected(selected)
+        .aria_position_in_set(place.0 + 1)
+        .aria_size_of_set(place.1)
         // The grid keeps keyboard focus; the selected tile is what a screen reader announces.
         .when(selected, |tile| tile.aria_active_descendant())
         .relative()
@@ -222,6 +226,7 @@ impl Render for AppGrid {
         let apps = self.store.read(cx).desktop_apps();
         self.selected = self.selected.min(apps.len().saturating_sub(1));
         let focused = self.focus.is_focused(window);
+        let count = apps.len();
         let tiles = apps
             .iter()
             .enumerate()
@@ -234,6 +239,7 @@ impl Render for AppGrid {
                     app,
                     ElementId::NamedInteger("tile".into(), index as u64),
                     focused && index == self.selected,
+                    (index, count),
                     cx,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -415,6 +421,7 @@ impl Render for Drawer {
         self.columns = (((content_width + TILE_GAP) / (t.metrics.tile_width + TILE_GAP)).floor() as usize).max(1);
         self.selected = self.selected.min(found.len().saturating_sub(1));
         let focused = self.focus.is_focused(window);
+        let count = found.len();
         let tiles = found
             .iter()
             .enumerate()
@@ -427,6 +434,7 @@ impl Render for Drawer {
                     app,
                     ElementId::NamedInteger("drawer-tile".into(), index as u64),
                     focused && index == self.selected,
+                    (index, count),
                     cx,
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {

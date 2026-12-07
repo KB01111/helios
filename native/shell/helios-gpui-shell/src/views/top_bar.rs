@@ -195,6 +195,12 @@ impl TopBar {
             .role(Role::Button)
             .aria_label(format!("{}, {}", clock::format_clock(self.now, self.twenty_four_hour), self.date))
             .aria_description("Date and time settings")
+            // A tab stop like the bar's other buttons; Enter and Space press it.
+            .tab_index(0)
+            .focus_visible({
+                let ring = hsla(t.color.accent_bright);
+                move |s| s.border_1().border_color(ring)
+            })
             .h(px(26.))
             .px(px(10.))
             .flex()

@@ -270,6 +270,8 @@ mod tests {
         assert_eq!(tab_step("right", 0, 3), Some(1));
         assert_eq!(tab_step("right", 2, 3), Some(0));
         assert_eq!(tab_step("left", 0, 3), Some(2));
+        assert_eq!(tab_step("down", 0, 3), Some(1), "Down moves like Right");
+        assert_eq!(tab_step("up", 0, 3), Some(2), "Up moves like Left");
         assert_eq!(tab_step("home", 2, 3), Some(0));
         assert_eq!(tab_step("end", 0, 3), Some(2));
         assert_eq!(tab_step("enter", 1, 3), None, "Enter presses the focused tab instead");
