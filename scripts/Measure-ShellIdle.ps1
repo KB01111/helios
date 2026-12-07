@@ -60,7 +60,9 @@ function Get-LoggedFrames([string] $path) {
 
 $env:HELIOS_SHELL_FRAME_LOG = '1'
 $clock = [Diagnostics.Stopwatch]::StartNew()
-$process = Start-Process $shellPath -ArgumentList '--windowed', '--data-dir', $data -PassThru -RedirectStandardError $stderr
+# Start-Process joins the arguments into one command line without quoting them, so quote the folder (a user name
+# with a space puts one in the temp path).
+$process = Start-Process $shellPath -ArgumentList '--windowed', '--data-dir', "`"$data`"" -PassThru -RedirectStandardError $stderr
 Remove-Item Env:HELIOS_SHELL_FRAME_LOG
 try {
     $startMs = $null
