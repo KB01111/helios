@@ -257,12 +257,13 @@ pub fn set_no_activate(hwnd: HWND, enabled: bool) {
 /// Opens a file, folder, URL, protocol or `shell:AppsFolder\…` target. `verb` is `None` for the default action
 /// or `Some("runas")` to run elevated (Windows shows its own consent prompt).
 pub fn shell_open(
-    target: &str,
+    target: impl AsRef<std::ffi::OsStr>,
     verb: Option<&str>,
     parameters: Option<&str>,
     directory: Option<&Path>,
 ) -> io::Result<()> {
-    let target = HSTRING::from(target);
+    // From the OS string itself: a file name with an unpaired surrogate must reach Windows unchanged.
+    let target = HSTRING::from(target.as_ref());
     let verb = verb.map(HSTRING::from);
     let parameters = parameters.map(HSTRING::from);
     let directory = directory.map(|d| HSTRING::from(d.as_os_str()));

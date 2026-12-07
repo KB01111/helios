@@ -244,15 +244,19 @@ fn recent_file_entries(store: &Store) -> Vec<Entry<Row>> {
         .iter()
         .map(|file| {
             let source = file.link.display().to_string();
+            // One icon per file type, not per file: recent files come and go, and the icon cache lives as long as the
+            // shell. Shortcuts and programs carry their own icons, so they keep one each.
+            let extension = file.link.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            let key = match extension.as_str() {
+                "exe" | "lnk" | "url" | "ico" | "" => format!("recent:{source}"),
+                _ => format!("recent-type:{extension}"),
+            };
             Entry {
                 kind: Kind::File,
                 title: file.name.clone(),
                 detail: "Recent file".into(),
                 keywords: "recent file document".into(),
-                target: Row {
-                    target: Target::File(file.link.clone()),
-                    glyph: Glyph::Shell { key: format!("recent:{source}"), source },
-                },
+                target: Row { target: Target::File(file.link.clone()), glyph: Glyph::Shell { key, source } },
             }
         })
         .collect()
@@ -401,7 +405,7 @@ impl Palette {
                     } else if let (Some(app), false) = (coding, modifiers.control) {
                         super::cards::open_project_coding_app(&app, &folder)
                     } else {
-                        win32::shell_open(&folder.display().to_string(), None, None, None)
+                        win32::shell_open(&folder, None, None, None)
                     }
                 };
                 match result {
@@ -416,7 +420,7 @@ impl Palette {
             }),
             Target::File(link) => store.update(cx, |store, cx| {
                 store.set_palette(false, cx);
-                open_or_report(store, &link.display().to_string(), "the file", cx);
+                open_or_report(store, &link, "the file", cx);
             }),
             Target::Setting(uri) => store.update(cx, |store, cx| {
                 store.set_palette(false, cx);
@@ -814,7 +818,7 @@ impl Render for Palette {
 }
 
 /// Opens `target` with the shell and hands the foreground to it, or explains what failed.
-fn open_or_report(store: &mut Store, target: &str, what: &str, cx: &mut Context<Store>) {
+fn open_or_report(store: &mut Store, target: impl AsRef<std::ffi::OsStr>, what: &str, cx: &mut Context<Store>) {
     match win32::shell_open(target, None, None, None) {
         Ok(()) => store.clear_summoner(),
         Err(error) => {

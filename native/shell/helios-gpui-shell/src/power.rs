@@ -60,12 +60,17 @@ impl PowerNotice {
 }
 
 /// What to say about the change from `previous` to `current`, if anything. A PC without a battery says nothing, and
-/// so does the first reading (there is no change to report yet).
+/// so does the first reading (there is no change to report yet). Unplugging an already low battery warns at once,
+/// since it will never cross the level on the way down.
 pub fn notice(previous: Option<Battery>, current: Option<Battery>) -> Option<PowerNotice> {
     let (previous, current) = (previous?, current?);
     if current.charging != previous.charging {
         return Some(if current.charging {
             PowerNotice::Charging(current.percent)
+        } else if current.percent <= CRITICAL {
+            PowerNotice::Critical(current.percent)
+        } else if current.percent <= LOW {
+            PowerNotice::Low(current.percent)
         } else {
             PowerNotice::OnBattery(current.percent)
         });
@@ -99,6 +104,13 @@ mod tests {
     fn the_charger_is_announced_both_ways() {
         assert_eq!(notice(off(50), on(50)), Some(PowerNotice::Charging(50)));
         assert_eq!(notice(on(80), off(80)), Some(PowerNotice::OnBattery(80)));
+    }
+
+    #[test]
+    fn unplugging_a_low_battery_warns_at_once() {
+        assert_eq!(notice(on(20), off(20)), Some(PowerNotice::Low(20)));
+        assert_eq!(notice(on(9), off(9)), Some(PowerNotice::Critical(9)));
+        assert_eq!(notice(off(20), off(19)), None, "already warned when it was unplugged");
     }
 
     #[test]

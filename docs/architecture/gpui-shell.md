@@ -136,8 +136,9 @@ GPUI is the way in to what you do every day; only deep settings start the WinUI 
     the same notifications live.
   - *Power OSD* (`power.rs`, `views/osd.rs`): the shell window's subclass forwards `WM_POWERBROADCAST` /
     `PBT_APMPOWERSTATUSCHANGE`, and the same pill says *Charging* or *On battery* when the charger is plugged in or out,
-    and *Battery low* (20 %) or *Plug in soon* (10 %) once on the way down. The top bar's battery readout updates at
-    the same moment instead of on the next minute. Warnings show even over the Control Center; nothing shows while
+    and *Battery low* (20 %) or *Plug in soon* (10 %) once on the way down; unplugging a battery already at or below a
+    level gives that warning instead of *On battery*. The top bar's battery readout, and an open Control Center's,
+    update at the same moment instead of on the next refresh. Warnings show even over the Control Center; nothing shows while
     Explorer's taskbar is up.
   - *Wallpaper* (`wallpaper.rs`): right-click the widget canvas for **Use the Windows wallpaper**. The shell decodes
     `%APPDATA%\Microsoft\Windows\Themes\TranscodedWallpaper` (falling back to `SPI_GETDESKWALLPAPER`) on a worker,

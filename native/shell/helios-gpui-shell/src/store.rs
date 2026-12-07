@@ -104,6 +104,8 @@ pub struct Store {
     pub apps_loaded: bool,
     /// `shell:Recent`, newest first; read again each time Quick Access opens.
     pub recent_files: Vec<crate::system_search::RecentFile>,
+    /// Counts reads of `recent_files`; see `load_recent_files`.
+    recent_read: u64,
     pub icons: HashMap<String, Option<Arc<RenderImage>>>,
     icon_requests: UnboundedSender<(String, String)>,
     pub projects: Vec<Project>,
@@ -274,6 +276,7 @@ impl Store {
             apps: Vec::new(),
             apps_loaded: false,
             recent_files: Vec::new(),
+            recent_read: 0,
             icons: HashMap::new(),
             icon_requests,
             dock: Rc::default(),
@@ -905,7 +908,7 @@ impl Store {
     pub fn launch(&mut self, app: &AppEntry, elevated: bool, cx: &mut Context<Self>) {
         let result = match (&app.target, elevated) {
             (Some(target), true) => win32::shell_open(target, Some("runas"), None, None),
-            _ => win32::shell_open(&app.launch_uri(), None, None, None),
+            _ => win32::shell_open(app.launch_uri(), None, None, None),
         };
         match result {
             Ok(()) => self.summoned_from = None,
@@ -980,8 +983,11 @@ impl Store {
         cx.emit(StoreEvent::Power);
     }
 
-    /// Reads `shell:Recent` off the UI thread; Quick Access re-ranks when it arrives.
+    /// Reads `shell:Recent` off the UI thread; Quick Access re-ranks when it arrives. Only the newest read lands, so a
+    /// slow earlier one cannot replace a fresher list.
     fn load_recent_files(&mut self, cx: &mut Context<Self>) {
+        self.recent_read += 1;
+        let generation = self.recent_read;
         let read = cx.background_spawn(async {
             crate::system_search::recent_dir()
                 .map(|dir| crate::system_search::recent_files(&dir, RECENT_FILES))
@@ -990,7 +996,7 @@ impl Store {
         cx.spawn(async move |this, cx| {
             let files = read.await;
             let _ = this.update(cx, |store, cx| {
-                if store.recent_files != files {
+                if store.recent_read == generation && store.recent_files != files {
                     store.recent_files = files;
                     cx.emit(StoreEvent::RecentFiles);
                 }

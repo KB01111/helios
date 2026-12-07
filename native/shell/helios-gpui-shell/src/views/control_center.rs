@@ -237,6 +237,10 @@ impl ControlCenter {
                     }
                     this.focus_target = Some(target);
                     cx.notify();
+                } else if *event == StoreEvent::Power && this.open {
+                    // The charger or the battery level changed: show the same reading as the top bar.
+                    this.battery = this.store.read(cx).battery;
+                    cx.notify();
                 } else if *event == StoreEvent::Volume && this.open {
                     // Volume keys or another app moved the volume: follow it live, or reconcile once queued writes finish.
                     if let Some(change) = this.store.read(cx).last_volume {
