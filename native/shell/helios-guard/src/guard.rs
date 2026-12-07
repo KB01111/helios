@@ -53,6 +53,8 @@ const REAPPLY_AFTER_RESTART_MS: u32 = 500;
 const REAPPLY_AFTER_DISPLAY_MS: u32 = 900;
 /// Another app bar moved: settle ours again once the burst of notifications is over.
 const REAPPLY_AFTER_APPBAR_MS: u32 = 150;
+/// Something the takeover needs failed (saving the record, registering an app bar): try again after this.
+const RETRY_AFTER_FAILURE_MS: u32 = 2000;
 const LOG_LIMIT: u64 = 256 * 1024;
 
 /// One registered app bar: a hidden window Explorer knows about, and the rectangle it was last given.
@@ -71,6 +73,9 @@ struct Guard {
     hook: Option<HWINEVENTHOOK>,
     hook_pid: u32,
     released: bool,
+    /// The record on disk matches `record`. Explorer is changed only once it does, so a killed guard always leaves
+    /// the original state behind for the hub to restore.
+    saved: bool,
 }
 
 thread_local! {
@@ -116,7 +121,7 @@ pub fn run(args: Args) -> i32 {
             return EXIT_OWNER_GONE;
         }
     };
-    let release_name = HSTRING::from(plan::release_event_name(args.owner));
+    let release_name = HSTRING::from(args.release.as_str());
     // SAFETY: a manual-reset named event; opens the owner's if it created it first.
     let release = match unsafe { CreateEventW(None, true, false, PCWSTR(release_name.as_ptr())) } {
         Ok(handle) => handle,
@@ -146,6 +151,7 @@ pub fn run(args: Args) -> i32 {
             hook: None,
             hook_pid: 0,
             released: false,
+            saved: false,
         });
     });
     with_guard(|guard| guard.apply());
@@ -216,9 +222,15 @@ impl Guard {
     fn apply(&mut self) {
         if self.record.taskbar_state.is_none() {
             self.record.taskbar_state = Some(taskbar_state());
-            self.save_record();
-        } else if !self.record_path.exists() {
-            self.save_record();
+            self.saved = false;
+        }
+        if !self.saved || !self.record_path.exists() {
+            self.saved = self.save_record();
+        }
+        if !self.saved {
+            write_log(&self.log_path, "cannot save the record; Explorer's taskbar is left alone until it can be");
+            schedule_reapply(RETRY_AFTER_FAILURE_MS);
+            return;
         }
         if let Some(target) = self.record.taskbar_state.and_then(plan::takeover_state)
             && taskbar_state() != target
@@ -266,7 +278,9 @@ impl Guard {
                         self.bars.len() - 1
                     }
                     None => {
-                        write_log(&self.log_path, &format!("cannot register the {edge:?} app bar"));
+                        // Maximized apps would cover that edge until it is registered, so keep trying.
+                        write_log(&self.log_path, &format!("cannot register the {edge:?} app bar; retrying"));
+                        schedule_reapply(RETRY_AFTER_FAILURE_MS);
                         continue;
                     }
                 },
@@ -355,11 +369,10 @@ impl Guard {
         let _ = std::fs::remove_file(&self.record_path);
     }
 
-    fn save_record(&self) {
+    /// Writes the record through a temporary file. True once it is on disk.
+    fn save_record(&self) -> bool {
         let temp = self.record_path.with_extension("json.tmp");
-        if std::fs::write(&temp, self.record.to_json()).is_ok() {
-            let _ = std::fs::rename(&temp, &self.record_path);
-        }
+        std::fs::write(&temp, self.record.to_json()).is_ok() && std::fs::rename(&temp, &self.record_path).is_ok()
     }
 }
 

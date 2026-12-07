@@ -258,6 +258,15 @@ impl HomeView {
                 StoreEvent::Windowed => cx.notify(),
                 _ => {}
             }),
+            // The reserved app-bar space follows the bar and dock sizes: a theme edit or a display-scale change moves it.
+            cx.observe_global_in::<ThemeGlobal>(window, |this, window, cx| {
+                let scale = window.scale_factor();
+                this.store.update(cx, |store, cx| store.apply_takeover(scale, cx));
+            }),
+            cx.observe_window_bounds(window, |this, window, cx| {
+                let scale = window.scale_factor();
+                this.store.update(cx, |store, cx| store.apply_takeover(scale, cx));
+            }),
             // Quick Access is a transient surface: switching away closes it and forgets where it was summoned from.
             cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {

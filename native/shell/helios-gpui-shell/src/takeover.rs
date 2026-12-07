@@ -9,9 +9,10 @@
 use std::io;
 use std::path::Path;
 use std::process::{Child, Command};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
-use windows::Win32::System::Threading::{CreateEventW, ResetEvent, SetEvent};
+use windows::Win32::System::Threading::{CreateEventW, SetEvent};
 use windows::core::{HSTRING, PCWSTR};
 
 /// Physical pixels kept for the bar and the dock: their logical sizes and margins, a small gap, the display scale.
@@ -36,13 +37,13 @@ impl Takeover {
             return Err(io::Error::new(io::ErrorKind::NotFound, "helios-guard.exe is not beside the shell"));
         }
         let pid = std::process::id();
-        let name = HSTRING::from(format!("Local\\HeliosTaskbarGuard.Release.{pid}"));
-        // SAFETY: a manual-reset named event; the guard opens the same one. Reset in case a previous run set it.
-        let release = unsafe { CreateEventW(None, true, false, PCWSTR(name.as_ptr())) }.map_err(io::Error::other)?;
-        // SAFETY: our own handle.
-        unsafe {
-            let _ = ResetEvent(release);
-        }
+        // One event per guard: a guard still finishing for an earlier takeover keeps its own signal, and a new one
+        // never sees it.
+        static STARTS: AtomicU32 = AtomicU32::new(0);
+        let name = format!("Local\\HeliosTaskbarGuard.Release.{pid}.{}", STARTS.fetch_add(1, Ordering::Relaxed));
+        let wide = HSTRING::from(name.as_str());
+        // SAFETY: a fresh manual-reset named event; the guard opens the same one.
+        let release = unsafe { CreateEventW(None, true, false, PCWSTR(wide.as_ptr())) }.map_err(io::Error::other)?;
         let spawned = {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -53,6 +54,8 @@ impl Takeover {
                 .arg(data_dir.join("taskbar-guard.json"))
                 .arg("--reserve")
                 .arg(format!("{},{}", reserve.0, reserve.1))
+                .arg("--release")
+                .arg(&name)
                 .creation_flags(CREATE_NO_WINDOW)
                 .spawn()
         };
@@ -80,17 +83,24 @@ impl Takeover {
 
 impl Drop for Takeover {
     /// Signals the guard and lets it finish on its own; it restores the taskbar within a moment. Never blocks the UI.
+    /// The event stays open until the guard has exited: a guard that has not opened it yet would otherwise create a
+    /// fresh, unsignaled one and never let go.
     fn drop(&mut self) {
-        // SAFETY: our own event handle, closed once.
+        // SAFETY: our own event handle.
         unsafe {
             let _ = SetEvent(self.release);
-            let _ = CloseHandle(self.release);
         }
-        if let Some(mut child) = self.child.take() {
-            std::thread::spawn(move || {
+        let release = self.release.0 as isize;
+        let child = self.child.take();
+        std::thread::spawn(move || {
+            if let Some(mut child) = child {
                 let _ = child.wait();
-            });
-        }
+            }
+            // SAFETY: the handle created in `start`, closed once, after the guard is gone.
+            unsafe {
+                let _ = CloseHandle(HANDLE(release as *mut _));
+            }
+        });
     }
 }
 

@@ -165,24 +165,29 @@ GPUI is the way in to what you do every day; only deep settings start the WinUI 
 
 `helios-guard.exe` (`native/shell/helios-guard`, shipped beside the shell in `HeliosDesktop\`) owns hiding Explorer's
 taskbars while Helios replaces them. The process that takes over starts
-`helios-guard --owner <pid> --record <data>\taskbar-guard.json [--reserve <top>,<bottom>]` and signals the named event
-`Local\HeliosTaskbarGuard.Release.<pid>` to end it. Two processes take over today:
+`helios-guard --owner <pid> --record <data>\taskbar-guard.json [--reserve <top>,<bottom>] --release <event>` and
+signals that event to end it. Each guard gets its own event (`Local\HeliosTaskbarGuard.Release.<pid>.<n>`), kept open
+until that guard exits, so a guard still restoring for an earlier session never loses its signal and a new guard never
+sees it. Two processes take over today:
 
 - the hub, in Helios mode without Xbox mode, with no reserve (the hub covers the screen);
 - this shell, while it is the full-screen desktop and *Replace the Windows taskbar* is on (`replaceTaskbar`, off by
   default, toggled from Quick Access). The shell reserves its bar and dock in physical pixels (`takeover.rs`), restarts
-  the guard when the display scale changes, and releases it when it becomes a window.
+  the guard when the display scale or the theme's bar and dock sizes change, and releases it when it becomes a window.
+
+A new guard waits up to 3 s for one that is still finishing, then exits as busy. Both owners notice: the hub starts
+another (a few times) and then falls back to hiding in-process; the shell looks again after 4 s and retries likewise.
 
 Work areas are never written directly: Explorer recomputes them from the registered app bars and undid a direct
 `SPI_SETWORKAREA` within a second. The guard works with that machinery instead. It:
 
 - switches Explorer's taskbar to auto-hide (`ABM_SETSTATE`), so the taskbar reserves nothing, writing the original
-  state to the record first;
+  state to the record first. Until the record is on disk it changes nothing and tries again every 2 s;
 - hides `Shell_TrayWnd` and every `Shell_SecondaryTrayWnd` with `ShowWindowAsync`, because Explorer can be busy for a
   second after the state change and the guard must stay free to notice its owner ending;
 - registers a hidden app bar per reserved edge of the primary monitor (`ABM_NEW`, `ABM_QUERYPOS`, `ABM_SETPOS`), so
   Windows itself keeps maximized windows between the Helios bar and the dock. It settles them again on
-  `ABN_POSCHANGED` and after display changes;
+  `ABN_POSCHANGED` and after display changes, and retries an edge Windows refused to register;
 - is per-monitor DPI aware, so the rectangles it registers are physical pixels;
 - re-hides a taskbar that Explorer shows again:
   - after an Explorer restart (`TaskbarCreated`), when it also registers its app bars again, since Explorer forgets
@@ -194,8 +199,10 @@ Work areas are never written directly: Explorer recomputes them from the registe
   the PC without a taskbar;
 - runs once per session (`Local\HeliosTaskbarGuard`) and logs to `taskbar-guard.log`.
 
-If the guard itself is killed, the next guard adopts the record it finds, and the hub's next start puts the recorded
-taskbar state back (`ExplorerTaskbar.RecoverAbandoned`). Development builds without the guard keep the hub's in-process
+If the guard itself is killed, the next guard adopts the record it finds, and the hub puts the recorded taskbar state
+back (`ExplorerTaskbar.RecoverAbandoned`) when it next leaves Helios mode, starts, or sees its guard end unasked. A
+record that cannot be read at that moment is kept for the next try; a damaged one is removed once the taskbars are
+shown. Development builds without the guard keep the hub's in-process
 path, which also switches to auto-hide and back.
 
 ### Secondary displays

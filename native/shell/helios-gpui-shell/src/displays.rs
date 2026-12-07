@@ -2,7 +2,8 @@
 //! bar, icons, widgets, dock); every other display gets a wallpaper window of its own, at the bottom of the z-order
 //! and never activated, so a secondary monitor shows the same sky (or the Windows wallpaper) instead of Explorer's
 //! desktop. Displays that come and go (a dock, a projector, a TV for couch play) are followed through GPUI's display
-//! notifications. In a window (`--windowed`, F11) the shell is an app, and the extra windows close.
+//! notifications, and when Windows makes another display primary the full shell moves there. In a window
+//! (`--windowed`, F11) the shell is an app, and the extra windows close.
 
 use std::collections::HashMap;
 
@@ -48,6 +49,11 @@ pub fn start(store: &Entity<Store>, cx: &mut App) {
 /// Opens, moves and closes secondary windows to match the displays now connected.
 pub fn sync(store: &Entity<Store>, cx: &mut App) {
     let desktop = !store.read(cx).state.windowed;
+    // The full shell belongs on the primary display: when Windows makes another one primary, follow it. The secondary
+    // windows below then swap places with it.
+    if desktop && let Some(hwnd) = store.read(cx).hwnd {
+        crate::win32::move_to_primary(hwnd);
+    }
     let primary = cx.primary_display().map(|d| d.id());
     let wanted: Vec<(DisplayId, Bounds<gpui::Pixels>)> = if desktop {
         cx.displays().iter().filter(|d| Some(d.id()) != primary).map(|d| (d.id(), d.bounds())).collect()

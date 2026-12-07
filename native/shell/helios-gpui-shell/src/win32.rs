@@ -579,6 +579,30 @@ pub fn start_hotkey(
     Ok(HotkeyThread { thread_id })
 }
 
+/// Moves the full-screen shell onto the primary display when Windows made another display primary. True when it moved.
+pub fn move_to_primary(shell: HWND) -> bool {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
+        MonitorFromWindow,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos};
+    // SAFETY: window and monitor queries, and a move of our own window that never activates it.
+    unsafe {
+        let primary = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        if MonitorFromWindow(shell, MONITOR_DEFAULTTONEAREST) == primary {
+            return false;
+        }
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(primary, &mut info).as_bool() {
+            return false;
+        }
+        let r = info.rcMonitor;
+        SetWindowPos(shell, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_NOZORDER)
+            .is_ok()
+    }
+}
+
 /// True when the shell's desktop cannot be seen: it is minimized, or the foreground window is maximized or full
 /// screen on the shell's monitor (see `crate::occlusion`). Cheap: a handful of window queries.
 pub fn desktop_occluded(shell: HWND) -> bool {

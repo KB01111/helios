@@ -87,13 +87,18 @@ pub struct Args {
     pub owner: u32,
     pub record: PathBuf,
     pub reserve: Reserve,
+    /// The event that ends the takeover: `--release <name>`, or [`release_event_name`] for the owner.
+    pub release: String,
 }
 
-/// `helios-guard --owner <pid> --record <file> [--reserve <top>,<bottom>]`.
+const USAGE: &str = "usage: helios-guard --owner <pid> --record <file> [--reserve <top>,<bottom>] [--release <event>]";
+
+/// `helios-guard --owner <pid> --record <file> [--reserve <top>,<bottom>] [--release <event>]`.
 pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     let mut owner = None;
     let mut record = None;
     let mut reserve = Reserve::default();
+    let mut release = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -105,12 +110,21 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String
                 let [top, bottom] = parts[..] else { return Err(format!("--reserve wants top,bottom, not {value}")) };
                 reserve = Reserve { top, bottom };
             }
+            // Only this session's namespace: a guard obeys events its owner made, not global ones.
+            "--release" => match args.next() {
+                Some(name) if name.starts_with("Local\\HeliosTaskbarGuard.Release.") => release = Some(name),
+                other => {
+                    return Err(format!("--release wants a Local\\HeliosTaskbarGuard.Release.* name, not {other:?}"));
+                }
+            },
             other => return Err(format!("unknown argument {other}")),
         }
     }
     match (owner, record) {
-        (Some(owner), Some(record)) => Ok(Args { owner, record, reserve }),
-        _ => Err("usage: helios-guard --owner <pid> --record <file> [--reserve <top>,<bottom>]".into()),
+        (Some(owner), Some(record)) => {
+            Ok(Args { owner, record, reserve, release: release.unwrap_or_else(|| release_event_name(owner)) })
+        }
+        _ => Err(USAGE.into()),
     }
 }
 
@@ -166,8 +180,16 @@ mod tests {
         let args = |list: &[&str]| parse_args(list.iter().map(|s| s.to_string()));
         assert_eq!(
             args(&["--owner", "12", "--record", "C:\\d\\taskbar-guard.json"]),
-            Ok(Args { owner: 12, record: PathBuf::from("C:\\d\\taskbar-guard.json"), reserve: Reserve::default() })
+            Ok(Args {
+                owner: 12,
+                record: PathBuf::from("C:\\d\\taskbar-guard.json"),
+                reserve: Reserve::default(),
+                release: "Local\\HeliosTaskbarGuard.Release.12".into(),
+            })
         );
+        let named = args(&["--owner", "1", "--record", "r", "--release", "Local\\HeliosTaskbarGuard.Release.1.3"]);
+        assert_eq!(named.unwrap().release, "Local\\HeliosTaskbarGuard.Release.1.3");
+        assert!(args(&["--owner", "1", "--record", "r", "--release", "Global\\Other"]).is_err());
         let reserved = args(&["--owner", "1", "--record", "r", "--reserve", "56,92"]).unwrap();
         assert_eq!(reserved.reserve, Reserve { top: 56, bottom: 92 });
         assert!(args(&["--owner", "1", "--record", "r", "--reserve", "56"]).is_err());
