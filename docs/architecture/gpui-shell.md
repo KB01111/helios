@@ -180,7 +180,7 @@ sees it. Two processes take over today:
 A new guard waits up to 3 s for one that is still finishing, then exits as busy. Both owners notice: the hub starts
 another (a few times) and then falls back to hiding in-process; the shell looks again after 4 s and retries likewise.
 
-Work areas are never written directly: Explorer recomputes them from the registered app bars and undid a direct
+Work areas are never written directly: Explorer recomputes them from the registered app bars and undoes a direct
 `SPI_SETWORKAREA` within a second. The guard works with that machinery instead. It:
 
 - switches Explorer's taskbar to auto-hide (`ABM_SETSTATE`), so the taskbar reserves nothing, writing the original

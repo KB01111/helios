@@ -231,9 +231,9 @@ internal static class ExplorerTaskbar
             if (!guard.HasExited)
                 guard.WaitForExit(2000);
         }
-        catch (Exception error) when (error is InvalidOperationException or ObjectDisposedException)
+        catch (InvalidOperationException)
         {
-            // Already gone.
+            // Already gone (ObjectDisposedException included).
         }
         _release = null; // Closed by OnGuardExited once this guard has gone.
     }
@@ -247,11 +247,32 @@ internal static class ExplorerTaskbar
     {
         if (Inspection.Enabled || GuardRunning)
             return;
-        if (Mutex.TryOpenExisting(GuardMutexName, out var running))
+        // Hold the guards' own mutex for the recovery: a guard holds it for as long as it runs, so owning it means none
+        // runs, and one that starts meanwhile waits (it allows 3 s) instead of recording a state this then undoes.
+        using var gate = new Mutex(false, GuardMutexName);
+        bool owned;
+        try
         {
-            running.Dispose();
-            return;
+            owned = gate.WaitOne(0);
         }
+        catch (AbandonedMutexException)
+        {
+            owned = true; // A killed guard: exactly the case to recover from. Ownership passed to this thread.
+        }
+        if (!owned)
+            return;
+        try
+        {
+            RecoverRecord();
+        }
+        finally
+        {
+            gate.ReleaseMutex();
+        }
+    }
+
+    private static void RecoverRecord()
+    {
         string path;
         try
         {

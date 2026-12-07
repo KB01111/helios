@@ -2,7 +2,7 @@
 //! go, the record a killed guard leaves for the next Helios start, and the command line.
 //!
 //! Work areas are never written directly. Explorer recomputes them from the registered app bars whenever anything
-//! changes (it undid a direct `SPI_SETWORKAREA` within a second), so the guard works with that machinery instead:
+//! changes (it undoes a direct `SPI_SETWORKAREA` within a second), so the guard works with that machinery instead:
 //! Explorer's taskbar is switched to auto-hide, which reserves nothing, and Helios registers app bars of its own for
 //! the space its bar and dock need. Windows then keeps maximized windows clear of them by itself.
 

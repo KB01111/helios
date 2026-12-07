@@ -10,10 +10,11 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     HWND_BOTTOM, MA_NOACTIVATE, PostMessageW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
-    WA_INACTIVE, WINDOWPOS, WM_ACTIVATE, WM_APP, WM_MOUSEACTIVATE, WM_WINDOWPOSCHANGING, WM_WTSSESSION_CHANGE,
+    WA_INACTIVE, WINDOWPOS, WM_ACTIVATE, WM_APP, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_WINDOWPOSCHANGING,
+    WM_WTSSESSION_CHANGE,
 };
 
 /// The shell is the full-screen desktop (not the windowed preview).
@@ -90,9 +91,17 @@ unsafe extern "system" fn subclass(
     message: u32,
     wparam: WPARAM,
     lparam: LPARAM,
-    _id: usize,
+    id: usize,
     data: usize,
 ) -> LRESULT {
+    if message == WM_NCDESTROY {
+        // The window's last message: take the subclass off, as comctl32 asks, before passing it on.
+        // SAFETY: removing the subclass installed on this window with this procedure and id.
+        unsafe {
+            let _ = RemoveWindowSubclass(hwnd, Some(subclass), id);
+            return DefSubclassProc(hwnd, message, wparam, lparam);
+        }
+    }
     if data == PINNED {
         match message {
             WM_WINDOWPOSCHANGING if lparam.0 != 0 => {
