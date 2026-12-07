@@ -91,6 +91,7 @@ pub struct Drawer {
 pub struct Store {
     pub state: ShellState,
     state_path: PathBuf,
+    takeover: Option<crate::takeover::Takeover>,
     pub apps: Vec<AppEntry>,
     pub apps_loaded: bool,
     pub icons: HashMap<String, Option<Arc<RenderImage>>>,
@@ -250,6 +251,7 @@ impl Store {
             project_edit_session: None,
             state,
             state_path,
+            takeover: None,
             apps: Vec::new(),
             apps_loaded: false,
             icons: HashMap::new(),
@@ -431,7 +433,35 @@ impl Store {
         if let Some(hwnd) = self.hwnd {
             win32::style_shell_window(hwnd, !self.state.windowed);
         }
+        self.apply_takeover(window.scale_factor(), cx);
         cx.emit(StoreEvent::Windowed);
+    }
+
+    /// Starts or stops replacing Explorer's taskbar to match the setting and the presentation.
+    pub fn apply_takeover(&mut self, scale: f32, cx: &mut Context<Self>) {
+        let wanted = self.state.replace_taskbar && !self.state.windowed;
+        let reserve = crate::takeover::reserve(&crate::theme::theme(cx).metrics, scale);
+        if let Some(current) = self.takeover.as_mut()
+            && (!wanted || current.reserve() != reserve || !current.running())
+        {
+            self.takeover = None;
+        }
+        if wanted && self.takeover.is_none() {
+            let data_dir = self.state_path.parent().map(Path::to_path_buf).unwrap_or_default();
+            match crate::takeover::Takeover::start(&data_dir, reserve) {
+                Ok(takeover) => self.takeover = Some(takeover),
+                Err(error) => {
+                    self.notice = Some(format!("Could not replace the Windows taskbar: {error}"));
+                    cx.emit(StoreEvent::Hub);
+                }
+            }
+        }
+    }
+
+    pub fn toggle_replace_taskbar(&mut self, scale: f32, cx: &mut Context<Self>) {
+        self.state.replace_taskbar = !self.state.replace_taskbar;
+        self.save();
+        self.apply_takeover(scale, cx);
     }
 
     pub fn request_present(&mut self, windowed: Option<bool>, cx: &mut Context<Self>) {

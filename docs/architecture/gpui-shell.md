@@ -164,20 +164,46 @@ GPUI is the way in to what you do every day; only deep settings start the WinUI 
 ## Taskbar guard
 
 `helios-guard.exe` (`native/shell/helios-guard`, shipped beside the shell in `HeliosDesktop\`) owns hiding Explorer's
-taskbars while Helios replaces them. The process that takes over (today the hub, in Helios mode without Xbox mode)
-starts `helios-guard --owner <pid> --record <data>\taskbar-guard.json` and signals the named event
-`Local\HeliosTaskbarGuard.Release.<pid>` to end it. The guard:
+taskbars while Helios replaces them. The process that takes over starts
+`helios-guard --owner <pid> --record <data>\taskbar-guard.json [--reserve <top>,<bottom>]` and signals the named event
+`Local\HeliosTaskbarGuard.Release.<pid>` to end it. Two processes take over today:
 
-- hides `Shell_TrayWnd` and every `Shell_SecondaryTrayWnd`, and gives each monitor's reserved edge back to apps,
-  writing the original work areas to the record first;
-- re-hides a taskbar that Explorer shows again: after an Explorer restart (`TaskbarCreated`), after a display change,
-  and whenever Explorer shows a tray window (an out-of-context `EVENT_OBJECT_SHOW` hook on Explorer only);
-- restores everything as soon as the owner's process handle is signaled, so a fail-fast, a hang killed from Task
-  Manager or a crash never leaves the PC without a taskbar;
+- the hub, in Helios mode without Xbox mode, with no reserve (the hub covers the screen);
+- this shell, while it is the full-screen desktop and *Replace the Windows taskbar* is on (`replaceTaskbar`, off by
+  default, toggled from Quick Access). The shell reserves its bar and dock in physical pixels (`takeover.rs`), restarts
+  the guard when the display scale changes, and releases it when it becomes a window.
+
+Work areas are never written directly: Explorer recomputes them from the registered app bars and undid a direct
+`SPI_SETWORKAREA` within a second. The guard works with that machinery instead. It:
+
+- switches Explorer's taskbar to auto-hide (`ABM_SETSTATE`), so the taskbar reserves nothing, writing the original
+  state to the record first;
+- hides `Shell_TrayWnd` and every `Shell_SecondaryTrayWnd` with `ShowWindowAsync`, because Explorer can be busy for a
+  second after the state change and the guard must stay free to notice its owner ending;
+- registers a hidden app bar per reserved edge of the primary monitor (`ABM_NEW`, `ABM_QUERYPOS`, `ABM_SETPOS`), so
+  Windows itself keeps maximized windows between the Helios bar and the dock. It settles them again on
+  `ABN_POSCHANGED` and after display changes;
+- is per-monitor DPI aware, so the rectangles it registers are physical pixels;
+- re-hides a taskbar that Explorer shows again:
+  - after an Explorer restart (`TaskbarCreated`), when it also registers its app bars again, since Explorer forgets
+    them;
+  - after a display change;
+  - whenever Explorer shows a tray window (an out-of-context `EVENT_OBJECT_SHOW` hook on Explorer only);
+- restores everything as soon as the owner's process handle is signaled: it removes the app bars, shows the taskbars
+  and puts back the original auto-hide state. A fail-fast, a hang killed from Task Manager or a crash never leaves
+  the PC without a taskbar;
 - runs once per session (`Local\HeliosTaskbarGuard`) and logs to `taskbar-guard.log`.
 
-If the guard itself is killed, the hub's next start finds the record and puts the work areas back
-(`ExplorerTaskbar.RecoverAbandoned`). Development builds without the guard keep the hub's in-process path.
+If the guard itself is killed, the next guard adopts the record it finds, and the hub's next start puts the recorded
+taskbar state back (`ExplorerTaskbar.RecoverAbandoned`). Development builds without the guard keep the hub's in-process
+path, which also switches to auto-hide and back.
+
+### Secondary displays
+
+The full-screen desktop opens one more window per non-primary display (`displays.rs`). The window shows only the
+wallpaper, is never activated, and is pinned to the bottom of the z-order. It follows `observe_displays`: a display
+that appears gets a window, and one that is removed or changes bounds loses it. The bar and the dock stay on the
+primary display.
 
 ## Look
 

@@ -1,30 +1,40 @@
 //! The Win32 side of the guard. Everything runs on one thread: a hidden top-level window receives the broadcasts
-//! (`TaskbarCreated`, `WM_DISPLAYCHANGE`, `WM_ENDSESSION`) and the out-of-context WinEvent hook, while
-//! `MsgWaitForMultipleObjects` waits for the owner process to end or the release event.
+//! (`TaskbarCreated`, `WM_DISPLAYCHANGE`, `WM_ENDSESSION`) and the out-of-context WinEvent hook, hidden app-bar
+//! windows receive Explorer's app-bar notifications, and `MsgWaitForMultipleObjects` waits for the owner process to
+//! end or the release event.
+//!
+//! The guard is per-monitor DPI aware: a DPI-unaware process sees scaled rectangles, and app bars registered with
+//! them would reserve the wrong amount of space.
 
-use crate::plan::{self, Args, Record, Rect, SavedArea};
+use crate::plan::{self, Args, Edge, Record, Rect};
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use windows::Win32::Foundation::{
-    CloseHandle, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WAIT_ABANDONED, WAIT_OBJECT_0, WPARAM,
+    CloseHandle, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_ABANDONED, WAIT_OBJECT_0, WPARAM,
 };
-use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
     CreateEventW, CreateMutexW, INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     ReleaseMutex, WaitForSingleObject,
 };
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
+use windows::Win32::UI::Shell::{
+    ABE_BOTTOM, ABE_TOP, ABM_GETSTATE, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, ABM_SETSTATE, ABN_POSCHANGED,
+    APPBARDATA, SHAppBarMessage,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EVENT_OBJECT_SHOW, FindWindowExW,
     GetWindowThreadProcessId, IsWindow, IsWindowVisible, KillTimer, MSG, MsgWaitForMultipleObjects, OBJID_WINDOW,
-    PM_REMOVE, PeekMessageW, PostMessageW, QS_ALLINPUT, RegisterClassW, RegisterWindowMessageW, SPI_SETWORKAREA,
-    SPIF_SENDCHANGE, SW_HIDE, SW_SHOWNOACTIVATE, SetTimer, ShowWindow, SystemParametersInfoW, TranslateMessage,
-    WINEVENT_OUTOFCONTEXT, WM_APP, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+    PM_REMOVE, PeekMessageW, PostMessageW, QS_ALLINPUT, RegisterClassW, RegisterWindowMessageW, SW_HIDE,
+    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, SetTimer, SetWindowPos, ShowWindowAsync, TranslateMessage,
+    WINEVENT_OUTOFCONTEXT, WM_APP, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -35,15 +45,29 @@ const EXIT_SETUP_FAILED: i32 = 5;
 
 /// A taskbar that Explorer showed again: hide it on the next message, not inside the WinEvent callback.
 const WM_REHIDE: u32 = WM_APP + 1;
+/// Explorer's notifications to the Helios app bars.
+const WM_APPBAR: u32 = WM_APP + 2;
 /// Re-apply after Explorer has finished rebuilding its bars (a restart or a display change arrives in bursts).
 const TIMER_REAPPLY: usize = 1;
 const REAPPLY_AFTER_RESTART_MS: u32 = 500;
 const REAPPLY_AFTER_DISPLAY_MS: u32 = 900;
+/// Another app bar moved: settle ours again once the burst of notifications is over.
+const REAPPLY_AFTER_APPBAR_MS: u32 = 150;
 const LOG_LIMIT: u64 = 256 * 1024;
+
+/// One registered app bar: a hidden window Explorer knows about, and the rectangle it was last given.
+struct AppBar {
+    edge: Edge,
+    window: HWND,
+    placed: Option<Rect>,
+}
 
 struct Guard {
     record: Record,
+    reserve: plan::Reserve,
     record_path: PathBuf,
+    log_path: PathBuf,
+    bars: Vec<AppBar>,
     hook: Option<HWINEVENTHOOK>,
     hook_pid: u32,
     released: bool,
@@ -54,13 +78,20 @@ thread_local! {
 }
 
 // Read by the window procedure and the WinEvent callback, which can run re-entrantly while `GUARD` is borrowed:
-// `SPIF_SENDCHANGE` broadcasts `WM_SETTINGCHANGE` synchronously, to this window too.
+// app-bar messages make Explorer send notifications back to this thread before they return.
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+/// Explorer restarted and forgot every app bar: register them again on the next apply.
+static REREGISTER: AtomicBool = AtomicBool::new(false);
 
 pub fn run(args: Args) -> i32 {
     let log_path = args.record.with_file_name("taskbar-guard.log");
     let log = |message: &str| write_log(&log_path, message);
+
+    // SAFETY: process-wide setting, made before any window exists. Failure (already set) leaves the old context.
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
 
     // One guard per session. A guard that is still finishing for a previous owner gets a moment to let go.
     let mutex_name = HSTRING::from(plan::MUTEX_NAME);
@@ -94,26 +125,31 @@ pub fn run(args: Args) -> i32 {
             return EXIT_SETUP_FAILED;
         }
     };
-    let window = match create_window() {
-        Some(window) => window,
-        None => {
-            log("cannot create the message window");
-            return EXIT_SETUP_FAILED;
-        }
+    let Some(window) = register_class().then(|| create_window(w!("Helios taskbar guard"))).flatten() else {
+        log("cannot create the message window");
+        return EXIT_SETUP_FAILED;
     };
     WINDOW.store(window.0 as isize, Ordering::Relaxed);
     // SAFETY: a constant string.
     TASKBAR_CREATED.store(unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) }, Ordering::Relaxed);
-    // A record left by a guard that was killed holds the true originals: adopt them, or they would be lost.
+    // A record left by a guard that was killed holds the true original: adopt it, or it would be lost.
     let mut record =
         std::fs::read_to_string(&args.record).ok().and_then(|text| Record::from_json(&text)).unwrap_or_default();
     record.owner_pid = args.owner;
     GUARD.with(|cell| {
-        *cell.borrow_mut() =
-            Some(Guard { record, record_path: args.record.clone(), hook: None, hook_pid: 0, released: false });
+        *cell.borrow_mut() = Some(Guard {
+            record,
+            reserve: args.reserve,
+            record_path: args.record.clone(),
+            log_path: log_path.clone(),
+            bars: Vec::new(),
+            hook: None,
+            hook_pid: 0,
+            released: false,
+        });
     });
     with_guard(|guard| guard.apply());
-    log(&format!("guarding for owner {}", args.owner));
+    log(&format!("guarding for owner {} (reserve {:?})", args.owner, args.reserve));
 
     let handles = [owner, release];
     let reason = loop {
@@ -175,28 +211,101 @@ fn guard_released() -> bool {
 }
 
 impl Guard {
-    /// Hides every visible taskbar and expands every work area a taskbar still reserves, recording originals first.
+    /// Switches Explorer's taskbar to auto-hide (recording the original first), hides every taskbar, and keeps the
+    /// Helios app bars registered where the bar and the dock are.
     fn apply(&mut self) {
+        if self.record.taskbar_state.is_none() {
+            self.record.taskbar_state = Some(taskbar_state());
+            self.save_record();
+        } else if !self.record_path.exists() {
+            self.save_record();
+        }
+        if let Some(target) = self.record.taskbar_state.and_then(plan::takeover_state)
+            && taskbar_state() != target
+        {
+            set_taskbar_state(target);
+            write_log(&self.log_path, &format!("taskbar state {target:#x}"));
+        }
+        let mut hidden = 0;
         for bar in tray_windows() {
-            // SAFETY: plain window queries and a show command on Explorer's top-level window.
+            // SAFETY: window queries and an asynchronous show command: Explorer can be busy for a second after a state
+            // change, and the guard must stay free to notice its owner ending.
             unsafe {
                 if IsWindowVisible(bar).as_bool() {
-                    let _ = ShowWindow(bar, SW_HIDE);
+                    let _ = ShowWindowAsync(bar, SW_HIDE);
+                    hidden += 1;
                 }
             }
         }
-        let expand = plan::to_expand(&monitors());
-        let mut changed = false;
-        for area in &expand {
-            changed |= self.record.remember(*area);
+        if hidden > 0 {
+            write_log(&self.log_path, &format!("hid {hidden} taskbar(s)"));
         }
-        if changed || !self.record_path.exists() {
-            self.save_record();
-        }
-        for area in expand {
-            set_work_area(area.monitor);
-        }
+        self.place_bars();
         self.rehook();
+    }
+
+    /// Registers, moves or removes the Helios app bars to match the reserve on the primary monitor.
+    fn place_bars(&mut self) {
+        if REREGISTER.swap(false, Ordering::Relaxed) {
+            self.remove_bars();
+        }
+        let wanted = primary_monitor().map(|monitor| plan::app_bars(monitor, self.reserve)).unwrap_or_default();
+        let (keep, gone): (Vec<AppBar>, Vec<AppBar>) = std::mem::take(&mut self.bars)
+            .into_iter()
+            .partition(|bar| wanted.iter().any(|(edge, _)| *edge == bar.edge));
+        for bar in gone {
+            drop_bar(bar);
+        }
+        self.bars = keep;
+        for (edge, proposed) in wanted {
+            let index = match self.bars.iter().position(|bar| bar.edge == edge) {
+                Some(index) => index,
+                None => match new_bar(edge) {
+                    Some(bar) => {
+                        self.bars.push(bar);
+                        self.bars.len() - 1
+                    }
+                    None => {
+                        write_log(&self.log_path, &format!("cannot register the {edge:?} app bar"));
+                        continue;
+                    }
+                },
+            };
+            let bar = &mut self.bars[index];
+            let thickness = proposed[3] - proposed[1];
+            let mut data = appbar_data(bar.window, edge, proposed);
+            // SAFETY: a registered app bar's data, read and written by the shell.
+            unsafe {
+                SHAppBarMessage(ABM_QUERYPOS, &mut data);
+            }
+            let settled = plan::settle(edge, rect(data.rc), thickness);
+            if bar.placed == Some(settled) {
+                continue;
+            }
+            data.rc = win_rect(settled);
+            // SAFETY: as above; the hidden window follows the space it reserves so Explorer's checks agree.
+            unsafe {
+                SHAppBarMessage(ABM_SETPOS, &mut data);
+                let placed = rect(data.rc);
+                let _ = SetWindowPos(
+                    bar.window,
+                    None,
+                    placed[0],
+                    placed[1],
+                    placed[2] - placed[0],
+                    placed[3] - placed[1],
+                    SWP_NOACTIVATE | SWP_NOZORDER,
+                );
+            }
+            write_log(&self.log_path, &format!("{edge:?} app bar at {:?}", rect(data.rc)));
+            bar.placed = Some(settled);
+        }
+    }
+
+    fn remove_bars(&mut self) {
+        for bar in std::mem::take(&mut self.bars) {
+            drop_bar(bar);
+        }
     }
 
     /// Follows Explorer across restarts: the hook is per process.
@@ -229,19 +338,20 @@ impl Guard {
                 let _ = UnhookWinEvent(hook);
             }
         }
+        self.remove_bars();
         for bar in tray_windows() {
             // SAFETY: shows Explorer's own bars again without taking focus.
             unsafe {
                 if !IsWindowVisible(bar).as_bool() {
-                    let _ = ShowWindow(bar, SW_SHOWNOACTIVATE);
+                    let _ = ShowWindowAsync(bar, SW_SHOWNOACTIVATE);
                 }
             }
         }
-        let current: Vec<Rect> = monitors().iter().map(|m| m.monitor).collect();
-        for area in plan::to_restore(&self.record.work_areas, &current) {
-            set_work_area(area.work);
+        if let Some(original) = self.record.taskbar_state.take()
+            && taskbar_state() != original
+        {
+            set_taskbar_state(original);
         }
-        self.record.work_areas.clear();
         let _ = std::fs::remove_file(&self.record_path);
     }
 
@@ -250,6 +360,63 @@ impl Guard {
         if std::fs::write(&temp, self.record.to_json()).is_ok() {
             let _ = std::fs::rename(&temp, &self.record_path);
         }
+    }
+}
+
+fn new_bar(edge: Edge) -> Option<AppBar> {
+    let window = create_window(w!("Helios app bar"))?;
+    let mut data = appbar_data(window, edge, [0; 4]);
+    data.uCallbackMessage = WM_APPBAR;
+    // SAFETY: registers our own window as an app bar.
+    if unsafe { SHAppBarMessage(ABM_NEW, &mut data) } == 0 {
+        // SAFETY: our own window.
+        unsafe {
+            let _ = DestroyWindow(window);
+        }
+        return None;
+    }
+    Some(AppBar { edge, window, placed: None })
+}
+
+fn drop_bar(bar: AppBar) {
+    let mut data = appbar_data(bar.window, bar.edge, [0; 4]);
+    // SAFETY: unregisters and destroys our own app-bar window.
+    unsafe {
+        SHAppBarMessage(ABM_REMOVE, &mut data);
+        let _ = DestroyWindow(bar.window);
+    }
+}
+
+fn appbar_data(window: HWND, edge: Edge, area: Rect) -> APPBARDATA {
+    APPBARDATA {
+        cbSize: size_of::<APPBARDATA>() as u32,
+        hWnd: window,
+        uEdge: match edge {
+            Edge::Top => ABE_TOP,
+            Edge::Bottom => ABE_BOTTOM,
+        },
+        rc: win_rect(area),
+        ..Default::default()
+    }
+}
+
+/// `ABS_AUTOHIDE` / `ABS_ALWAYSONTOP` of Explorer's taskbar.
+fn taskbar_state() -> u32 {
+    let mut data = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, ..Default::default() };
+    // SAFETY: a read-only query.
+    unsafe { SHAppBarMessage(ABM_GETSTATE, &mut data) as u32 }
+}
+
+fn set_taskbar_state(state: u32) {
+    let mut data = APPBARDATA {
+        cbSize: size_of::<APPBARDATA>() as u32,
+        hWnd: tray_windows().first().copied().unwrap_or_default(),
+        lParam: LPARAM(state as isize),
+        ..Default::default()
+    };
+    // SAFETY: sets the taskbar's own state, as the taskbar settings page does.
+    unsafe {
+        SHAppBarMessage(ABM_SETSTATE, &mut data);
     }
 }
 
@@ -265,18 +432,20 @@ unsafe extern "system" fn on_show(
     if object != OBJID_WINDOW.0 || !tray_windows().contains(&hwnd) {
         return;
     }
-    let window = HWND(WINDOW.load(Ordering::Relaxed) as *mut c_void);
     // SAFETY: posting to our own window.
     unsafe {
-        let _ = PostMessageW(Some(window), WM_REHIDE, WPARAM(0), LPARAM(0));
+        let _ = PostMessageW(Some(main_window()), WM_REHIDE, WPARAM(0), LPARAM(0));
     }
 }
 
 unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let taskbar_created = TASKBAR_CREATED.load(Ordering::Relaxed);
+    let main = window == main_window();
     match message {
         WM_REHIDE => with_guard(Guard::apply),
-        WM_DISPLAYCHANGE => schedule_reapply(window, REAPPLY_AFTER_DISPLAY_MS),
+        WM_APPBAR if wparam.0 as u32 == ABN_POSCHANGED => schedule_reapply(REAPPLY_AFTER_APPBAR_MS),
+        WM_APPBAR => {}
+        WM_DISPLAYCHANGE if main => schedule_reapply(REAPPLY_AFTER_DISPLAY_MS),
         WM_TIMER if wparam.0 == TIMER_REAPPLY => {
             // SAFETY: our own timer.
             unsafe {
@@ -285,39 +454,53 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
             with_guard(Guard::apply);
         }
         WM_ENDSESSION if wparam.0 != 0 => with_guard(|guard| guard.released = true),
-        _ if message != 0 && message == taskbar_created => schedule_reapply(window, REAPPLY_AFTER_RESTART_MS),
+        _ if main && message != 0 && message == taskbar_created => {
+            REREGISTER.store(true, Ordering::Relaxed);
+            schedule_reapply(REAPPLY_AFTER_RESTART_MS);
+        }
         // SAFETY: default handling for everything else.
         _ => return unsafe { DefWindowProcW(window, message, wparam, lparam) },
     }
     LRESULT(0)
 }
 
-fn schedule_reapply(window: HWND, delay_ms: u32) {
+fn main_window() -> HWND {
+    HWND(WINDOW.load(Ordering::Relaxed) as *mut c_void)
+}
+
+fn schedule_reapply(delay_ms: u32) {
     // SAFETY: a timer on our own window; setting it again restarts the countdown, which coalesces bursts.
     unsafe {
-        SetTimer(Some(window), TIMER_REAPPLY, delay_ms, None);
+        SetTimer(Some(main_window()), TIMER_REAPPLY, delay_ms, None);
     }
 }
 
-/// A hidden top-level window (not message-only: those never receive broadcasts such as `TaskbarCreated`).
-fn create_window() -> Option<HWND> {
-    // SAFETY: registers a class and creates a window owned by this thread.
+const CLASS: PCWSTR = w!("HeliosTaskbarGuard");
+
+fn register_class() -> bool {
+    // SAFETY: registers this process's window class once.
     unsafe {
-        let module = GetModuleHandleW(None).ok()?;
-        let instance = HINSTANCE(module.0);
+        let Ok(module) = GetModuleHandleW(None) else { return false };
         let class = WNDCLASSW {
             lpfnWndProc: Some(window_proc),
-            hInstance: instance,
-            lpszClassName: w!("HeliosTaskbarGuard"),
+            hInstance: HINSTANCE(module.0),
+            lpszClassName: CLASS,
             ..Default::default()
         };
-        if RegisterClassW(&class) == 0 {
-            return None;
-        }
+        RegisterClassW(&class) != 0
+    }
+}
+
+/// A hidden top-level window (not message-only: those never receive broadcasts such as `TaskbarCreated`, and an app
+/// bar must be a real window).
+fn create_window(title: PCWSTR) -> Option<HWND> {
+    // SAFETY: creates a window of our class owned by this thread; it is never shown.
+    unsafe {
+        let module = GetModuleHandleW(None).ok()?;
         CreateWindowExW(
-            WS_EX_TOOLWINDOW,
-            w!("HeliosTaskbarGuard"),
-            w!("Helios taskbar guard"),
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            CLASS,
+            title,
             WS_POPUP,
             0,
             0,
@@ -325,7 +508,7 @@ fn create_window() -> Option<HWND> {
             0,
             None,
             None,
-            Some(instance),
+            Some(HINSTANCE(module.0)),
             None,
         )
         .ok()
@@ -365,49 +548,30 @@ fn window_pid(window: HWND) -> u32 {
     pid
 }
 
-fn monitors() -> Vec<SavedArea> {
-    unsafe extern "system" fn visit(
-        monitor: HMONITOR,
-        _dc: HDC,
-        _rect: *mut RECT,
-        data: LPARAM,
-    ) -> windows::core::BOOL {
-        // SAFETY: `data` is the Vec passed below, alive for the enumeration.
-        let list = unsafe { &mut *(data.0 as *mut Vec<SavedArea>) };
-        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        // SAFETY: a monitor handle from the enumeration.
-        if unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
-            list.push(SavedArea { monitor: rect(info.rcMonitor), work: rect(info.rcWork) });
-        }
-        true.into()
-    }
-    let mut list: Vec<SavedArea> = Vec::new();
-    // SAFETY: the callback only touches `list`.
+/// The primary monitor's full rectangle, in physical pixels.
+fn primary_monitor() -> Option<Rect> {
+    // SAFETY: monitor queries.
     unsafe {
-        let _ = EnumDisplayMonitors(None, None, Some(visit), LPARAM(&mut list as *mut _ as isize));
+        let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        GetMonitorInfoW(monitor, &mut info).as_bool().then(|| rect(info.rcMonitor))
     }
-    list
 }
 
 fn rect(r: RECT) -> Rect {
     [r.left, r.top, r.right, r.bottom]
 }
 
-fn set_work_area(area: Rect) {
-    let mut value = RECT { left: area[0], top: area[1], right: area[2], bottom: area[3] };
-    // SAFETY: SPI_SETWORKAREA reads one RECT.
-    unsafe {
-        let _ =
-            SystemParametersInfoW(SPI_SETWORKAREA, 0, Some(&mut value as *mut RECT as *mut c_void), SPIF_SENDCHANGE);
-    }
+fn win_rect(r: Rect) -> RECT {
+    RECT { left: r[0], top: r[1], right: r[2], bottom: r[3] }
 }
 
 fn write_log(path: &Path, message: &str) {
     if std::fs::metadata(path).is_ok_and(|m| m.len() > LOG_LIMIT) {
         let _ = std::fs::remove_file(path);
     }
-    let seconds = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-        let _ = writeln!(file, "{seconds} pid={} {message}", std::process::id());
+        let _ = writeln!(file, "{}.{:03} pid={} {message}", now.as_secs(), now.subsec_millis(), std::process::id());
     }
 }

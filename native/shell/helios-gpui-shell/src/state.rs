@@ -86,6 +86,9 @@ pub struct ShellState {
     pub quick_access_shortcut: String,
     /// What a lone tap of the Windows key does (see `winkey.rs`). Read at start.
     pub win_key: crate::winkey::WinKeyMode,
+    /// Hide Explorer's taskbar and keep maximized apps between the Helios bar and dock while the shell is the
+    /// full-screen desktop (see `takeover.rs`).
+    pub replace_taskbar: bool,
 }
 
 impl Default for ShellState {
@@ -102,6 +105,7 @@ impl Default for ShellState {
             wallpaper: WallpaperSource::default(),
             quick_access_shortcut: crate::hotkey::DEFAULT.into(),
             win_key: crate::winkey::WinKeyMode::default(),
+            replace_taskbar: false,
         }
     }
 }

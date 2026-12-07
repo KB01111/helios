@@ -102,7 +102,7 @@ pub struct Wallpaper {
 }
 
 impl Wallpaper {
-    fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
         Self {
             _subscriptions: vec![
                 cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),

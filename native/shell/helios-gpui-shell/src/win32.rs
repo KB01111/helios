@@ -220,6 +220,12 @@ pub fn hwnd_of(window: &gpui::Window) -> Option<HWND> {
 /// corners against the monitor edge; the preview window is an ordinary rounded app window. Both drop DWM's 1px
 /// accent border, which otherwise draws a light line around the glass.
 pub fn style_shell_window(hwnd: HWND, desktop: bool) {
+    style_shell_window_only(hwnd, desktop);
+    crate::zorder::set_desktop(hwnd, desktop);
+}
+
+/// The styles alone, for windows whose z-order is managed elsewhere (the secondary displays' desktops).
+pub fn style_shell_window_only(hwnd: HWND, desktop: bool) {
     // SAFETY: plain style and attribute updates on our own window.
     unsafe {
         let mut ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
@@ -235,7 +241,6 @@ pub fn style_shell_window(hwnd: HWND, desktop: bool) {
         let corners = if desktop { DWMWCP_DONOTROUND } else { DWMWCP_ROUND };
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corners as *const _ as *const c_void, 4);
     }
-    crate::zorder::set_desktop(hwnd, desktop);
 }
 
 /// Clicking the shell's quick controls must not pull focus from the window the user is working in.
