@@ -70,6 +70,13 @@ jobs:
       - name: Release build
         working-directory: native/shell
         run: cargo build --release --locked
+      - name: Idle and start budgets
+        shell: pwsh
+        run: |
+          # Exit 2 means the runner could not show a window at all (no usable graphics device): report, don't fail.
+          ./scripts/Measure-ShellIdle.ps1 -Shell native/shell/target/release/helios-gpui-shell.exe -MaxStartMilliseconds 10000 -Report shell-budgets.json
+          if ($LASTEXITCODE -eq 2) { Write-Host '::warning::The shell showed no window on this runner; budgets not measured.'; exit 0 }
+          exit $LASTEXITCODE
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           dotnet-version: 10.0.x
