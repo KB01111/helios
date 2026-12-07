@@ -13,8 +13,11 @@ measures two quiet stretches and then stops the shell:
   shell treats like a desktop covered by an app. The README's budget applies: no frames, next to no CPU.
   One frame is allowed for the minimize itself.
 
-Exits 0 within budget, 1 over budget, and 2 when the shell never showed a window (for example on a
-machine without a usable graphics device).
+Exits 0 within budget. Exits 1 over budget, and also whenever the numbers could not be trusted: another
+Helios shell for this user is running (the new one would hand off to it), the shell exited, its frame log
+stayed empty, its window did not minimize, or the pointer moved over the window while measuring (hover
+repaints are input, not idle cost: leave the mouse alone or park it elsewhere). Exits 2 only when the shell kept running but never showed a
+window (a machine without a usable display), which CI reports as a warning.
 
 .EXAMPLE
 pwsh scripts/Measure-ShellIdle.ps1 -Shell native/shell/target/release/helios-gpui-shell.exe
@@ -36,6 +39,12 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $shellPath = (Resolve-Path $Shell).Path
+# The shell is single-instance per user: a second one hands its request to the first and exits.
+$running = @(Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($shellPath)) -ErrorAction SilentlyContinue)
+if ($running) {
+    Write-Host "Another Helios shell is running (process $($running[0].Id)); close it and measure again."
+    exit 1
+}
 $data = Join-Path ([IO.Path]::GetTempPath()) "helios-shell-measure-$PID"
 New-Item -ItemType Directory -Force $data | Out-Null
 Get-ChildItem $data -Force | Remove-Item -Recurse -Force
@@ -58,33 +67,74 @@ function Get-LoggedFrames([string] $path) {
     $total
 }
 
+function Stop-Measuring([string] $why, [int] $code = 1) {
+    Write-Host $why
+    if (Test-Path $stderr) { Get-Content $stderr | Select-Object -Last 10 | Write-Host }
+    exit $code
+}
+
+$frameLog = $env:HELIOS_SHELL_FRAME_LOG
 $env:HELIOS_SHELL_FRAME_LOG = '1'
 $clock = [Diagnostics.Stopwatch]::StartNew()
 # Start-Process joins the arguments into one command line without quoting them, so quote the folder (a user name
 # with a space puts one in the temp path).
 $process = Start-Process $shellPath -ArgumentList '--windowed', '--data-dir', "`"$data`"" -PassThru -RedirectStandardError $stderr
-Remove-Item Env:HELIOS_SHELL_FRAME_LOG
+$env:HELIOS_SHELL_FRAME_LOG = $frameLog
 try {
+    # Long enough that a slow start is reported against its budget rather than as no window at all.
+    $waitMs = [math]::Max(30000, 2 * $MaxStartMilliseconds)
     $startMs = $null
-    while ($clock.ElapsedMilliseconds -lt 30000 -and -not $process.HasExited) {
+    while ($clock.ElapsedMilliseconds -lt $waitMs -and -not $process.HasExited) {
         $process.Refresh()
         if ($process.MainWindowHandle -ne [IntPtr]::Zero) { $startMs = $clock.ElapsedMilliseconds; break }
         Start-Sleep -Milliseconds 50
     }
     if ($null -eq $startMs) {
-        Write-Host "The shell showed no window (exited: $($process.HasExited))."
-        if (Test-Path $stderr) { Get-Content $stderr | Select-Object -Last 10 | Write-Host }
-        exit 2
+        if ($process.HasExited) { Stop-Measuring "The shell exited with code $($process.ExitCode) before showing a window." }
+        Stop-Measuring "The shell showed no window within $($waitMs / 1000) s." 2
     }
 
-    function Measure-Stretch {
+    # Once per session: a second run in the same PowerShell finds the type already there.
+    if (-not ('HeliosMeasure.Native' -as [type])) {
+        Add-Type -Namespace HeliosMeasure -Name Native -MemberDefinition @'
+[StructLayout(LayoutKind.Sequential)] public struct Point { public int X; public int Y; }
+[StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left; public int Top; public int Right; public int Bottom; }
+[DllImport("user32.dll")] public static extern bool ShowWindowAsync(System.IntPtr window, int command);
+[DllImport("user32.dll")] public static extern bool IsIconic(System.IntPtr window);
+[DllImport("user32.dll")] public static extern bool GetCursorPos(out Point point);
+[DllImport("user32.dll")] public static extern bool GetWindowRect(System.IntPtr window, out Rect rect);
+'@
+    }
+    $shellWindow = $process.MainWindowHandle
+
+    # Whether the pointer is over the window, and where.
+    function Get-Pointer {
+        $point = [HeliosMeasure.Native+Point]::new()
+        $rect = [HeliosMeasure.Native+Rect]::new()
+        [void][HeliosMeasure.Native]::GetCursorPos([ref] $point)
+        [void][HeliosMeasure.Native]::GetWindowRect($shellWindow, [ref] $rect)
+        $over = $point.X -ge $rect.Left -and $point.X -lt $rect.Right -and $point.Y -ge $rect.Top -and $point.Y -lt $rect.Bottom
+        "$over $($point.X),$($point.Y)"
+    }
+
+    function Measure-Stretch([string] $name) {
         $process.Refresh()
         $cpuBefore = $process.TotalProcessorTime
         $framesBefore = Get-LoggedFrames $stderr
-        $window = [Diagnostics.Stopwatch]::StartNew()
-        Start-Sleep -Seconds $MeasureSeconds
+        $stretch = [Diagnostics.Stopwatch]::StartNew()
+        # Sleep in short steps, watching for a pointer moving over the window: its hover repaints are not idle cost.
+        $pointer = Get-Pointer
+        while ($stretch.Elapsed.TotalSeconds -lt $MeasureSeconds) {
+            Start-Sleep -Milliseconds 100
+            $now = Get-Pointer
+            if ($now -ne $pointer -and $now.StartsWith('True')) {
+                Stop-Measuring "The pointer moved over the shell while measuring $name; measure again without the mouse there."
+            }
+            $pointer = $now
+        }
+        if ($process.HasExited) { Stop-Measuring "The shell exited with code $($process.ExitCode) while measuring $name." }
         $process.Refresh()
-        $elapsed = $window.Elapsed.TotalSeconds
+        $elapsed = $stretch.Elapsed.TotalSeconds
         $core = ($process.TotalProcessorTime - $cpuBefore).TotalSeconds / $elapsed * 100
         [ordered]@{
             seconds        = [math]::Round($elapsed, 1)
@@ -95,18 +145,26 @@ try {
     }
 
     Start-Sleep -Seconds $SettleSeconds
-    $visible = Measure-Stretch
+    if ($process.HasExited) { Stop-Measuring "The shell exited with code $($process.ExitCode) while settling." }
+    # Starting up draws frames, so an empty log means the frame log is not working, and zero frames would pass both
+    # frame budgets without measuring anything.
+    if ((Get-LoggedFrames $stderr) -eq 0) { Stop-Measuring 'The shell logged no frames: HELIOS_SHELL_FRAME_LOG had no effect.' }
+    $visible = Measure-Stretch 'the visible desktop'
     $workingSetMb = [math]::Round($process.WorkingSet64 / 1MB)
 
-    Add-Type -Namespace HeliosMeasure -Name Native -MemberDefinition @'
-[DllImport("user32.dll")] public static extern bool ShowWindowAsync(System.IntPtr window, int command);
-'@
-    [void][HeliosMeasure.Native]::ShowWindowAsync($process.MainWindowHandle, 7) # SW_SHOWMINNOACTIVE
+    if (-not [HeliosMeasure.Native]::ShowWindowAsync($shellWindow, 7)) { # SW_SHOWMINNOACTIVE
+        Stop-Measuring 'Windows did not take the request to minimize the shell.'
+    }
     Start-Sleep -Seconds 2
-    $hidden = Measure-Stretch
+    if (-not [HeliosMeasure.Native]::IsIconic($shellWindow)) { Stop-Measuring 'The shell window did not minimize.' }
+    $hidden = Measure-Stretch 'the hidden desktop'
 }
 finally {
-    if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force }
+    if (-not $process.HasExited) {
+        Stop-Process -Id $process.Id -Force
+        [void]$process.WaitForExit(5000)
+    }
+    Remove-Item $data -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 $visibleFps = [math]::Round($visible.frames / $visible.seconds, 2)
@@ -138,7 +196,6 @@ if ($hidden.frames -gt $MaxHiddenFrames) { $failures += "$($hidden.frames) frame
 if ($hidden.cpuPercent -gt $MaxHiddenCpuPercent) {
     $failures += "$($hidden.cpuPercent)% of the machine while hidden (budget $MaxHiddenCpuPercent%)"
 }
-Remove-Item $data -Recurse -Force -ErrorAction SilentlyContinue
 if ($failures) {
     $failures | ForEach-Object { Write-Host "Over budget: $_" }
     exit 1
