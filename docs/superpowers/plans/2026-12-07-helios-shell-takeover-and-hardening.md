@@ -72,7 +72,7 @@ areas within a second, then restart the shell with backoff
 | 3.9 Virtual desktops | **Already satisfied.** Windows on another virtual desktop are DWM-cloaked, and `task_windows` skips cloaked windows, so the dock, the switcher and Quick Access follow the current desktop. Mapping workspaces to desktops not started. |
 | 3.10 Search | **Settings pages and recent files done** (`system_search.rs`). The Windows Search indexer is not started. |
 | 4.1 Accessibility | **Done for the shell's surfaces.** gpui-fast 0.1.20 already ships AccessKit with `accesskit_windows`. The bar, dock, Quick Access, All apps, Control Center, menus, cards and widgets now have roles, labels and states. Verified live through UI Automation (51 named nodes on the windowed desktop). Not yet tested with Narrator by a person, and high contrast and text scaling are not handled. |
-| Rest of Phase 3, 4.2, 4.4, Phase 5 | Not started. Next: the spikes (tray hijack, an FSE home that hides itself, GPUI accessibility). |
+| Rest of Phase 3, 4.2, 4.4, Phase 5 | Not started. Next: the spikes (tray hijack, an FSE home that hides itself). |
 
 ## 3. Plan
 

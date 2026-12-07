@@ -234,13 +234,20 @@ tree only if it has an id and a role, so every interactive surface sets both and
 - the dock is a toolbar of buttons, one per app, with a description of what is running ("Running, 2 windows");
 - Quick Access is a combo box whose value is the query, with the results as a list box. Typing stays on the field,
   and the highlighted result claims the accessibility focus (`aria_active_descendant`), so Narrator reads each
-  result as you move. The All apps grid and context menus work the same way;
+  result as you move. All apps is a dialog holding the same kind of combo box ("Search apps") around its grid, and
+  context menus work the same way, each named for what it acts on ("Firefox options", "Power");
 - the Control Center is a dialog: tiles are buttons (Bluetooth and Mute are switches with their state), sliders
   report value, range and step and accept Increment, Decrement and SetValue, and the Settings shortcuts are links;
 - cards and widgets label their buttons and list items.
 
+Keyboard: Tab and Shift+Tab move through the bar's buttons, the mode tabs, the dock's orb, All apps and app slots, and
+every icon button; Enter or Space presses the focused one. In a tab list (the bar's modes, the Mode widget) only the
+selected tab is a Tab stop, and the arrow keys, Home and End select and focus the others.
+
 An accessible Click is delivered as a real click at the element's center, so every click and mouse-down handler
-works from Narrator, voice access and UIA tests unchanged. To list the tree, start the shell and walk it with
+works from Narrator, voice access and UIA tests unchanged. gpui-fast 0.1.20 has no disabled or modal property: an
+unavailable menu item or media button says "Unavailable" in its description and ignores clicks, and the desktop
+under an open overlay stays in the tree. To list the tree, start the shell and walk it with
 `System.Windows.Automation` (no input is sent).
 
 ## Look

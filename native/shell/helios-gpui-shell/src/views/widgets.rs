@@ -88,9 +88,11 @@ impl MenuState {
 }
 
 /// A context menu drawn above everything else. Choosing an item, Escape, or clicking outside closes it.
+/// `label` names the menu for screen readers ("Firefox options", "Power"): several surfaces share this one.
 pub fn render_menu(
     t: &Theme,
     id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
     menu: &MenuState,
     items: Vec<MenuItem>,
     close: impl Fn(&mut Window, &mut App) + 'static,
@@ -142,6 +144,7 @@ pub fn render_menu(
             div()
                 .id(id)
                 .role(Role::Menu)
+                .aria_label(label)
                 .track_focus(&menu.focus)
                 .on_action(move |_: &crate::CloseOverlay, window, cx| {
                     cx.stop_propagation();
@@ -199,7 +202,22 @@ impl EnabledHover for gpui::Stateful<gpui::Div> {
     }
 }
 
-/// A 28×28 icon button with the control radius, a faint hover fill and a tooltip.
+/// Arrow keys in a tab list (the mode tabs): the index to select after `key`, or `None` for any other key. Wraps.
+pub fn tab_step(key: &str, current: usize, count: usize) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+    match key {
+        "left" | "up" => Some((current + count - 1) % count),
+        "right" | "down" => Some((current + 1) % count),
+        "home" => Some(0),
+        "end" => Some(count - 1),
+        _ => None,
+    }
+}
+
+/// A 28×28 icon button with the control radius, a faint hover fill and a tooltip. A tab stop: Enter and Space press
+/// it once focused.
 pub fn icon_button(
     t: &Theme,
     id: impl Into<ElementId>,
@@ -213,6 +231,11 @@ pub fn icon_button(
         .id(id.into())
         .role(Role::Button)
         .aria_label(label.clone())
+        .tab_index(0)
+        .focus_visible({
+            let ring = hsla(t.color.accent_bright);
+            move |s| s.border_1().border_color(ring)
+        })
         .size(px(28.))
         .flex_none()
         .flex()
@@ -226,4 +249,20 @@ pub fn icon_button(
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(move |_, window, cx| on_click(window, cx))
         .child(icon(glyph, 15., hsla(t.color.text_body)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tab_step;
+
+    #[test]
+    fn arrow_keys_move_through_the_tabs_and_wrap() {
+        assert_eq!(tab_step("right", 0, 3), Some(1));
+        assert_eq!(tab_step("right", 2, 3), Some(0));
+        assert_eq!(tab_step("left", 0, 3), Some(2));
+        assert_eq!(tab_step("home", 2, 3), Some(0));
+        assert_eq!(tab_step("end", 0, 3), Some(2));
+        assert_eq!(tab_step("enter", 1, 3), None, "Enter presses the focused tab instead");
+        assert_eq!(tab_step("right", 0, 0), None);
+    }
 }

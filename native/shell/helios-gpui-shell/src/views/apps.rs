@@ -253,7 +253,8 @@ impl Render for AppGrid {
             .collect::<Vec<_>>();
         let menu = self.menu.as_ref().map(|(menu, app)| {
             let entity = cx.entity().downgrade();
-            render_menu(&t, "tile-menu", menu, app_menu(&self.store, app, cx), move |window, cx| {
+            let label = format!("{} options", app.name);
+            render_menu(&t, "tile-menu", label, menu, app_menu(&self.store, app, cx), move |window, cx| {
                 let _ = entity.update(cx, |this, cx| {
                     if let Some((menu, _)) = this.menu.take() {
                         menu.restore_focus(window, cx);
@@ -447,7 +448,8 @@ impl Render for Drawer {
             .collect::<Vec<_>>();
         let menu = self.menu.as_ref().map(|(menu, app)| {
             let entity = cx.entity().downgrade();
-            render_menu(&t, "drawer-menu", menu, app_menu(&self.store, app, cx), move |window, cx| {
+            let label = format!("{} options", app.name);
+            render_menu(&t, "drawer-menu", label, menu, app_menu(&self.store, app, cx), move |window, cx| {
                 let _ = entity.update(cx, |this, cx| {
                     if let Some((menu, _)) = this.menu.take() {
                         menu.restore_focus(window, cx);
@@ -459,6 +461,54 @@ impl Render for Drawer {
         let close_store = self.store.clone();
         let search: SharedString = if query.is_empty() { "Type to search apps".into() } else { query.clone().into() };
         let _ = now_minute;
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(icon(glyph::ALL_APPS, 14., hsla(t.color.accent_bright)))
+                    .child(eyebrow(&t, "ALL APPS", t.type_scale.card_title)),
+            )
+            .child(
+                island(&t)
+                    .h(px(36.))
+                    .w(px(360.))
+                    .px(px(14.))
+                    .gap(px(10.))
+                    .border_color(if focused {
+                        hsla(t.color.accent_bright).opacity(0.5)
+                    } else {
+                        hsla(t.color.hairline)
+                    })
+                    .child(icon(glyph::SEARCH, 13., hsla(t.color.text_secondary)))
+                    .child(
+                        div()
+                            .text_size(px(13.5))
+                            .text_color(if query.is_empty() {
+                                hsla(t.color.text_secondary)
+                            } else {
+                                hsla(t.color.text_primary)
+                            })
+                            .child(search),
+                    ),
+            );
+        let apps_list = div()
+            .id("drawer-scroll")
+            .role(Role::ListBox)
+            .aria_label("Apps")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .flex()
+            .flex_wrap()
+            .content_start()
+            .gap(px(TILE_GAP))
+            .children(tiles);
         div()
             .id("drawer-backdrop")
             .size_full()
@@ -472,15 +522,12 @@ impl Render for Drawer {
                     .id("drawer")
                     .role(Role::Dialog)
                     .aria_label("All apps")
-                    .track_focus(&self.focus)
-                    .on_key_down(cx.listener(Self::on_key))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .w(px(DRAWER_WIDTH))
                     .max_w_full()
                     .h(gpui::relative(0.78))
                     .flex()
                     .flex_col()
-                    .gap(px(16.))
                     .p(px(DRAWER_PADDING))
                     .rounded(px(t.metrics.card_radius + 4.))
                     .bg(hsla(t.color.glass_elevated).opacity(0.96))
@@ -488,56 +535,24 @@ impl Render for Drawer {
                     .border_color(hsla(t.color.hairline))
                     .shadow(crate::theme::glass_shadow(&t))
                     .child(
+                        // Keyboard focus sits here, on the search: typing filters, the arrow keys move through the
+                        // apps (announced as the active descendant), so a screen reader hears it as a search box.
                         div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(10.))
-                                    .child(icon(glyph::ALL_APPS, 14., hsla(t.color.accent_bright)))
-                                    .child(eyebrow(&t, "ALL APPS", t.type_scale.card_title)),
-                            )
-                            .child(
-                                island(&t)
-                                    .h(px(36.))
-                                    .w(px(360.))
-                                    .px(px(14.))
-                                    .gap(px(10.))
-                                    .border_color(if focused {
-                                        hsla(t.color.accent_bright).opacity(0.5)
-                                    } else {
-                                        hsla(t.color.hairline)
-                                    })
-                                    .child(icon(glyph::SEARCH, 13., hsla(t.color.text_secondary)))
-                                    .child(
-                                        div()
-                                            .text_size(px(13.5))
-                                            .text_color(if query.is_empty() {
-                                                hsla(t.color.text_secondary)
-                                            } else {
-                                                hsla(t.color.text_primary)
-                                            })
-                                            .child(search),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("drawer-scroll")
-                            .role(Role::ListBox)
-                            .aria_label("Apps")
+                            .id("drawer-search")
+                            .role(Role::ComboBox)
+                            .aria_label("Search apps")
+                            .aria_value(SharedString::from(query.clone()))
+                            .aria_placeholder("Type to search apps")
+                            .aria_expanded(true)
+                            .track_focus(&self.focus)
+                            .on_key_down(cx.listener(Self::on_key))
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll)
                             .flex()
-                            .flex_wrap()
-                            .content_start()
-                            .gap(px(TILE_GAP))
-                            .children(tiles),
+                            .flex_col()
+                            .gap(px(16.))
+                            .child(header)
+                            .child(apps_list),
                     )
                     .children(menu),
             )

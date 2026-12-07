@@ -430,8 +430,13 @@ impl Render for Dock {
         let orb = div()
             .id("orb")
             .role(Role::Button)
+            // Ctrl+Space opens the same All apps list, whose field searches every installed app.
             .aria_label("Search apps")
+            .aria_description("Opens All apps with its search field")
             .aria_keyshortcuts("Control+Space")
+            .aria_expanded(drawer_open)
+            .tab_index(0)
+            .focus_visible(move |s| s.border_color(accent_bright))
             .size(px(40.))
             .flex_none()
             .flex()
@@ -458,6 +463,8 @@ impl Render for Dock {
             .role(Role::Button)
             .aria_label("All apps")
             .aria_expanded(drawer_open)
+            .tab_index(0)
+            .focus_visible(move |s| s.rounded(px(6.)).border_1().border_color(accent_bright))
             .flex_none()
             .h(px(40.))
             .px(px(8.))
@@ -612,7 +619,8 @@ impl Render for Dock {
                     }
                 }));
             }
-            Some(render_menu(&t, "dock-menu", menu, items, move |window, cx| {
+            let label = format!("{} options", entry.title);
+            Some(render_menu(&t, "dock-menu", label, menu, items, move |window, cx| {
                 let _ = entity.update(cx, |this, cx| {
                     if let Some((menu, _)) = this.menu.take() {
                         menu.restore_focus(window, cx);

@@ -688,7 +688,8 @@ impl Render for Palette {
                     .aria_label("Quick Access")
                     .aria_value(self.query.clone())
                     .aria_placeholder(PLACEHOLDER)
-                    .aria_expanded(true)
+                    // The results list shows whenever there is something to show.
+                    .aria_expanded(!self.results.is_empty())
                     .key_context("QuickAccess")
                     .track_focus(&self.focus)
                     .on_key_down(cx.listener(Self::on_key))

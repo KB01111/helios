@@ -16,7 +16,7 @@ use helios_ipc::shell::ShellMode;
 
 use super::control_center::ControlCenter;
 use super::telemetry::{self, Telemetry};
-use super::widgets::{MenuItem, MenuState, render_menu, tooltip};
+use super::widgets::{MenuItem, MenuState, render_menu, tab_step, tooltip};
 use super::{now_minute, until_next_minute};
 use crate::clock::{self, Minute};
 use crate::quick::{self, Battery};
@@ -45,6 +45,8 @@ pub struct TopBar {
     telemetry: Entity<Telemetry>,
     control_center: Entity<ControlCenter>,
     control_center_trigger: FocusHandle,
+    /// One per mode tab. Only the selected tab is a Tab stop; the arrow keys move between them.
+    mode_focus: [FocusHandle; 3],
     /// The segment the indicator slides from, and a counter that restarts the slide animation.
     from_index: usize,
     transition: u64,
@@ -108,6 +110,7 @@ impl TopBar {
             telemetry: cx.new(|cx| Telemetry::new(store.clone(), window, cx)),
             control_center,
             control_center_trigger,
+            mode_focus: std::array::from_fn(|_| cx.focus_handle()),
             store,
             from_index,
             transition: 0,
@@ -138,6 +141,7 @@ impl TopBar {
                 Animation::new(if from == to { Duration::from_millis(1) } else { SLIDE }).with_easing(ease_out_quint()),
                 move |this, delta| this.left(px(from_x + (to_x - from_x) * delta)),
             );
+        let focus_ring = hsla(t.color.accent_bright);
         let segments = MODES.iter().enumerate().map(|(index, (segment_mode, label))| {
             let active = index == to;
             let segment_mode = *segment_mode;
@@ -146,6 +150,10 @@ impl TopBar {
                 .role(Role::Tab)
                 .aria_label(format!("{label} mode"))
                 .aria_selected(active)
+                .track_focus(&self.mode_focus[index])
+                .tab_index(0)
+                .tab_stop(active)
+                .focus_visible(|s| s.rounded(px(t.metrics.control_radius)).border_1().border_color(focus_ring))
                 .w(px(SEGMENT_WIDTH))
                 .h(px(26.))
                 .flex()
@@ -165,6 +173,18 @@ impl TopBar {
             .id("modes")
             .role(Role::TabList)
             .aria_label("Mode")
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                let modifiers = &event.keystroke.modifiers;
+                if modifiers.control || modifiers.alt || modifiers.shift || modifiers.platform {
+                    return;
+                }
+                let current = index_of(this.store.read(cx).state.mode);
+                if let Some(next) = tab_step(&event.keystroke.key, current, MODES.len()) {
+                    this.store.update(cx, |store, cx| store.select_mode(MODES[next].0, cx));
+                    window.focus(&this.mode_focus[next], cx);
+                    cx.stop_propagation();
+                }
+            }))
             .relative()
             .flex()
             .items_center()
@@ -363,7 +383,11 @@ impl Render for TopBar {
         let menu = self.menu.as_ref().map(|(menu, kind)| {
             let items = self.menu_items(*kind, cx);
             let entity = cx.entity().downgrade();
-            render_menu(&t, "bar-menu", menu, items, move |window, cx| {
+            let label = match kind {
+                BarMenu::Helios => "Helios",
+                BarMenu::Power => "Power",
+            };
+            render_menu(&t, "bar-menu", label, menu, items, move |window, cx| {
                 let _ = entity.update(cx, |this, cx| {
                     if let Some((menu, _)) = this.menu.take() {
                         menu.restore_focus(window, cx);
