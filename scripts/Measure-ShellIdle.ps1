@@ -155,8 +155,13 @@ try {
     if (-not [HeliosMeasure.Native]::ShowWindowAsync($shellWindow, 7)) { # SW_SHOWMINNOACTIVE
         Stop-Measuring 'Windows did not take the request to minimize the shell.'
     }
+    # The minimize is asynchronous: give a slow machine up to 10 s, then 2 s more for the shell to go quiet.
+    $minimizing = [Diagnostics.Stopwatch]::StartNew()
+    while (-not [HeliosMeasure.Native]::IsIconic($shellWindow)) {
+        if ($minimizing.Elapsed.TotalSeconds -ge 10) { Stop-Measuring 'The shell window did not minimize within 10 s.' }
+        Start-Sleep -Milliseconds 100
+    }
     Start-Sleep -Seconds 2
-    if (-not [HeliosMeasure.Native]::IsIconic($shellWindow)) { Stop-Measuring 'The shell window did not minimize.' }
     $hidden = Measure-Stretch 'the hidden desktop'
 }
 finally {

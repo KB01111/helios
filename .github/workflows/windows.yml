@@ -79,8 +79,12 @@ jobs:
           # on a PC: the visible CPU budget is looser here. The frame-rate and hidden budgets are the same as on a PC.
           ./scripts/Measure-ShellIdle.ps1 -Shell native/shell/target/release/helios-gpui-shell.exe -MaxStartMilliseconds 10000 `
             -MaxVisibleCpuPercent 3 -Report shell-budgets.json
-          if ($LASTEXITCODE -eq 2) { Write-Host '::warning::The shell showed no window on this runner; budgets not measured.'; exit 0 }
-          exit $LASTEXITCODE
+          $code = $LASTEXITCODE
+          if (Test-Path shell-budgets.json) {
+            "### Shell budgets`n``````json`n$(Get-Content shell-budgets.json -Raw)`n``````" >> $env:GITHUB_STEP_SUMMARY
+          }
+          if ($code -eq 2) { Write-Host '::warning::The shell showed no window on this runner; budgets not measured.'; exit 0 }
+          exit $code
       - name: Upload the budget report
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
