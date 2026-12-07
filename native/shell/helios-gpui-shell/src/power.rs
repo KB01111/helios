@@ -132,7 +132,17 @@ mod tests {
 
     #[test]
     fn only_status_changes_are_forwarded() {
-        on_power_broadcast(0x0004); // PBT_APMSUSPEND: ignored, and harmless before anyone subscribed.
+        // The only subscriber in the test binary (the shell's store is the only one in the app).
+        let mut changes = subscribe().expect("first subscriber");
+        assert!(subscribe().is_none(), "only the first caller gets the stream");
+        on_power_broadcast(0x0004); // PBT_APMSUSPEND
+        assert!(changes.try_recv().is_err(), "a suspend is not a status change");
+        on_power_broadcast(POWER_STATUS_CHANGE);
+        assert!(changes.try_recv().is_ok());
+    }
+
+    #[test]
+    fn notices_read_as_labels_and_levels() {
         assert_eq!(PowerNotice::Critical(9).label(), "Plug in soon");
         assert_eq!(PowerNotice::Charging(42).percent(), 42);
     }

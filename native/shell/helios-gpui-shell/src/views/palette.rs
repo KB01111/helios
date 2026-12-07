@@ -4,7 +4,7 @@
 //! `quickAccessShortcut` (Alt+Space by default), and Escape hands the foreground back to the app it came from.
 //! Only "Helios settings" starts the WinUI hub; everything else happens here. Ranking lives in `crate::palette`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
@@ -238,19 +238,25 @@ fn project_entries(store: &Store) -> Vec<Entry<Row>> {
         .collect()
 }
 
+/// The icon cache key for a recent file named `name` (the shortcut's name: `report.docx`) whose shortcut is `source`.
+/// One icon per file type, not per file: recent files come and go, and the icon cache lives as long as the shell.
+/// The type comes from the name, since every entry's `source` is a `.lnk`. Programs, shortcuts, icons and anything
+/// without an extension (folders, mostly) carry their own pictures, so they keep one each.
+fn recent_icon_key(name: &str, source: &str) -> String {
+    let extension = Path::new(name).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    match extension.as_str() {
+        "exe" | "lnk" | "url" | "ico" | "" => format!("recent:{source}"),
+        _ => format!("recent-type:{extension}"),
+    }
+}
+
 fn recent_file_entries(store: &Store) -> Vec<Entry<Row>> {
     store
         .recent_files
         .iter()
         .map(|file| {
             let source = file.link.display().to_string();
-            // One icon per file type, not per file: recent files come and go, and the icon cache lives as long as the
-            // shell. Shortcuts and programs carry their own icons, so they keep one each.
-            let extension = file.link.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-            let key = match extension.as_str() {
-                "exe" | "lnk" | "url" | "ico" | "" => format!("recent:{source}"),
-                _ => format!("recent-type:{extension}"),
-            };
+            let key = recent_icon_key(&file.name, &source);
             Entry {
                 kind: Kind::File,
                 title: file.name.clone(),
@@ -406,15 +412,7 @@ impl Palette {
                         win32::shell_open(&folder, None, None, None)
                     }
                 };
-                match result {
-                    Ok(()) => store.clear_summoner(),
-                    Err(error) => {
-                        let message = format!("Could not open {}: {error}", folder.display());
-                        eprintln!("helios-gpui-shell: {message}");
-                        store.notice = Some(message);
-                        cx.emit(StoreEvent::Hub);
-                    }
-                }
+                report_open(store, result, &folder.display().to_string(), cx);
             }),
             Target::File(link) => store.update(cx, |store, cx| {
                 store.set_palette(false, cx);
@@ -817,7 +815,12 @@ impl Render for Palette {
 
 /// Opens `target` with the shell and hands the foreground to it, or explains what failed.
 fn open_or_report(store: &mut Store, target: impl AsRef<std::ffi::OsStr>, what: &str, cx: &mut Context<Store>) {
-    match win32::shell_open(target, None, None, None) {
+    report_open(store, win32::shell_open(target, None, None, None), what, cx);
+}
+
+/// After opening something: hands the foreground to it, or puts what failed in the notice.
+fn report_open(store: &mut Store, result: std::io::Result<()>, what: &str, cx: &mut Context<Store>) {
+    match result {
         Ok(()) => store.clear_summoner(),
         Err(error) => {
             let message = format!("Could not open {what}: {error}");
@@ -842,7 +845,7 @@ fn reselect<'a>(previous: Option<&Target>, mut ranked: impl Iterator<Item = &'a 
 
 #[cfg(test)]
 mod tests {
-    use super::{Target, is_local_drive_path, reselect, same_target};
+    use super::{Target, is_local_drive_path, recent_icon_key, reselect, same_target};
     use crate::win32::TaskWindow;
     use std::path::Path;
     use std::path::PathBuf;
@@ -887,6 +890,16 @@ mod tests {
         });
         assert!(same_target(&before, &renamed));
         assert!(!same_target(&before, &other));
+    }
+
+    #[test]
+    fn recent_files_share_an_icon_per_type() {
+        let docx = |name: &str| recent_icon_key(name, &format!(r"C:\Recent\{name}.lnk"));
+        assert_eq!(docx("report.docx"), "recent-type:docx");
+        assert_eq!(docx("Notes.DOCX"), docx("report.docx"), "one entry for every Word file");
+        // Their own pictures: one each.
+        assert_eq!(docx("setup.exe"), r"recent:C:\Recent\setup.exe.lnk");
+        assert_eq!(docx("Downloads"), r"recent:C:\Recent\Downloads.lnk");
     }
 
     #[test]
