@@ -14,17 +14,20 @@ measures two quiet stretches and then stops the shell:
   One frame is allowed for the minimize itself.
 
 Exits 0 within budget. Exits 1 over budget, and also whenever the numbers could not be trusted: another
-Helios shell for this user is running (the new one would hand off to it), the shell exited, its frame log
-stayed empty, its window did not minimize, or the pointer moved over the window while measuring (hover
-repaints are input, not idle cost: leave the mouse alone or park it elsewhere). Exits 2 only when the shell kept running but never showed a
-window (a machine without a usable display), which CI reports as a warning.
+Helios shell for this user is running (the new one would hand off to it), the shell could not start, exited
+or showed no window, its frame log stayed empty, its window did not minimize, or the pointer moved over the
+window while measuring (hover repaints are input, not idle cost: keep the mouse away from the window).
+
+-Evaluate <report.json> skips the measurement and judges a saved report against the budgets given, which is
+how tests/Measure-ShellIdle.Tests.ps1 checks the verdict.
 
 .EXAMPLE
 pwsh scripts/Measure-ShellIdle.ps1 -Shell native/shell/target/release/helios-gpui-shell.exe
 #>
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'Measure')]
 param(
-    [Parameter(Mandatory)] [string] $Shell,
+    [Parameter(Mandatory, ParameterSetName = 'Measure')] [string] $Shell,
+    [Parameter(Mandatory, ParameterSetName = 'Evaluate')] [string] $Evaluate,
     [int] $SettleSeconds = 6,
     [int] $MeasureSeconds = 12,
     [int] $MaxStartMilliseconds = 5000,
@@ -38,6 +41,42 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+# The budgets a report misses. Each is a ceiling: reaching it is within budget.
+function Get-BudgetFailures($result) {
+    $failures = @()
+    if ($result.startMilliseconds -gt $MaxStartMilliseconds) {
+        $failures += "start took $($result.startMilliseconds) ms (budget $MaxStartMilliseconds)"
+    }
+    if ($result.visible.fps -gt $MaxVisibleFps) {
+        $failures += "$($result.visible.fps) fps on the quiet visible desktop (budget $MaxVisibleFps)"
+    }
+    if ($result.visible.cpuPercent -gt $MaxVisibleCpuPercent) {
+        $failures += "$($result.visible.cpuPercent)% of the machine on the quiet visible desktop (budget $MaxVisibleCpuPercent%)"
+    }
+    if ($result.hidden.frames -gt $MaxHiddenFrames) {
+        $failures += "$($result.hidden.frames) frames drawn while hidden (budget $MaxHiddenFrames)"
+    }
+    if ($result.hidden.cpuPercent -gt $MaxHiddenCpuPercent) {
+        $failures += "$($result.hidden.cpuPercent)% of the machine while hidden (budget $MaxHiddenCpuPercent%)"
+    }
+    , $failures
+}
+
+function Exit-WithVerdict($result) {
+    $failures = Get-BudgetFailures $result
+    if ($failures) {
+        $failures | ForEach-Object { Write-Host "Over budget: $_" }
+        exit 1
+    }
+    Write-Host 'Within budget.'
+    exit 0
+}
+
+if ($PSCmdlet.ParameterSetName -eq 'Evaluate') {
+    Exit-WithVerdict (Get-Content $Evaluate -Raw | ConvertFrom-Json)
+}
+
 $shellPath = (Resolve-Path $Shell).Path
 # The shell is single-instance per user: a second one hands its request to the first and exits.
 $running = @(Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($shellPath)) -ErrorAction SilentlyContinue)
@@ -67,20 +106,22 @@ function Get-LoggedFrames([string] $path) {
     $total
 }
 
-function Stop-Measuring([string] $why, [int] $code = 1) {
+function Stop-Measuring([string] $why) {
     Write-Host $why
     if (Test-Path $stderr) { Get-Content $stderr | Select-Object -Last 10 | Write-Host }
-    exit $code
+    exit 1
 }
 
+$process = $null
 $frameLog = $env:HELIOS_SHELL_FRAME_LOG
-$env:HELIOS_SHELL_FRAME_LOG = '1'
-$clock = [Diagnostics.Stopwatch]::StartNew()
-# Start-Process joins the arguments into one command line without quoting them, so quote the folder (a user name
-# with a space puts one in the temp path).
-$process = Start-Process $shellPath -ArgumentList '--windowed', '--data-dir', "`"$data`"" -PassThru -RedirectStandardError $stderr
-$env:HELIOS_SHELL_FRAME_LOG = $frameLog
 try {
+    $env:HELIOS_SHELL_FRAME_LOG = '1'
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    # Start-Process joins the arguments into one command line without quoting them, so quote the folder (a user
+    # name with a space puts one in the temp path).
+    $process = Start-Process $shellPath -ArgumentList '--windowed', '--data-dir', "`"$data`"" -PassThru -RedirectStandardError $stderr
+    $env:HELIOS_SHELL_FRAME_LOG = $frameLog
+
     # Long enough that a slow start is reported against its budget rather than as no window at all.
     $waitMs = [math]::Max(30000, 2 * $MaxStartMilliseconds)
     $startMs = $null
@@ -91,7 +132,7 @@ try {
     }
     if ($null -eq $startMs) {
         if ($process.HasExited) { Stop-Measuring "The shell exited with code $($process.ExitCode) before showing a window." }
-        Stop-Measuring "The shell showed no window within $($waitMs / 1000) s." 2
+        Stop-Measuring "The shell showed no window within $($waitMs / 1000) s."
     }
 
     # Once per session: a second run in the same PowerShell finds the type already there.
@@ -128,7 +169,7 @@ try {
             Start-Sleep -Milliseconds 100
             $now = Get-Pointer
             if ($now -ne $pointer -and $now.StartsWith('True')) {
-                Stop-Measuring "The pointer moved over the shell while measuring $name; measure again without the mouse there."
+                Stop-Measuring "The pointer moved over the shell while measuring $name; measure again with the mouse away from the window."
             }
             $pointer = $now
         }
@@ -152,6 +193,7 @@ try {
     $visible = Measure-Stretch 'the visible desktop'
     $workingSetMb = [math]::Round($process.WorkingSet64 / 1MB)
 
+    # ShowWindowAsync returns nonzero when the request was posted (unlike ShowWindow, which returns the old state).
     if (-not [HeliosMeasure.Native]::ShowWindowAsync($shellWindow, 7)) { # SW_SHOWMINNOACTIVE
         Stop-Measuring 'Windows did not take the request to minimize the shell.'
     }
@@ -165,19 +207,19 @@ try {
     $hidden = Measure-Stretch 'the hidden desktop'
 }
 finally {
-    if (-not $process.HasExited) {
+    $env:HELIOS_SHELL_FRAME_LOG = $frameLog
+    if ($process -and -not $process.HasExited) {
         Stop-Process -Id $process.Id -Force
         [void]$process.WaitForExit(5000)
     }
     Remove-Item $data -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-$visibleFps = [math]::Round($visible.frames / $visible.seconds, 2)
 $result = [ordered]@{
     startMilliseconds = $startMs
     workingSetMb      = $workingSetMb
     processors        = [Environment]::ProcessorCount
-    visible           = $visible + [ordered]@{ fps = $visibleFps }
+    visible           = $visible + [ordered]@{ fps = [math]::Round($visible.frames / $visible.seconds, 2) }
     hidden            = $hidden
     budgets           = [ordered]@{
         startMilliseconds    = $MaxStartMilliseconds
@@ -190,20 +232,4 @@ $result = [ordered]@{
 $json = $result | ConvertTo-Json
 Write-Host $json
 if ($Report) { $json | Set-Content $Report -Encoding utf8 }
-
-$failures = @()
-if ($startMs -gt $MaxStartMilliseconds) { $failures += "start took $startMs ms (budget $MaxStartMilliseconds)" }
-if ($visibleFps -gt $MaxVisibleFps) { $failures += "$visibleFps fps on the quiet visible desktop (budget $MaxVisibleFps)" }
-if ($visible.cpuPercent -gt $MaxVisibleCpuPercent) {
-    $failures += "$($visible.cpuPercent)% of the machine on the quiet visible desktop (budget $MaxVisibleCpuPercent%)"
-}
-if ($hidden.frames -gt $MaxHiddenFrames) { $failures += "$($hidden.frames) frames drawn while hidden (budget $MaxHiddenFrames)" }
-if ($hidden.cpuPercent -gt $MaxHiddenCpuPercent) {
-    $failures += "$($hidden.cpuPercent)% of the machine while hidden (budget $MaxHiddenCpuPercent%)"
-}
-if ($failures) {
-    $failures | ForEach-Object { Write-Host "Over budget: $_" }
-    exit 1
-}
-Write-Host 'Within budget.'
-exit 0
+Exit-WithVerdict $result

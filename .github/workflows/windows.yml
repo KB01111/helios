@@ -44,6 +44,7 @@ jobs:
         run: dotnet test tests/Helios.Plugin.Tests/Helios.Plugin.Tests.csproj -c Release
       - run: powershell -NoProfile -File tests/Install-Helios.Tests.ps1
       - run: powershell -NoProfile -File tests/New-AppInstaller.Tests.ps1
+      - run: powershell -NoProfile -File tests/Measure-ShellIdle.Tests.ps1
       - name: Build Game Bar widget package
         shell: pwsh
         run: |
@@ -73,17 +74,16 @@ jobs:
       - name: Idle and start budgets
         shell: pwsh
         run: |
-          # Exit 2 means the shell ran but the runner could not show its window (no usable display): report, don't
-          # fail. A shell that crashes or exits is exit 1, like a budget overrun.
-          # The runner has no GPU and draws in software (WARP) on 4 cores, so each frame costs several times what it does
-          # on a PC: the visible CPU budget is looser here. The frame-rate and hidden budgets are the same as on a PC.
+          # Any failure to measure (the shell crashed, showed no window, did not minimize) fails the step, like a
+          # budget overrun. The runner has no GPU and draws in software (WARP) on 4 cores, so each frame costs several
+          # times what it does on a PC: the visible CPU budget is looser here. The frame-rate and hidden budgets are
+          # the same as on a PC.
           ./scripts/Measure-ShellIdle.ps1 -Shell native/shell/target/release/helios-gpui-shell.exe -MaxStartMilliseconds 10000 `
             -MaxVisibleCpuPercent 3 -Report shell-budgets.json
           $code = $LASTEXITCODE
           if (Test-Path shell-budgets.json) {
             "### Shell budgets`n``````json`n$(Get-Content shell-budgets.json -Raw)`n``````" >> $env:GITHUB_STEP_SUMMARY
           }
-          if ($code -eq 2) { Write-Host '::warning::The shell showed no window on this runner; budgets not measured.'; exit 0 }
           exit $code
       - name: Upload the budget report
         if: always()
