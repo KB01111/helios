@@ -1,0 +1,127 @@
+//! Power notices: the pill above the dock says when the charger is plugged in or out and when the battery runs low,
+//! which Explorer's taskbar icon would otherwise show.
+//!
+//! Windows broadcasts `WM_POWERBROADCAST` / `PBT_APMPOWERSTATUSCHANGE` to top-level windows when the power source or
+//! the battery level changes. The window subclass in `zorder.rs` forwards it here, and the store reads the battery
+//! again and decides with [`notice`] whether there is something to say.
+
+use std::sync::OnceLock;
+
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+
+use crate::quick::Battery;
+
+/// `PBT_APMPOWERSTATUSCHANGE`.
+const POWER_STATUS_CHANGE: u32 = 0x000A;
+/// The battery levels that earn a notice on the way down, as Windows' own low and critical defaults.
+pub const LOW: u8 = 20;
+pub const CRITICAL: u8 = 10;
+
+static CHANGES: OnceLock<UnboundedSender<()>> = OnceLock::new();
+
+/// The stream of power status changes. Only the first caller gets one.
+pub fn subscribe() -> Option<UnboundedReceiver<()>> {
+    let (sender, receiver) = unbounded();
+    CHANGES.set(sender).ok().map(|()| receiver)
+}
+
+/// Called from the window procedure for `WM_POWERBROADCAST`.
+pub fn on_power_broadcast(event: u32) {
+    if event == POWER_STATUS_CHANGE
+        && let Some(changes) = CHANGES.get()
+    {
+        let _ = changes.unbounded_send(());
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PowerNotice {
+    Charging(u8),
+    OnBattery(u8),
+    Low(u8),
+    Critical(u8),
+}
+
+impl PowerNotice {
+    pub fn percent(self) -> u8 {
+        match self {
+            Self::Charging(p) | Self::OnBattery(p) | Self::Low(p) | Self::Critical(p) => p,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Charging(_) => "Charging",
+            Self::OnBattery(_) => "On battery",
+            Self::Low(_) => "Battery low",
+            Self::Critical(_) => "Plug in soon",
+        }
+    }
+}
+
+/// What to say about the change from `previous` to `current`, if anything. A PC without a battery says nothing, and
+/// so does the first reading (there is no change to report yet).
+pub fn notice(previous: Option<Battery>, current: Option<Battery>) -> Option<PowerNotice> {
+    let (previous, current) = (previous?, current?);
+    if current.charging != previous.charging {
+        return Some(if current.charging {
+            PowerNotice::Charging(current.percent)
+        } else {
+            PowerNotice::OnBattery(current.percent)
+        });
+    }
+    if current.charging {
+        return None;
+    }
+    let crossed = |level: u8| previous.percent > level && current.percent <= level;
+    if crossed(CRITICAL) {
+        Some(PowerNotice::Critical(current.percent))
+    } else if crossed(LOW) {
+        Some(PowerNotice::Low(current.percent))
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn on(percent: u8) -> Option<Battery> {
+        Some(Battery { percent, charging: true })
+    }
+
+    fn off(percent: u8) -> Option<Battery> {
+        Some(Battery { percent, charging: false })
+    }
+
+    #[test]
+    fn the_charger_is_announced_both_ways() {
+        assert_eq!(notice(off(50), on(50)), Some(PowerNotice::Charging(50)));
+        assert_eq!(notice(on(80), off(80)), Some(PowerNotice::OnBattery(80)));
+    }
+
+    #[test]
+    fn low_and_critical_are_announced_once_on_the_way_down() {
+        assert_eq!(notice(off(21), off(20)), Some(PowerNotice::Low(20)));
+        assert_eq!(notice(off(20), off(19)), None, "already announced");
+        assert_eq!(notice(off(11), off(10)), Some(PowerNotice::Critical(10)));
+        assert_eq!(notice(off(25), off(8)), Some(PowerNotice::Critical(8)), "a big drop says the worse one");
+        assert_eq!(notice(on(21), on(20)), None, "charging");
+        assert_eq!(notice(off(18), off(22)), None, "going up");
+    }
+
+    #[test]
+    fn nothing_without_a_battery_or_a_previous_reading() {
+        assert_eq!(notice(None, off(5)), None);
+        assert_eq!(notice(off(50), None), None);
+        assert_eq!(notice(off(50), off(50)), None);
+    }
+
+    #[test]
+    fn only_status_changes_are_forwarded() {
+        on_power_broadcast(0x0004); // PBT_APMSUSPEND: ignored, and harmless before anyone subscribed.
+        assert_eq!(PowerNotice::Critical(9).label(), "Plug in soon");
+        assert_eq!(PowerNotice::Charging(42).percent(), 42);
+    }
+}

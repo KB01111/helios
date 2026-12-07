@@ -1,5 +1,5 @@
-//! Quick Access ranking: how the keyboard palette (`views/palette.rs`) orders apps, open windows, project folders
-//! and Helios commands for a query. Pure and tested; the All apps drawer searches with the same rules.
+//! Quick Access ranking: how the keyboard palette (`views/palette.rs`) orders apps, open windows, project folders,
+//! recent files, Helios commands and Windows Settings pages for a query. Pure and tested; the All apps drawer searches with the same rules.
 
 /// What a result is. The order breaks ties: a window you can switch to beats starting the app again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -7,7 +7,9 @@ pub enum Kind {
     Window,
     App,
     Project,
+    File,
     Command,
+    Setting,
 }
 
 /// One palette result. `keywords` are searched after the title (app name, path, synonyms) at a lower score.
@@ -216,6 +218,18 @@ mod tests {
         ];
         let ranked = rank(entries, "code", 10);
         assert_eq!(titles(&ranked), ["Code", "Code search", "main.rs - Visual Studio Code", "Visual Studio Code"]);
+    }
+
+    #[test]
+    fn equal_matches_put_files_after_folders_and_settings_last() {
+        let entries = vec![
+            entry(Kind::Setting, "Display", "settings screen"),
+            entry(Kind::File, "Display", "recent file"),
+            entry(Kind::Command, "Display", ""),
+            entry(Kind::Project, "Display", ""),
+        ];
+        let kinds: Vec<Kind> = rank(entries, "display", 10).iter().map(|e| e.kind).collect();
+        assert_eq!(kinds, [Kind::Project, Kind::File, Kind::Command, Kind::Setting]);
     }
 
     #[test]

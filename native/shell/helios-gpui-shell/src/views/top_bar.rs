@@ -72,6 +72,13 @@ impl TopBar {
                 }
                 StoreEvent::Drawer if store.read(cx).drawer.is_some() && this.menu.take().is_some() => cx.notify(),
                 StoreEvent::Windowed | StoreEvent::Telemetry | StoreEvent::Hub => cx.notify(),
+                StoreEvent::Power => {
+                    let battery = store.read(cx).battery;
+                    if battery != this.battery {
+                        this.battery = battery;
+                        cx.notify();
+                    }
+                }
                 _ => {}
             }),
         ];

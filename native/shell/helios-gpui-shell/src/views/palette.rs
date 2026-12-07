@@ -1,5 +1,6 @@
 //! Quick Access: the keyboard palette for what you do all day. One field searches apps, open windows, pinned
-//! project folders and Helios commands; Enter runs the selected result. It opens from anywhere with the
+//! project folders, recent files, Helios commands and Windows Settings pages (`crate::system_search`); Enter runs the
+//! selected result. It opens from anywhere with the
 //! `quickAccessShortcut` (Alt+Space by default), and Escape hands the foreground back to the app it came from.
 //! Only "Helios settings" starts the WinUI hub; everything else happens here. Ranking lives in `crate::palette`.
 
@@ -51,7 +52,11 @@ enum Target {
     App(AppEntry),
     Window(TaskWindow),
     Project(PathBuf),
+    /// A `shell:Recent` shortcut.
+    File(PathBuf),
     Command(Command),
+    /// An `ms-settings:` URI.
+    Setting(&'static str),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -233,7 +238,38 @@ fn project_entries(store: &Store) -> Vec<Entry<Row>> {
         .collect()
 }
 
-/// Everything the palette can search, and the shorter list it shows before you type.
+fn recent_file_entries(store: &Store) -> Vec<Entry<Row>> {
+    store
+        .recent_files
+        .iter()
+        .map(|file| {
+            let source = file.link.display().to_string();
+            Entry {
+                kind: Kind::File,
+                title: file.name.clone(),
+                detail: "Recent file".into(),
+                keywords: "recent file document".into(),
+                target: Row {
+                    target: Target::File(file.link.clone()),
+                    glyph: Glyph::Shell { key: format!("recent:{source}"), source },
+                },
+            }
+        })
+        .collect()
+}
+
+fn settings_entries() -> impl Iterator<Item = Entry<Row>> {
+    crate::system_search::SETTINGS_PAGES.iter().map(|page| Entry {
+        kind: Kind::Setting,
+        title: page.title.into(),
+        detail: "Windows Settings".into(),
+        keywords: format!("settings {}", page.keywords),
+        target: Row { target: Target::Setting(page.uri), glyph: Glyph::Static(glyph::SETTINGS) },
+    })
+}
+
+/// Everything the palette can search, and the shorter list it shows before you type. Recent files and Settings pages
+/// only appear once you type, as in the Start menu's search.
 fn candidates(store: &Store, query: &str) -> Vec<Entry<Row>> {
     let mut entries = window_entries(store);
     entries.extend(project_entries(store));
@@ -243,6 +279,8 @@ fn candidates(store: &Store, query: &str) -> Vec<Entry<Row>> {
     } else {
         entries.extend(commands(store));
         entries.extend(store.apps.iter().map(app_entry));
+        entries.extend(recent_file_entries(store));
+        entries.extend(settings_entries());
     }
     entries
 }
@@ -252,7 +290,9 @@ fn kind_label(kind: Kind) -> &'static str {
         Kind::Window => "Window",
         Kind::App => "App",
         Kind::Project => "Folder",
+        Kind::File => "Recent",
         Kind::Command => "Helios",
+        Kind::Setting => "Settings",
     }
 }
 
@@ -282,7 +322,13 @@ impl Palette {
                         this.selected = 0;
                         this.refresh(cx);
                     }
-                    StoreEvent::Apps | StoreEvent::Running | StoreEvent::Projects | StoreEvent::Mode if open => {
+                    StoreEvent::Apps
+                    | StoreEvent::Running
+                    | StoreEvent::Projects
+                    | StoreEvent::Mode
+                    | StoreEvent::RecentFiles
+                        if open =>
+                    {
                         this.refresh(cx)
                     }
                     StoreEvent::Icons if open => cx.notify(),
@@ -367,6 +413,14 @@ impl Palette {
                         cx.emit(StoreEvent::Hub);
                     }
                 }
+            }),
+            Target::File(link) => store.update(cx, |store, cx| {
+                store.set_palette(false, cx);
+                open_or_report(store, &link.display().to_string(), "the file", cx);
+            }),
+            Target::Setting(uri) => store.update(cx, |store, cx| {
+                store.set_palette(false, cx);
+                open_or_report(store, uri, "Windows Settings", cx);
             }),
             Target::Command(command) => self.run_command(command, window, cx),
         }
@@ -756,6 +810,19 @@ impl Render for Palette {
                         |panel, delta| panel.opacity(delta).mt(px(-6. * (1. - delta))),
                     ),
             )
+    }
+}
+
+/// Opens `target` with the shell and hands the foreground to it, or explains what failed.
+fn open_or_report(store: &mut Store, target: &str, what: &str, cx: &mut Context<Store>) {
+    match win32::shell_open(target, None, None, None) {
+        Ok(()) => store.clear_summoner(),
+        Err(error) => {
+            let message = format!("Could not open {what}: {error}");
+            eprintln!("helios-gpui-shell: {message}");
+            store.notice = Some(message);
+            cx.emit(StoreEvent::Hub);
+        }
     }
 }
 

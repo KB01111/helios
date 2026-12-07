@@ -68,7 +68,10 @@ areas within a second, then restart the shell with backoff
 | 2.5 Win key | **Done** (`winkey.rs`, `winKey` setting). Unit-tested; not exercised live, because the tests send no keystrokes. |
 | 2.6 Session events | **Lock, switch and disconnect done** (`session.rs`). Suspend and resume not added: existing timers recover on their own. |
 | 4.3 Auto-update | **Done.** `scripts/New-AppInstaller.ps1` publishes `Helios.appinstaller` with each release. Needs the `HELIOS_SIGNING_PFX` secret for in-place updates. |
-| Phase 3, 4.1, 4.2, 4.4, Phase 5 | Not started. Next: the spikes (tray hijack, an FSE home that hides itself, GPUI accessibility). |
+| 3.7 OSDs | **Power notices done** (`power.rs`): charger in or out, low and critical battery, from `WM_POWERBROADCAST`. Brightness and keyboard-layout OSDs not started. |
+| 3.9 Virtual desktops | **Already satisfied.** Windows on another virtual desktop are DWM-cloaked, and `task_windows` skips cloaked windows, so the dock, the switcher and Quick Access follow the current desktop. Mapping workspaces to desktops not started. |
+| 3.10 Search | **Settings pages and recent files done** (`system_search.rs`). The Windows Search indexer is not started. |
+| Rest of Phase 3, 4.1, 4.2, 4.4, Phase 5 | Not started. Next: the spikes (tray hijack, an FSE home that hides itself, GPUI accessibility). |
 
 ## 3. Plan
 

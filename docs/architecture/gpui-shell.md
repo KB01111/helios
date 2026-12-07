@@ -87,10 +87,13 @@ GPUI is the way in to what you do every day; only deep settings start the WinUI 
 - **Palette** (`views/palette.rs`, ranking in `palette.rs`): one field searches open windows, apps, pinned project
   folders and Helios commands (Control Center, Sound, Mute, All apps, Work / Play / Games, Home, Edit widgets, the
   performance readout, Helios mode, Lock, Turn off display, Windows Settings, and Helios settings, which is the one
-  command that opens the hub). Before you type it lists open windows (front to back), projects, the dock and desktop
-  pins and the commands. Ranking: exact, prefix (shorter names first), word start, initials (`vsc`), substring, then
-  loose subsequence; every word of the query has to match; ties go Window, App, Folder, Command. The All apps drawer
-  searches with the same rules.
+  command that opens the hub). Once you type it also searches recent files (the newest 40 shortcuts in
+  `shell:Recent`, read on a worker each time it opens) and about 60 Windows Settings pages by name and synonym
+  (`system_search.rs`: "wallpaper" finds Background, "uninstall" finds Installed apps), opened by their
+  `ms-settings:` URI. Before you type it lists open windows (front to back), projects, the dock and desktop pins and
+  the commands. Ranking: exact, prefix (shorter names first), word start, initials (`vsc`), substring, then loose
+  subsequence; every word of the query has to match; ties go Window, App, Folder, Recent, Helios, Settings. The All
+  apps drawer searches with the same rules.
 - **Keys:** type to search, Up/Down (also Tab, Ctrl+N/P, Page Up/Down) to move, Enter to run. On a folder Enter opens
   the coding app, Ctrl+Enter File Explorer and Shift+Enter Terminal; on an app Ctrl+Shift+Enter runs it as
   administrator. Escape clears the query, then closes.
@@ -131,6 +134,11 @@ GPUI is the way in to what you do every day; only deep settings start the WinUI 
     volume keys when Explorer's taskbar is gone (Xbox mode, Helios mode) and the desktop is visible. Helios's own
     slider writes carry a private event-context GUID, so they never echo in the OSD. The open Control Center follows
     the same notifications live.
+  - *Power OSD* (`power.rs`, `views/osd.rs`): the shell window's subclass forwards `WM_POWERBROADCAST` /
+    `PBT_APMPOWERSTATUSCHANGE`, and the same pill says *Charging* or *On battery* when the charger is plugged in or out,
+    and *Battery low* (20 %) or *Plug in soon* (10 %) once on the way down. The top bar's battery readout updates at
+    the same moment instead of on the next minute. Warnings show even over the Control Center; nothing shows while
+    Explorer's taskbar is up.
   - *Wallpaper* (`wallpaper.rs`): right-click the widget canvas for **Use the Windows wallpaper**. The shell decodes
     `%APPDATA%\Microsoft\Windows\Themes\TranscodedWallpaper` (falling back to `SPI_GETDESKWALLPAPER`) on a worker,
     scaled to cover the primary display and capped at 3840 px. A veil scaled by the picture's mean brightness and

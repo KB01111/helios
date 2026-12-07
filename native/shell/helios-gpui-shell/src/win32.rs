@@ -386,7 +386,9 @@ pub struct TaskWindow {
     pub minimized: bool,
 }
 
-/// Visible, uncloaked, unowned windows with a title that are not tool windows, excluding this process.
+/// Visible, uncloaked, unowned windows with a title that are not tool windows, excluding this process. The shell cloaks
+/// windows that live on another virtual desktop, so the dock and the switcher follow the current desktop without asking
+/// `IVirtualDesktopManager`.
 pub fn task_windows() -> Vec<TaskWindow> {
     struct Scan {
         own_pid: u32,
