@@ -190,7 +190,9 @@ try {
     if ($process.HasExited) { Stop-Measuring "The shell exited with code $($process.ExitCode) while settling." }
     # Starting up draws frames, so an empty log means the frame log is not working, and zero frames would pass both
     # frame budgets without measuring anything.
-    if ((Get-LoggedFrames $stderr) -eq 0) { Stop-Measuring 'The shell logged no frames: HELIOS_SHELL_FRAME_LOG had no effect.' }
+    if ((Get-LoggedFrames $stderr) -eq 0) { Stop-Measuring ('The shell logged no frames. It logs them only ' +
+            'while the performance readout runs (telemetryVisible in shell-state.json, which this script sets) and ' +
+            'HELIOS_SHELL_FRAME_LOG is set, as lines starting "frames N ".') }
     $visible = Measure-Stretch 'the visible desktop'
     $workingSetMb = [math]::Round($process.WorkingSet64 / 1MB)
 
