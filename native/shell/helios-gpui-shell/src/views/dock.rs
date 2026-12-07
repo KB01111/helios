@@ -434,6 +434,7 @@ impl Render for Dock {
             .aria_label("Search apps")
             .aria_description("Opens All apps with its search field")
             .aria_keyshortcuts("Control+Space")
+            // Would also name the drawer with aria-controls, which gpui-fast 0.1.20 lacks (see gpui-shell.md).
             .aria_expanded(drawer_open)
             .tab_index(0)
             .focus_visible(move |s| s.border_color(accent_bright))

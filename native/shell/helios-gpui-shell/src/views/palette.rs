@@ -688,7 +688,7 @@ impl Render for Palette {
                     .aria_label("Quick Access")
                     .aria_value(self.query.clone())
                     .aria_placeholder(PLACEHOLDER)
-                    // The results list shows whenever there is something to show.
+                    // The results list is always in the tree ("No results" when empty); an empty one counts as collapsed.
                     .aria_expanded(!self.results.is_empty())
                     .key_context("QuickAccess")
                     .track_focus(&self.focus)

@@ -243,6 +243,7 @@ impl TopBar {
                 Some(battery) => format!("Wi-Fi, sound and battery, {}%", battery.percent),
                 None => "Wi-Fi, sound and brightness".to_string(),
             })
+            // Would also name the Control Center with aria-controls, which gpui-fast 0.1.20 lacks (see gpui-shell.md).
             .aria_expanded(open)
             .track_focus(&self.control_center_trigger)
             .tab_index(0)

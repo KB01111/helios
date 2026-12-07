@@ -245,9 +245,10 @@ every icon button; Enter or Space presses the focused one. In a tab list (the ba
 selected tab is a Tab stop, and the arrow keys, Home and End select and focus the others.
 
 An accessible Click is delivered as a real click at the element's center, so every click and mouse-down handler
-works from Narrator, voice access and UIA tests unchanged. gpui-fast 0.1.20 has no disabled or modal property: an
-unavailable menu item or media button says "Unavailable" in its description and ignores clicks, and the desktop
-under an open overlay stays in the tree. To list the tree, start the shell and walk it with
+works from Narrator, voice access and UIA tests unchanged. gpui-fast 0.1.20 has no disabled, modal or controls
+property: an unavailable menu item or media button says "Unavailable" in its description and ignores clicks, the
+desktop under an open overlay stays in the tree, and the dock orb and the Control Center button report
+`expanded` without naming what they open. To list the tree, start the shell and walk it with
 `System.Windows.Automation` (no input is sent).
 
 ## Look
