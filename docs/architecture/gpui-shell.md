@@ -172,8 +172,10 @@ sees it. Two processes take over today:
 
 - the hub, in Helios mode without Xbox mode, with no reserve (the hub covers the screen);
 - this shell, while it is the full-screen desktop and *Replace the Windows taskbar* is on (`replaceTaskbar`, off by
-  default, toggled from Quick Access). The shell reserves its bar and dock in physical pixels (`takeover.rs`), restarts
-  the guard when the display scale or the theme's bar and dock sizes change, and releases it when it becomes a window.
+  default, toggled from Quick Access). The shell reserves its bar and dock in physical pixels (`takeover.rs`): the
+  space it keeps clear for its own content (the bar and the margin under it; the dock, its margin and
+  `dockClearance`), plus an 8 px gap. It restarts the guard when the display scale or the theme's bar and dock sizes
+  change, and releases it when it becomes a window.
 
 A new guard waits up to 3 s for one that is still finishing, then exits as busy. Both owners notice: the hub starts
 another (a few times) and then falls back to hiding in-process; the shell looks again after 4 s and retries likewise.

@@ -93,9 +93,10 @@ pub fn run(args: Args) -> i32 {
     let log_path = args.record.with_file_name("taskbar-guard.log");
     let log = |message: &str| write_log(&log_path, message);
 
-    // SAFETY: process-wide setting, made before any window exists. Failure (already set) leaves the old context.
-    unsafe {
-        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    // The reserve and the monitor rectangles are physical pixels, which only a per-monitor-aware process sees.
+    // SAFETY: process-wide setting, made before any window exists.
+    if let Err(error) = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) } {
+        log(&format!("cannot become per-monitor DPI aware ({error}); a scaled display may get a wrong reserve"));
     }
 
     // One guard per session. A guard that is still finishing for a previous owner gets a moment to let go.

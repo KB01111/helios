@@ -15,11 +15,14 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::Threading::{CreateEventW, SetEvent};
 use windows::core::{HSTRING, PCWSTR};
 
-/// Physical pixels kept for the bar and the dock: their logical sizes and margins, a small gap, the display scale.
+/// Logical pixels between a maximized window and the bar or the dock, beyond the space the shell keeps free itself.
+const WINDOW_GAP: f32 = 8.0;
+
+/// Physical pixels kept for the bar and the dock: the same space the shell keeps clear for its own content (the bar
+/// and the margin under it; the dock, its margin and the clearance above it), a small gap, at the display scale.
 pub fn reserve(metrics: &helios_theme::Metrics, scale: f32) -> (i32, i32) {
-    let gap = 8.0;
-    let top = metrics.margin_top + metrics.top_bar_height + gap;
-    let bottom = metrics.dock_height + metrics.dock_bottom_margin + gap;
+    let top = metrics.margin_top + metrics.top_bar_height + WINDOW_GAP;
+    let bottom = metrics.dock_reserve() + WINDOW_GAP;
     ((top * scale).round() as i32, (bottom * scale).round() as i32)
 }
 
@@ -82,7 +85,8 @@ impl Takeover {
 }
 
 impl Drop for Takeover {
-    /// Signals the guard and lets it finish on its own; it restores the taskbar within a moment. Never blocks the UI.
+    /// Signals the guard and lets it finish on its own; it restores the taskbar within a moment. Drop runs on the UI
+    /// thread and the guard may take a while to restore Explorer, so the wait happens on a short-lived thread instead.
     /// The event stays open until the guard has exited: a guard that has not opened it yet would otherwise create a
     /// fresh, unsignaled one and never let go.
     fn drop(&mut self) {
@@ -106,15 +110,20 @@ impl Drop for Takeover {
 
 #[cfg(test)]
 mod tests {
-    use super::reserve;
+    use super::{WINDOW_GAP, reserve};
 
     #[test]
     fn the_reserve_covers_the_bar_and_the_dock_at_the_display_scale() {
         let metrics = helios_theme::Theme::default().metrics;
         let (top, bottom) = reserve(&metrics, 1.0);
-        assert_eq!(top, (metrics.margin_top + metrics.top_bar_height + 8.0) as i32);
-        assert_eq!(bottom, (metrics.dock_height + metrics.dock_bottom_margin + 8.0) as i32);
-        let (top_150, _) = reserve(&metrics, 1.5);
-        assert_eq!(top_150, ((metrics.margin_top + metrics.top_bar_height + 8.0) * 1.5).round() as i32);
+        assert_eq!(top, (metrics.margin_top + metrics.top_bar_height + WINDOW_GAP) as i32);
+        // The dock's clearance too, so maximized windows keep the distance the shell's own cards keep.
+        assert_eq!(
+            bottom,
+            (metrics.dock_height + metrics.dock_bottom_margin + metrics.dock_clearance + WINDOW_GAP) as i32
+        );
+        let (top_150, bottom_150) = reserve(&metrics, 1.5);
+        assert_eq!(top_150, ((metrics.margin_top + metrics.top_bar_height + WINDOW_GAP) * 1.5).round() as i32);
+        assert_eq!(bottom_150, ((metrics.dock_reserve() + WINDOW_GAP) * 1.5).round() as i32);
     }
 }
