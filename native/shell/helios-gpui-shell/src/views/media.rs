@@ -138,6 +138,8 @@ fn transport_button(
         .id(id.into())
         .role(Role::Button)
         .aria_label(label)
+        // gpui-fast 0.1.20 has no disabled state for accessibility (see "Accessibility" in gpui-shell.md); until it
+        // does, a disabled button says so in its description, like disabled menu items.
         .when(!enabled, |button| button.aria_description("Unavailable"))
         .size(px(28.))
         .flex_none()

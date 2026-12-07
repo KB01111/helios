@@ -175,7 +175,7 @@ impl TopBar {
             .aria_label("Mode")
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 let current = index_of(this.store.read(cx).state.mode);
-                if let Some(next) = tab_key(event, current, MODES.len()) {
+                if let Some(next) = tab_key(&event.keystroke, current, MODES.len()) {
                     this.store.update(cx, |store, cx| store.select_mode(MODES[next].0, cx));
                     window.focus(&this.mode_focus[next], cx);
                     cx.stop_propagation();

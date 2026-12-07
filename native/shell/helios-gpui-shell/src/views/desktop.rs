@@ -673,7 +673,7 @@ impl Render for WorkspaceWidget {
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                         let mode = this.store.read(cx).state.mode;
                         let current = MODES.iter().position(|(m, _)| *m == mode).unwrap_or(0);
-                        if let Some(next) = tab_key(event, current, MODES.len()) {
+                        if let Some(next) = tab_key(&event.keystroke, current, MODES.len()) {
                             this.store.update(cx, |store, cx| store.select_mode(MODES[next].0, cx));
                             window.focus(&this.focus[next], cx);
                             cx.stop_propagation();

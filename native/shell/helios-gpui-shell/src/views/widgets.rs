@@ -217,12 +217,12 @@ pub fn tab_step(key: &str, current: usize, count: usize) -> Option<usize> {
 }
 
 /// [`tab_step`] for a key press in a tab list: modified keys (Ctrl+Right and the like) belong to someone else.
-pub fn tab_key(event: &gpui::KeyDownEvent, current: usize, count: usize) -> Option<usize> {
-    let modifiers = &event.keystroke.modifiers;
+pub fn tab_key(keystroke: &gpui::Keystroke, current: usize, count: usize) -> Option<usize> {
+    let modifiers = &keystroke.modifiers;
     if modifiers.control || modifiers.alt || modifiers.shift || modifiers.platform {
         return None;
     }
-    tab_step(&event.keystroke.key, current, count)
+    tab_step(&keystroke.key, current, count)
 }
 
 /// A 28×28 icon button with the control radius, a faint hover fill and a tooltip. A tab stop: Enter and Space press
@@ -262,7 +262,8 @@ pub fn icon_button(
 
 #[cfg(test)]
 mod tests {
-    use super::tab_step;
+    use super::{tab_key, tab_step};
+    use gpui::Keystroke;
 
     #[test]
     fn arrow_keys_move_through_the_tabs_and_wrap() {
@@ -273,5 +274,15 @@ mod tests {
         assert_eq!(tab_step("end", 0, 3), Some(2));
         assert_eq!(tab_step("enter", 1, 3), None, "Enter presses the focused tab instead");
         assert_eq!(tab_step("right", 0, 0), None);
+    }
+
+    #[test]
+    fn a_modified_arrow_is_left_to_others() {
+        let key = |source| Keystroke::parse(source).unwrap();
+        assert_eq!(tab_key(&key("right"), 0, 3), Some(1));
+        assert_eq!(tab_key(&key("end"), 0, 3), Some(2));
+        for chord in ["ctrl-right", "alt-right", "shift-right", "win-right"] {
+            assert_eq!(tab_key(&key(chord), 0, 3), None, "{chord}");
+        }
     }
 }
