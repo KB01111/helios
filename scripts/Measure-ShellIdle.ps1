@@ -177,7 +177,7 @@ try {
         if ($process.HasExited) { Stop-Measuring "The shell exited with code $($process.ExitCode) while measuring $name." }
         $process.Refresh()
         $elapsed = $stretch.Elapsed.TotalSeconds
-        $core = ($process.TotalProcessorTime - $cpuBefore).TotalSeconds / $elapsed * 100
+        $core = ($process.TotalProcessorTime - $cpuBefore).TotalSeconds / $elapsed * 100 # one core's share; the budgets use the machine's
         [ordered]@{
             seconds        = [math]::Round($elapsed, 1)
             frames         = (Get-LoggedFrames $stderr) - $framesBefore

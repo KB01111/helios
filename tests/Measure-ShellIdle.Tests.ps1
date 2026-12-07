@@ -33,11 +33,13 @@ try {
     Test-Verdict 'warp-pc' @{ 'visible.cpuPercent' = 1.17 } @{} 1 '1.17% of the machine on the quiet visible desktop'
     Test-Verdict 'warp-ci' @{ 'visible.cpuPercent' = 1.17 } @{ MaxVisibleCpuPercent = 3 } 0 'Within budget.'
 
-    # A stretch with no length would divide by zero: refused before any shell starts. The range check's own
-    # exception, so a renamed parameter (also a binding error) does not pass.
+    # A stretch with no length would divide by zero: refused before any shell starts. It must be the range check
+    # that refuses it, so a renamed parameter (also a binding error) does not pass.
     $refused = $false
     try { & $script -Shell 'not-started.exe' -MeasureSeconds 0 }
-    catch [System.Management.Automation.ValidationMetadataException] { $refused = $true }
+    catch [System.Management.Automation.ParameterBindingException] {
+        $refused = $_.Exception.InnerException -is [System.Management.Automation.ValidationMetadataException]
+    }
     if (-not $refused) { throw 'zero-second stretch: expected a parameter error.' }
 }
 finally {
