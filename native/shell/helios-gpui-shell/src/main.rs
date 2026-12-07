@@ -6,6 +6,7 @@
 //! two talk over `\\.\pipe\helios-shell-ipc-<SID>` and share `theme.json`. See docs/architecture/gpui-shell.md.
 
 mod clock;
+mod crash;
 mod fonts;
 mod hotkey;
 mod icons;
@@ -14,6 +15,7 @@ mod media;
 mod occlusion;
 mod palette;
 mod quick;
+mod session;
 mod state;
 mod store;
 mod theme;
@@ -21,6 +23,8 @@ mod views;
 mod wallpaper;
 mod widget_grid;
 mod win32;
+mod winkey;
+mod zorder;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -42,16 +46,19 @@ actions!(helios_shell, [ToggleTelemetry, ToggleWindowed, OpenDrawer, OpenQuickAc
 struct Args {
     data_dir: Option<PathBuf>,
     windowed: Option<bool>,
+    /// Windows restarted the shell after a crash (see `crash.rs`).
+    restarted: bool,
 }
 
 fn parse_args() -> Args {
-    let mut args = Args { data_dir: None, windowed: None };
+    let mut args = Args { data_dir: None, windowed: None, restarted: false };
     let mut iter = std::env::args().skip(1);
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "--data-dir" => args.data_dir = iter.next().map(PathBuf::from),
             "--windowed" => args.windowed = Some(true),
             "--desktop" => args.windowed = Some(false),
+            crash::RESTARTED_ARG => args.restarted = true,
             "--help" | "-h" => {
                 println!("helios-gpui-shell [--data-dir <folder>] [--windowed | --desktop]");
                 std::process::exit(0);
@@ -174,10 +181,31 @@ fn start_quick_access(store: &gpui::Entity<store::Store>, cx: &mut App) {
     });
 }
 
+/// A lone Win tap opens Quick Access where Windows' Start would have nowhere to belong (see `winkey.rs`).
+fn start_win_key(store: &gpui::Entity<store::Store>, cx: &mut App) {
+    let (taps, mut tapped) = unbounded::<isize>();
+    let mode = store.read(cx).state.win_key;
+    if let Err(error) = winkey::start(mode, taps) {
+        eprintln!("helios-gpui-shell: the Win key hook could not start ({error})");
+        return;
+    }
+    let weak = store.downgrade();
+    cx.spawn(async move |cx| {
+        while let Some(foreground) = tapped.next().await {
+            if weak.update(cx, |store, cx| store.summon(foreground, cx)).is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
 fn main() {
     let args = parse_args();
     let data_dir = win32::data_dir(args.data_dir);
     let theme_path = data_dir.join(helios_theme::FILE_NAME);
+    let _ = std::fs::create_dir_all(&data_dir);
+    crash::install(&data_dir);
 
     let (inbound_tx, mut inbound) = unbounded::<Inbound>();
     let pipe = win32::current_user_sid().map(|sid| helios_ipc::shell::shell_pipe_name(&sid));
@@ -221,6 +249,13 @@ fn main() {
         });
 
         let (store, window_events) = store::create(&data_dir, ipc, cx);
+        if args.restarted {
+            store.update(cx, |store, _| {
+                store.notice.get_or_insert_with(|| {
+                    format!("Helios Desktop restarted after a problem. Details are in {}.", crash::LOG_FILE_NAME)
+                });
+            });
+        }
         let windowed = args.windowed.unwrap_or(store.read(cx).state.windowed);
         store.update(cx, |store, _| store.state.windowed = windowed);
 
@@ -313,6 +348,7 @@ fn main() {
         // Keep the WinEvent hooks alive for the life of the app.
         std::mem::forget(window_events);
         start_quick_access(&store, cx);
+        start_win_key(&store, cx);
         // `HELIOS_SHELL_OPEN=quick-access` opens Quick Access at start, for screenshots and checks.
         if std::env::var("HELIOS_SHELL_OPEN").is_ok_and(|v| v == "quick-access") {
             store.update(cx, |store, cx| store.set_palette(true, cx));

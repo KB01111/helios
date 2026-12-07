@@ -270,6 +270,41 @@ mod tests {
     }
 
     #[test]
+    fn truncated_and_corrupted_streams_fail_cleanly() {
+        let mut stream = Vec::new();
+        write_shell(&mut stream, &ShellMessage::PinFolder { path: "C:\\src\\helios".into(), request_id: Some(7) })
+            .unwrap();
+        // A stream cut inside a frame body is an error, never a clean end and never a panic. A cut inside the 4-byte
+        // header reads as end of stream (no length was received, so there is no frame to lose).
+        for cut in 0..stream.len() {
+            let result = read_shell(&mut &stream[..cut]);
+            if cut < 4 {
+                assert!(matches!(result, Ok(None)), "cut {cut}");
+            } else {
+                assert!(result.is_err(), "cut {cut} decoded {result:?}");
+            }
+        }
+        // Random corruption of the body: the decoder returns something or an error, and never panics or allocates
+        // past the cap. A small xorshift keeps the test deterministic without a dependency.
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for _ in 0..2000 {
+            let mut frame = stream.clone();
+            let flips = 1 + (next() % 4) as usize;
+            for _ in 0..flips {
+                let at = (next() as usize) % frame.len();
+                frame[at] = next() as u8;
+            }
+            let _ = read_shell(&mut frame.as_slice());
+        }
+    }
+
+    #[test]
     fn names_the_pipe_per_user() {
         assert_eq!(shell_pipe_name("S-1-5-21-1"), r"\\.\pipe\helios-shell-ipc-S-1-5-21-1");
     }

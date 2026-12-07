@@ -43,6 +43,7 @@ jobs:
           HELIOS_FOCUS_WASM: ${{ github.workspace }}\plugins\focus\plugin.wasm
         run: dotnet test tests/Helios.Plugin.Tests/Helios.Plugin.Tests.csproj -c Release
       - run: powershell -NoProfile -File tests/Install-Helios.Tests.ps1
+      - run: powershell -NoProfile -File tests/New-AppInstaller.Tests.ps1
       - name: Build Game Bar widget package
         shell: pwsh
         run: |
@@ -83,6 +84,8 @@ jobs:
           try {
             $desktop = $archive.GetEntry('HeliosDesktop/helios-gpui-shell.exe')
             if (-not $desktop -or $desktop.Length -eq 0) { throw 'Helios Desktop is missing from the launcher MSIX.' }
+            $guard = $archive.GetEntry('HeliosDesktop/helios-guard.exe')
+            if (-not $guard -or $guard.Length -eq 0) { throw 'The taskbar guard is missing from the launcher MSIX.' }
             $reader = [IO.StreamReader]::new($archive.GetEntry('AppxManifest.xml').Open())
             try { [xml]$manifest = $reader.ReadToEnd() } finally { $reader.Dispose() }
             if (-not $manifest.SelectSingleNode('//*[local-name()="StartupTask" and @TaskId="HeliosDesktopSignIn" and @Enabled="false"]')) {

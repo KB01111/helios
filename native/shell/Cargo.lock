@@ -2179,6 +2179,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "helios-guard"
+version = "0.5.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
 name = "helios-ipc"
 version = "0.5.0"
 dependencies = [

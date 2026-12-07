@@ -48,12 +48,15 @@
     <HeliosNativeOut>$(MSBuildThisFileDirectory)..\..\native\target\release\</HeliosNativeOut>
     <HeliosPlugins>$(MSBuildThisFileDirectory)..\..\plugins\</HeliosPlugins>
     <HeliosDesktopExe Condition="'$(HeliosDesktopExe)' == ''">$(MSBuildThisFileDirectory)..\..\native\shell\target\release\helios-gpui-shell.exe</HeliosDesktopExe>
+    <HeliosGuardExe Condition="'$(HeliosGuardExe)' == ''">$([System.IO.Path]::GetDirectoryName('$(HeliosDesktopExe)'))\helios-guard.exe</HeliosGuardExe>
   </PropertyGroup>
   <ItemGroup>
     <Content Include="$(HeliosNativeOut)helios-core.exe" Link="HeliosCore\helios-core.exe" CopyToOutputDirectory="PreserveNewest"
              Condition="Exists('$(HeliosNativeOut)helios-core.exe')" />
     <Content Include="$(HeliosDesktopExe)" Link="HeliosDesktop\helios-gpui-shell.exe" CopyToOutputDirectory="PreserveNewest"
              Condition="Exists('$(HeliosDesktopExe)')" />
+    <Content Include="$(HeliosGuardExe)" Link="HeliosDesktop\helios-guard.exe" CopyToOutputDirectory="PreserveNewest"
+             Condition="Exists('$(HeliosGuardExe)')" />
     <Content Include="$(HeliosPlugins)focus\plugin.wasm" Link="Plugins\focus\plugin.wasm" CopyToOutputDirectory="PreserveNewest"
              Condition="Exists('$(HeliosPlugins)focus\plugin.wasm')" />
     <Content Include="$(HeliosPlugins)focus\helios-plugin.toml" Link="Plugins\focus\helios-plugin.toml" CopyToOutputDirectory="PreserveNewest"
@@ -62,6 +65,7 @@
   <Target Name="RequireHeliosDesktopForPackage" BeforeTargets="PrepareForBuild"
           Condition="'$(GenerateAppxPackageOnBuild)' == 'true' And '$(WindowsPackageType)' != 'None'">
     <Error Condition="!Exists('$(HeliosDesktopExe)')" Text="Build the Helios desktop first with scripts/Build-Native.ps1 -Desktop." />
+    <Error Condition="!Exists('$(HeliosGuardExe)')" Text="Build the taskbar guard first with scripts/Build-Native.ps1 -Desktop." />
   </Target>
 
   <!--

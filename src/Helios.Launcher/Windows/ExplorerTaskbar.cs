@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text.Json;
 
 namespace Helios_Launcher.Windows;
 
@@ -8,7 +10,13 @@ namespace Helios_Launcher.Windows;
 /// monitor's work area is given back, so an app opened from Helios maximizes over the whole screen as it would under
 /// a shell with no taskbar. Every way out shows them again: leaving Helios mode, closing Helios, process exit, and the
 /// next start after a crash (the Helios mode session is stale then). Hiding is a window state, not a setting: nothing
-/// is written to Explorer's configuration, and an Explorer restart brings its taskbar back by itself.
+/// is written to Explorer's configuration.
+/// <para>
+/// In a packaged build the hiding is done by <c>HeliosDesktop\helios-guard.exe</c> (native/shell/helios-guard), which
+/// waits on this process: whatever ends Helios, including a fail-fast or Task Manager, the guard puts the taskbars and
+/// work areas back within a moment. While Helios runs it also hides a taskbar that an Explorer restart or a display
+/// change brought back. The in-process path below remains for development builds without the guard.
+/// </para>
 /// </summary>
 internal static class ExplorerTaskbar
 {
@@ -19,13 +27,37 @@ internal static class ExplorerTaskbar
     private static readonly List<nint> HiddenBars = [];
     private static readonly List<(Rect Monitor, Rect Work)> SavedWorkAreas = [];
     private static bool _exitHooked;
+    private static Process? _guard;
+    private static EventWaitHandle? _release;
+
+    private const string GuardMutexName = @"Local\HeliosTaskbarGuard";
+    internal const string RecordFileName = "taskbar-guard.json";
+
+    private static string GuardPath => Path.Combine(AppContext.BaseDirectory, "HeliosDesktop", "helios-guard.exe");
+
+    private static string RecordPath => Path.Combine(MainWindow.GetDataDirectory(), RecordFileName);
 
     internal static bool IsHidden
     {
         get
         {
             lock (Gate)
-                return HiddenBars.Count > 0;
+                return HiddenBars.Count > 0 || GuardRunning;
+        }
+    }
+
+    private static bool GuardRunning
+    {
+        get
+        {
+            try
+            {
+                return _guard is { HasExited: false };
+            }
+            catch (InvalidOperationException)
+            {
+                return false;
+            }
         }
     }
 
@@ -42,6 +74,8 @@ internal static class ExplorerTaskbar
                 AppDomain.CurrentDomain.ProcessExit += (_, _) => Restore();
                 AppDomain.CurrentDomain.UnhandledException += (_, _) => Restore();
             }
+            if (GuardRunning || TryStartGuard())
+                return;
             foreach (nint bar in TaskbarWindows())
             {
                 if (HiddenBars.Contains(bar) || !IsWindowVisible(bar))
@@ -64,6 +98,9 @@ internal static class ExplorerTaskbar
             return;
         lock (Gate)
         {
+            StopGuard();
+            if (any)
+                RecoverAbandoned();
             foreach (nint bar in any ? [.. HiddenBars.Union(TaskbarWindows())] : HiddenBars)
             {
                 if (IsWindow(bar) && !IsWindowVisible(bar))
@@ -83,6 +120,124 @@ internal static class ExplorerTaskbar
                 SavedWorkAreas.Clear();
             }
         }
+    }
+
+    /// <summary>
+    /// Starts the guard for this process. It hides the taskbars itself; the record it writes lets
+    /// <see cref="RecoverAbandoned"/> finish the job if the guard is killed too.
+    /// </summary>
+    private static bool TryStartGuard()
+    {
+        if (!File.Exists(GuardPath))
+            return false;
+        try
+        {
+            int pid = Environment.ProcessId;
+            _release ??= new EventWaitHandle(false, EventResetMode.ManualReset, $@"Local\HeliosTaskbarGuard.Release.{pid}");
+            _release.Reset();
+            var start = new ProcessStartInfo(GuardPath) { UseShellExecute = false, CreateNoWindow = true };
+            start.ArgumentList.Add("--owner");
+            start.ArgumentList.Add(pid.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            start.ArgumentList.Add("--record");
+            start.ArgumentList.Add(RecordPath);
+            _guard = Process.Start(start);
+            return _guard is not null;
+        }
+        catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException
+            or System.ComponentModel.Win32Exception or WaitHandleCannotBeOpenedException)
+        {
+            _guard = null;
+            return false;
+        }
+    }
+
+    /// <summary>Tells the guard to put everything back and waits briefly for it to finish.</summary>
+    private static void StopGuard()
+    {
+        if (_guard is not { } guard)
+            return;
+        try
+        {
+            _release?.Set();
+            if (!guard.HasExited)
+                guard.WaitForExit(2000);
+        }
+        catch (InvalidOperationException)
+        {
+            // Already gone.
+        }
+        guard.Dispose();
+        _guard = null;
+    }
+
+    /// <summary>
+    /// Applies the work areas a killed guard left in its record. Skipped while any guard runs: it owns them.
+    /// </summary>
+    internal static void RecoverAbandoned()
+    {
+        if (Inspection.Enabled || GuardRunning)
+            return;
+        if (Mutex.TryOpenExisting(GuardMutexName, out var running))
+        {
+            running.Dispose();
+            return;
+        }
+        string path;
+        try
+        {
+            path = RecordPath;
+            if (!File.Exists(path))
+                return;
+        }
+        catch (IOException)
+        {
+            return;
+        }
+        try
+        {
+            using var document = JsonDocument.Parse(File.ReadAllText(path));
+            var currentMonitors = new HashSet<Rect>(EnumMonitors().Select(m => m.Monitor));
+            if (document.RootElement.TryGetProperty("workAreas", out var areas) && areas.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var area in areas.EnumerateArray())
+                {
+                    if (ReadRect(area, "monitor") is not { } monitor || ReadRect(area, "work") is not { } work
+                        || !currentMonitors.Contains(monitor) || work.Right <= work.Left || work.Bottom <= work.Top)
+                        continue;
+                    SystemParametersInfo(SpiSetWorkArea, 0, ref work, SpifSendChange);
+                }
+            }
+            foreach (nint bar in TaskbarWindows())
+            {
+                if (!IsWindowVisible(bar))
+                    ShowWindow(bar, SwShowNoActivate);
+            }
+        }
+        catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException)
+        {
+            // A damaged record: the taskbars are still shown below by the caller's `any` path.
+        }
+        try
+        {
+            File.Delete(path);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private static Rect? ReadRect(JsonElement element, string name)
+    {
+        if (!element.TryGetProperty(name, out var value) || value.ValueKind != JsonValueKind.Array || value.GetArrayLength() != 4)
+            return null;
+        Span<int> v = stackalloc int[4];
+        int i = 0;
+        foreach (var item in value.EnumerateArray())
+        {
+            if (!item.TryGetInt32(out v[i++]))
+                return null;
+        }
+        return new Rect(v[0], v[1], v[2], v[3]);
     }
 
     private static List<nint> TaskbarWindows()

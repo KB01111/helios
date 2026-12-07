@@ -176,7 +176,13 @@ fn skip_app(name: &str) -> bool {
 impl Store {
     pub fn new(data_dir: &Path, ipc: Option<ShellIpc>, cx: &mut Context<Self>) -> Self {
         let state_path = data_dir.join(state::FILE_NAME);
-        let state = ShellState::load(&state_path);
+        let (state, quarantined) = ShellState::load_checked(&state_path);
+        let notice = quarantined.map(|aside| {
+            format!(
+                "shell-state.json could not be read, so the desktop starts fresh. The old file is kept as {}.",
+                aside.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+            )
+        });
         let (icon_requests, icon_jobs) = unbounded::<(String, String)>();
         let (icon_results, mut icon_done) = unbounded::<(String, Option<win32::IconPixels>)>();
         std::thread::Builder::new()
@@ -237,7 +243,7 @@ impl Store {
             ipc,
             hwnd: None,
             pending_present: None,
-            notice: None,
+            notice,
             editing_widgets: false,
             widget_canvas: (3, 5),
             now_playing: None,
@@ -391,6 +397,10 @@ impl Store {
         }
         self.state.windowed = windowed;
         self.save();
+        // Leave the desktop z-order rules before GPUI resizes the window, so the preview does not open behind apps.
+        if let Some(hwnd) = self.hwnd.filter(|_| windowed) {
+            crate::zorder::set_desktop(hwnd, false);
+        }
         window.toggle_fullscreen();
         if let Some(hwnd) = self.hwnd {
             win32::style_shell_window(hwnd, !self.state.windowed);

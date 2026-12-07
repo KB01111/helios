@@ -1,0 +1,159 @@
+# Helios shell takeover and hardening plan
+
+**Goal.** Helios becomes the complete Windows shell, Ryoku-style: one desktop, bar, dock, tray, notification center and switcher that replace Explorer's UI everywhere a person looks. Windows keeps running underneath (Explorer process, Start-up apps, toasts, UAC, Settings), and every takeover can be undone, including after a crash.
+
+**Baseline.** `990da70` on master (December 7, 2026). About 48k lines: the WinUI hub (`src/Helios.Launcher`, about 30k lines of C#), the GPUI desktop (`native/shell`, about 11k lines of Rust), and Helios Core and plugins (`native/crates`, `plugins`). There are 259 C# tests and 139 Rust tests.
+
+## 1. Where Helios stands
+
+### What works today
+
+| Area | State | Lives in |
+| --- | --- | --- |
+| Xbox mode home | Registered (`windows.gamingApp` plus a dev SCCD), routes Game Bar Home and Library, lets you opt into Xbox mode at sign-in, restores the previous home | Hub: `XboxMode.cs`, `Dashboard.HeliosMode.cs` |
+| Helios mode without Xbox mode | Covers the screen full screen, hides `Shell_TrayWnd`, expands work areas, restores them on exit and on the next start after a crash | Hub: `ExplorerTaskbar.cs` |
+| Desktop: bar, clock, icons, widgets, dock | Implemented **twice**: the WinUI desktop (`Dashboard.Desktop.cs`, `.Bar.cs`) and the GPUI desktop (`views/*`) | Both |
+| Command palette | Implemented **twice**: the hub palette (`Dashboard.Palette.cs`, `CommandPalette.cs`) and GPUI Quick Access (`palette.rs`) | Both |
+| Control Center | Implemented **twice**, with different features (the hub has HDR, power mode and tiling; GPUI has brightness and G-Helper) | Both |
+| Alt+Tab ring and frames switcher | Low-level keyboard hook plus DWM thumbnails, polished in #32 | Hub only |
+| Window tiling (dwindle, master, columns) | WinEvent-driven, with pure tested layouts | Hub only |
+| In-game overlay, Xbox button, controller | Implemented | Hub, plus the Game Bar widget |
+| Media, volume OSD, wallpaper | GSMTC, Core Audio callbacks, TranscodedWallpaper watcher | GPUI (media is in both) |
+| Plugins | Sandboxed Wasmtime host in Helios Core over a per-user pipe | Core |
+| Release | The MSIX is built, tagged and published on every push to master | `release.yml` |
+
+### What blocks a complete, correct takeover
+
+1. **Two shells, no owner.** The always-on GPUI desktop and the WinUI desktop draw the same surfaces with different features. In Xbox mode and Helios mode the *hub* is the shell (it is the registered home), and the GPUI desktop starts only from its own opt-in sign-in task in a window. The system hooks (Alt+Tab, tiling, the Xbox button) live in the hub, so they disappear whenever the hub closes, which the GPUI design invites.
+2. **The GPUI desktop is not yet a desktop window.** It opens `WindowKind::Normal` full screen on `cx.primary_display()` only (`main.rs`). Nothing keeps it at the bottom of the z-order, so clicking it raises it over apps. Secondary monitors get nothing, and monitor or DPI changes are not followed.
+3. **There is no tray.** With Explorer's taskbar hidden, notification-area icons (Discord, Steam, OneDrive, VPNs, audio tools) are unreachable. Nothing in the repo hosts or reads `Shell_NotifyIcon`.
+4. **There is no notification center.** Nothing uses `UserNotificationListener`, so with the taskbar gone missed toasts are lost.
+5. **Work areas are emptied instead of reserved.** `ExplorerTaskbar.ExpandWorkAreas` gives maximized windows the whole monitor, so they cover the Helios bar and dock. No AppBar (`SHAppBarMessage`) is registered.
+6. **Crash safety depends on Helios starting again.** The taskbar and work areas come back only on `ProcessExit` or `UnhandledException` in the hub, or on the *next* start. A fail-fast, a kill or a hang leaves the PC without a taskbar until Explorer restarts. Nothing listens for `TaskbarCreated`, so an Explorer restart during Helios mode brings the taskbar back over Helios. The GPUI process has no panic hook, no crash log and no restart.
+7. **The Win key is not handled.** In Helios mode, Win still opens Windows Start over a hidden taskbar. The Win+ chords that the tiler uses are unverified on Xbox-mode builds.
+8. **Distribution is dev-only.** The gaming-home capability uses catalog `FFFF` (Developer Mode). Without an `.appinstaller` feed, installed PCs never update themselves.
+9. **Physical verification is still open.** Section 6 of `docs/architecture/README.md` (Xbox-mode sign-in, sleep and resume, Core restart, real games with PresentMon) has never been run end to end.
+
+## 2. Target architecture
+
+Explorer is never killed. Helios runs over it, hides its UI and replaces each surface with its own. Start-up apps, toast delivery, UAC, File Explorer windows, `ms-settings:` and packaged-app activation all keep working because Explorer is still there. A `Winlogon\Shell` replacement is rejected: it breaks the Run keys, toasts and Store app activation, and nothing would recover the PC after a crash at sign-in.
+
+```text
+helios-gpui-shell.exe — THE shell, always on, per user                 Helios.Launcher.exe — the hub, on demand
+  per-monitor desktop windows (bottom z-order) + bar AppBar + dock         Xbox-mode home entry point (gamingApp)
+  tray host · notification center · Control Center · Quick Access         Games / Play / Settings / in-game overlay
+  session guard: hides Explorer UI, restores on exit/crash/TaskbarCreated  heavy WinRT (HDR, Store library, Game Bar)
+  system hooks: Alt+Tab, Win key, tiling WinEvents, Xbox button? (§3.4)
+              ▲ helios-shell-ipc pipe (protocol v1, extended)  │
+              └────────────────────────────────────────────────┘
+helios-guard.exe — tiny watchdog (or a job-object sentinel): if the shell dies, restore Explorer's taskbar and work
+areas within a second, then restart the shell with backoff
+```
+
+**Recommendation: GPUI is the single shell surface.** It is always on, draws no frames while idle, and is isolated from hub crashes. The WinUI desktop, bar, palette and Control Center are retired once GPUI reaches parity. The hub keeps what WinRT does best and what only it can be: the registered Xbox-mode home, Games and Play, Settings, the in-game overlay and the HDR switching.
+
+## Status (December 7, 2026)
+
+| Item | State |
+| --- | --- |
+| 1.2 Taskbar crash safety | **Done.** `native/shell/helios-guard`, used by `ExplorerTaskbar`, packaged in `HeliosDesktop\`, checked in the MSIX by CI. Verified live: owner killed → taskbar and work area restored, record removed. Explorer-restart re-hide is implemented but not run live. |
+| 1.3 GPUI crash handling | **Done.** `crash.rs` (panic log, abort on UI-thread panic, `RegisterApplicationRestart`, `--restarted` notice) and quarantine of a corrupt `shell-state.json`. |
+| 1.4 Hub items from 2026-11-29 | **Already fixed in code** (scan-vs-pin, stale marker, startup toggle, exception handler). |
+| 1.5 IPC robustness | **Done.** Truncation and corruption test for shell frames. |
+| 1.6 Hook hygiene | **Already satisfied.** The hub's LL hook runs on its own thread and only posts. |
+| 2.1 Z-order | **Done.** `zorder.rs`. Verified live: the desktop sits directly above `Progman`, behind every app. Win+D not yet checked. |
+| 2.5 Win key | **Done** (`winkey.rs`, `winKey` setting). Unit-tested; not exercised live, because the tests send no keystrokes. |
+| 2.6 Session events | **Lock, switch and disconnect done** (`session.rs`). Suspend and resume not added: existing timers recover on their own. |
+| 4.3 Auto-update | **Done.** `scripts/New-AppInstaller.ps1` publishes `Helios.appinstaller` with each release. Needs the `HELIOS_SIGNING_PFX` secret for in-place updates. |
+| 2.2, 2.3, 2.4, Phase 3, 4.1, 4.2, 4.4, Phase 5 | Not started. Next: the spikes (tray hijack, an FSE home that hides itself, GPUI accessibility), then multi-monitor and the AppBar. |
+
+## 3. Plan
+
+Each phase is a set of reviewable PRs that keep CI green. Phases 1 and 2 can run in parallel. Phase 3 depends on the decision in 3.0.
+
+### Phase 1: Harden what ships now (first priority)
+
+1. *(Already in place: the `gpui-shell` job in `windows.yml` runs fmt, clippy, tests, the release build and an MSIX content check on every PR.)*
+2. **Crash safety for the taskbar.**
+   - Add a `TaskbarGuard` record (hidden bars, saved work areas, owner PID) written *before* hiding.
+   - Add a watchdog: a tiny `helios-guard.exe` that waits on the owner's process handle and restores on any exit, including fail-fast and Task Manager kills.
+   - Listen for `RegisterWindowMessage("TaskbarCreated")` to re-hide after an Explorer restart while Helios mode is on.
+   - Tests: kill -9 the owner, `taskkill /f /im explorer.exe` followed by a restart, and a monitor unplugged mid-session.
+3. **GPUI crash handling.** Add a panic hook that writes `shell-crash.log` to the data folder, `RegisterApplicationRestart` (the hub already does this), and a "safe" start after a crash (Windows wallpaper off, widgets default). Replace `unwrap`s on asset and IO paths (`icons.rs:112` and others) with logged fallbacks.
+4. **Hub hardening items still open from the 2026-11-29 plan**: activation races before the presenter is ready, the stale `gaming-home.seen` interpretation, the startup toggle's failure path, scan-versus-pin races in `RefreshLibraryAsync`, and narrowing the global exception handler. Each gets a regression test.
+5. **Resilience tests for the IPC and state files.** Fuzz `helios-ipc` frames and `theme.json` and `shell-state.json` parsing (truncated, oversized, unknown `type`). Write state atomically with temp-plus-rename, and quarantine corrupt files the way `library.db` already is.
+6. **Hook hygiene.** Make sure the low-level keyboard hook callbacks never block (Windows silently drops hooks that time out, per `LowLevelHooksTimeout`), re-install them after a timeout is detected, and log hook loss. Also handle UIPI: elevated windows can't be tiled or hooked, so state that in the UI instead of failing silently.
+
+### Phase 2: Make the GPUI desktop a real desktop (Windows integration)
+
+1. **Z-order.** In desktop mode, handle `WM_WINDOWPOSCHANGING` to stay at `HWND_BOTTOM` (never above app windows, even when clicked) and keep `WS_EX_NOACTIVATE` on non-input regions. Verify Win+D, Show Desktop and Aero Shake. A spike compares bottom-most against parenting to Progman/WorkerW (the Lively Wallpaper approach) before picking one.
+2. **Multi-monitor.** Give each display a desktop window with wallpaper and widgets, and draw the bar and dock on the primary display, configurable per monitor. Follow `WM_DISPLAYCHANGE`, `WM_DPICHANGED` and hot-plug. Desktop windows on unplugged displays close cleanly.
+3. **AppBar instead of emptied work areas.** Register the top bar (and optionally the dock) with `SHAppBarMessage(ABM_NEW/ABM_SETPOS)` so maximized windows stop below the bar. Answer `ABN_FULLSCREENAPP` so the bar steps aside for games and full-screen video. Remove `ExpandWorkAreas` once the AppBar owns the space. Keep the occlusion logic for pausing work.
+4. **Explorer UI takeover owned by the shell.** Move `ExplorerTaskbar` (hide and restore of both tray windows) into the shell plus `helios-guard`, driven by one setting: *Replace the Windows taskbar* (off, Helios mode only, or always). The hub asks the shell over IPC instead of hiding the taskbar itself.
+5. **Win key.**
+   - A lone Win press opens Quick Access or All apps, configurable. It is detected in the LL hook as Win down then Win up with no other key, and the menu-suppression trick stops Start from opening.
+   - All Win+ chords pass through untouched (Win+L, Win+V, Win+Shift+S, Win+G, Win+F11), except the tiler's own chords when tiling is on.
+6. **Session events.** Handle lock and unlock (`WTSRegisterSessionNotification`), suspend and resume (`PowerRegisterSuspendResumeNotification`), Fast User Switching, RDP and a console reconnect (resolution change), and stop all sampling while locked.
+
+### Phase 3: Single shell, then the missing OS surfaces
+
+**3.0 Decision (needs your call): which process owns the always-on system hooks?**
+- **(A, recommended)** Move Alt+Tab, Win key, tiling and Xbox-button handling into the GPUI shell (Rust). The pure layouts in `Helios.Library/Tiling.cs` and `AppSwitcher.cs` port 1:1 with their tests; the `rust-anything` record, diff and gate flow fits. The hub can then really be on demand.
+- **(B)** Keep the hub resident and hidden as a hook host. Less work now, but it keeps the .NET and XAML runtime always resident (100 MB or more) and ties hook uptime to the heaviest process.
+
+Phase 3 items:
+
+1. **Shell parity, then retire the WinUI desktop.** Bring the hub's extras to GPUI: HDR tile, power mode, tiling tile, workspaces as dock desktops, the plugin widgets and activities (render the declarative `ui` nodes in GPUI), and the palette's calculator, path browsing and plugin commands. After that, delete `Dashboard.Desktop/.Bar/.Palette/.ControlCenter` and the "classic Home in a window" preference, which removes roughly 3 to 4k lines and one of the two sources of truth.
+2. **Xbox-mode handoff.** When Windows activates the hub as the gaming home, it makes sure the shell is running (full screen, desktop mode) and presents Play or Games only on request. **Spike first:** does the full screen experience tolerate a home that hides itself or stays minimized, and does it relaunch the home? Record what happens on build 26300+.
+3. **System tray host.** Implement the ManagedShell / Cairo technique:
+   - Register a topmost-ordered `Shell_TrayWnd` so `Shell_NotifyIcon` finds Helios first, and forward every message to Explorer's tray so Explorer stays consistent.
+   - Handle `NIM_ADD/MODIFY/DELETE/SETVERSION`, balloon messages and the click callbacks (`NIN_SELECT`, `WM_CONTEXTMENU`, including version 4 semantics).
+   - Broadcast `TaskbarCreated` so running apps re-add their icons.
+   - Show tray icons as a bar island with overflow.
+   - Highest-risk item: spike it first, in isolation.
+4. **Notification center.** Use `UserNotificationListener` (package identity plus the `userNotificationListener` capability, which needs the user's consent): a history list, dismiss, Do Not Disturb that mirrors Windows Focus, and a badge on the bar. Windows still draws toasts itself, and Helios never suppresses them.
+5. **Network and Bluetooth flyouts.** Add a Wi-Fi network list and connect (`Windows.Devices.WiFi`, the `wiFiControl` capability), plus VPN status. Show paired Bluetooth devices with connect and disconnect, and keep the pairing hand-off to Windows Settings.
+6. **Audio.** Add output device selection (`IPolicyConfig` is undocumented: resolve it at run time and hide the row if it's missing, like the power overlay), per-app volume (`IAudioSessionManager2`) and microphone mute.
+7. **OSDs.** Add brightness (the WMI path already exists) and keyboard layout or IME switching (the Win+Space indicator). Add low-battery and charger-plugged pills.
+8. **Touch and handheld.** Invoke the touch keyboard (TabTip, `ITipInvocation`) for text fields in the shell, add edge swipes for the Control Center and Quick Access, and make the controller drive the GPUI shell (for parity with the hub's `Controller.cs`).
+9. **Virtual desktops.** Filter the dock and switcher by `IVirtualDesktopManager::IsWindowOnCurrentVirtualDesktop` (documented). Optionally map Helios workspaces to virtual desktops.
+10. **Start-menu-class search.** Add recent files (`shell:Recent`) and the Windows Search indexer (`SystemIndex` over OLE DB) behind the palette's existing ranking. Add Settings pages by name (`ms-settings:` URIs).
+
+### Phase 4: Accessibility, performance, release
+
+1. **Accessibility in GPUI.** Check what `gpui-fast` 0.1.20 exposes to UI Automation. If the answer is nothing, a shell is unusable with Narrator: add an AccessKit adapter or a UIA provider for the shell window, and test with Narrator, high contrast and text scaling. **Blocking for "complete".**
+2. **Performance budgets in CI.** Turn the README's targets (idle 0 redraws, hub cold start p95 2 s or less, hidden CPU 0.2% or less) into a scripted, headless check on the release build (the `HELIOS_SHELL_FRAME_LOG` and `HELIOS_INSPECT` paths already exist). Run PresentMon against one reference game with the shell running.
+3. **Auto-update.** Publish an `.appinstaller` next to each release MSIX (an update check on launch, plus background checks), so installed PCs follow releases. Bump the GPUI shell inside the same package so both processes always match protocol versions.
+4. **Production capability.** Apply to Microsoft for a signed SCCD for `gamingHome`. Until it arrives, ship two channels: *Preview* (dev SCCD, Developer Mode, Xbox-mode home) and *Desktop* (no custom capability: Helios mode over Explorer, installable without Developer Mode).
+5. **Native AOT for the hub** (per `native-aot.md`). It matters less once the hub is on demand, so it stays last.
+
+### Phase 5: Physical qualification
+
+One matrix, run on the release candidate and recorded in `docs/xbox-mode-compatibility.md`:
+- Clean install and upgrade.
+- Sign-in to Xbox mode and to Helios mode.
+- Explorer restart, a shell kill and a hub kill, each followed by recovery.
+- Sleep and resume (S3 and Modern Standby).
+- Two monitors, plugged and unplugged.
+- Tray icons from Discord, Steam and OneDrive, and notifications from Teams or Outlook.
+- Games: one Steam, one Xbox, one anti-cheat title, with PresentMon.
+- Narrator.
+- RDP.
+
+## 4. Suggested order of PRs
+
+1. Taskbar crash safety plus `TaskbarCreated` (1.2) and the GPUI panic hook (1.3).
+2. GPUI bottom z-order plus the AppBar (2.1, 2.3).
+3. Spikes, each a throwaway branch with a written result: tray hijack (3.3), the FSE home that hides itself (3.2), GPUI accessibility (4.1).
+4. Decision 3.0, then move the hooks (A) or the resident hub (B).
+5. Multi-monitor (2.2), Win key (2.5), session events (2.6).
+6. Tray host, notification center.
+7. Shell parity, then retire the WinUI desktop.
+8. Flyouts, audio, OSDs, touch, virtual desktops, search.
+9. Accessibility, auto-update, qualification matrix.
+
+## 5. Open questions
+
+- **3.0:** where the always-on hooks live (A: move them into GPUI, recommended; B: a resident hub).
+- **Default for *Replace the Windows taskbar*.** Recommended: on in Helios mode and Xbox mode only, with *always* as an opt-in. With *always*, Helios replaces the taskbar on the regular desktop too.
+- **Retiring the WinUI desktop.** Confirm the hub should lose its own desktop and "classic Home in a window" once GPUI has parity.

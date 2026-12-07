@@ -84,6 +84,8 @@ pub struct ShellState {
     /// The system-wide Quick Access shortcut in GPUI's form (`alt-space`, `ctrl-shift-k`); empty disables the
     /// global shortcut and keeps the in-window fallback (`ctrl-shift-p`). Read at start.
     pub quick_access_shortcut: String,
+    /// What a lone tap of the Windows key does (see `winkey.rs`). Read at start.
+    pub win_key: crate::winkey::WinKeyMode,
 }
 
 impl Default for ShellState {
@@ -99,21 +101,40 @@ impl Default for ShellState {
             widgets: WidgetLayout::default(),
             wallpaper: WallpaperSource::default(),
             quick_access_shortcut: crate::hotkey::DEFAULT.into(),
+            win_key: crate::winkey::WinKeyMode::default(),
         }
     }
 }
 
 impl ShellState {
+    #[cfg(test)]
     pub fn load(path: &Path) -> Self {
-        let read = || -> Option<Self> {
-            if std::fs::metadata(path).ok()?.len() > MAX_FILE_BYTES {
-                return None;
-            }
-            serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+        Self::load_checked(path).0
+    }
+
+    /// Loads the state. A file that exists but cannot be used (too large, not JSON, wrong shape) is moved aside as
+    /// `shell-state.json.corrupt-<seconds>` before the defaults take over, so the next save does not destroy the
+    /// layout someone might still recover by hand; the second value says where it went.
+    pub fn load_checked(path: &Path) -> (Self, Option<PathBuf>) {
+        let Ok(metadata) = std::fs::metadata(path) else {
+            return (Self::default(), None);
         };
-        let mut state = read().unwrap_or_default();
+        let parsed = (metadata.len() <= MAX_FILE_BYTES)
+            .then(|| std::fs::read_to_string(path).ok())
+            .flatten()
+            .and_then(|text| serde_json::from_str::<Self>(&text).ok());
+        let (mut state, quarantined) = match parsed {
+            Some(state) => (state, None),
+            None => {
+                let seconds =
+                    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                let aside = path.with_extension(format!("json.corrupt-{seconds}"));
+                let moved = std::fs::rename(path, &aside).is_ok();
+                (Self::default(), moved.then_some(aside))
+            }
+        };
         state.widgets = std::mem::take(&mut state.widgets).sanitized();
-        state
+        (state, quarantined)
     }
 
     /// Writes through a temporary file, so a crash mid-write never leaves half a file.
@@ -304,7 +325,13 @@ mod tests {
         state.save(&path).unwrap();
         assert_eq!(ShellState::load(&path), state);
         std::fs::write(&path, "{ broken").unwrap();
-        assert_eq!(ShellState::load(&path), ShellState::default());
+        let (loaded, aside) = ShellState::load_checked(&path);
+        assert_eq!(loaded, ShellState::default());
+        // The broken file is kept beside it, not overwritten by the next save.
+        let aside = aside.expect("a damaged state file is moved aside");
+        assert_eq!(std::fs::read_to_string(&aside).unwrap(), "{ broken");
+        assert!(!path.exists());
+        assert_eq!(ShellState::load_checked(&path).1, None, "a missing file is not damage");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

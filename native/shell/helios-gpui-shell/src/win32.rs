@@ -192,6 +192,7 @@ pub fn style_shell_window(hwnd: HWND, desktop: bool) {
         let corners = if desktop { DWMWCP_DONOTROUND } else { DWMWCP_ROUND };
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corners as *const _ as *const c_void, 4);
     }
+    crate::zorder::set_desktop(hwnd, desktop);
 }
 
 /// Clicking the shell's quick controls must not pull focus from the window the user is working in.
@@ -408,6 +409,7 @@ impl TaskWindow {
 
 /// Brings the shell window forward, restoring it if minimized.
 pub fn present_window(hwnd: HWND) {
+    crate::zorder::raise();
     // SAFETY: plain window management calls on our own HWND.
     unsafe {
         if IsIconic(hwnd).as_bool() {
@@ -432,6 +434,7 @@ pub fn focus_task_window(window: &TaskWindow) -> bool {
 /// Brings the shell's own window to the front (restoring it if minimized), for the Quick Access shortcut.
 /// Windows lets the process that received the hotkey take the foreground.
 pub fn bring_forward(hwnd: HWND) {
+    crate::zorder::raise();
     // SAFETY: window management calls on our own window.
     unsafe {
         if IsIconic(hwnd).as_bool() {
@@ -522,6 +525,9 @@ pub fn start_hotkey(
 /// True when the shell's desktop cannot be seen: it is minimized, or the foreground window is maximized or full
 /// screen on the shell's monitor (see `crate::occlusion`). Cheap: a handful of window queries.
 pub fn desktop_occluded(shell: HWND) -> bool {
+    if crate::session::hidden() {
+        return true; // Locked or disconnected: nobody can see it.
+    }
     use windows::Win32::Foundation::RECT;
     use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
     use windows::Win32::UI::WindowsAndMessaging::GetClassNameW;
