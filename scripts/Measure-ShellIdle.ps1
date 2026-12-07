@@ -28,15 +28,16 @@ pwsh scripts/Measure-ShellIdle.ps1 -Shell native/shell/target/release/helios-gpu
 param(
     [Parameter(Mandatory, ParameterSetName = 'Measure')] [string] $Shell,
     [Parameter(Mandatory, ParameterSetName = 'Evaluate')] [string] $Evaluate,
-    [int] $SettleSeconds = 6,
-    [int] $MeasureSeconds = 12,
-    [int] $MaxStartMilliseconds = 5000,
-    [double] $MaxVisibleFps = 3,
+    # Rates are frames and CPU time over the stretch, so a stretch needs some length.
+    [ValidateRange(1, 600)] [int] $SettleSeconds = 6,
+    [ValidateRange(1, 600)] [int] $MeasureSeconds = 12,
+    [ValidateRange(1, 600000)] [int] $MaxStartMilliseconds = 5000,
+    [ValidateRange(0, 1000)] [double] $MaxVisibleFps = 3,
     # CPU budgets are shares of the whole machine (all logical processors), as the release targets define
     # them (docs/superpowers/plans/2026-11-29-helios-xbox-hardening.md); the report also gives one core's share.
-    [double] $MaxVisibleCpuPercent = 0.5,
-    [int] $MaxHiddenFrames = 1,
-    [double] $MaxHiddenCpuPercent = 0.2,
+    [ValidateRange(0, 100)] [double] $MaxVisibleCpuPercent = 0.5,
+    [ValidateRange(0, 100000)] [int] $MaxHiddenFrames = 1,
+    [ValidateRange(0, 100)] [double] $MaxHiddenCpuPercent = 0.2,
     [string] $Report
 )
 

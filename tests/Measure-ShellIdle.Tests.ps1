@@ -32,6 +32,12 @@ try {
     # The software-rendering runner's visible CPU: over the PC budget, within the one CI passes.
     Test-Verdict 'warp-pc' @{ 'visible.cpuPercent' = 1.17 } @{} 1 '1.17% of the machine on the quiet visible desktop'
     Test-Verdict 'warp-ci' @{ 'visible.cpuPercent' = 1.17 } @{ MaxVisibleCpuPercent = 3 } 0 'Within budget.'
+
+    # A stretch with no length would divide by zero: refused before any shell starts.
+    $refused = $false
+    try { & $script -Shell 'not-started.exe' -MeasureSeconds 0 }
+    catch [System.Management.Automation.ParameterBindingException] { $refused = $true }
+    if (-not $refused) { throw 'zero-second stretch: expected a parameter error.' }
 }
 finally {
     Remove-Item $folder -Recurse -Force -ErrorAction SilentlyContinue
