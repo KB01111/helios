@@ -183,48 +183,88 @@ GPUI is the way in to what you do every day; only deep settings start the WinUI 
 ## Taskbar guard
 
 `helios-guard.exe` (`native/shell/helios-guard`, shipped beside the shell in `HeliosDesktop\`) owns hiding Explorer's
-taskbars while Helios replaces them. The process that takes over starts
-`helios-guard --owner <pid> --record <data>\taskbar-guard.json [--reserve <top>,<bottom>] --release <event>` and
-signals that event to end it. Each guard gets its own event (`Local\HeliosTaskbarGuard.Release.<pid>.<n>`), kept open
-until that guard exits, so a guard still restoring for an earlier session never loses its signal and a new guard never
-sees it. Two processes take over today:
+taskbar while Helios replaces it. It is the only thing that changes the taskbar: the hub has no in-process fallback in
+a packaged build. The process that takes over starts
 
-- the hub, in Helios mode without Xbox mode, with no reserve (the hub covers the screen);
-- this shell, while it is the full-screen desktop and *Replace the Windows taskbar* is on (`replaceTaskbar`, off by
-  default, toggled from Quick Access). The shell reserves its bar and dock in physical pixels (`takeover.rs`): the
-  space it keeps clear for its own content (the bar and the margin under it; the dock, its margin and
-  `dockClearance`), plus an 8 px gap. It restarts the guard when the display scale or the theme's bar and dock sizes
-  change, and releases it when it becomes a window.
+`helios-guard --owner <pid> --kind desktop|hub --record <data>	askbar-guard.json [--reserve <top>,<bottom>] --release <event> --ack <event> [--peek <event>]`
 
-A new guard waits up to 3 s for one that is still finishing, then exits as busy. Both owners notice: the hub starts
-another (a few times) and then falls back to hiding in-process; the shell looks again after 4 s and retries likewise.
+and signals the release event to end it. Each guard gets its own events (`Local\HeliosTaskbarGuard.{Release,Ack,Peek}.<pid>.<n>`).
+
+### One owner, bounded phases
+
+A session has one takeover owner. The record names its kind (`desktop` or `hub`), and a guard for the other kind exits
+6 (*other owner*) without touching anything while that owner and its guard live, so Helios Desktop and Gaming/Home are
+mutually exclusive. The phases are journaled in the record (v2, `plan.rs`) before each one starts:
+
+| Phase | Entered when | Leaves to |
+| --- | --- | --- |
+| inactive | no record | preparing (start) |
+| preparing | the original state is on disk, before any change | active (verified), restoring (failure, release or a 5 s deadline) |
+| active | the guard has checked from outside that the primary taskbar is hidden, auto-hide is on, the app bars are registered and the work area sits inside the monitor clear of the reserve | restoring |
+| restoring | release, owner gone, failure or user change | inactive (verified restore: record deleted), or stays restoring with the record kept |
+
+The owner waits up to 10 s for the ack event, which the guard signals only after the *active* check; until then the
+shell reports *Preparing*. No ack, or a guard that ends unasked, counts as a failed start. Three failed starts in a
+row turn the takeover off and return the shell to a window (`FailureBudget`, `takeover.rs`); the hub leaves Helios
+mode (`TaskbarTakeover.OnGuardExit`). A guard that is merely busy is retried.
+
+The guard journals the original auto-hide state, then the state it is about to apply, before changing anything. On
+restore it writes the original back only if the taskbar is still in the state it applied: a user who changed the
+taskbar setting meanwhile keeps their choice, and a guard that sees that change while active exits 9 (*user
+changed*) and turns the takeover off. A restore is verified (taskbar visible, state as expected) before the record
+is deleted; otherwise the record stays, marked restoring, for the next recovery.
+
+Only the primary taskbar is hidden. Secondary taskbars stay visible (a hidden one is shown), so no display is ever
+left without a taskbar it has no replacement for.
+
+Exit codes: 0 restored, 2 bad arguments, 3 busy, 4 owner gone (a stale record was restored), 5 setup failed, 6 other
+owner, 7 no Explorer (none within 5 s of start), 8 not verified (the 5 s *preparing* deadline passed), 9 user
+changed, 10 restore incomplete (record kept), 12 recovered.
+
+### Mechanics
 
 Work areas are never written directly: Explorer recomputes them from the registered app bars and undoes a direct
 `SPI_SETWORKAREA` within a second. The guard works with that machinery instead. It:
 
-- switches Explorer's taskbar to auto-hide (`ABM_SETSTATE`), so the taskbar reserves nothing, writing the original
-  state to the record first. Until the record is on disk it changes nothing and tries again every 2 s;
-- hides `Shell_TrayWnd` and every `Shell_SecondaryTrayWnd` with `ShowWindowAsync`, because Explorer can be busy for a
-  second after the state change and the guard must stay free to notice its owner ending;
+- switches Explorer's taskbar to auto-hide (`ABM_SETSTATE`), so the taskbar reserves nothing;
+- hides `Shell_TrayWnd` with `ShowWindowAsync`, because Explorer can be busy for a second after the state change and
+  the guard must stay free to notice its owner ending;
 - registers a hidden app bar per reserved edge of the primary monitor (`ABM_NEW`, `ABM_QUERYPOS`, `ABM_SETPOS`), so
-  Windows itself keeps maximized windows between the Helios bar and the dock. It settles them again on
-  `ABN_POSCHANGED` and after display changes, and retries an edge Windows refused to register;
+  Windows itself keeps maximized windows between the Helios bar and the dock, settles them again on
+  `ABN_POSCHANGED`, and gives up on an edge after 3 refused registrations (the verification then fails rather than
+  claiming success);
 - is per-monitor DPI aware, so the rectangles it registers are physical pixels;
-- re-hides a taskbar that Explorer shows again:
-  - after an Explorer restart (`TaskbarCreated`), when it also registers its app bars again, since Explorer forgets
-    them;
-  - after a display change;
-  - whenever Explorer shows a tray window (an out-of-context `EVENT_OBJECT_SHOW` hook on Explorer only);
-- restores everything as soon as the owner's process handle is signaled: it removes the app bars, shows the taskbars
-  and puts back the original auto-hide state. A fail-fast, a hang killed from Task Manager or a crash never leaves
-  the PC without a taskbar;
-- runs once per session (`Local\HeliosTaskbarGuard`) and logs to `taskbar-guard.log`.
+- re-hides and re-verifies after an Explorer restart (`TaskbarCreated`, when it also registers its app bars again),
+  a display change (`WM_DISPLAYCHANGE`, which also covers a new primary monitor), resume from sleep
+  (`PBT_APMRESUMEAUTOMATIC`) and whenever Explorer shows the tray window (an out-of-context `EVENT_OBJECT_SHOW` hook);
+  waits up to 30 s for a missing Explorer before giving up on the session;
+- restores as soon as the owner's process handle is signaled (pid and start time identify the owner, so a reused pid
+  is not mistaken for it), with a 1 s budget while the session is ending;
+- runs once per session (`Local\HeliosTaskbarGuard`) and logs each phase, with its timing, to `taskbar-guard.log`.
 
-If the guard itself is killed, the next guard adopts the record it finds, and the hub puts the recorded taskbar state
-back (`ExplorerTaskbar.RecoverAbandoned`) when it next leaves Helios mode, starts, or sees its guard end unasked. A
-record that cannot be read at that moment is kept for the next try; a damaged one is removed once the taskbars are
-shown. Development builds without the guard keep the hub's in-process
-path, which also switches to auto-hide and back.
+**Taskbar and tray icons** (Quick Access, or the shell's peek event) shows Explorer's taskbar for 12 s, extended
+while an Explorer window is in front (60 s at most), so tray icons and notifications stay reachable without faking
+them.
+
+### Getting back to Windows
+
+- **Return to Windows**, in the Helios and Power menus and Quick Access, or **Ctrl+Alt+Shift+W** (a registered hot
+  key, so nothing else is swallowed): releases the takeover and turns the shell into a minimized window.
+- **Helios Recovery**, a Start entry, or `helios-recover` from Run or a terminal: the guard with no arguments. It
+  works with Helios Desktop and the hub both closed: it finds every Helios record (the package's LocalState,
+  `%LOCALAPPDATA%\HeliosLauncher`, `HELIOS_DATA_DIR`), asks a live guard to let go and waits for it, restores a
+  record whose owner or guard is gone, and leaves `taskbar-recovered.json` so Helios Desktop starts with *Replace
+  the Windows taskbar* off until the user turns it on again. While the shell runs, Quick Access finds Helios Recovery
+  like any other app and Win+R reaches `helios-recover`; once the shell is gone its Windows-key hook is gone too, so
+  a tap of Win opens Start.
+- **Both dead**: the next start of the shell (`--recover --only-stale`) or of the hub (`RecoverAbandoned`) restores a
+  record whose owner and guard are gone; a guard killed alone is adopted by the next guard, which restores the true
+  original.
+- Corrupt records are moved aside as `taskbar-guard.json.corrupt-<seconds>` and the taskbar is shown.
+
+The takeover is opt-in (`replaceTaskbar` is off by default) and the sign-in task starts the shell windowed.
+`scripts/Test-TakeoverRecovery.ps1 -Guard <exe> -Disposable` times each of these routes against a 5 s budget on a
+throw-away PC; CI runs it on its runner and uploads `takeover-recovery`. It refuses to run without `-Disposable`.
 
 ### Secondary displays
 
