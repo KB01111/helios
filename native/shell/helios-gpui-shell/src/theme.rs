@@ -262,7 +262,8 @@ pub fn card_header(t: &Theme, glyph: &'static str, title: &'static str, hue: Hue
         .flex_none()
         .items_center()
         .justify_between()
-        .h(px(24.))
+        // At least 24 px, and taller when Text size scales the title past it, so a large title is not clipped.
+        .min_h(px(24.))
         .child(
             div()
                 .flex()

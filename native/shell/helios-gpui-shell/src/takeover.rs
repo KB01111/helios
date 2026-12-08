@@ -330,7 +330,7 @@ fn guard_path() -> std::io::Result<PathBuf> {
 /// Runs `helios-guard --recover --quiet` with `extra` arguments on a worker thread: at start, when the takeover is
 /// off, to restore a record a crashed shell and guard both left (`--only-stale`); and after the failure budget is
 /// spent with this shell's own guard dead (`--no-marker`).
-pub fn recover_in_background(data_dir: &Path, extra: Vec<String>) {
+pub fn recover_in_background(data_dir: &Path, runs: Vec<Vec<String>>) {
     let record = data_dir.join(RECORD_FILE_NAME);
     if !record.exists() {
         return;
@@ -339,12 +339,15 @@ pub fn recover_in_background(data_dir: &Path, extra: Vec<String>) {
     let _ = std::thread::Builder::new().name("helios-shell-recover".into()).spawn(move || {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let _ = Command::new(guard)
-            .args(["--recover", "--quiet", "--kind", "desktop", "--record"])
-            .arg(record)
-            .args(extra)
-            .creation_flags(CREATE_NO_WINDOW)
-            .status();
+        // One run per guard on record, one after another: each takes the record's mutex in turn.
+        for extra in runs {
+            let _ = Command::new(&guard)
+                .args(["--recover", "--quiet", "--kind", "desktop", "--record"])
+                .arg(&record)
+                .args(extra)
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+        }
     });
 }
 

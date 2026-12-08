@@ -23,6 +23,13 @@ $root = Split-Path $PSScriptRoot -Parent
 $project = Join-Path $root 'src/Helios.Launcher/Helios.Launcher.csproj'
 $manifest = Join-Path $root 'src/Helios.Launcher/Package.appxmanifest'
 $packages = Join-Path $root 'src/Helios.Launcher/AppPackages'
+# The build rewrites the manifest and clears AppPackages in this checkout, so two builds at once would package each
+# other's manifest. One build per checkout: a second one stops instead of producing a wrong package.
+$key = [BitConverter]::ToString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($root.ToLowerInvariant()))).Replace('-', '').Substring(0, 16)
+$lock = [Threading.Mutex]::new($false, "Local\HeliosBuildPackage-$key")
+$locked = $false
+try { $locked = $lock.WaitOne(0) } catch [Threading.AbandonedMutexException] { $locked = $true }
+if (-not $locked) { throw 'Another package build is running in this checkout. Run Desktop and Xbox builds one after the other.' }
 $original = [IO.File]::ReadAllBytes($manifest)
 try {
     if (Test-Path $packages) { Remove-Item $packages -Recurse -Force }
@@ -33,6 +40,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "The $Channel package build failed ($LASTEXITCODE)." }
 } finally {
     [IO.File]::WriteAllBytes($manifest, $original)
+    $lock.ReleaseMutex()
+    $lock.Dispose()
 }
 $built = @(Get-ChildItem $packages -Recurse -Filter 'Helios.Launcher_*_x64.msix')
 if ($built.Count -ne 1) { throw "Expected one launcher MSIX, found $($built.Count)." }

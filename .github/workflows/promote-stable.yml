@@ -129,20 +129,28 @@ jobs:
           if ($manifest.Package.Identity.Publisher -ne $cert.Subject) {
             throw "The manifest Publisher '$($manifest.Package.Identity.Publisher)' is not the certificate subject '$($cert.Subject)'."
           }
-          # The previous stable must share the publisher, or installed copies would refuse this update.
-          $previous = gh api "repos/$env:GITHUB_REPOSITORY/releases/latest" 2>$null | ConvertFrom-Json
-          if ($previous -and $previous.tag_name) {
+          # The previous stable must share the publisher, or installed copies would refuse this update. Only a confirmed
+          # "no stable release yet" (404) skips the check; any other failure stops here, never skips it.
+          $lookup = gh api "repos/$env:GITHUB_REPOSITORY/releases/latest" 2>&1
+          $lookupCode = $LASTEXITCODE
+          $lookupText = ($lookup | Out-String).Trim()
+          if ($lookupCode -ne 0) {
+            if ($lookupText -notmatch 'HTTP 404|Not Found') { throw "Could not look up the previous stable release (exit $lookupCode): $lookupText" }
+            Write-Output 'No stable release exists yet: this is the first stable, so there is no previous signer to match.'
+          } else {
+            $previous = $lookupText | ConvertFrom-Json
+            if (-not $previous.tag_name) { throw "The previous stable lookup returned no tag_name: $lookupText" }
             $asset = $previous.assets | Where-Object { $_.name -like 'Helios-Desktop-*-x64.msix' } | Select-Object -First 1
-            if ($asset) {
-              New-Item -ItemType Directory -Force previous | Out-Null
-              gh release download $previous.tag_name --repo $env:GITHUB_REPOSITORY --dir previous --pattern $asset.name
-              $signer = (Get-AuthenticodeSignature "previous/$($asset.name)").SignerCertificate
-              if (-not $signer -or $signer.Subject -ne $cert.Subject) { throw "The previous stable $($previous.tag_name) is signed by '$($signer.Subject)', not '$($cert.Subject)'." }
-              if ($signer.Thumbprint -notin $pinned) { throw "The previous stable was signed with $($signer.Thumbprint), which is no longer pinned. Keep it in HELIOS_SIGNING_THUMBPRINTS while it is the latest stable." }
-            }
+            if (-not $asset) { throw "The previous stable $($previous.tag_name) has no Desktop package to compare signers with." }
+            New-Item -ItemType Directory -Force previous | Out-Null
+            gh release download $previous.tag_name --repo $env:GITHUB_REPOSITORY --dir previous --pattern $asset.name
+            if ($LASTEXITCODE -ne 0) { throw "Could not download the previous stable package $($asset.name)." }
+            $signer = (Get-AuthenticodeSignature "previous/$($asset.name)").SignerCertificate
+            if (-not $signer -or $signer.Subject -ne $cert.Subject) { throw "The previous stable $($previous.tag_name) is signed by '$($signer.Subject)', not '$($cert.Subject)'." }
+            if ($signer.Thumbprint -notin $pinned) { throw "The previous stable was signed with $($signer.Thumbprint), which is no longer pinned. Keep it in HELIOS_SIGNING_THUMBPRINTS while it is the latest stable." }
           }
           Write-Output "Signing as $($cert.Subject) ($($cert.Thumbprint)), valid until $($cert.NotAfter)."
-          # A first stable has no releases/latest; that lookup's exit code is not this step's result.
+          # A first stable's 404 lookup is handled above; its exit code is not this step's result.
           $global:LASTEXITCODE = 0
 
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5

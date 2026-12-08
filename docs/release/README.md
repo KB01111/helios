@@ -38,8 +38,9 @@ A preview is never marked *latest* and carries **no update feed**, so installed 
 
 ## 3. Stable (`promote-stable.yml`, run by a maintainer)
 
-Run **Actions → Promote to stable → Run workflow** with the preview's tag (`v0.5.3`) and its full commit SHA. Every
-check up to step 7 stops the workflow before anything is published:
+Run **Actions → Promote to stable → Run workflow** with the preview's tag (`v0.5.3`) and its full commit SHA. Steps 1
+to 6 only check and build: a failure there publishes nothing. Step 7 changes the public release in stages, so it can
+stop partway (see *Recovery after a failure in step 7* below):
 
 1. The tag points at that SHA, the SHA is on master, the release is a published preview, and its `build-info.json`
    names the same SHA and version and a real (not throwaway) signer.
@@ -50,7 +51,8 @@ check up to step 7 stops the workflow before anything is published:
    - `HELIOS_SIGNING_PFX` is set (never a throwaway certificate).
    - Its thumbprint is in `HELIOS_SIGNING_THUMBPRINTS`, and it is valid for at least another week.
    - Its subject equals the manifest `Publisher`.
-   - The current stable release was signed by the same subject with a pinned thumbprint.
+   - The current stable release was signed by the same subject with a pinned thumbprint. A lookup that fails for any
+     reason other than "there is no stable release yet" (404) stops the promotion; it never skips this check.
 5. It rebuilds the Desktop package from that SHA, signs and timestamps it, and runs `signtool verify /pa`. That
    check uses the runner's default trust and imports nothing, so a certificate that a standard user's PC would not
    trust fails here.
@@ -60,7 +62,17 @@ check up to step 7 stops the workflow before anything is published:
    - mark the release non-prerelease and **latest**;
    - fetch `releases/latest/download/Helios-Desktop.appinstaller` and confirm it serves the exact MSIX it signed.
 
-That last check is the one step that runs **after** publication. If it fails (it retries for about five minutes), the
+### Recovery after a failure in step 7
+
+Step 7 uploads and replaces assets on the public preview release, then removes the Xbox package and any preview
+certificate, then marks the release stable and latest. If it stops between those actions, the release is **partly
+changed but still a preview**: it may already carry the stable feed and MSIX next to the Xbox package. It is not
+latest, so installed copies do not follow it. Fix the cause (the job log names the failing call) and run **Promote to
+stable** again with the same tag and SHA. That is safe because the preview check still passes, the uploads use
+`--clobber`, and the removal of the Xbox package ignores one that is already gone. Do not hand-edit assets unless the
+rerun keeps failing.
+
+If the promotion finished and the last check (the feed check) fails (it retries for about five minutes), the
 release is already stable and latest, so running the promotion again fails its preview check. To recover:
 
 1. Open the release and confirm it carries `Helios-Desktop-<v>-x64.msix`, `Helios-Desktop.appinstaller` and
@@ -68,9 +80,15 @@ release is already stable and latest, so running the promotion again fails its p
 2. Run **Promote to stable** again with the same tag and SHA and **verify_published** checked. That mode changes
    nothing: it checks that the release is the latest stable for that SHA, then repeats the feed check against the
    hash in its `build-info.json`.
-3. If the feed still serves something else, mark the previous stable as latest again
-   (`gh release edit <previous tag> --latest`) so installed copies keep following a verified feed, and investigate
-   before promoting again.
+3. If the feed still serves something else, withdraw this release:
+   - there is a previous stable: mark it as latest again (`gh release edit <previous tag> --latest`), so installed
+     copies keep following a verified feed;
+   - **this was the first stable**: there is nothing to fall back to, so make the release a preview again
+     (`gh release edit <tag> --prerelease --latest=false`). `releases/latest` then has no release and the feed URL
+     stops resolving. Also delete its `Helios-Desktop.appinstaller` asset (`gh release delete-asset <tag>
+     Helios-Desktop.appinstaller --yes`) so a later look at the release does not find an unverified feed.
+
+   Investigate before promoting again.
 
 ### One-time setup (maintainer)
 

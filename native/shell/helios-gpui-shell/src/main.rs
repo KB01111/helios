@@ -295,8 +295,11 @@ fn main() {
         fonts::register(cx);
         let installed_fonts = cx.text_system().all_font_names();
         let base = theme::resolve_fonts(theme, &installed_fonts);
+        // The settings the first theme is adapted to: the watcher below compares against these, not against a later
+        // read, so a change between here and the watcher's start is still noticed.
+        let initial_access = access::system();
         cx.set_global(ThemeGlobal {
-            theme: Arc::new(access::adapt(base.clone(), &access::system())),
+            theme: Arc::new(access::adapt(base.clone(), &initial_access)),
             base: Arc::new(base),
             installed_fonts,
             path: theme_path.clone(),
@@ -340,7 +343,7 @@ fn main() {
         let (access_changes, mut access_pokes) = futures::channel::mpsc::unbounded::<()>();
         access::watch(access_changes);
         cx.spawn(async move |cx| {
-            let mut last = access::system();
+            let mut last = initial_access;
             while access_pokes.next().await.is_some() {
                 cx.background_executor().timer(Duration::from_millis(250)).await;
                 while access_pokes.try_recv().is_ok() {}
