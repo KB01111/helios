@@ -4,14 +4,18 @@
 //!
 //! The shell window registers for `WM_WTSSESSION_CHANGE`; the window subclass in `zorder.rs` forwards it here.
 
+use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{CloseHandle, HWND};
 use windows::Win32::System::RemoteDesktop::{
     NOTIFY_FOR_THIS_SESSION, WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK, WTSDisconnected, WTSFreeMemory, WTSINFOEXW,
     WTSQuerySessionInformationW, WTSRegisterSessionNotification, WTSSessionInfoEx,
 };
-use windows::core::PWSTR;
+use windows::Win32::System::Threading::{OpenEventW, SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject};
+use windows::Win32::UI::WindowsAndMessaging::IsWindow;
+use windows::core::{PWSTR, w};
 
 static HIDDEN: AtomicBool = AtomicBool::new(false);
 
@@ -37,13 +41,65 @@ pub fn hidden_after(reason: u32, hidden: bool, now: impl FnOnce() -> Option<bool
 
 pub fn register(hwnd: HWND) {
     // SAFETY: registers our own window for this session's notifications; it is unregistered with the window.
-    unsafe {
-        let _ = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
+    if unsafe { WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) }.is_err() {
+        // At logon the shell can start before Remote Desktop Services is ready, and the call then fails with
+        // RPC_S_INVALID_BINDING. Microsoft's remedy is to wait for Global\TermSrvReadyEvent and call again.
+        let hwnd = hwnd.0 as isize;
+        if let Err(error) =
+            std::thread::Builder::new().name("session-notification-retry".into()).spawn(move || retry_register(hwnd))
+        {
+            eprintln!("helios-gpui-shell: cannot retry the session notification registration ({error})");
+        }
     }
-    // A session locked before the registration sends no notification for it, so start from its present state. A lock
-    // or unlock that raced the query arrives as a notification afterwards and wins.
+    refresh_hidden();
+}
+
+/// A session locked before the registration sends no notification for it, so start from its present state. A lock
+/// or unlock that raced the query arrives as a notification afterwards and wins.
+fn refresh_hidden() {
     if let Some(hidden) = hidden_now() {
         HIDDEN.store(hidden, Ordering::Relaxed);
+    }
+}
+
+const RETRY_ATTEMPTS: u32 = 10;
+const RETRY_DELAY: Duration = Duration::from_secs(3);
+
+/// Registers once Remote Desktop Services is ready, off the UI thread. `hwnd` is the raw window handle, which is not
+/// `Send`; the retries stop if the window is destroyed meanwhile.
+fn retry_register(hwnd: isize) {
+    let hwnd = HWND(hwnd as *mut c_void);
+    // SAFETY: opens a named event for waiting only and closes it; it exists once Remote Desktop Services is ready.
+    unsafe {
+        match OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, w!("Global\\TermSrvReadyEvent")) {
+            Ok(event) => {
+                WaitForSingleObject(event, RETRY_DELAY.as_millis() as u32 * RETRY_ATTEMPTS);
+                let _ = CloseHandle(event);
+            }
+            // No event to wait on: give the service a moment to come up instead.
+            Err(_) => std::thread::sleep(RETRY_DELAY),
+        }
+    }
+    let mut last_error = None;
+    for attempt in 0..RETRY_ATTEMPTS {
+        // SAFETY: only asks whether the handle still names a window.
+        if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+            return;
+        }
+        // SAFETY: as in `register`.
+        match unsafe { WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) } {
+            Ok(()) => {
+                refresh_hidden();
+                return;
+            }
+            Err(error) => last_error = Some(error),
+        }
+        if attempt + 1 < RETRY_ATTEMPTS {
+            std::thread::sleep(RETRY_DELAY);
+        }
+    }
+    if let Some(error) = last_error {
+        eprintln!("helios-gpui-shell: session lock/unlock notifications unavailable ({error})");
     }
 }
 
