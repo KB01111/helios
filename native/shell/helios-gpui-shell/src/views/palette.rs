@@ -10,7 +10,7 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Animation, AnimationExt, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, FontWeight,
-    ImageSource, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, ScrollHandle,
+    ImageSource, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, Role, ScrollHandle,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, ease_out_quint, img, point, px,
 };
 use helios_ipc::shell::ShellMode;
@@ -26,6 +26,7 @@ const ROW_HEIGHT: f32 = 48.;
 const VISIBLE_ROWS: usize = 8;
 const LIMIT: usize = 60;
 const MAX_QUERY: usize = 96;
+const PLACEHOLDER: &str = "Search apps, windows, folders, files and settings";
 /// Apps on the empty palette, after windows and projects: the dock's and the desktop's pins.
 const FEATURED_APPS: usize = 8;
 
@@ -596,6 +597,7 @@ impl Render for Palette {
         };
         let selected_kind = self.results.get(self.selected).map(|e| e.kind);
         let accent = hsla(t.color.accent);
+        let count = self.results.len();
         let rows = self
             .results
             .iter()
@@ -604,6 +606,15 @@ impl Render for Palette {
                 let selected = index == self.selected;
                 div()
                     .id(ElementId::NamedInteger("palette-row".into(), index as u64))
+                    .role(Role::ListBoxOption)
+                    .aria_label(entry.title.clone())
+                    .aria_description(format!("{}, {}", kind_label(entry.kind), entry.detail))
+                    .aria_selected(selected)
+                    .aria_position_in_set(index + 1)
+                    .aria_size_of_set(count)
+                    // Typing stays on the field; the highlighted result is what a screen reader announces.
+                    // gpui-fast marks this row as the active descendant of its focused ancestor (the field), not of itself.
+                    .when(selected, |row| row.aria_active_descendant())
                     .h(px(ROW_HEIGHT))
                     .flex_none()
                     .px(px(10.))
@@ -653,11 +664,7 @@ impl Render for Palette {
             })
             .collect::<Vec<_>>();
         let empty = rows.is_empty();
-        let query: SharedString = if self.query.is_empty() {
-            "Search apps, windows, folders and commands".into()
-        } else {
-            self.query.clone().into()
-        };
+        let query: SharedString = if self.query.is_empty() { PLACEHOLDER.into() } else { self.query.clone().into() };
         let enter_hint: &'static str = match selected_kind {
             Some(Kind::Window) => "Switch",
             Some(Kind::Project) => "Open",
@@ -678,6 +685,12 @@ impl Render for Palette {
             .child(
                 div()
                     .id("palette")
+                    .role(Role::ComboBox)
+                    .aria_label("Quick Access")
+                    .aria_value(self.query.clone())
+                    .aria_placeholder(PLACEHOLDER)
+                    // The results list is always in the tree ("No results" when empty); an empty one counts as collapsed.
+                    .aria_expanded(!self.results.is_empty())
                     .key_context("QuickAccess")
                     .track_focus(&self.focus)
                     .on_key_down(cx.listener(Self::on_key))
@@ -745,6 +758,8 @@ impl Render for Palette {
                     .child(
                         div()
                             .id("palette-results")
+                            .role(Role::ListBox)
+                            .aria_label(if empty { "No results" } else { "Results" })
                             .max_h(px(ROW_HEIGHT * VISIBLE_ROWS as f32 + 16.))
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll)

@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, Context, ElementId, Entity, FontWeight, Hsla, ImageSource, InteractiveElement, IntoElement, MouseButton,
-    ObjectFit, ParentElement, Render, StatefulInteractiveElement, Styled, StyledImage, Subscription, Task, Window, div,
-    img, linear_color_stop, linear_gradient, px,
+    ObjectFit, ParentElement, Render, Role, StatefulInteractiveElement, Styled, StyledImage, Subscription, Task,
+    Window, div, img, linear_color_stop, linear_gradient, px,
 };
 
 use super::widgets::tooltip;
@@ -101,6 +101,8 @@ fn play_button(t: &helios_theme::Theme, playing: bool, size: f32, store: Entity<
     let focus_glow = glow(t);
     div()
         .id("media-play")
+        .role(Role::Button)
+        .aria_label(if playing { "Pause" } else { "Play" })
         .tab_index(0)
         .flex_none()
         .size(px(size))
@@ -134,19 +136,26 @@ fn transport_button(
     let focus_glow = glow(t);
     div()
         .id(id.into())
+        .role(Role::Button)
+        .aria_label(label)
+        // gpui-fast 0.1.20 has no disabled state for accessibility (see "Accessibility" in gpui-shell.md); until it
+        // does, a disabled button says so in its description, like disabled menu items.
+        .when(!enabled, |button| button.aria_description("Unavailable"))
         .size(px(28.))
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
         .rounded(px(t.metrics.control_radius))
+        .border_1()
+        .border_color(gpui::transparent_black())
         .tooltip(tooltip(label))
         .when(enabled, |this| {
             this.tab_index(0)
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover_fill))
                 .active(move |s| s.bg(hover_fill.opacity(0.4)))
-                .focus_visible(move |s| s.border_1().border_color(focus_ring).shadow(focus_glow.clone()))
+                .focus_visible(move |s| s.border_color(focus_ring).shadow(focus_glow.clone()))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(move |_, window, cx| on_activate(window, cx))
         })
@@ -274,9 +283,13 @@ impl Render for MediaCard {
         let chip_glow = glow(&t);
         let player_chip = div()
             .id("media-player")
+            .role(Role::Button)
+            .aria_label("Show the player")
             .tab_index(0)
             .rounded(px(t.metrics.control_radius))
-            .focus_visible(move |s| s.border_1().border_color(chip_ring).shadow(chip_glow.clone()))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .focus_visible(move |s| s.border_color(chip_ring).shadow(chip_glow.clone()))
             .child(
                 chip(&t)
                     .max_w(px(150.))

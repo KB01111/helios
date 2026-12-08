@@ -6,8 +6,8 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext, Context, ElementId, FocusHandle, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred,
-    div, px,
+    MouseButton, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, anchored,
+    deferred, div, px,
 };
 use helios_theme::Theme;
 
@@ -88,9 +88,11 @@ impl MenuState {
 }
 
 /// A context menu drawn above everything else. Choosing an item, Escape, or clicking outside closes it.
+/// `label` names the menu for screen readers ("Firefox options", "Power"): several surfaces share this one.
 pub fn render_menu(
     t: &Theme,
     id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
     menu: &MenuState,
     items: Vec<MenuItem>,
     close: impl Fn(&mut Window, &mut App) + 'static,
@@ -100,10 +102,18 @@ pub fn render_menu(
     let selected = menu.selected.get().filter(|index| enabled.contains(index)).or_else(|| enabled.first().copied());
     menu.selected.set(selected);
     let selection = menu.selected.clone();
+    let count = items.len();
     let rows = items.iter().cloned().enumerate().map(|(index, item)| {
         let close = close.clone();
         div()
             .id(ElementId::NamedInteger(SharedString::from("menu-item"), index as u64))
+            .role(Role::MenuItem)
+            .aria_label(item.label.clone())
+            .aria_position_in_set(index + 1)
+            .aria_size_of_set(count)
+            .when(!item.enabled, |row| row.aria_description("Unavailable"))
+            // The menu keeps keyboard focus; the highlighted row is what a screen reader announces.
+            .when(item.enabled && selected == Some(index), |row| row.aria_active_descendant())
             .h(px(28.))
             .px(px(10.))
             .flex()
@@ -133,6 +143,8 @@ pub fn render_menu(
         anchored().position(menu.anchor).snap_to_window_with_margin(px(8.)).child(
             div()
                 .id(id)
+                .role(Role::Menu)
+                .aria_label(label)
                 .track_focus(&menu.focus)
                 .on_action(move |_: &crate::CloseOverlay, window, cx| {
                     cx.stop_propagation();
@@ -190,7 +202,31 @@ impl EnabledHover for gpui::Stateful<gpui::Div> {
     }
 }
 
-/// A 28×28 icon button with the control radius, a faint hover fill and a tooltip.
+/// Arrow keys in a tab list (the mode tabs): the index to select after `key`, or `None` for any other key. Wraps.
+pub fn tab_step(key: &str, current: usize, count: usize) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+    match key {
+        "left" | "up" => Some((current + count - 1) % count),
+        "right" | "down" => Some((current + 1) % count),
+        "home" => Some(0),
+        "end" => Some(count - 1),
+        _ => None,
+    }
+}
+
+/// [`tab_step`] for a key press in a tab list: modified keys (Ctrl+Right and the like) belong to someone else.
+pub fn tab_key(keystroke: &gpui::Keystroke, current: usize, count: usize) -> Option<usize> {
+    let modifiers = &keystroke.modifiers;
+    if modifiers.control || modifiers.alt || modifiers.shift || modifiers.platform {
+        return None;
+    }
+    tab_step(&keystroke.key, current, count)
+}
+
+/// A 28×28 icon button with the control radius, a faint hover fill and a tooltip. A tab stop: Enter and Space press
+/// it once focused.
 pub fn icon_button(
     t: &Theme,
     id: impl Into<ElementId>,
@@ -199,8 +235,19 @@ pub fn icon_button(
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
     let hover_fill = gpui::white().opacity(0.08);
+    let label = label.into();
     div()
         .id(id.into())
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .tab_index(0)
+        // The 1px border is always there (transparent) so the focus ring only recolours it and nothing shifts.
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .focus_visible({
+            let ring = hsla(t.color.accent_bright);
+            move |s| s.border_color(ring)
+        })
         .size(px(28.))
         .flex_none()
         .flex()
@@ -214,4 +261,33 @@ pub fn icon_button(
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(move |_, window, cx| on_click(window, cx))
         .child(icon(glyph, 15., hsla(t.color.text_body)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{tab_key, tab_step};
+    use gpui::Keystroke;
+
+    #[test]
+    fn arrow_keys_move_through_the_tabs_and_wrap() {
+        assert_eq!(tab_step("right", 0, 3), Some(1));
+        assert_eq!(tab_step("right", 2, 3), Some(0));
+        assert_eq!(tab_step("left", 0, 3), Some(2));
+        assert_eq!(tab_step("down", 0, 3), Some(1), "Down moves like Right");
+        assert_eq!(tab_step("up", 0, 3), Some(2), "Up moves like Left");
+        assert_eq!(tab_step("home", 2, 3), Some(0));
+        assert_eq!(tab_step("end", 0, 3), Some(2));
+        assert_eq!(tab_step("enter", 1, 3), None, "Enter presses the focused tab instead");
+        assert_eq!(tab_step("right", 0, 0), None);
+    }
+
+    #[test]
+    fn a_modified_arrow_is_left_to_others() {
+        let key = |source| Keystroke::parse(source).unwrap();
+        assert_eq!(tab_key(&key("right"), 0, 3), Some(1));
+        assert_eq!(tab_key(&key("end"), 0, 3), Some(2));
+        for chord in ["ctrl-right", "alt-right", "shift-right", "win-right"] {
+            assert_eq!(tab_key(&key(chord), 0, 3), None, "{chord}");
+        }
+    }
 }

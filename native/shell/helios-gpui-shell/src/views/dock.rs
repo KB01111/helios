@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Bounds, Context, Entity, FontWeight, ImageSource, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, Point, Render, RenderImage, SharedString, StatefulInteractiveElement,
+    MouseDownEvent, ParentElement, Pixels, Point, Render, RenderImage, Role, SharedString, StatefulInteractiveElement,
     Styled, Subscription, Task, Window, WindowVisibility, anchored, deferred, div, img, point, px, size,
 };
 
@@ -429,6 +429,15 @@ impl Render for Dock {
         let orb_store = self.store.clone();
         let orb = div()
             .id("orb")
+            .role(Role::Button)
+            // Ctrl+Space opens the same All apps list, whose field searches every installed app.
+            .aria_label("Search apps")
+            .aria_description("Opens All apps with its search field")
+            .aria_keyshortcuts("Control+Space")
+            // Would also name the drawer with aria-controls, which gpui-fast 0.1.20 lacks (see gpui-shell.md).
+            .aria_expanded(drawer_open)
+            .tab_index(0)
+            .focus_visible(move |s| s.border_color(accent_bright))
             .size(px(40.))
             .flex_none()
             .flex()
@@ -452,6 +461,13 @@ impl Render for Dock {
         let all_store = self.store.clone();
         let all_apps = div()
             .id("all-apps")
+            .role(Role::Button)
+            .aria_label("All apps")
+            .aria_expanded(drawer_open)
+            .tab_index(0)
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .focus_visible(move |s| s.rounded(px(6.)).border_color(accent_bright))
             .flex_none()
             .h(px(40.))
             .px(px(8.))
@@ -527,10 +543,23 @@ impl Render for Dock {
                                 ),
                         ),
                     });
+                let description = match (entry.windows.len(), entry.focused) {
+                    (0, _) => "Pinned".to_string(),
+                    (_, true) => "Running, in front".to_string(),
+                    (1, false) => "Running".to_string(),
+                    (count, false) => format!("Running, {count} windows"),
+                };
                 div()
                     .id(id)
+                    .role(Role::Button)
+                    .aria_label(entry.title.clone())
+                    .aria_description(description)
+                    .aria_position_in_set(index + 1)
+                    .aria_size_of_set(entries.len())
                     .tab_index(0)
-                    .focus_visible(|s| s.rounded(px(6.)).border_1().border_color(accent_bright))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .focus_visible(|s| s.rounded(px(6.)).border_color(accent_bright))
                     .relative()
                     .w(px(SLOT))
                     .h(px(46.))
@@ -595,7 +624,8 @@ impl Render for Dock {
                     }
                 }));
             }
-            Some(render_menu(&t, "dock-menu", menu, items, move |window, cx| {
+            let label = format!("{} options", entry.title);
+            Some(render_menu(&t, "dock-menu", label, menu, items, move |window, cx| {
                 let _ = entity.update(cx, |this, cx| {
                     if let Some((menu, _)) = this.menu.take() {
                         menu.restore_focus(window, cx);
@@ -608,6 +638,8 @@ impl Render for Dock {
         let slots = self.slots.clone();
         let rail = div()
             .id("dock-apps")
+            .role(Role::Toolbar)
+            .aria_label("Dock")
             // The scroll surface has room for the lifted artwork above the shelf.
             .h(px(t.metrics.dock_height + 24.))
             .mt(px(-24.))
