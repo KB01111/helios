@@ -1,8 +1,12 @@
-name: Release
+name: Preview release
 
-# Every push to master builds the Helios Launcher MSIX, tags the commit with the next version and publishes a
-# GitHub release. The version starts from Package.appxmanifest and moves to the next patch when that version is
-# already taken, so nothing needs bumping by hand. Bump Major.Minor in the manifest to start a new line.
+# Every push to master builds both packages, tags the commit with the next version and publishes a GitHub
+# *prerelease*: Helios-Desktop-<v>-x64.msix (the Desktop channel, the future stable package) and
+# Helios-Launcher-<v>-x64.msix (the Xbox channel, preview only). A preview is never marked latest and carries no
+# update feed, so installed stable copies do not follow it. Stable is a separate, gated step: promote-stable.yml
+# promotes one preview by its exact SHA (see docs/release/README.md). The version starts from Package.appxmanifest
+# and moves to the next patch when that version is already taken, so nothing needs bumping by hand. Bump Major.Minor
+# in the manifest to start a new line.
 on:
   push:
     branches: [master]
@@ -72,15 +76,17 @@ jobs:
       - name: Tests
         run: dotnet test tests/Helios.Library.Tests/Helios.Library.Tests.csproj -c Release -p:Platform=x64
 
-      - name: Package the launcher
+      - name: Package both channels
         shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
         run: |
-          dotnet build src/Helios.Launcher/Helios.Launcher.csproj -c Release -p:Platform=x64 -p:SelfContained=true -p:WindowsAppSDKSelfContained=true -p:GenerateAppxPackageOnBuild=true -p:AppxBundle=Never -p:UapAppxPackageBuildMode=SideloadOnly -p:AppxSymbolPackageEnabled=false
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./scripts/Build-Package.ps1 -Channel Desktop -Output "artifacts/Helios-Desktop-$env:VERSION-x64.msix"
+          ./scripts/Build-Package.ps1 -Channel Xbox -Output "artifacts/Helios-Launcher-$env:VERSION-x64.msix"
 
-      # Uses the HELIOS_SIGNING_PFX secret (base64 PFX) and HELIOS_SIGNING_PASSWORD when set, so every release
-      # shares one certificate and installs as an in-place update. Without them a throwaway certificate is made
-      # and its public half is attached as Helios-Preview.cer.
+      # Uses the HELIOS_SIGNING_PFX secret (base64 PFX) and HELIOS_SIGNING_PASSWORD when set. Without them a
+      # throwaway certificate is made and its public half is attached as Helios-Preview.cer: such a build is a
+      # preview only and can never be promoted to stable.
       - name: Sign and collect the release files
         id: package
         shell: pwsh
@@ -89,11 +95,8 @@ jobs:
           PFX_BASE64: ${{ secrets.HELIOS_SIGNING_PFX }}
           PFX_PASSWORD: ${{ secrets.HELIOS_SIGNING_PASSWORD }}
         run: |
-          $package = Get-ChildItem src/Helios.Launcher/AppPackages -Recurse -Filter 'Helios.Launcher_*_x64.msix' | Select-Object -First 1
-          if (-not $package) { throw 'Launcher MSIX is missing.' }
-          New-Item -ItemType Directory -Force artifacts | Out-Null
-          $msix = "artifacts/Helios-Launcher-$env:VERSION-x64.msix"
-          Copy-Item $package.FullName $msix
+          $packages = @("artifacts/Helios-Desktop-$env:VERSION-x64.msix", "artifacts/Helios-Launcher-$env:VERSION-x64.msix")
+          foreach ($msix in $packages) { if (-not (Test-Path $msix)) { throw "$msix is missing." } }
 
           $pfx = Join-Path $env:RUNNER_TEMP 'helios-signing.pfx'
           if ($env:PFX_BASE64) {
@@ -111,17 +114,25 @@ jobs:
 
           $signtool = Get-ChildItem "${env:ProgramFiles(x86)}/Windows Kits/10/bin" -Recurse -Filter signtool.exe |
             Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName -Descending | Select-Object -First 1
-          & $signtool.FullName sign /fd SHA256 /f $pfx /p $password $msix
-          if ($LASTEXITCODE -ne 0) { throw 'signtool failed.' }
+          foreach ($msix in $packages) {
+            & $signtool.FullName sign /fd SHA256 /f $pfx /p $password $msix
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed for $msix." }
+          }
           Remove-Item $pfx -Force
           Copy-Item scripts/Install-Helios.ps1 artifacts/Install-Helios.ps1
-          # Installed copies follow releases through Windows App Installer. That needs every release signed with the
-          # same certificate: a feed for a throwaway certificate would offer updates Windows then refuses.
-          if ($env:PFX_BASE64) {
-            ./scripts/New-AppInstaller.ps1 -Manifest src/Helios.Launcher/Package.appxmanifest -Version $env:VERSION `
-              -Repository $env:GITHUB_REPOSITORY -Output artifacts/Helios.appinstaller
-          } else {
-            Write-Host '::warning::HELIOS_SIGNING_PFX is not set: this release is signed with a throwaway certificate and publishes no update feed.'
+          # What promote-stable.yml checks against: the exact commit, the signer and each package's hash. No update
+          # feed here; only a promoted stable release publishes Helios.appinstaller.
+          [ordered]@{
+            version = $env:VERSION
+            sha = $env:GITHUB_SHA
+            run = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+            signer = [ordered]@{ subject = $cert.Subject; thumbprint = $cert.Thumbprint; throwaway = -not $env:PFX_BASE64 }
+            packages = @($packages | ForEach-Object {
+              [ordered]@{ file = Split-Path $_ -Leaf; channel = $(if ($_ -match 'Helios-Desktop') { 'Desktop' } else { 'Xbox' }); sha256 = (Get-FileHash $_ -Algorithm SHA256).Hash }
+            })
+          } | ConvertTo-Json -Depth 4 | Set-Content artifacts/build-info.json -Encoding utf8
+          if (-not $env:PFX_BASE64) {
+            Write-Host '::warning::HELIOS_SIGNING_PFX is not set: this preview is signed with a throwaway certificate and cannot be promoted to stable.'
           }
 
       - name: Create the tag and publish the release
@@ -138,11 +149,12 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw 'Could not create the tag.' }
           }
           $files = Get-ChildItem artifacts -File | ForEach-Object FullName
+          # Prerelease and never latest: releases/latest (and the update feed under it) stays on the last stable.
           if (gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null) {
             gh release upload $tag @files --clobber --repo $env:GITHUB_REPOSITORY
-            gh release edit $tag --draft=false --latest --repo $env:GITHUB_REPOSITORY
+            gh release edit $tag --draft=false --prerelease --latest=false --repo $env:GITHUB_REPOSITORY
           } else {
-            gh release create $tag @files --repo $env:GITHUB_REPOSITORY --title "Helios $env:VERSION" --generate-notes --verify-tag --latest
+            gh release create $tag @files --repo $env:GITHUB_REPOSITORY --title "Helios $env:VERSION (Preview)" --generate-notes --verify-tag --prerelease --latest=false
           }
           if ($LASTEXITCODE -ne 0) { throw 'Could not publish the release.' }
 
