@@ -3,7 +3,8 @@ $script = Join-Path $PSScriptRoot '../scripts/Measure-ShellIdle.ps1'
 $folder = Join-Path ([IO.Path]::GetTempPath()) "helios-measure-tests-$PID"
 New-Item -ItemType Directory -Force $folder | Out-Null
 
-# Judges a report like the one CI wrote on 2026-12-07, with some numbers replaced, against the budgets in $budgets.
+# Judges a report like the one CI wrote on 2026-12-07, with some numbers replaced ($null removes one), against the
+# budgets passed in $budgets.
 function Test-Verdict([string] $name, [hashtable] $change, [hashtable] $budgets, [int] $expected, [string] $says) {
     $report = [ordered]@{
         startMilliseconds = 166
@@ -12,7 +13,9 @@ function Test-Verdict([string] $name, [hashtable] $change, [hashtable] $budgets,
     }
     foreach ($key in $change.Keys) {
         $part, $field = $key -split '\.'
-        if ($field) { $report[$part][$field] = $change[$key] } else { $report[$part] = $change[$key] }
+        if ($null -eq $change[$key]) { $report[$part].Remove($field) }
+        elseif ($field) { $report[$part][$field] = $change[$key] }
+        else { $report[$part] = $change[$key] }
     }
     $path = Join-Path $folder "$name.json"
     $report | ConvertTo-Json | Set-Content $path -Encoding utf8
@@ -32,6 +35,15 @@ try {
     # The software-rendering runner's visible CPU: over the PC budget, within the one CI passes.
     Test-Verdict 'warp-pc' @{ 'visible.cpuPercent' = 1.17 } @{} 1 '1.17% of the machine on the quiet visible desktop'
     Test-Verdict 'warp-ci' @{ 'visible.cpuPercent' = 1.17 } @{ MaxVisibleCpuPercent = 3 } 0 'Within budget.'
+
+    # A saved report is judged against the budgets its run used (its "budgets" block), unless one is passed.
+    $ciRun = @{ 'visible.cpuPercent' = 1.17; budgets = [ordered]@{ visibleCpuPercent = 3 } }
+    Test-Verdict 'report-budget' $ciRun @{} 0 'Within budget.'
+    Test-Verdict 'explicit-budget-wins' $ciRun @{ MaxVisibleCpuPercent = 0.5 } 1 '1.17% of the machine on the quiet visible desktop'
+    Test-Verdict 'report-budget-tighter' @{ 'hidden.frames' = 1; budgets = [ordered]@{ hiddenFrames = 0 } } @{} 1 '1 frames drawn while hidden (budget 0)'
+
+    # A report without a measured value cannot be judged, and must not pass as if the value were within budget.
+    Test-Verdict 'no-hidden-frames' @{ 'hidden.frames' = $null } @{} 1 'the report has no hidden.frames'
 
     # A stretch with no length would divide by zero: refused before any shell starts. It must be the range check
     # that refuses it, so a renamed parameter (also a binding error) does not pass.

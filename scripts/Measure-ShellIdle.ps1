@@ -18,8 +18,11 @@ Helios shell for this user is running (the new one would hand off to it), the sh
 or showed no window, its frame log stayed empty, its window did not minimize, or the pointer moved over the
 window while measuring (hover repaints are input, not idle cost: keep the mouse away from the window).
 
--Evaluate <report.json> skips the measurement and judges a saved report against the budgets given, which is
-how tests/Measure-ShellIdle.Tests.ps1 checks the verdict.
+-Evaluate <report.json> skips the measurement and judges a saved report. Each budget is the one passed on
+the command line if there is one, else the one the report records in its "budgets" block (the budgets the run
+used), else the parameter's default. A report missing a measured value (startMilliseconds, visible.fps,
+visible.cpuPercent, hidden.frames, hidden.cpuPercent) fails rather than passing unjudged. This is how
+tests/Measure-ShellIdle.Tests.ps1 checks the verdict.
 
 .EXAMPLE
 pwsh scripts/Measure-ShellIdle.ps1 -Shell native/shell/target/release/helios-gpui-shell.exe
@@ -42,24 +45,52 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# Which parameters the caller passed: functions below have their own $PSBoundParameters.
+$passed = $PSBoundParameters
 
-# The budgets a report misses. Each is a ceiling: reaching it is within budget.
+# A budget: the parameter if the caller passed it, else the report's own record of the budget its run used, else
+# the parameter's default. A live measurement's budgets block holds the effective parameters, so it agrees.
+function Get-Budget($result, [string] $field, [string] $parameter) {
+    if ($passed.ContainsKey($parameter)) { return $passed[$parameter] }
+    $recorded = $result.budgets.$field
+    if ($null -ne $recorded) { return $recorded }
+    Get-Variable -Name $parameter -ValueOnly
+}
+
+# What a report fails: the budgets it misses (each is a ceiling, so reaching it is within budget) and the measured
+# values it lacks. A missing value must fail: a renamed field would otherwise compare as null and pass.
 function Get-BudgetFailures($result) {
     $failures = @()
-    if ($result.startMilliseconds -gt $MaxStartMilliseconds) {
-        $failures += "start took $($result.startMilliseconds) ms (budget $MaxStartMilliseconds)"
+    $measured = [ordered]@{
+        'startMilliseconds'  = $result.startMilliseconds
+        'visible.fps'        = $result.visible.fps
+        'visible.cpuPercent' = $result.visible.cpuPercent
+        'hidden.frames'      = $result.hidden.frames
+        'hidden.cpuPercent'  = $result.hidden.cpuPercent
     }
-    if ($result.visible.fps -gt $MaxVisibleFps) {
-        $failures += "$($result.visible.fps) fps on the quiet visible desktop (budget $MaxVisibleFps)"
+    foreach ($name in $measured.Keys) {
+        if ($null -eq $measured[$name]) { $failures += "the report has no $name" }
     }
-    if ($result.visible.cpuPercent -gt $MaxVisibleCpuPercent) {
-        $failures += "$($result.visible.cpuPercent)% of the machine on the quiet visible desktop (budget $MaxVisibleCpuPercent%)"
+
+    $maxStart = Get-Budget $result 'startMilliseconds' 'MaxStartMilliseconds'
+    $maxVisibleFps = Get-Budget $result 'visibleFps' 'MaxVisibleFps'
+    $maxVisibleCpu = Get-Budget $result 'visibleCpuPercent' 'MaxVisibleCpuPercent'
+    $maxHiddenFrames = Get-Budget $result 'hiddenFrames' 'MaxHiddenFrames'
+    $maxHiddenCpu = Get-Budget $result 'hiddenCpuPercent' 'MaxHiddenCpuPercent'
+    if ($measured['startMilliseconds'] -gt $maxStart) {
+        $failures += "start took $($measured['startMilliseconds']) ms (budget $maxStart)"
     }
-    if ($result.hidden.frames -gt $MaxHiddenFrames) {
-        $failures += "$($result.hidden.frames) frames drawn while hidden (budget $MaxHiddenFrames)"
+    if ($measured['visible.fps'] -gt $maxVisibleFps) {
+        $failures += "$($measured['visible.fps']) fps on the quiet visible desktop (budget $maxVisibleFps)"
     }
-    if ($result.hidden.cpuPercent -gt $MaxHiddenCpuPercent) {
-        $failures += "$($result.hidden.cpuPercent)% of the machine while hidden (budget $MaxHiddenCpuPercent%)"
+    if ($measured['visible.cpuPercent'] -gt $maxVisibleCpu) {
+        $failures += "$($measured['visible.cpuPercent'])% of the machine on the quiet visible desktop (budget $maxVisibleCpu%)"
+    }
+    if ($measured['hidden.frames'] -gt $maxHiddenFrames) {
+        $failures += "$($measured['hidden.frames']) frames drawn while hidden (budget $maxHiddenFrames)"
+    }
+    if ($measured['hidden.cpuPercent'] -gt $maxHiddenCpu) {
+        $failures += "$($measured['hidden.cpuPercent'])% of the machine while hidden (budget $maxHiddenCpu%)"
     }
     , $failures
 }
@@ -67,7 +98,7 @@ function Get-BudgetFailures($result) {
 function Exit-WithVerdict($result) {
     $failures = Get-BudgetFailures $result
     if ($failures) {
-        $failures | ForEach-Object { Write-Host "Over budget: $_" }
+        $failures | ForEach-Object { Write-Host "Failed: $_" }
         exit 1
     }
     Write-Host 'Within budget.'

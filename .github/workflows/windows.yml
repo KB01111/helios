@@ -80,7 +80,7 @@ jobs:
           # the same as on a PC.
           ./scripts/Measure-ShellIdle.ps1 -Shell native/shell/target/release/helios-gpui-shell.exe -MaxStartMilliseconds 10000 `
             -MaxVisibleCpuPercent 3 -Report shell-budgets.json
-          $code = $LASTEXITCODE
+          $code = if ($null -eq $LASTEXITCODE) { 1 } else { $LASTEXITCODE }
           if (Test-Path shell-budgets.json) {
             "### Shell budgets`n``````json`n$(Get-Content shell-budgets.json -Raw)`n``````" >> $env:GITHUB_STEP_SUMMARY
           }

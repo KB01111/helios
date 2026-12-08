@@ -174,8 +174,9 @@ GPUI is the way in to what you do every day; only deep settings start the WinUI 
     stretch, since its runner draws in software (WARP) on 4 cores; the other budgets are the same. It writes a JSON
     report (CI uploads it as `shell-budgets` and shows it in the job summary) and exits 1 over budget or when the
     numbers cannot be trusted (the shell exited or showed no window, logged no frames or did not minimize, another
-    shell was running, or the pointer moved over the window). `-Evaluate <report.json>` judges a saved report, which
-    `tests/Measure-ShellIdle.Tests.ps1` uses to check the verdict.
+    shell was running, or the pointer moved over the window). `-Evaluate <report.json>` judges a saved report against the budgets its run
+    recorded (one passed on the command line wins) and fails a report missing a measured value;
+    `tests/Measure-ShellIdle.Tests.ps1` uses it to check the verdict.
   - `HELIOS_SHELL_TIME=HH:MM` pins the clock for repeatable screenshots.
   - `HELIOS_SHELL_OPEN=control-center` opens the Control Center at start, for screenshots.
 
