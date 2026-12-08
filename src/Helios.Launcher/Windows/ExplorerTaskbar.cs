@@ -1,31 +1,30 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Runtime.InteropServices;
-using System.Text.Json;
+using Helios.Library;
 
 namespace Helios_Launcher.Windows;
 
 /// <summary>
-/// Explorer's taskbars while Helios stands in for the Windows desktop without Xbox mode (Helios mode's full-screen
-/// route, and "Use Helios instead of the Windows desktop" on a PC without Xbox mode). The taskbars are hidden and
-/// switched to auto-hide, so they reserve no space and an app opened from Helios maximizes over the whole screen as it
+/// Explorer's taskbar while Helios stands in for the Windows desktop without Xbox mode (Helios mode's full-screen
+/// route, and "Use Helios instead of the Windows desktop" on a PC without Xbox mode). The primary taskbar is hidden and
+/// switched to auto-hide, so it reserves no space and an app opened from Helios maximizes over the whole screen as it
 /// would under a shell with no taskbar. (Writing the work area directly does not last: Explorer recomputes it from the
-/// registered app bars within a second.) Every way out puts both back: leaving Helios mode, closing Helios, process
-/// exit, and the next start after a crash (the Helios mode session is stale then). Auto-hide is the one Explorer
-/// setting touched, and its original value is recorded before it changes.
+/// registered app bars within a second.) Every way out puts it back: leaving Helios mode, closing Helios, process
+/// exit, and the next start after a crash.
 /// <para>
-/// In a packaged build the hiding is done by <c>HeliosDesktop\helios-guard.exe</c> (native/shell/helios-guard), which
-/// waits on this process: whatever ends Helios, including a fail-fast or Task Manager, the guard puts the taskbars and
-/// their auto-hide state back within a moment. While Helios runs it also hides a taskbar that an Explorer restart or a display
-/// change brought back. The in-process path below remains for development builds without the guard.
+/// In a packaged build the takeover belongs to <c>HeliosDesktop\helios-guard.exe</c> (native/shell/helios-guard), started
+/// as <c>--kind hub</c>. It journals every step before changing Explorer, confirms the takeover through the ack event
+/// only once Windows reports it, and waits on this process: whatever ends Helios, including a fail-fast or Task
+/// Manager, the guard restores within a moment. It refuses while Helios Desktop's takeover is live (the two never share
+/// the taskbar), and a guard that fails is never replaced by hiding in-process: a failed handoff returns to Windows
+/// (<see cref="TaskbarTakeover.OnGuardExit"/>). The in-process path below remains only for development builds without
+/// the guard.
 /// </para>
 /// </summary>
 internal static class ExplorerTaskbar
 {
     private const int SwHide = 0, SwShowNoActivate = 8;
-    private const uint AbmGetState = 4, AbmSetState = 10, AbsAutoHide = 0x1;
-    /// <summary>helios-guard's exit code when another guard held the session mutex for its whole wait.</summary>
-    private const int GuardExitBusy = 3;
-    private const int GuardRetries = 3;
+    private const uint AbmGetState = 4, AbmSetState = 10;
 
     private static readonly Lock Gate = new();
     private static readonly List<nint> HiddenBars = [];
@@ -42,14 +41,14 @@ internal static class ExplorerTaskbar
 
     private static string RecordPath => Path.Combine(MainWindow.GetDataDirectory(), RecordFileName);
 
-    internal static bool IsHidden
-    {
-        get
-        {
-            lock (Gate)
-                return HiddenBars.Count > 0 || GuardRunning;
-        }
-    }
+    /// <summary>
+    /// The guard ended on its own and the hub should act (<see cref="GuardStopReaction.LeaveHeliosMode"/> after Helios
+    /// Recovery). Raised on a thread-pool thread.
+    /// </summary>
+    internal static event Action<GuardStopReaction>? GuardStopped;
+
+    /// <summary>The takeover was confirmed by the guard (Windows reported the result). Raised on a thread-pool thread.</summary>
+    internal static event Action? Confirmed;
 
     private static bool GuardRunning
     {
@@ -66,7 +65,7 @@ internal static class ExplorerTaskbar
         }
     }
 
-    /// <summary>Hides the primary and secondary taskbars and switches them to auto-hide so they reserve no space.</summary>
+    /// <summary>Hides the primary taskbar and switches it to auto-hide so it reserves no space.</summary>
     internal static void Hide()
     {
         if (Inspection.Enabled)
@@ -80,37 +79,39 @@ internal static class ExplorerTaskbar
                 AppDomain.CurrentDomain.UnhandledException += (_, _) => Restore();
             }
             _guardRetries = 0;
-            if (GuardRunning || TryStartGuard())
+            if (GuardRunning)
                 return;
+            if (File.Exists(GuardPath))
+            {
+                // A guard that cannot even start is a failed handoff: Windows keeps its taskbar.
+                TryStartGuard();
+                return;
+            }
             HideInProcess();
         }
     }
 
-    /// <summary>The development path without the guard, and the fallback when the guard gives up. Call under the gate.</summary>
+    /// <summary>The development path without the guard. Call under the gate.</summary>
     private static void HideInProcess()
     {
-        foreach (nint bar in TaskbarWindows())
+        foreach (nint bar in TaskbarWindows().Take(1)) // The primary taskbar only: other displays keep theirs.
         {
             if (HiddenBars.Contains(bar) || !IsWindowVisible(bar))
                 continue;
             ShowWindowAsync(bar, SwHide);
             HiddenBars.Add(bar);
         }
-        if (HiddenBars.Count > 0 && _savedState is null)
+        if (HiddenBars.Count > 0 && _savedState is null && TaskbarTakeover.TakeoverState(TaskbarState()) is { } target)
         {
-            uint state = TaskbarState();
-            if ((state & AbsAutoHide) == 0)
-            {
-                _savedState = state;
-                SetTaskbarState(state | AbsAutoHide);
-            }
+            _savedState = TaskbarState();
+            SetTaskbarState(target);
         }
     }
 
     /// <summary>
-    /// Shows the taskbars again and restores their auto-hide state. With <paramref name="any"/>, also shows taskbars another
-    /// Helios process hid (a crash left them hidden), which this process has no record of. A record a killed guard left
-    /// is always applied: it is the only copy of the original state.
+    /// Shows the taskbar again and restores its auto-hide state. With <paramref name="any"/>, also shows taskbars another
+    /// Helios process hid (a crash left them hidden), but only while no guard holds the session: a live guard (Helios
+    /// Desktop's, for instance) owns them.
     /// </summary>
     internal static void Restore(bool any = false)
     {
@@ -120,7 +121,8 @@ internal static class ExplorerTaskbar
         {
             StopGuard();
             RecoverAbandoned(); // Nothing to do while a guard still runs or when no record was left.
-            foreach (nint bar in any ? [.. HiddenBars.Union(TaskbarWindows())] : HiddenBars)
+            bool sweep = any && !GuardSessionBusy();
+            foreach (nint bar in sweep ? [.. HiddenBars.Union(TaskbarWindows())] : HiddenBars)
             {
                 if (IsWindow(bar) && !IsWindowVisible(bar))
                     ShowWindowAsync(bar, SwShowNoActivate);
@@ -128,52 +130,72 @@ internal static class ExplorerTaskbar
             HiddenBars.Clear();
             if (_savedState is { } original)
             {
-                SetTaskbarState(original);
+                if (TaskbarTakeover.RestoreState(original, TaskbarTakeover.TakeoverState(original), TaskbarState()) is { } state)
+                    SetTaskbarState(state);
                 _savedState = null;
             }
         }
     }
 
     /// <summary>
-    /// Starts the guard for this process. It hides the taskbars itself; the record it writes lets
-    /// <see cref="RecoverAbandoned"/> finish the job if the guard is killed too. Each guard gets its own release event,
-    /// so a guard still finishing an earlier session keeps its signal and a new one never sees it.
+    /// Starts the guard for this process. It hides the taskbar itself and confirms through the ack event; the record it
+    /// writes lets <see cref="RecoverAbandoned"/> finish the job if the guard is killed too. Each guard gets its own
+    /// events, so a guard still finishing an earlier session keeps its signal and a new one never sees it.
     /// </summary>
     private static bool TryStartGuard()
     {
-        if (!File.Exists(GuardPath))
-            return false;
-        EventWaitHandle? release = null;
+        EventWaitHandle? release = null, ack = null;
         try
         {
             int pid = Environment.ProcessId;
-            string name = $@"Local\HeliosTaskbarGuard.Release.{pid}.{++_guardStarts}";
+            int start = ++_guardStarts;
+            string name = $@"Local\HeliosTaskbarGuard.Release.{pid}.{start}";
+            string ackName = $@"Local\HeliosTaskbarGuard.Ack.{pid}.{start}";
             release = new EventWaitHandle(false, EventResetMode.ManualReset, name);
-            var start = new ProcessStartInfo(GuardPath) { UseShellExecute = false, CreateNoWindow = true };
-            start.ArgumentList.Add("--owner");
-            start.ArgumentList.Add(pid.ToString(System.Globalization.CultureInfo.InvariantCulture));
-            start.ArgumentList.Add("--record");
-            start.ArgumentList.Add(RecordPath);
-            start.ArgumentList.Add("--release");
-            start.ArgumentList.Add(name);
-            if (Process.Start(start) is not { } guard)
+            ack = new EventWaitHandle(false, EventResetMode.ManualReset, ackName);
+            var info = new ProcessStartInfo(GuardPath) { UseShellExecute = false, CreateNoWindow = true };
+            foreach (string argument in new[] { "--owner", pid.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                         "--kind", "hub", "--record", RecordPath, "--release", name, "--ack", ackName })
+                info.ArgumentList.Add(argument);
+            if (Process.Start(info) is not { } guard)
             {
                 release.Dispose();
+                ack.Dispose();
                 return false;
             }
             guard.EnableRaisingEvents = true;
             guard.Exited += (_, _) => OnGuardExited(guard, release);
             _guard = guard;
             _release = release;
+            WatchAck(ack, guard);
             return true;
         }
         catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException
             or System.ComponentModel.Win32Exception or WaitHandleCannotBeOpenedException)
         {
             release?.Dispose();
+            ack?.Dispose();
             return false;
         }
     }
+
+    /// <summary>Waits off the UI thread for the guard's confirmation, bounded; no ack in time releases the guard.</summary>
+    private static void WatchAck(EventWaitHandle ack, Process guard) => ThreadPool.QueueUserWorkItem(_ =>
+    {
+        using (ack)
+        {
+            if (ack.WaitOne(TimeSpan.FromSeconds(10)))
+            {
+                Confirmed?.Invoke();
+                return;
+            }
+        }
+        lock (Gate)
+        {
+            if (ReferenceEquals(_guard, guard))
+                StopGuard(); // It restores Windows; its exit is then expected.
+        }
+    });
 
     /// <summary>
     /// A guard ended. Handled off the <c>Exited</c> callback: <see cref="Process"/> raises it under its own lock, which
@@ -183,12 +205,12 @@ internal static class ExplorerTaskbar
         ThreadPool.QueueUserWorkItem(_ => GuardEnded(guard, release));
 
     /// <summary>
-    /// Its release event is closed only now, so a guard that had not opened it yet still saw the signal. If it was not
-    /// asked to go, it gave up: after a busy exit (a guard of an earlier session was still restoring) start another;
-    /// otherwise, or after a few tries, put back what it may have left and hide the taskbars in-process.
+    /// Its release event is closed only now, so a guard that had not opened it yet still saw the signal. What happens
+    /// next follows its exit code (<see cref="TaskbarTakeover.OnGuardExit"/>).
     /// </summary>
     private static void GuardEnded(Process guard, EventWaitHandle release)
     {
+        GuardStopReaction reaction;
         lock (Gate)
         {
             release.Dispose();
@@ -203,17 +225,27 @@ internal static class ExplorerTaskbar
             }
             bool current = ReferenceEquals(_guard, guard);
             guard.Dispose();
-            if (!current)
-                return; // Released on purpose, or already replaced.
-            _guard = null;
-            _release = null;
-            if (code == 0)
-                return; // It restored on its own: the session is ending.
-            if (code == GuardExitBusy && _guardRetries++ < GuardRetries && TryStartGuard())
-                return;
-            RecoverAbandoned();
-            HideInProcess();
+            if (current)
+            {
+                _guard = null;
+                _release = null;
+            }
+            reaction = TaskbarTakeover.OnGuardExit(code, asked: !current, _guardRetries);
+            switch (reaction)
+            {
+                case GuardStopReaction.RetryGuard:
+                    _guardRetries++;
+                    if (TryStartGuard())
+                        return;
+                    reaction = GuardStopReaction.ReturnToWindows;
+                    goto case GuardStopReaction.ReturnToWindows;
+                case GuardStopReaction.ReturnToWindows:
+                    RecoverWithGuard(onlyStale: false);
+                    break;
+            }
         }
+        if (reaction != GuardStopReaction.None)
+            GuardStopped?.Invoke(reaction);
     }
 
     /// <summary>
@@ -238,15 +270,37 @@ internal static class ExplorerTaskbar
         _release = null; // Closed by OnGuardExited once this guard has gone.
     }
 
+    /// <summary>True while some guard (this hub's, or Helios Desktop's) holds the session.</summary>
+    private static bool GuardSessionBusy()
+    {
+        using var gate = new Mutex(false, GuardMutexName);
+        try
+        {
+            if (!gate.WaitOne(0))
+                return true;
+        }
+        catch (AbandonedMutexException)
+        {
+            // A killed guard: ownership passed to this thread, and nobody holds the session.
+        }
+        gate.ReleaseMutex();
+        return false;
+    }
+
     /// <summary>
-    /// Puts back the taskbar state a killed guard left in its record and shows the taskbars. Skipped while any guard
-    /// runs: it owns them. A record that cannot be read now is kept for the next try; a damaged one is removed once the
-    /// taskbars are shown.
+    /// Puts back a takeover nobody looks after any more (a guard killed along with its owner). In a packaged build the
+    /// guard does it (<c>helios-guard --recover --only-stale</c>): it recognises live owners by process start time and
+    /// keeps a taskbar setting the user changed since. Development builds use the record directly.
     /// </summary>
     internal static void RecoverAbandoned()
     {
         if (Inspection.Enabled || GuardRunning)
             return;
+        if (File.Exists(GuardPath))
+        {
+            RecoverWithGuard(onlyStale: true);
+            return;
+        }
         // Hold the guards' own mutex for the recovery: a guard holds it for as long as it runs, so owning it means none
         // runs, and one that starts meanwhile waits (it allows 3 s) instead of recording a state this then undoes.
         using var gate = new Mutex(false, GuardMutexName);
@@ -271,6 +325,37 @@ internal static class ExplorerTaskbar
         }
     }
 
+    /// <summary>Runs <c>helios-guard --recover --quiet</c> on a worker; it verifies the restore before removing the record.</summary>
+    private static void RecoverWithGuard(bool onlyStale)
+    {
+        string guard = GuardPath, record;
+        try
+        {
+            record = RecordPath;
+            if (!File.Exists(guard) || !File.Exists(record))
+                return;
+        }
+        catch (IOException)
+        {
+            return;
+        }
+        ThreadPool.QueueUserWorkItem(_ =>
+        {
+            try
+            {
+                var info = new ProcessStartInfo(guard) { UseShellExecute = false, CreateNoWindow = true };
+                foreach (string argument in new[] { "--recover", "--quiet", "--record", record, onlyStale ? "--only-stale" : "--no-marker" })
+                    info.ArgumentList.Add(argument);
+                using var process = Process.Start(info);
+                process?.WaitForExit(40_000);
+            }
+            catch (Exception error) when (error is IOException or InvalidOperationException or UnauthorizedAccessException
+                or System.ComponentModel.Win32Exception)
+            {
+            }
+        });
+    }
+
     private static void RecoverRecord()
     {
         string path;
@@ -287,13 +372,9 @@ internal static class ExplorerTaskbar
         bool read = true;
         try
         {
-            using var document = JsonDocument.Parse(File.ReadAllText(path));
-            if (ReadTaskbarState(document.RootElement) is { } original && TaskbarState() != original)
+            if (TaskbarTakeover.ReadRecord(File.ReadAllText(path)) is { } record
+                && TaskbarTakeover.RestoreState(record.TaskbarState, record.AppliedState, TaskbarState()) is { } original)
                 SetTaskbarState(original);
-        }
-        catch (JsonException)
-        {
-            // Damaged: the original state is lost, but the taskbars still come back below.
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -314,11 +395,6 @@ internal static class ExplorerTaskbar
         {
         }
     }
-
-    /// <summary>The <c>taskbarState</c> of a guard record (native/shell/helios-guard/src/plan.rs), if it has a valid one.</summary>
-    private static uint? ReadTaskbarState(JsonElement record) =>
-        record.ValueKind == JsonValueKind.Object && record.TryGetProperty("taskbarState", out var value)
-            && value.ValueKind == JsonValueKind.Number && value.TryGetUInt32(out uint state) && state <= 0x3 ? state : null;
 
     private static List<nint> TaskbarWindows()
     {

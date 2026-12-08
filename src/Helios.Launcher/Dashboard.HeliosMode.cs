@@ -1,4 +1,4 @@
-using Helios.Library;
+﻿using Helios.Library;
 using Helios_Launcher.Windows;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Input;
@@ -169,6 +169,16 @@ public sealed partial class Dashboard
         {
             _taskbarRestoreHooked = true;
             _window.Closed += (_, _) => ExplorerTaskbar.Restore();
+            ExplorerTaskbar.GuardStopped += reaction =>
+            {
+                // Helios Recovery (Start, helios-recover, or Helios Desktop's Return to Windows) asked for Windows back.
+                if (reaction == GuardStopReaction.LeaveHeliosMode)
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        if (!_closed && InHeliosMode)
+                            _ = LeaveHeliosModeAsync();
+                    });
+            };
         }
         ExplorerTaskbar.Hide();
         UpdateAltTabHook(); // Alt+Tab opens the Helios switcher for the session.
