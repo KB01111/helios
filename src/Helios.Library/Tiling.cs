@@ -130,6 +130,12 @@ public static class TilingPolicy
         _ => "Each new app splits the focused one in half across its longer side, so tiles spiral inward. Resizing moves the split.",
     };
 
+    /// <summary>
+    /// The session mutex whoever tiles holds: this hub's tiler or Helios Desktop's (<c>tiler_win32.rs</c>). The two
+    /// never run together; the one that finds it taken stays off.
+    /// </summary>
+    public const string SessionMutexName = @"Local\HeliosTiler";
+
     /// <summary>The keyboard shortcuts, as Settings lists them.</summary>
     public const string Shortcuts =
         "Win+Arrow focuses the next window that way, Win+Shift+Arrow moves the window, Win+Ctrl+Arrow resizes it, " +

@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "about": "The gates a Helios Desktop build must pass before promote-stable.yml calls it stable. Each gate lists the evidence that counts: ci (a GitHub runner), vm (a disposable virtual machine) or hardware (a physical PC with a GPU and real displays). A CI benchmark skipped for lack of graphics is not a pass. Checked by scripts/Test-AcceptanceMatrix.ps1.",
+  "gates": [
+    { "id": "test-suites", "milestone": 4, "title": "Rust, C#, cross-language and script test suites green on the exact SHA", "evidence": ["ci"] },
+    { "id": "tiling-parity", "milestone": 2, "title": "Master + Stack golden fixtures pass in both C# and Rust", "evidence": ["ci"] },
+    { "id": "shell-ipc", "milestone": 2, "title": "Shell IPC: no hub, reconnect, other protocol versions and malformed frames", "evidence": ["ci"] },
+    { "id": "takeover-recovery", "milestone": 1, "title": "Test-TakeoverRecovery.ps1: every scenario converges within 5 s", "evidence": ["ci", "vm", "hardware"] },
+    { "id": "takeover-live", "milestone": 1, "title": "Opt-in windowed start, Return to Windows, keyboard exit, Helios Recovery with GPUI and WinUI closed, Explorer restart, suspend/resume, display and primary-monitor changes, repeated failed starts disable takeover", "evidence": ["vm", "hardware"] },
+    { "id": "hub-closed-workflow", "milestone": 2, "title": "Hub closed: Alt+Space > Code (editor left, browser top-right, AI bottom-right), reflow on open/close, drag swap, float, shortcuts, per-display layouts, monitor-removal fallback, restore without overriding user moves, games/dialogs/elevated/topmost skipped, a refusing app floats", "evidence": ["vm", "hardware"] },
+    { "id": "native-handoffs", "milestone": 3, "title": "App search, switching, audio output, network/Bluetooth, notifications/tray, lock/power open the Windows-owned surfaces", "evidence": ["vm", "hardware"] },
+    { "id": "accessibility", "milestone": 3, "title": "Keyboard only, focus return, Narrator, high contrast, text scaling, reduced motion; UIA checks", "evidence": ["vm", "hardware"] },
+    { "id": "standard-user-install", "milestone": 4, "title": "The stable Desktop package installs as a standard user with Developer Mode off", "evidence": ["vm", "hardware"] },
+    { "id": "clean-install", "milestone": 4, "title": "Test-PackageLifecycle.ps1: clean install", "evidence": ["vm", "hardware"] },
+    { "id": "upgrade", "milestone": 4, "title": "Test-PackageLifecycle.ps1: in-place upgrade keeps user preferences", "evidence": ["vm", "hardware"] },
+    { "id": "interrupted-update", "milestone": 4, "title": "Test-PackageLifecycle.ps1: a failed or interrupted update leaves the previous version working with its preferences", "evidence": ["vm", "hardware"] },
+    { "id": "rollback", "milestone": 4, "title": "Test-PackageLifecycle.ps1: rollback to the previous stable keeps preferences", "evidence": ["vm", "hardware"] },
+    { "id": "uninstall", "milestone": 4, "title": "Test-PackageLifecycle.ps1: uninstall leaves the Windows taskbar visible and nothing running", "evidence": ["vm", "hardware"] },
+    { "id": "perf-palette", "milestone": 4, "title": "Palette opens in under 100 ms", "target": "< 100 ms", "measured": true, "evidence": ["hardware"] },
+    { "id": "perf-workspace-return", "milestone": 4, "title": "Returning to a workspace takes under 250 ms", "target": "< 250 ms", "measured": true, "evidence": ["hardware"] },
+    { "id": "perf-hidden-gpu", "milestone": 4, "title": "No GPU rendering while Helios is hidden", "target": "0 frames presented while hidden", "measured": true, "evidence": ["hardware"] },
+    { "id": "perf-game-fps", "milestone": 4, "title": "Game FPS against Windows alone", "target": "< 1% average loss, < 2% loss at 1% lows", "measured": true, "evidence": ["hardware"] }
+  ]
+}

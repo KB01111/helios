@@ -1,0 +1,163 @@
+# Releasing Helios
+
+Helios has two packages built from one source and three separate steps: CI, previews and stable promotion. No
+step publishes a stable release by itself.
+
+## Channels
+
+| Package | Channel | Who installs it | Needs |
+|---|---|---|---|
+| `Helios-Desktop-<v>-x64.msix` | **Desktop**, the only package that becomes stable | Anyone on Windows 11 x64 | Nothing: a standard user with Developer Mode off |
+| `Helios-Launcher-<v>-x64.msix` | **Xbox**, preview only | Xbox mode (gaming home) testers | Developer Mode and an elevated `Install-Helios.ps1` |
+
+Both packages have the same identity (`KB01111.HeliosLauncher`), so either one upgrades the other in place. Both
+carry the WinUI hub, Helios Desktop (GPUI), the taskbar guard and **Helios Recovery**: a Start entry plus the
+`helios-recover` command. The Desktop package is the manifest with the Xbox-only declarations taken out by
+`scripts/Set-PackageChannel.ps1`: the `Microsoft.appCategory.gamingHome` custom capability and the
+`windows.gamingApp` extension. `CustomCapability.SCCD` is also left out. `scripts/Build-Package.ps1 -Channel
+Desktop|Xbox` builds either one, and `scripts/Test-PackageContents.ps1` checks the result. CI builds and checks both.
+
+## 1. CI (`windows.yml`)
+
+Runs on every push and pull request: the Rust, C# and cross-language suites, the script tests, the shell budgets,
+the taskbar takeover harness, and both package builds. It publishes nothing. A step that cannot run on a hosted
+runner reports **BLOCKED** as a warning, never a pass. Examples are the takeover harness without an Explorer
+taskbar, and benchmarks without a GPU.
+
+## 2. Previews (`release.yml`, automatic on master)
+
+Every master push tags the next version and publishes a GitHub **prerelease** titled "Helios <v> (Preview)", with:
+
+- both MSIX files
+- `build-info.json`: the exact SHA, the signer and each package's SHA-256
+- `Install-Helios.ps1`
+
+A preview is never marked *latest* and carries **no update feed**, so installed stable copies do not follow it. If
+`HELIOS_SIGNING_PFX` is not set, the preview is signed with a throwaway certificate and attaches
+`Helios-Preview.cer`. Such a preview is for testing only and can never be promoted.
+
+## 3. Stable (`promote-stable.yml`, run by a maintainer)
+
+Run **Actions → Promote to stable → Run workflow** with the preview's tag (`v0.5.3`) and its full commit SHA. Steps 1
+to 6 only check and build: a failure there publishes nothing. Step 7 changes the public release in stages, so it can
+stop partway (see *Recovery after a failure in step 7* below):
+
+1. The tag points at that SHA, the SHA is on master, the release is a published preview, and its `build-info.json`
+   names the same SHA and version and a real (not throwaway) signer.
+2. The latest completed *Windows build and tests* run on that exact SHA succeeded.
+3. The preview has an `acceptance-matrix.json` for that exact SHA, and every gate in
+   [`acceptance-gates.json`](acceptance-gates.json) is a PASS with the evidence it accepts (see below).
+4. The signing identity:
+   - `HELIOS_SIGNING_PFX` is set (never a throwaway certificate).
+   - Its thumbprint is in `HELIOS_SIGNING_THUMBPRINTS`, and it is valid for at least another week.
+   - Its subject equals the manifest `Publisher`.
+   - The current stable release was signed by the same subject with a pinned thumbprint. A lookup that fails for any
+     reason other than "there is no stable release yet" stops the promotion; it never skips this check. That means an HTTP 404
+     **and** a readable release list with no published non-preview release in it.
+5. It rebuilds the Desktop package from that SHA, signs and timestamps it, and runs `signtool verify /pa`. That
+   check uses the runner's default trust and imports nothing, so a certificate that a standard user's PC would not
+   trust fails here.
+6. It writes `Helios-Desktop.appinstaller` and checks that it names this release's MSIX, version, identity and publisher.
+7. Only then does it:
+   - upload the stable files, removing the Xbox MSIX and any preview certificate from the release;
+   - mark the release non-prerelease and **latest**;
+   - fetch `releases/latest/download/Helios-Desktop.appinstaller` and confirm it serves the exact MSIX it signed.
+
+### Recovery after a failure in step 7
+
+Step 7 uploads and replaces assets on the public preview release, then removes the Xbox package and any preview
+certificate, then marks the release stable and latest. If it stops between those actions, the release is **partly
+changed but still a preview**: it may already carry the stable feed and MSIX next to the Xbox package. It is not
+latest, so installed copies do not follow it. Fix the cause (the job log names the failing call) and run **Promote to
+stable** again with the same tag and SHA. That is safe because the preview check still passes, the uploads use
+`--clobber`, and the removal of the Xbox package ignores one that is already gone. Do not hand-edit assets unless the
+rerun keeps failing.
+
+If the promotion finished and the last check (the feed check) fails (it retries for about five minutes), the
+release is already stable and latest, so running the promotion again fails its preview check. To recover:
+
+1. Open the release and confirm it carries `Helios-Desktop-<v>-x64.msix`, `Helios-Desktop.appinstaller` and
+   `build-info.json`, and no Xbox MSIX or preview certificate.
+2. Run **Promote to stable** again with the same tag and SHA and **verify_published** checked. That mode changes
+   nothing: it checks that the release is the latest stable for that SHA, then repeats the feed check against the
+   hash in its `build-info.json`.
+3. If the feed still serves something else, withdraw this release:
+   - there is a previous stable: mark it as latest again (`gh release edit <previous tag> --latest`), so installed
+     copies keep following a verified feed;
+   - **this was the first stable**: there is nothing to fall back to, so make the release a preview again
+     (`gh release edit <tag> --prerelease --latest=false`). `releases/latest` then has no release and the feed URL
+     stops resolving. Also delete its `Helios-Desktop.appinstaller` asset (`gh release delete-asset <tag>
+     Helios-Desktop.appinstaller --yes`) so a later look at the release does not find an unverified feed.
+
+   Investigate before promoting again.
+
+### One-time setup (maintainer)
+
+- Secrets: `HELIOS_SIGNING_PFX` (base64 PFX) and `HELIOS_SIGNING_PASSWORD`. The certificate must chain to a root
+  Windows trusts by default, such as Azure Trusted Signing or a commercial code-signing certificate. A self-signed
+  certificate fails step 5 on purpose: users would need an administrator to trust it, so the package would not
+  install as a standard user.
+- Variable `HELIOS_SIGNING_THUMBPRINTS`: the comma-separated thumbprints stable may be signed with. When the
+  certificate renews, add the new thumbprint *before* removing the old one. The subject must stay identical, or
+  installed copies refuse the update.
+- `Package.appxmanifest` `Publisher` must equal the certificate subject. Changing it changes the package identity,
+  and existing installs will not upgrade.
+- Environment `stable`: add required reviewers so a second person approves each promotion.
+
+## Acceptance matrix
+
+`scripts/Test-AcceptanceMatrix.ps1` checks a JSON file recorded for one SHA. The format is in the script's help.
+For each gate, the file records:
+
+- PASS, FAIL, BLOCKED or NOT RUN
+- the environment: `ci`, `vm` or `hardware`, with its OS build, GPU and displays
+- the steps that were run
+- links to the artifacts
+- for performance gates, the measured value
+
+Targets come only from `acceptance-gates.json`. They are never copied into results, so measured numbers and
+targets stay separate.
+
+A gate missing from the matrix is NOT RUN. A PASS does not count if any of these hold:
+
+- its environment kind is not evidence that gate accepts. For example, a CI benchmark is never a performance pass.
+- it lacks steps or an artifact.
+- it is a measured gate with no measured value.
+
+To prepare a promotion:
+
+1. Run the gates on disposable machines:
+   - `Test-PackageLifecycle.ps1 -Disposable -Previous <last stable Desktop msix> -Current <this preview's Desktop
+     msix>` on a **clean** machine without Helios. It installs and removes the packages itself, and stops (BLOCKED)
+     when Helios is already installed. Both packages must have the same identity and signing *subject*; a renewed
+     certificate with a new thumbprint is fine, because that is the update Windows accepts.
+   - **First stable:** there is no last stable yet. Use as `-Previous` the Desktop MSIX of an earlier preview signed
+     with the stable certificate (`build-info.json` shows `throwaway: false` and the pinned thumbprint). If there is
+     none, publish one preview, then the candidate as a later preview, and qualify the candidate against the first.
+   - On a second machine with the preview installed: `Test-TakeoverRecovery.ps1 -Disposable` and the manual gates,
+     following their titles.
+2. Merge the results into `acceptance-matrix.json` and run
+   `./scripts/Test-AcceptanceMatrix.ps1 -Matrix acceptance-matrix.json -Sha <sha> -ForPromotion` locally.
+3. Upload it with `gh release upload v<v> acceptance-matrix.json`.
+4. Run the promotion.
+
+## Install, upgrade and rollback
+
+- **Install (stable):** open `Helios-Desktop.appinstaller` from the latest release, or run
+  `.\Install-Helios.ps1 -AppInstaller https://github.com/KB01111/helios/releases/latest/download/Helios-Desktop.appinstaller`
+  in an ordinary PowerShell window. Windows then checks the feed at launch (at most every 12 hours) and in the
+  background, and updates in place.
+- **Preferences:** theme, shell state, tiling layouts and hub settings live in the package's `LocalState`.
+  Upgrades and rollbacks keep them, and `Test-PackageLifecycle.ps1` checks this by hash. Uninstalling a package
+  removes its `LocalState`; that is Windows behavior.
+- **Interrupted update:** Windows installs a package whole or not at all. A damaged or cancelled update leaves the
+  previous version installed and working, with its preferences. The lifecycle harness checks both cases.
+- **Roll back one PC:** download the previous stable's `Helios-Desktop-<v>-x64.msix` and run
+  `Add-AppxPackage -Path .\Helios-Desktop-<v>-x64.msix -ForceUpdateFromAnyVersion`. Preferences stay.
+- **Roll back a bad stable (maintainer):** prefer rolling forward. Fix the bug on master, let the preview build, and
+  promote it. Installed copies take the higher version automatically. The feed sets
+  `ForceUpdateFromAnyVersion=false`, so re-marking an older release as latest stops new installs of the bad
+  version but does not downgrade existing ones. Tell affected users to use the one-PC rollback above.
+- **Getting Windows back:** if Helios Desktop misbehaves, press Ctrl+Alt+Shift+W (Return to Windows), or start
+  **Helios Recovery** from Start (`helios-recover` in Run). Either one restores the Windows taskbar even with
+  Helios Desktop and the hub both closed. See [the shell architecture](../architecture/gpui-shell.md#getting-back-to-windows).

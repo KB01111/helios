@@ -1,0 +1,17 @@
+{
+  "description": "A short stack shrinks its gaps before its slices; when even gapless slices would be under 48 px they overlap.",
+  "layout": "master",
+  "steps": [
+    {"op":"add","window":1,"expect":true},
+    {"op":"add","window":2,"expect":true},
+    {"op":"add","window":3,"expect":true},
+    {"op":"add","window":4,"expect":true},
+    {"op":"arrange","area":[0,0,800,200],"inner":40,"outer":0,"expect":[[1,0,0,418,200,true],[2,458,0,342,48,true],[3,458,76,342,48,true],[4,458,152,342,48,true]]},
+    {"op":"arrange","area":[0,0,800,140],"inner":4,"outer":0,"expect":[[1,0,0,438,140,true],[2,442,0,358,140,true],[3,442,0,358,140,true],[4,442,0,358,140,true]]},
+    {"op":"arrange","area":[0,0,800,0],"inner":4,"outer":0,"expect":[]},
+    {"op":"remove","window":4,"expect":true},
+    {"op":"remove","window":3,"expect":true},
+    {"op":"remove","window":2,"expect":true},
+    {"op":"arrange","area":[0,0,800,140],"inner":4,"outer":30,"expect":[[1,30,30,740,80,true]]}
+  ]
+}

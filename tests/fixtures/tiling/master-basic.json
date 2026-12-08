@@ -1,0 +1,22 @@
+{
+  "description": "Three windows in master and stack: full HD with no gaps, then a 150% laptop work area under a top bar with gaps; neighbors and hit tests.",
+  "layout": "master",
+  "steps": [
+    {"op":"add","window":1,"expect":true},
+    {"op":"add","window":2,"expect":true},
+    {"op":"add","window":3,"expect":true},
+    {"op":"state","expect":{"windows":[1,2,3],"focused":3,"fullscreen":null}},
+    {"op":"arrange","area":[0,0,1920,1080],"inner":0,"outer":0,"expect":[[1,0,0,1056,1080,true],[2,1056,0,864,540,true],[3,1056,540,864,540,true]]},
+    {"op":"arrange","area":[0,84,2560,1402],"inner":8,"outer":12,"expect":[[1,12,96,1390,1378,true],[2,1410,96,1138,685,true],[3,1410,789,1138,685,true]]},
+    {"op":"focus","window":1,"expect":true},
+    {"op":"neighbor","direction":"right","expect":2},
+    {"op":"neighbor","direction":"left","expect":null},
+    {"op":"focus","window":3,"expect":true},
+    {"op":"neighbor","direction":"up","expect":2},
+    {"op":"neighbor","direction":"left","expect":1},
+    {"op":"neighbor","direction":"down","expect":null},
+    {"op":"windowAt","x":100,"y":100,"expect":1},
+    {"op":"windowAt","x":2000,"y":1400,"expect":3},
+    {"op":"windowAt","x":5,"y":5,"expect":null}
+  ]
+}

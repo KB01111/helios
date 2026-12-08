@@ -38,6 +38,37 @@ foreach ($arguments in @(@{}, @{ Package = 'a.msix'; AppInstaller = 'Helios.appi
 }
 if ($writes.Count -ne 0) { throw 'Invalid usage changed Windows settings.' }
 
+# The Desktop channel never touches Xbox mode, and a package's own manifest decides its channel.
+try {
+    & $installer -AppInstaller 'https://example.invalid/Helios.appinstaller' -Channel Desktop -SetAsXboxHome
+    throw 'A Desktop install accepted -SetAsXboxHome.'
+} catch {
+    if ($_.Exception.Message -notlike 'Only the Xbox channel*') { throw }
+}
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$folder = Join-Path ([IO.Path]::GetTempPath()) "helios-install-tests-$PID"
+New-Item -ItemType Directory -Force $folder | Out-Null
+try {
+    $manifest = Join-Path $PSScriptRoot '../src/Helios.Launcher/Package.appxmanifest'
+    & (Join-Path $PSScriptRoot '../scripts/Set-PackageChannel.ps1') -Manifest $manifest -Channel Desktop -Output "$folder/desktop.xml" | Out-Null
+    foreach ($case in @(@{ Name = 'xbox'; Source = $manifest; Is = 'Xbox'; Ask = 'Desktop' },
+            @{ Name = 'desktop'; Source = "$folder/desktop.xml"; Is = 'Desktop'; Ask = 'Xbox' })) {
+        $msix = Join-Path $folder "$($case.Name).msix"
+        $archive = [IO.Compression.ZipFile]::Open($msix, 'Create')
+        try { [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, (Resolve-Path $case.Source), 'AppxManifest.xml') | Out-Null }
+        finally { $archive.Dispose() }
+        try {
+            & $installer -Package $msix -Channel $case.Ask
+            throw "The $($case.Is) package installed as $($case.Ask)."
+        } catch {
+            if ($_.Exception.Message -notlike "*is the $($case.Is) package, not $($case.Ask).") { throw }
+        }
+    }
+} finally {
+    Remove-Item $folder -Recurse -Force -ErrorAction SilentlyContinue
+}
+if ($writes.Count -ne 0) { throw 'Invalid usage changed Windows settings.' }
+
 # Every Add-AppxPackage call must bind: its parameters have to share one of the cmdlet's parameter sets (the App
 # Installer set, for one, has no -ForceApplicationShutdown).
 $sets = (Get-Command Add-AppxPackage).ParameterSets

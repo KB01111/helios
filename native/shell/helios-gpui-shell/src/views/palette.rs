@@ -42,6 +42,19 @@ enum Command {
     Telemetry,
     Windowed,
     ReplaceTaskbar,
+    ReturnToWindows,
+    /// Shows Windows' own taskbar for a moment while Helios replaces it (tray icons, the clock flyout).
+    TaskbarPeek,
+    /// Turns Helios Desktop's window tiling on or off.
+    Tiling,
+    /// Editor on the left, browser top right, AI app bottom right.
+    CodeWorkspace,
+    Retile,
+    TilingGaps,
+    /// Windows' own flyouts and dialogs, opened as they are: nothing here imitates them.
+    Networks,
+    Notifications,
+    PowerOptions,
     HeliosSettings,
     WindowsSettings,
     Lock,
@@ -154,6 +167,61 @@ fn commands(store: &Store) -> Vec<Entry<Row>> {
             Command::ReplaceTaskbar,
         ),
         command(
+            "Return to Windows",
+            &format!(
+                "The Windows taskbar comes back and Helios becomes a window ({})",
+                crate::hotkey::RETURN_TO_WINDOWS_LABEL
+            ),
+            "exit leave quit restore taskbar explorer escape recovery back windows desktop",
+            glyph::WINDOWED,
+            Command::ReturnToWindows,
+        ),
+        command(
+            "Taskbar and tray icons",
+            if store.takeover_phase == crate::takeover::Phase::Active {
+                "Shows the Windows taskbar until you leave it"
+            } else {
+                "The Windows taskbar is already showing"
+            },
+            "tray notification area system icons overflow clock calendar taskbar hidden icons",
+            glyph::WINDOWED,
+            Command::TaskbarPeek,
+        ),
+        command(
+            if state.tiling { "Stop tiling windows" } else { "Tile windows" },
+            if store.tiling_waiting {
+                "Waiting for the hub's Helios mode tiling to stop"
+            } else if state.tiling {
+                "Windows go back where they were"
+            } else {
+                "Open apps share the screen: a main window and a stack (Ctrl+Alt+Win+Arrow to move around)"
+            },
+            "tile tiling tiler layout master stack arrange snap windows grid",
+            glyph::WINDOWED,
+            Command::Tiling,
+        ),
+        command(
+            "Code workspace",
+            "Your editor on the left, browser top right and AI app bottom right (Ctrl+Alt+Win+C)",
+            "code coding develop programming editor browser ai workspace layout",
+            glyph::CODE,
+            Command::CodeWorkspace,
+        ),
+        command(
+            "Retile windows",
+            if state.tiling { "Put every window back in its tile" } else { "Window tiling is off" },
+            "tile tiling arrange reflow fix layout",
+            glyph::WINDOWED,
+            Command::Retile,
+        ),
+        command(
+            "Tile gaps",
+            &format!("Now {}; steps through none, small, medium and large", state.tiling_gaps),
+            "tile tiling gap gaps spacing margin padding",
+            glyph::WINDOWED,
+            Command::TilingGaps,
+        ),
+        command(
             "Helios settings",
             "Opens the Helios hub",
             "preferences theme accent library xbox hub",
@@ -166,6 +234,27 @@ fn commands(store: &Store) -> Vec<Entry<Row>> {
             "ms-settings control panel preferences",
             glyph::SETTINGS,
             Command::WindowsSettings,
+        ),
+        command(
+            "Wi-Fi networks",
+            "Windows' network list: connect, disconnect, VPN",
+            "wifi wireless network internet connect ssid vpn ethernet",
+            glyph::WIFI,
+            Command::Networks,
+        ),
+        command(
+            "Notifications",
+            "Windows' notification center and calendar",
+            "notification center toast alerts calendar action center messages",
+            glyph::BELL,
+            Command::Notifications,
+        ),
+        command(
+            "Sleep, restart or shut down",
+            "Windows' shut-down dialog",
+            "power off shutdown restart reboot sleep hibernate sign out log off",
+            glyph::POWER,
+            Command::PowerOptions,
         ),
         command("Lock", "Lock the PC", "sign out away", glyph::LOCK, Command::Lock),
         command("Turn off display", "Wakes on input", "screen monitor sleep", glyph::DISPLAY, Command::DisplayOff),
@@ -326,6 +415,9 @@ impl Palette {
                     | StoreEvent::Projects
                     | StoreEvent::Mode
                     | StoreEvent::RecentFiles
+                    // Tiling and takeover state show in command descriptions ("waiting for the hub", "Stop tiling").
+                    | StoreEvent::Hub
+                    | StoreEvent::Takeover
                         if open =>
                     {
                         this.refresh(cx)
@@ -461,7 +553,39 @@ impl Palette {
                 Command::Telemetry => store.toggle_telemetry(cx),
                 Command::Windowed => store.toggle_windowed(window, cx),
                 Command::ReplaceTaskbar => store.toggle_replace_taskbar(window.scale_factor(), cx),
+                Command::ReturnToWindows => store.return_to_windows(cx),
+                Command::TaskbarPeek => {
+                    if store.peek_taskbar() {
+                        store.clear_summoner();
+                    }
+                }
+                Command::Tiling => store.toggle_tiling(cx),
+                Command::CodeWorkspace => {
+                    store.clear_summoner();
+                    store.tiling_command(crate::tiler::Command::Workspace("code".into()), cx);
+                }
+                Command::Retile => store.tiling_command(crate::tiler::Command::Retile, cx),
+                Command::TilingGaps => store.cycle_tiling_gaps(cx),
                 Command::HeliosSettings => store.open_settings(None, cx),
+                Command::Networks | Command::Notifications | Command::PowerOptions => {
+                    let (target, what) = match command {
+                        Command::Networks => ("ms-availablenetworks:", "the network list"),
+                        Command::Notifications => ("ms-actioncenter:", "notifications"),
+                        _ => ("", "the shut-down dialog"),
+                    };
+                    let opened = if target.is_empty() {
+                        win32::shut_down_dialog()
+                    } else {
+                        win32::shell_open(target, None, None, None)
+                    };
+                    match opened {
+                        Ok(()) => store.clear_summoner(),
+                        Err(error) => {
+                            store.notice = Some(format!("Could not open {what}: {error}"));
+                            cx.emit(StoreEvent::Hub);
+                        }
+                    }
+                }
                 Command::WindowsSettings => match win32::shell_open("ms-settings:", None, None, None) {
                     Ok(()) => store.clear_summoner(),
                     Err(error) => {

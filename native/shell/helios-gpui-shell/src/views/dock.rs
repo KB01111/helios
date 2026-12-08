@@ -456,7 +456,7 @@ impl Render for Dock {
             .hover(|s| s.border_color(gpui::white().opacity(0.8)))
             .tooltip(tooltip("Search apps (Ctrl+Space)"))
             .on_click(move |_, _, cx| orb_store.update(cx, |s, cx| s.set_drawer(Some(Default::default()), cx)))
-            .child(icon(glyph::LOGO, 21., gpui::white()));
+            .child(icon(glyph::LOGO, 21., crate::theme::hsla(crate::access::on_accent())));
 
         let all_store = self.store.clone();
         let all_apps = div()

@@ -254,6 +254,34 @@ pub fn set_no_activate(hwnd: HWND, enabled: bool) {
     }
 }
 
+/// Opens Windows' own Shut Down Windows dialog (sleep, restart, shut down, sign out, switch user, as Alt+F4 on the
+/// desktop does) through `IShellDispatch::ShutdownWindows`. Runs on a short-lived COM thread of its own, so the UI
+/// thread's apartment does not matter; waits up to 2 s for the call's result.
+pub fn shut_down_dialog() -> io::Result<()> {
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+    };
+    use windows::Win32::UI::Shell::{IShellDispatch, Shell};
+    let (done, result) = std::sync::mpsc::sync_channel::<windows::core::Result<()>>(1);
+    std::thread::Builder::new().name("helios-shut-down-dialog".into()).spawn(move || {
+        // SAFETY: COM is initialized on this thread for the call and uninitialized after it.
+        unsafe {
+            let initialized = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+            let outcome = CoCreateInstance::<_, IShellDispatch>(&Shell, None, CLSCTX_INPROC_SERVER)
+                .and_then(|shell| shell.ShutdownWindows());
+            let _ = done.send(outcome);
+            if initialized {
+                CoUninitialize();
+            }
+        }
+    })?;
+    match result.recv_timeout(std::time::Duration::from_secs(2)) {
+        Ok(outcome) => outcome.map_err(io::Error::other),
+        // Still working: the dialog is on its way.
+        Err(_) => Ok(()),
+    }
+}
+
 /// Opens a file, folder, URL, protocol or `shell:AppsFolder\…` target. `verb` is `None` for the default action
 /// or `Some("runas")` to run elevated (Windows shows its own consent prompt).
 pub fn shell_open(
@@ -765,7 +793,7 @@ pub fn explorer_taskbar_visible(shell: Option<HWND>) -> bool {
     }
 }
 
-fn process_identity(pid: u32) -> Option<(String, Option<String>)> {
+pub(crate) fn process_identity(pid: u32) -> Option<(String, Option<String>)> {
     // SAFETY: limited query access; the handle is closed before returning.
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;

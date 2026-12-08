@@ -45,6 +45,10 @@ jobs:
       - run: powershell -NoProfile -File tests/Install-Helios.Tests.ps1
       - run: powershell -NoProfile -File tests/New-AppInstaller.Tests.ps1
       - run: powershell -NoProfile -File tests/Measure-ShellIdle.Tests.ps1
+      - run: powershell -NoProfile -File tests/Test-TakeoverRecovery.Tests.ps1
+      - run: powershell -NoProfile -File tests/Set-PackageChannel.Tests.ps1
+      - run: powershell -NoProfile -File tests/Test-AcceptanceMatrix.Tests.ps1
+      - run: powershell -NoProfile -File tests/Test-PackageLifecycle.Tests.ps1
       - name: Build Game Bar widget package
         shell: pwsh
         run: |
@@ -92,30 +96,40 @@ jobs:
           name: shell-budgets
           path: shell-budgets.json
           if-no-files-found: ignore
+      - name: Taskbar takeover and recovery
+        shell: pwsh
+        run: |
+          # The runner is thrown away after the job, so changing its taskbar is allowed here (-Disposable). Every way
+          # back to Windows is timed against the 5 s budget. No Explorer taskbar in this session is BLOCKED, which is
+          # reported as such and is not a pass: the acceptance matrix needs a run on a VM or PC instead.
+          ./scripts/Test-TakeoverRecovery.ps1 -Guard native/shell/target/release/helios-guard.exe -Disposable `
+            -Report takeover-recovery.json
+          $code = if ($null -eq $LASTEXITCODE) { 1 } else { $LASTEXITCODE }
+          if (Test-Path takeover-recovery.json) {
+            "### Taskbar takeover and recovery`n``````json`n$(Get-Content takeover-recovery.json -Raw)`n``````" >> $env:GITHUB_STEP_SUMMARY
+          }
+          if ($code -eq 3) {
+            Write-Output '::warning title=Takeover recovery BLOCKED::No Explorer taskbar on this runner; not a pass.'
+            exit 0
+          }
+          exit $code
+      - name: Upload the takeover recovery report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: takeover-recovery
+          path: takeover-recovery.json
+          if-no-files-found: ignore
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           dotnet-version: 10.0.x
-      - name: Verify Desktop is included in the launcher MSIX
+      # Stable is the Desktop channel: it must install as a standard user, so it carries no Xbox custom capability.
+      # The Xbox channel stays a separate preview package. Both carry Helios Desktop, the guard and Helios Recovery.
+      - name: Build and check the Desktop and Xbox packages
         shell: pwsh
         run: |
-          dotnet build src/Helios.Launcher/Helios.Launcher.csproj -c Release -p:Platform=x64 -p:SelfContained=true -p:WindowsAppSDKSelfContained=true -p:GenerateAppxPackageOnBuild=true -p:AppxBundle=Never -p:UapAppxPackageBuildMode=SideloadOnly -p:AppxSymbolPackageEnabled=false
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $package = Get-ChildItem src/Helios.Launcher/AppPackages -Recurse -Filter 'Helios.Launcher_*_x64.msix' | Select-Object -First 1
-          if (-not $package) { throw 'Launcher MSIX is missing.' }
-          $archive = [IO.Compression.ZipFile]::OpenRead($package.FullName)
-          try {
-            $desktop = $archive.GetEntry('HeliosDesktop/helios-gpui-shell.exe')
-            if (-not $desktop -or $desktop.Length -eq 0) { throw 'Helios Desktop is missing from the launcher MSIX.' }
-            $guard = $archive.GetEntry('HeliosDesktop/helios-guard.exe')
-            if (-not $guard -or $guard.Length -eq 0) { throw 'The taskbar guard is missing from the launcher MSIX.' }
-            $reader = [IO.StreamReader]::new($archive.GetEntry('AppxManifest.xml').Open())
-            try { [xml]$manifest = $reader.ReadToEnd() } finally { $reader.Dispose() }
-            if (-not $manifest.SelectSingleNode('//*[local-name()="StartupTask" and @TaskId="HeliosDesktopSignIn" and @Enabled="false"]')) {
-              throw 'The opt-in Helios Desktop startup task is missing.'
-            }
-          } finally {
-            $archive.Dispose()
-          }
+          ./scripts/Build-Package.ps1 -Channel Desktop -Output artifacts/packages/Helios-Desktop-ci-x64.msix
+          ./scripts/Build-Package.ps1 -Channel Xbox -Output artifacts/packages/Helios-Launcher-ci-x64.msix
 
   rust-audit:
     runs-on: windows-latest

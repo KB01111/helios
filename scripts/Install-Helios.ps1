@@ -3,21 +3,31 @@
 Installs Helios Launcher and optionally makes it the Windows Xbox mode home app.
 
 .DESCRIPTION
-Helios declares the windows.gamingApp extension and the Microsoft.appCategory.gamingHome custom capability.
-Together they list Helios under Settings > Gaming > Xbox mode > Choose home app. Windows accepts the
-capability's developer descriptor (CustomCapability.SCCD) only while Developer Mode is on. This script turns
-Developer Mode on for the install if needed and restores the previous setting afterwards. Run it from an
-elevated PowerShell prompt that is signed in as the user who will play.
+Helios ships in two channels built from one source (scripts/Set-PackageChannel.ps1):
 
-Install from a release's Helios.appinstaller (-AppInstaller) to keep the copy updated: Windows registers the file as
+- Desktop (stable): the everyday Helios Desktop package. It declares no custom capability, so it installs as a
+  standard user with Developer Mode off. Administrator rights are needed only to trust a -Certificate; a package
+  signed by a publicly trusted certificate needs neither.
+- Xbox (preview): adds the windows.gamingApp extension and the Microsoft.appCategory.gamingHome custom capability,
+  which list Helios under Settings > Gaming > Xbox mode > Choose home app. Windows accepts that capability's
+  developer descriptor (CustomCapability.SCCD) only while Developer Mode is on, so the script turns Developer Mode on
+  for the install and restores the previous setting afterwards. Run it elevated, signed in as the user who will play.
+
+The channel of a -Package is read from the package itself. An -AppInstaller install is Desktop unless -Channel Xbox
+or -SetAsXboxHome says otherwise.
+
+Install from a release's Helios-Desktop.appinstaller (-AppInstaller) to keep the copy updated: Windows registers the file as
 the update source and installs later releases signed with the same certificate in place. A bare -Package install does
 not update itself.
 
 .EXAMPLE
-.\Install-Helios.ps1 -AppInstaller https://github.com/KB01111/helios/releases/latest/download/Helios.appinstaller -Certificate .\Helios-Preview.cer
+.\Install-Helios.ps1 -AppInstaller https://github.com/KB01111/helios/releases/latest/download/Helios-Desktop.appinstaller
 
 .EXAMPLE
-.\Install-Helios.ps1 -Package .\Helios-Launcher-0.5.0-x64.msix -Certificate .\Helios-Preview.cer
+.\Install-Helios.ps1 -Package .\Helios-Desktop-0.5.0-x64.msix
+
+.EXAMPLE
+.\Install-Helios.ps1 -Package .\Helios-Launcher-0.5.0-x64.msix -Certificate .\Helios-Preview.cer -SetAsXboxHome
 
 .EXAMPLE
 .\Install-Helios.ps1 -HomeOnly -StartInXboxMode
@@ -30,12 +40,17 @@ param(
     [Parameter(ParameterSetName = 'Install')]
     [string] $Package,
 
-    # A Helios.appinstaller file or URL. Installing through it registers the update feed.
+    # A Helios-Desktop.appinstaller file or URL. Installing through it registers the update feed.
     [Parameter(ParameterSetName = 'Install')]
     [string] $AppInstaller,
 
     [Parameter(ParameterSetName = 'Install')]
     [string] $Certificate,
+
+    # Which package an -AppInstaller feed installs. A -Package says for itself.
+    [Parameter(ParameterSetName = 'Install')]
+    [ValidateSet('Desktop', 'Xbox')]
+    [string] $Channel,
 
     [Parameter(ParameterSetName = 'Install')]
     [switch] $SetAsXboxHome,
@@ -80,6 +95,22 @@ function Set-GamingHome([string] $AppId, [Nullable[bool]] $Startup) {
     Write-Host "Xbox mode home set to $AppId$(if ($null -ne $Startup) { ", start in Xbox mode: $Startup" })."
 }
 
+# The Xbox channel is the one that declares the gaming home custom capability (and so needs Developer Mode).
+function Get-PackageChannel([string] $Path) {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [IO.Compression.ZipFile]::OpenRead($Path)
+    try {
+        $entry = $archive.GetEntry('AppxManifest.xml')
+        if (-not $entry) { throw "$Path is not an MSIX package." }
+        $reader = [IO.StreamReader]::new($entry.Open())
+        try { [xml]$manifest = $reader.ReadToEnd() } finally { $reader.Dispose() }
+    } finally {
+        $archive.Dispose()
+    }
+    $capability = $manifest.SelectSingleNode('//*[local-name()="CustomCapability" and starts-with(@Name, "Microsoft.appCategory.gamingHome")]')
+    if ($capability) { 'Xbox' } else { 'Desktop' }
+}
+
 function Get-HeliosAppId {
     $installed = Get-AppxPackage -Name $PackageName | Select-Object -First 1
     if (-not $installed) { throw 'Helios Launcher is not installed for this user.' }
@@ -98,11 +129,23 @@ switch ($PSCmdlet.ParameterSetName) {
     }
 }
 
-if (-not (Test-Administrator)) {
-    throw 'Run this script from an elevated PowerShell prompt. Installing the certificate and toggling Developer Mode need administrator rights.'
+if ($Package) {
+    $Package = (Resolve-Path $Package).Path
+    $packaged = Get-PackageChannel $Package
+    if ($Channel -and $Channel -ne $packaged) { throw "$Package is the $packaged package, not $Channel." }
+    $Channel = $packaged
+} else {
+    if ($AppInstaller -notmatch '^https://') { $AppInstaller = (Resolve-Path $AppInstaller).Path }
+    # The stable feed (Helios-Desktop.appinstaller) installs the Desktop package.
+    if (-not $Channel) { $Channel = if ($SetAsXboxHome -and $AppInstaller -notmatch 'Helios-Desktop') { 'Xbox' } else { 'Desktop' } }
 }
-if ($Package) { $Package = (Resolve-Path $Package).Path }
-elseif ($AppInstaller -notmatch '^https://') { $AppInstaller = (Resolve-Path $AppInstaller).Path }
+if ($SetAsXboxHome -and $Channel -ne 'Xbox') {
+    throw 'Only the Xbox channel package can be the Xbox mode home app. The Desktop package runs Helios Desktop.'
+}
+$needsDeveloperMode = $Channel -eq 'Xbox'
+if (($Certificate -or $needsDeveloperMode) -and -not (Test-Administrator)) {
+    throw 'Run this script from an elevated PowerShell prompt. Trusting a certificate and the Xbox channel''s Developer Mode need administrator rights.'
+}
 
 if ($Certificate) {
     $Certificate = (Resolve-Path $Certificate).Path
@@ -111,7 +154,7 @@ if ($Certificate) {
 }
 
 $previous = (Get-ItemProperty -Path $UnlockKey -Name AllowDevelopmentWithoutDevLicense -ErrorAction SilentlyContinue).AllowDevelopmentWithoutDevLicense
-$enabledHere = $previous -ne 1
+$enabledHere = $needsDeveloperMode -and $previous -ne 1
 try {
     if ($enabledHere) {
         if (-not (Test-Path $UnlockKey)) { New-Item -Path $UnlockKey -Force | Out-Null }
@@ -139,8 +182,16 @@ finally {
 }
 
 if ($SetAsXboxHome) {
+    # What a feed installs is only known now: never point Xbox mode at a package without the gaming home extension.
+    $installed = Get-AppxPackage -Name $PackageName | Select-Object -First 1
+    [xml]$manifest = Get-Content (Join-Path $installed.InstallLocation 'AppxManifest.xml') -Raw
+    if (-not $manifest.SelectSingleNode('//*[local-name()="AppExtension" and @Name="windows.gamingApp"]')) {
+        throw 'The installed package is the Desktop channel, which cannot be the Xbox mode home app. Install the Xbox preview package for that.'
+    }
     Set-GamingHome (Get-HeliosAppId) $(if ($StartInXboxMode) { $true } else { $null })
     Write-Host 'Check Settings > Gaming > Xbox mode: Helios should be the selected home app.'
+} elseif ($Channel -eq 'Desktop') {
+    Write-Host 'Open Helios Launcher from Start and select Open Helios Desktop. If anything goes wrong, Helios Recovery (or helios-recover) gives Windows its taskbar back.'
 } else {
     Write-Host 'Choose Helios under Settings > Gaming > Xbox mode > Choose home app if the picker is available.'
 }

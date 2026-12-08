@@ -22,6 +22,8 @@ public sealed partial class Dashboard
     private readonly DispatcherQueueTimer _shellThemeDelay = DispatcherQueue.GetForCurrentThread().CreateTimer();
     private FileSystemWatcher? _shellThemeWatcher;
     private ShellLink? _shellLink;
+    /// <summary>Helios Desktop's tiling, as the last <c>tiling</c> message from that connection said.</summary>
+    private (ShellLink Link, ShellTilingState State)? _desktopTiling;
     private bool _shellProjectsLoaded;
     private bool _shellProjectsLoadFailed;
     private readonly Queue<ShellProjectEdit> _pendingShellProjects = new();
@@ -171,6 +173,14 @@ public sealed partial class Dashboard
                 string? page = message.Body.TryGetProperty("page", out var value) && value.ValueKind == System.Text.Json.JsonValueKind.String
                     ? value.GetString() : null;
                 _window.BringToFront(LaunchRequest.ForSettings(page));
+                break;
+            case "tiling":
+                if (ShellTilingState.Read(message.Body) is { } tiling
+                    && ShellTilingState.Replaces(_desktopTiling?.State, _desktopTiling is { } known && ReferenceEquals(known.Link, link), tiling))
+                {
+                    _desktopTiling = (link, tiling);
+                    RenderTilingStatus();
+                }
                 break;
             case "theme_changed":
                 RestartShellThemeDelay(); // The watcher normally catches it first; this covers a missed event.

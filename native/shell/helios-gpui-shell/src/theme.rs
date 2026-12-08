@@ -12,7 +12,11 @@ use gpui::{
 use helios_theme::{Color, Theme};
 
 pub struct ThemeGlobal {
+    /// What the views draw with: `base` adapted to Windows' accessibility settings.
     pub theme: Arc<Theme>,
+    /// The last theme.json that loaded, fonts resolved, before the accessibility settings: a contrast or Text size
+    /// change is applied to it even while theme.json is broken.
+    pub base: Arc<Theme>,
     /// Installed font families, read once, to resolve the theme's fonts against.
     pub installed_fonts: Vec<String>,
     pub path: PathBuf,
@@ -258,7 +262,8 @@ pub fn card_header(t: &Theme, glyph: &'static str, title: &'static str, hue: Hue
         .flex_none()
         .items_center()
         .justify_between()
-        .h(px(24.))
+        // At least 24 px, and taller when Text size scales the title past it, so a large title is not clipped.
+        .min_h(px(24.))
         .child(
             div()
                 .flex()

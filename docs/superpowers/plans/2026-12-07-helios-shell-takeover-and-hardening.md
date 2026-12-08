@@ -16,11 +16,11 @@
 | Command palette | Implemented **twice**: the hub palette (`Dashboard.Palette.cs`, `CommandPalette.cs`) and GPUI Quick Access (`palette.rs`) | Both |
 | Control Center | Implemented **twice**, with different features (the hub has HDR, power mode and tiling; GPUI has brightness and G-Helper) | Both |
 | Alt+Tab ring and frames switcher | Low-level keyboard hook plus DWM thumbnails, polished in #32 | Hub only |
-| Window tiling (dwindle, master, columns) | WinEvent-driven, with pure tested layouts | Hub only |
+| Window tiling (dwindle, master, columns) | WinEvent-driven, with pure tested layouts. Master + Stack also runs in Helios Desktop with the hub closed (Dec 8); one session mutex keeps the two tilers apart | Hub; Desktop (`helios-tiling`, `tiler.rs`) |
 | In-game overlay, Xbox button, controller | Implemented | Hub, plus the Game Bar widget |
 | Media, volume OSD, wallpaper | GSMTC, Core Audio callbacks, TranscodedWallpaper watcher | GPUI (media is in both) |
 | Plugins | Sandboxed Wasmtime host in Helios Core over a per-user pipe | Core |
-| Release | The MSIX is built, tagged and published on every push to master | `release.yml` |
+| Release | Master pushes publish **previews** (prerelease, Desktop and Xbox channels, no feed). Stable is a gated promotion of one SHA (Dec 8) | `release.yml`, `promote-stable.yml` |
 
 ### What blocks a complete, correct takeover
 
@@ -57,6 +57,7 @@ areas within a second, then restart the shell with backoff
 | Item | State |
 | --- | --- |
 | 1.2 Taskbar crash safety | **Done.** `native/shell/helios-guard`, used by `ExplorerTaskbar`, packaged in `HeliosDesktop\`, checked in the MSIX by CI. Verified live: when the owner is killed, the taskbar and its state are restored and the record is removed. When the guard is killed, the next guard adopts the record and restores. Explorer-restart re-hide is implemented but not run live. Phase 1 wrote work areas directly, which Explorer undid; 2.3 fixes this. |
+| 1.2b Reversible takeover (Dec 8) | **Code done, live run pending.** One owner per session (`--kind`, exit 6), journaled phases inactive → preparing → active → restoring with an ack only after an outside check, verified restores that keep a user's newer choice, primary-only hiding, a 3-failure budget that returns to a window, Return to Windows (menus, Quick Access, Ctrl+Alt+Shift+W) and Helios Recovery (Start entry, `helios-recover`) with GPUI and WinUI both closed. The hub has no in-process fallback in packaged builds. `scripts/Test-TakeoverRecovery.ps1` times each route; it needs a disposable PC or the CI runner, never this daily PC. Primary-monitor change needs two displays. |
 | 1.3 GPUI crash handling | **Done.** `crash.rs` (panic log, abort on UI-thread panic, `RegisterApplicationRestart`, `--restarted` notice) and quarantine of a corrupt `shell-state.json`. |
 | 1.4 Hub items from 2026-11-29 | **Already fixed in code** (scan-vs-pin, stale marker, startup toggle, exception handler). |
 | 1.5 IPC robustness | **Done.** Truncation and corruption test for shell frames. |
@@ -64,10 +65,13 @@ areas within a second, then restart the shell with backoff
 | 2.1 Z-order | **Done.** `zorder.rs`. Verified live: the desktop sits directly above `Progman`, behind every app. Win+D not yet checked. |
 | 2.2 Multi-monitor | **Desktop windows done** (`displays.rs`): a wallpaper window per secondary display, following hot-plug and bounds changes. The bar and dock stay on the primary display. Unit-tested; not run live, because this PC has one display. Per-monitor bar placement not started. |
 | 2.3 AppBar | **Done** in `helios-guard`. The taskbar is switched to auto-hide (`ABM_SETSTATE`, with the original recorded), and hidden app bars reserve the bar and the dock. Verified live at 150%: the work area is `0,84,2560,1486` while guarding, and the original is restored within a second of the owner being killed or releasing. `ABN_FULLSCREENAPP` needs no handling, because the bars are hidden windows. |
-| 2.4 Shell-owned takeover | **Done in the shell** (`takeover.rs`, the `replaceTaskbar` setting, a Quick Access command). The hub still starts its own guard for Helios mode; moving that request to IPC waits for decision 3.0. |
+| 2.4 Shell-owned takeover | **Done in the shell** (`takeover.rs`, the `replaceTaskbar` setting, a Quick Access command). The hub still starts its own guard for Helios mode, now as `--kind hub`, so the guard refuses it while Desktop owns the takeover. |
 | 2.5 Win key | **Done** (`winkey.rs`, `winKey` setting). Unit-tested; not exercised live, because the tests send no keystrokes. |
-| 2.6 Session events | **Lock, switch and disconnect done** (`session.rs`). Suspend and resume not added: existing timers recover on their own. |
-| 4.3 Auto-update | **Done.** `scripts/New-AppInstaller.ps1` publishes `Helios.appinstaller` with each release. Needs the `HELIOS_SIGNING_PFX` secret for in-place updates. |
+| 2.6 Session events | **Lock, switch and disconnect done** (`session.rs`). The guard re-hides and re-verifies on resume (`PBT_APMRESUMEAUTOMATIC`) and display changes. |
+| 4.3 Auto-update | **Done.** `scripts/New-AppInstaller.ps1` writes `Helios-Desktop.appinstaller`, now only for a promoted stable release. It points at the Desktop package. |
+| 4.3b Channels and stable promotion (Dec 8) | **Code done; promotion BLOCKED on maintainer setup.** The Desktop channel has no Xbox custom capability, so it installs as a standard user (`Set-PackageChannel.ps1`, `Build-Package.ps1`, both channels built and checked in CI). `release.yml` publishes previews only. `promote-stable.yml` is gated on: the exact SHA on master, CI green, the acceptance matrix, the pinned signing identity, `signtool verify /pa`, and the verified feed. The lifecycle harness is `Test-PackageLifecycle.ps1`. To promote, the maintainer needs the signing secrets, `HELIOS_SIGNING_THUMBPRINTS`, the `stable` environment and a passing matrix. See `docs/release/README.md`. |
+| M2 Workspace with the hub closed (Dec 8) | **Code done, live run pending.** Tiling is owned by GPUI (`helios-tiling`, `tiler.rs`, `tiler_win32.rs`). Master + Stack has golden fixtures shared with C#, verified, refusing windows float, placement restore that respects user moves, per-display layouts and the Code workspace. See the Tiling section of `gpui-shell.md`. Live tiling is not run on the dev PC, because it would move the user's own windows. |
+| M3 Daily tasks and system accessibility (Dec 8) | **Done in code.** Native handoffs: network, notifications, power options and Settings pages. The shell follows contrast themes, Text size and reduced motion live. A Narrator and UIA pass on hardware is pending. |
 | 3.7 OSDs | **Power notices done** (`power.rs`): charger in or out, low and critical battery, from `WM_POWERBROADCAST`. Brightness and keyboard-layout OSDs not started. |
 | 3.9 Virtual desktops | **Already satisfied.** Windows on another virtual desktop are DWM-cloaked, and `task_windows` skips cloaked windows, so the dock, the switcher and Quick Access follow the current desktop. Mapping workspaces to desktops not started. |
 | 3.10 Search | **Settings pages and recent files done** (`system_search.rs`). The Windows Search indexer is not started. |

@@ -13,6 +13,13 @@ use helios_ipc::shell::{RunningApp, ShellMessage, ShellMode};
 use smallvec::smallvec;
 use windows::Win32::Foundation::HWND;
 
+/// Guard exit codes that leave no journal behind: restored (0), the user changed the setting (9) or recovery ran (12).
+/// Any other exit may have left its journal for cleanup.
+const NO_JOURNAL_EXIT_CODES: [i32; 3] = [0, 9, 12];
+/// Exit codes after which cleaning up right away is pointless: the above, and a restore that could not finish because
+/// Explorer is missing (10), which keeps its journal for the next start or Return to Windows.
+const NO_RETRY_EXIT_CODES: [i32; 4] = [0, 9, 10, 12];
+
 use crate::ipc::ShellIpc;
 use crate::media::{MediaCommand, MediaHandle, NowPlaying};
 use crate::quick::{AudioWatcher, VolumeChange};
@@ -35,6 +42,10 @@ pub enum StoreEvent {
     Hub,
     /// Bring the shell window forward and optionally switch windowed/desktop mode.
     Present,
+    /// Return to Windows: leave the desktop for a minimized window (the takeover is already released).
+    ReturnToWindows,
+    /// The taskbar takeover moved to another phase (see [`Store::takeover_phase`]).
+    Takeover,
     /// The widget layout or the Edit widgets mode changed.
     Widgets,
     /// The media session (track, playback state, timeline or art) changed.
@@ -98,8 +109,26 @@ pub struct Store {
     takeover: Option<crate::takeover::Takeover>,
     /// The display scale the takeover was last applied at, for a retry.
     takeover_scale: f32,
-    /// Restarts of a guard that exited on its own (another guard still finishing), so a stuck one is not retried forever.
-    takeover_retries: u8,
+    /// Where the taskbar takeover is, as Quick Access and the Helios menu show it.
+    pub takeover_phase: crate::takeover::Phase,
+    /// Guards this shell released on purpose (generation, process id); their exits are expected.
+    takeover_released: Vec<(u64, u32)>,
+    /// The process ids of this shell's guards that may have left their journal behind (one exited on its own, or died
+    /// while restoring). Each stays until no journal is left, so one guard's failure never hides another's.
+    unrecovered_guards: Vec<u32>,
+    takeover_events: UnboundedSender<(u64, crate::takeover::GuardEvent)>,
+    /// A blocked takeover (the hub's Helios mode has the taskbar) is tried again after this.
+    takeover_blocked_until: Option<std::time::Instant>,
+    /// Helios Desktop's tiling thread (`tiler_win32.rs`); `None` if it could not start.
+    tiler: Option<crate::tiler_win32::TilerThread>,
+    /// What tiling is doing, as Quick Access shows it.
+    pub tiling: crate::tiler::Status,
+    /// The hub's tiler holds the session; this one starts when the hub lets go.
+    pub tiling_waiting: bool,
+    /// Return to Windows is waiting for the tiler to confirm it stopped before it reports success.
+    leaving_windows: bool,
+    /// Counts the tiling states sent to hubs (`ShellMessage::Tiling::revision`).
+    tiling_revision: u64,
     pub apps: Vec<AppEntry>,
     pub apps_loaded: bool,
     /// `shell:Recent`, newest first; read again each time Quick Access opens.
@@ -260,7 +289,60 @@ impl Store {
         })
         .detach();
 
+        let (takeover_events, mut guard_events) = unbounded::<(u64, crate::takeover::GuardEvent)>();
+        cx.spawn(async move |this, cx| {
+            while let Some((generation, event)) = guard_events.next().await {
+                if this.update(cx, |store, cx| store.takeover_event(generation, event, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        // Helios Recovery ran: the takeover stays off until the user turns it on again (which clears the marker).
+        let mut notice = notice;
+        if state.replace_taskbar && data_dir.join(crate::takeover::RECOVERED_FILE_NAME).exists() {
+            state.replace_taskbar = false;
+            let _ = state.save(&state_path);
+            notice = Some(
+                "Helios Recovery brought back the Windows taskbar, so Replace the Windows taskbar is off. Turn it on \
+                 again from Quick Access when you want it."
+                    .into(),
+            );
+        }
+        // A shell and guard that both died leave their record behind; with the takeover off nobody would adopt it.
+        if !state.replace_taskbar {
+            crate::takeover::recover_in_background(data_dir, vec![vec!["--only-stale".into()]]);
+        }
+
+        // Tiling: one thread for the session, off until the setting is on. It waits for the hub's tiler to let go.
+        let (tiling_reports, mut tiling_events) = unbounded::<crate::tiler_win32::Report>();
+        let tiler = match crate::tiler_win32::start(data_dir.to_path_buf(), state.tiling_gaps.clone(), tiling_reports) {
+            Ok(tiler) => Some(tiler),
+            Err(error) => {
+                eprintln!("helios-gpui-shell: window tiling could not start: {error}");
+                None
+            }
+        };
+        if state.tiling
+            && let Some(tiler) = &tiler
+        {
+            tiler.send(crate::tiler_win32::Request::Enable(true));
+        }
+        cx.spawn(async move |this, cx| {
+            while let Some(report) = tiling_events.next().await {
+                if this.update(cx, |store, cx| store.tiling_report(report, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
         let mut store = Self {
+            tiler,
+            tiling: crate::tiler::Status::default(),
+            tiling_waiting: false,
+            leaving_windows: false,
+            tiling_revision: 0,
             projects: Vec::new(),
             project_read: 0,
             shared_projects_loaded: false,
@@ -272,7 +354,11 @@ impl Store {
             state_path,
             takeover: None,
             takeover_scale: 1.0,
-            takeover_retries: 0,
+            takeover_phase: crate::takeover::Phase::Off,
+            takeover_released: Vec::new(),
+            unrecovered_guards: Vec::new(),
+            takeover_events,
+            takeover_blocked_until: None,
             apps: Vec::new(),
             apps_loaded: false,
             recent_files: Vec::new(),
@@ -462,51 +548,170 @@ impl Store {
         cx.emit(StoreEvent::Windowed);
     }
 
-    /// A started guard can still give up: it waits up to 3 s for a guard that is finishing an earlier takeover, then
-    /// exits. Look again after that and start another, a few times, before saying so.
-    fn check_takeover_later(&mut self, cx: &mut Context<Self>) {
-        const RETRIES: u8 = 3;
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(std::time::Duration::from_secs(4)).await;
-            let _ = this.update(cx, |store, cx| {
-                let Some(takeover) = store.takeover.as_mut() else { return };
-                if takeover.running() {
-                    store.takeover_retries = 0;
-                } else if store.takeover_retries < RETRIES {
-                    store.takeover_retries += 1;
-                    store.apply_takeover(store.takeover_scale, cx);
-                } else {
-                    store.takeover = None;
-                    store.takeover_retries = 0;
-                    store.notice =
-                        Some("Could not replace the Windows taskbar: the taskbar guard keeps exiting.".into());
-                    cx.emit(StoreEvent::Hub);
-                }
-            });
-        })
-        .detach();
+    fn data_dir(&self) -> PathBuf {
+        self.state_path.parent().map(Path::to_path_buf).unwrap_or_default()
+    }
+
+    fn set_takeover_phase(&mut self, phase: crate::takeover::Phase, cx: &mut Context<Self>) {
+        if self.takeover_phase != phase {
+            self.takeover_phase = phase;
+            cx.emit(StoreEvent::Takeover);
+        }
+    }
+
+    /// Restores Windows from the record a dead guard left, in the background. Only that guard's record: by the time
+    /// the cleanup runs, a newer takeover may own the journal, and it is not this cleanup's to release. With no guard
+    /// of this shell's on record, only a stale record (owner and guard both gone) is touched.
+    fn recover_abandoned(&mut self) {
+        // No journal left: every guard on record has been dealt with.
+        if !self.data_dir().join(crate::takeover::RECORD_FILE_NAME).exists() {
+            self.unrecovered_guards.clear();
+        }
+        // The restore's outcome is not read here, so each guard stays on record until its journal is gone: a restore
+        // that came back incomplete (Explorer not answering) is retried by the next call. The guard restores only a
+        // record that names the pid it is given, so a newer takeover's journal is never touched.
+        let runs = if self.unrecovered_guards.is_empty() {
+            vec![vec!["--only-stale".into()]]
+        } else {
+            self.unrecovered_guards
+                .iter()
+                .map(|pid| vec!["--guard".into(), pid.to_string(), "--no-marker".into()])
+                .collect()
+        };
+        crate::takeover::recover_in_background(&self.data_dir(), runs);
+    }
+
+    fn remember_unrecovered(&mut self, pid: u32) {
+        if !self.unrecovered_guards.contains(&pid) {
+            self.unrecovered_guards.push(pid);
+        }
+    }
+
+    /// Releases the running guard (it restores Windows and exits; its exit is expected).
+    fn release_takeover(&mut self, cx: &mut Context<Self>) {
+        if let Some(takeover) = self.takeover.take() {
+            self.takeover_released.push((takeover.generation, takeover.guard_pid));
+            drop(takeover);
+            self.set_takeover_phase(crate::takeover::Phase::Restoring, cx);
+        }
     }
 
     /// Starts or stops replacing Explorer's taskbar to match the setting and the presentation.
     pub fn apply_takeover(&mut self, scale: f32, cx: &mut Context<Self>) {
+        use crate::takeover::Phase;
         self.takeover_scale = scale;
         let wanted = self.state.replace_taskbar && !self.state.windowed;
         let reserve = crate::takeover::reserve(&crate::theme::theme(cx).metrics, scale);
-        if let Some(current) = self.takeover.as_mut()
-            && (!wanted || current.reserve() != reserve || !current.running())
-        {
-            self.takeover = None;
+        if self.takeover.as_ref().is_some_and(|current| !wanted || current.reserve() != reserve) {
+            self.release_takeover(cx);
         }
-        if wanted && self.takeover.is_none() {
-            let data_dir = self.state_path.parent().map(Path::to_path_buf).unwrap_or_default();
-            match crate::takeover::Takeover::start(&data_dir, reserve) {
-                Ok(takeover) => {
-                    self.takeover = Some(takeover);
-                    self.check_takeover_later(cx);
+        if !wanted {
+            self.takeover_blocked_until = None;
+            if self.takeover.is_none() && matches!(self.takeover_phase, Phase::Blocked(_) | Phase::Preparing) {
+                self.set_takeover_phase(Phase::Off, cx);
+            }
+            return;
+        }
+        if self.takeover.is_some() || self.takeover_blocked_until.is_some_and(|until| std::time::Instant::now() < until)
+        {
+            return;
+        }
+        match crate::takeover::Takeover::start(&self.data_dir(), reserve, self.takeover_events.clone()) {
+            Ok(takeover) => {
+                self.takeover = Some(takeover);
+                self.set_takeover_phase(Phase::Preparing, cx);
+            }
+            Err(error) => {
+                self.notice = Some(format!("Could not replace the Windows taskbar: {error}"));
+                self.set_takeover_phase(Phase::Blocked(error.to_string()), cx);
+                cx.emit(StoreEvent::Hub);
+            }
+        }
+    }
+
+    /// What the guard reported. Stale generations (a guard released long ago) only finish their restore.
+    fn takeover_event(&mut self, generation: u64, event: crate::takeover::GuardEvent, cx: &mut Context<Self>) {
+        use crate::takeover::{FailureBudget, GuardEvent, Phase, Reaction};
+        let current = self.takeover.as_ref().is_some_and(|t| t.generation == generation);
+        let asked = match self.takeover_released.iter().position(|&(g, _)| g == generation) {
+            Some(index) => {
+                if let GuardEvent::Exited(code) = event {
+                    let (_, pid) = self.takeover_released.remove(index);
+                    // Released, but it died before finishing the restore: its journal is still there. Keep its
+                    // process id for scoped cleanup (the shell is alive, so its record is not "stale"), and clean up now.
+                    if !NO_JOURNAL_EXIT_CODES.contains(&code) {
+                        self.remember_unrecovered(pid);
+                        if !NO_RETRY_EXIT_CODES.contains(&code) {
+                            self.recover_abandoned();
+                        }
+                    }
                 }
-                Err(error) => {
-                    self.notice = Some(format!("Could not replace the Windows taskbar: {error}"));
-                    cx.emit(StoreEvent::Hub);
+                true
+            }
+            None => false,
+        };
+        // A released guard only finishes its restore: its late ack or timeout says nothing about the current one.
+        if !current && (!asked || !matches!(event, GuardEvent::Exited(_))) {
+            return;
+        }
+        let mut budget = FailureBudget { failures: self.state.takeover_failures };
+        let reaction = crate::takeover::react(event, asked, &mut budget);
+        if budget.failures != self.state.takeover_failures {
+            self.state.takeover_failures = budget.failures;
+            self.save();
+        }
+        if current && matches!(event, GuardEvent::Exited(_)) {
+            // Gone on its own: nothing left to release, but its record may be left for cleanup.
+            // An earlier unrecovered guard stays on record beside this one.
+            if let Some(takeover) = self.takeover.take() {
+                self.remember_unrecovered(takeover.guard_pid);
+            }
+        }
+        match reaction {
+            Reaction::Confirmed => {
+                self.takeover_blocked_until = None;
+                self.set_takeover_phase(Phase::Active, cx);
+            }
+            Reaction::Retry => {
+                self.release_takeover(cx);
+                self.set_takeover_phase(Phase::Preparing, cx);
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                    let _ = this.update(cx, |store, cx| store.apply_takeover(store.takeover_scale, cx));
+                })
+                .detach();
+            }
+            Reaction::Blocked(why) => {
+                self.release_takeover(cx);
+                self.takeover_blocked_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(30));
+                self.notice = Some(why.clone());
+                self.set_takeover_phase(Phase::Blocked(why), cx);
+                cx.emit(StoreEvent::Hub);
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_secs(31)).await;
+                    let _ = this.update(cx, |store, cx| store.apply_takeover(store.takeover_scale, cx));
+                })
+                .detach();
+            }
+            Reaction::TurnOff { why, windowed } => {
+                self.state.replace_taskbar = false;
+                self.save();
+                self.release_takeover(cx);
+                // A guard that died without restoring (killed) left its record: put Windows back from it now.
+                if matches!(event, GuardEvent::Exited(code) if !NO_RETRY_EXIT_CODES.contains(&code)) {
+                    self.recover_abandoned();
+                }
+                eprintln!("helios-gpui-shell: {why}");
+                self.notice = Some(why);
+                self.set_takeover_phase(Phase::Off, cx);
+                cx.emit(StoreEvent::Hub);
+                if windowed && !self.state.windowed {
+                    cx.emit(StoreEvent::ReturnToWindows);
+                }
+            }
+            Reaction::Nothing => {
+                if self.takeover.is_none() {
+                    self.set_takeover_phase(Phase::Off, cx);
                 }
             }
         }
@@ -514,8 +719,201 @@ impl Store {
 
     pub fn toggle_replace_taskbar(&mut self, scale: f32, cx: &mut Context<Self>) {
         self.state.replace_taskbar = !self.state.replace_taskbar;
+        if self.state.replace_taskbar {
+            // Turned on by the user: a fresh start, whatever Recovery or a failure budget decided before.
+            let _ = std::fs::remove_file(self.data_dir().join(crate::takeover::RECOVERED_FILE_NAME));
+            self.state.takeover_failures = 0;
+            self.takeover_blocked_until = None;
+        }
         self.save();
         self.apply_takeover(scale, cx);
+    }
+
+    fn tiling_report(&mut self, report: crate::tiler_win32::Report, cx: &mut Context<Self>) {
+        use crate::tiler_win32::Report;
+        match report {
+            Report::Status(status) => {
+                self.tiling = status;
+                let message = self.tiling_message();
+                self.send(message);
+            }
+            Report::Notice(text) => self.notice = Some(text),
+            Report::Stopped => {
+                if self.leaving_windows {
+                    self.finish_return_to_windows(true, cx);
+                    return;
+                }
+            }
+            Report::WaitingForHub(waiting) => {
+                self.tiling_waiting = waiting;
+                if waiting {
+                    self.notice = Some(
+                        "The hub is tiling windows in Helios mode. Helios Desktop takes over tiling when it stops."
+                            .into(),
+                    );
+                }
+            }
+            Report::Requested(command) => {
+                self.tiling_command(command, cx);
+                return;
+            }
+            Report::ShortcutsTaken(taken) => {
+                self.notice = Some(format!(
+                    "Another app already uses {}, so that tiling shortcut stays with it.",
+                    taken.join(" and ")
+                ));
+            }
+        }
+        cx.emit(StoreEvent::Hub);
+    }
+
+    fn tiling_message(&mut self) -> ShellMessage {
+        self.tiling_revision += 1;
+        ShellMessage::Tiling {
+            revision: self.tiling_revision,
+            active: self.tiling.active,
+            paused: self.tiling.paused,
+            windows: u32::try_from(self.tiling.windows).unwrap_or(u32::MAX),
+            workspace: self.tiling.workspace.clone(),
+        }
+    }
+
+    /// Turns Helios Desktop's tiling on or off. Off hands every window back where it was, unless it moved since.
+    pub fn toggle_tiling(&mut self, cx: &mut Context<Self>) {
+        self.state.tiling = !self.state.tiling;
+        self.save();
+        let Some(tiler) = &self.tiler else {
+            self.notice = Some("Window tiling is not available in this session.".into());
+            cx.emit(StoreEvent::Hub);
+            return;
+        };
+        tiler.send(crate::tiler_win32::Request::Enable(self.state.tiling));
+        if !self.state.tiling {
+            self.tiling = crate::tiler::Status::default();
+            self.tiling_waiting = false;
+        }
+        self.notice = Some(if self.state.tiling {
+            format!("Tiling app windows. {}", crate::tiler_win32::SHORTCUTS_HELP)
+        } else {
+            "Stopped tiling. Windows went back where they were.".into()
+        });
+        cx.emit(StoreEvent::Hub);
+    }
+
+    /// Steps the space between tiles: none, small, medium, large.
+    pub fn cycle_tiling_gaps(&mut self, cx: &mut Context<Self>) {
+        const STEPS: [&str; 4] = ["none", "small", "medium", "large"];
+        let index = STEPS.iter().position(|s| *s == self.state.tiling_gaps).map_or(1, |i| (i + 1) % STEPS.len());
+        self.state.tiling_gaps = STEPS[index].into();
+        self.save();
+        if let Some(tiler) = &self.tiler {
+            tiler.send(crate::tiler_win32::Request::Gaps(self.state.tiling_gaps.clone()));
+        }
+        self.notice = Some(format!("Tile gaps: {}", self.state.tiling_gaps));
+        cx.emit(StoreEvent::Hub);
+    }
+
+    /// Runs a tiling command. The Code workspace first gets its apps resolved here, where the app list lives.
+    pub fn tiling_command(&mut self, command: crate::tiler::Command, cx: &mut Context<Self>) {
+        if self.tiler.is_none() {
+            return;
+        }
+        let workspace = matches!(command, crate::tiler::Command::Workspace(_));
+        let enable = workspace && !self.state.tiling;
+        if enable {
+            // Asking for a workspace is asking for tiling.
+            self.state.tiling = true;
+            self.save();
+        }
+        let roles = workspace.then(|| self.code_roles());
+        let tiler = self.tiler.as_ref().expect("checked above");
+        if enable {
+            tiler.send(crate::tiler_win32::Request::Enable(true));
+        }
+        if let Some(roles) = roles {
+            tiler.send(crate::tiler_win32::Request::Roles(roles));
+        }
+        tiler.send(crate::tiler_win32::Request::Command(command));
+        cx.emit(StoreEvent::Hub);
+    }
+
+    fn code_roles(&self) -> Vec<(helios_tiling::template::Role, Option<String>)> {
+        let apps: Vec<crate::tiler::StartApp> = self
+            .apps
+            .iter()
+            .map(|app| crate::tiler::StartApp { name: &app.name, id: &app.id, target: app.target.as_deref() })
+            .collect();
+        crate::tiler::resolve_roles(
+            [&self.state.code_editor, &self.state.code_browser, &self.state.code_ai],
+            self.coding_app.as_ref().map(|app| app.target.as_str()),
+            crate::tiler_win32::default_browser().as_deref(),
+            &apps,
+        )
+    }
+
+    /// Return to Windows: tiling stops, the taskbar comes back, the setting is off, and Helios becomes a minimized
+    /// window. The same as Helios Recovery, from inside the shell. Success is reported once the tiler confirms it
+    /// handed every window back and let go of its shortcuts, so no app opened afterwards is moved.
+    pub fn return_to_windows(&mut self, cx: &mut Context<Self>) {
+        self.state.replace_taskbar = false;
+        self.state.tiling = false;
+        self.save();
+        let guarded = self.takeover.is_some();
+        self.release_takeover(cx);
+        // No guard to ask (it died and its retry has not run): restore from its journal directly, as Helios Recovery
+        // would. Without a journal there is nothing to undo.
+        if !guarded {
+            self.recover_abandoned();
+        }
+        self.clear_summoner();
+        let Some(tiler) = &self.tiler else {
+            self.finish_return_to_windows(true, cx);
+            return;
+        };
+        self.leaving_windows = true;
+        tiler.send(crate::tiler_win32::Request::Enable(false));
+        // The tiler normally answers within its restore settle time. If it never does, leaving must still work.
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
+            let _ = this.update(cx, |store, cx| {
+                if store.leaving_windows {
+                    store.finish_return_to_windows(false, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The tail of Return to Windows. `stopped` is false when the tiler never confirmed (the notice says so).
+    fn finish_return_to_windows(&mut self, stopped: bool, cx: &mut Context<Self>) {
+        self.leaving_windows = false;
+        self.tiling = crate::tiler::Status::default();
+        self.tiling_waiting = false;
+        let message = self.tiling_message();
+        self.send(message);
+        self.notice = Some(if stopped {
+            "Back to Windows. Helios is a window now: F11 brings the desktop back, and Quick Access can replace the \
+             taskbar and turn tiling on again."
+                .into()
+        } else {
+            "Back to Windows, but Helios could not confirm tiling stopped. Turn tiling off in Quick Access if windows \
+             still move."
+                .into()
+        });
+        cx.emit(StoreEvent::Hub);
+        cx.emit(StoreEvent::ReturnToWindows);
+    }
+
+    /// Shows Windows' own taskbar for a moment (tray icons, the clock and notification flyouts) while Helios replaces
+    /// it. Without a takeover the taskbar is already there.
+    pub fn peek_taskbar(&mut self) -> bool {
+        match &self.takeover {
+            Some(takeover) if self.takeover_phase == crate::takeover::Phase::Active => {
+                takeover.peek();
+                true
+            }
+            _ => false,
+        }
     }
 
     pub fn request_present(&mut self, windowed: Option<bool>, cx: &mut Context<Self>) {
@@ -555,6 +953,8 @@ impl Store {
         self.hub = Some(client);
         self.send(ShellMessage::Mode { mode: self.state.mode });
         self.send(ShellMessage::RunningApps { apps: self.running_apps() });
+        let tiling = self.tiling_message();
+        self.send(tiling);
         if self.hub.as_deref() == Some("helios-hub") {
             self.send_pending_project(session);
         }

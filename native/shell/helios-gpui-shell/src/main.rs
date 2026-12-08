@@ -5,6 +5,7 @@
 //! the widget rail and the dock. Heavy configuration stays in the WinUI 3 hub, which runs only while open; the
 //! two talk over `\\.\pipe\helios-shell-ipc-<SID>` and share `theme.json`. See docs/architecture/gpui-shell.md.
 
+mod access;
 mod clock;
 mod crash;
 mod displays;
@@ -23,6 +24,8 @@ mod store;
 mod system_search;
 mod takeover;
 mod theme;
+mod tiler;
+mod tiler_win32;
 mod views;
 mod wallpaper;
 mod widget_grid;
@@ -203,6 +206,32 @@ fn start_power(store: &gpui::Entity<store::Store>, cx: &mut App) {
     .detach();
 }
 
+/// Ctrl+Alt+Shift+W from any app: back to Windows (see `Store::return_to_windows`). Registered on a thread of its own,
+/// like the Quick Access shortcut, so it works with the shell in the background; Helios Recovery in Start covers a
+/// shell that no longer responds.
+fn start_return_to_windows(store: &gpui::Entity<store::Store>, cx: &mut App) {
+    let Ok(key) = hotkey::parse(hotkey::RETURN_TO_WINDOWS) else { return };
+    let (pressed, mut presses) = unbounded::<isize>();
+    match win32::start_hotkey(key, pressed) {
+        Ok(thread) => {
+            let weak = store.downgrade();
+            cx.spawn(async move |cx| {
+                let _thread = thread;
+                while presses.next().await.is_some() {
+                    if weak.update(cx, |store, cx| store.return_to_windows(cx)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+        Err(error) => eprintln!(
+            "helios-gpui-shell: {} is unavailable ({error}); Return to Windows stays in the Helios menu and Quick Access",
+            hotkey::RETURN_TO_WINDOWS_LABEL
+        ),
+    }
+}
+
 fn start_win_key(store: &gpui::Entity<store::Store>, cx: &mut App) {
     let (taps, mut tapped) = unbounded::<isize>();
     let mode = store.read(cx).state.win_key;
@@ -265,8 +294,13 @@ fn main() {
         let (theme, error) = load_theme(&theme_path);
         fonts::register(cx);
         let installed_fonts = cx.text_system().all_font_names();
+        let base = theme::resolve_fonts(theme, &installed_fonts);
+        // The settings the first theme is adapted to: the watcher below compares against these, not against a later
+        // read, so a change between here and the watcher's start is still noticed.
+        let initial_access = access::system();
         cx.set_global(ThemeGlobal {
-            theme: Arc::new(theme::resolve_fonts(theme, &installed_fonts)),
+            theme: Arc::new(access::adapt(base.clone(), &initial_access)),
+            base: Arc::new(base),
             installed_fonts,
             path: theme_path.clone(),
             error: error.map(Into::into),
@@ -300,6 +334,24 @@ fn main() {
                 cx.background_executor().timer(Duration::from_millis(120)).await;
                 while theme_changes.try_recv().is_ok() {}
                 cx.update(views::reload_theme);
+            }
+        })
+        .detach();
+
+        // Contrast themes and Text size: Windows broadcasts a settings change, the shell window's subclass pokes this,
+        // and the theme is adapted again only when one of them really changed (the broadcast is frequent).
+        let (access_changes, mut access_pokes) = futures::channel::mpsc::unbounded::<()>();
+        access::watch(access_changes);
+        cx.spawn(async move |cx| {
+            let mut last = initial_access;
+            while access_pokes.next().await.is_some() {
+                cx.background_executor().timer(Duration::from_millis(250)).await;
+                while access_pokes.try_recv().is_ok() {}
+                let now = access::system();
+                if now != last {
+                    last = now;
+                    cx.update(views::reload_theme);
+                }
             }
         })
         .detach();
@@ -369,6 +421,7 @@ fn main() {
         std::mem::forget(window_events);
         start_quick_access(&store, cx);
         start_win_key(&store, cx);
+        start_return_to_windows(&store, cx);
         start_power(&store, cx);
         displays::start(&store, cx);
         // `HELIOS_SHELL_OPEN=quick-access` opens Quick Access at start, for screenshots and checks.

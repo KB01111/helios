@@ -1,13 +1,13 @@
 <#
 .SYNOPSIS
-Writes Helios.appinstaller for a release, so installed copies update themselves.
+Writes Helios-Desktop.appinstaller for a stable release, so installed copies update themselves.
 
 .DESCRIPTION
-The file points at the versioned MSIX of this release and is itself published under a stable "latest" URL. Windows
-App Installer checks it when Helios starts (at most every 12 hours) and in the background, and installs a newer
-version in place. In-place updates need every release to be signed with the same certificate (the
-HELIOS_SIGNING_PFX secret in release.yml); without it each release has its own throwaway certificate and Windows
-refuses the update.
+The file points at the versioned Desktop MSIX (Helios-Desktop-<version>-x64.msix) of this release and is itself
+published under the "latest" URL, which only stable releases occupy: previews are prereleases and never carry a feed.
+Windows App Installer checks it when Helios starts (at most every 12 hours) and in the background, and installs a
+newer version in place. In-place updates need every stable release signed with the same certificate, which
+promote-stable.yml enforces; a throwaway-certificate preview would offer updates Windows then refuses.
 
 .PARAMETER Manifest
 Package.appxmanifest, for the package name and publisher.
@@ -35,8 +35,8 @@ $identity = $package.Package.Identity
 if (-not $identity.Name -or -not $identity.Publisher) { throw 'The manifest has no package identity.' }
 
 $base = "https://github.com/$Repository/releases"
-$self = "$base/latest/download/Helios.appinstaller"
-$msix = "$base/download/v$Version/Helios-Launcher-$Version-x64.msix"
+$self = "$base/latest/download/Helios-Desktop.appinstaller"
+$msix = "$base/download/v$Version/Helios-Desktop-$Version-x64.msix"
 $escape = { param($text) [Security.SecurityElement]::Escape($text) }
 
 $xml = @"
@@ -52,4 +52,4 @@ $xml = @"
 </AppInstaller>
 "@
 Set-Content -Path $Output -Value $xml -Encoding utf8
-Write-Host "Helios.appinstaller: $msix"
+Write-Host "Helios-Desktop.appinstaller: $msix"
