@@ -1,0 +1,683 @@
+//! The Win32 half of the tiling controller (`tiler.rs`): one thread that owns tiling for the session.
+//!
+//! - **One tiler.** It runs only while it holds `Local\HeliosTiler`, the mutex the hub's tiler takes too, so the
+//!   legacy WinUI tiler and this one are never active together. While the hub holds it, this thread waits on it
+//!   and starts the moment it is free (or abandoned by a hub that crashed).
+//! - **Events** come from out-of-context WinEvent hooks (show, hide, destroy, cloak, minimize, foreground and the
+//!   end of a user's move), delivered on this thread's message loop; nothing is injected into other processes.
+//!   Display and work-area changes arrive as broadcasts to a hidden, never-shown window.
+//! - **Shortcuts** are `RegisterHotKey` chords with Ctrl+Alt+Win, which Windows does not use. A chord another app
+//!   already owns is left to it and reported, never taken over; Win+ chords Windows owns are never touched.
+//! - **Moves** use `SetWindowPos` with `SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE`, so a hung app cannot stall the thread
+//!   and focus is never stolen. Each move is checked 250 ms later.
+//!
+//! Hooks and hot keys exist only while tiling is on; turned off, the thread sleeps in `MsgWaitForMultipleObjects`.
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::ffi::c_void;
+use std::io;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
+
+use futures::channel::mpsc::UnboundedSender;
+use helios_tiling::policy::Candidate;
+use helios_tiling::saved::{self, SavedLayouts};
+use helios_tiling::template::Role;
+use helios_tiling::{Direction, Rect, WindowId};
+use windows::Win32::Foundation::{
+    CloseHandle, HANDLE, HWND, LPARAM, LRESULT, RECT, WAIT_ABANDONED_0, WAIT_OBJECT_0, WPARAM,
+};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
+use windows::Win32::Graphics::Gdi::{
+    DISPLAY_DEVICEW, EnumDisplayDevicesW, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR,
+    MONITOR_DEFAULTTONEAREST, MONITORINFO, MONITORINFOEXW, MonitorFromWindow,
+};
+use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId, GetCurrentThreadId, ReleaseMutex};
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, UnregisterHotKey,
+};
+use windows::Win32::UI::Shell::{ASSOCF_IS_PROTOCOL, ASSOCSTR_EXECUTABLE, AssocQueryStringW};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY,
+    EVENT_OBJECT_HIDE, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
+    EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW,
+    GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowThreadProcessId,
+    IsIconic, IsWindow, IsWindowVisible, IsZoomed, MSG, MsgWaitForMultipleObjects, OBJID_WINDOW, PM_REMOVE,
+    PeekMessageW, PostThreadMessageW, QS_ALLINPUT, RegisterClassW, SPI_SETWORKAREA, SW_RESTORE, SWP_ASYNCWINDOWPOS,
+    SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindowAsync,
+    TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP,
+    WM_DISPLAYCHANGE, WM_HOTKEY, WM_QUIT, WM_SETTINGCHANGE, WNDCLASSW, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_THICKFRAME,
+};
+use windows::core::{BOOL, PCWSTR, PWSTR, w};
+
+use crate::tiler::{Command, Desk, Display, Event, Status, Tiler};
+
+/// The mutex both tilers take; whoever holds it tiles.
+pub const MUTEX_NAME: &str = r"Local\HeliosTiler";
+/// How long after a move its result is checked.
+const VERIFY_AFTER: Duration = Duration::from_millis(250);
+/// A window that was not ready to tile when it appeared (no title yet, styles still changing) gets one more look.
+const RECHECK_AFTER: Duration = Duration::from_millis(500);
+/// Display changes come in bursts; lay out once they settle.
+const DISPLAYS_SETTLE: Duration = Duration::from_millis(400);
+const WAKE: u32 = WM_APP + 1;
+
+pub enum Request {
+    Enable(bool),
+    Gaps(String),
+    Roles(Vec<(Role, Option<String>)>),
+    Command(Command),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Report {
+    Status(Status),
+    Notice(String),
+    /// The hub's tiler holds the session; this one waits for it.
+    WaitingForHub(bool),
+    /// Shortcuts another app already owns, as hints write them.
+    ShortcutsTaken(Vec<String>),
+}
+
+pub struct TilerThread {
+    thread_id: u32,
+    requests: Sender<Request>,
+}
+
+impl TilerThread {
+    pub fn send(&self, request: Request) {
+        if self.requests.send(request).is_ok() {
+            // SAFETY: a thread message to our own thread; failure only means it has exited.
+            unsafe {
+                let _ = PostThreadMessageW(self.thread_id, WAKE, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+}
+
+impl Drop for TilerThread {
+    fn drop(&mut self) {
+        self.send(Request::Enable(false));
+        // SAFETY: as above.
+        unsafe {
+            let _ = PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// The chords, as `RegisterHotKey` takes them, with the command each runs and its label.
+fn shortcuts() -> Vec<(u32, u32, Command, &'static str)> {
+    let base = (MOD_CONTROL | MOD_ALT | MOD_WIN).0;
+    let shift = base | MOD_SHIFT.0;
+    let arrows = [
+        (0x25, Direction::Left, "Left"),
+        (0x27, Direction::Right, "Right"),
+        (0x26, Direction::Up, "Up"),
+        (0x28, Direction::Down, "Down"),
+    ];
+    let mut list = Vec::new();
+    for (vk, direction, _) in arrows {
+        list.push((base, vk, Command::Focus(direction), "Ctrl+Alt+Win+Arrow"));
+        list.push((shift, vk, Command::Move(direction), "Ctrl+Alt+Win+Shift+Arrow"));
+    }
+    list.push((base, 0xBB, Command::Grow, "Ctrl+Alt+Win+="));
+    list.push((base, 0xBD, Command::Shrink, "Ctrl+Alt+Win+-"));
+    list.push((base, u32::from(b'F'), Command::ToggleFloat, "Ctrl+Alt+Win+F"));
+    list.push((base, 0x0D, Command::Fullscreen, "Ctrl+Alt+Win+Enter"));
+    list.push((base, u32::from(b'R'), Command::Retile, "Ctrl+Alt+Win+R"));
+    list.push((base, u32::from(b'C'), Command::Workspace("code".into()), "Ctrl+Alt+Win+C"));
+    list
+}
+
+/// The shortcut list for Quick Access and Settings.
+pub const SHORTCUTS_HELP: &str = "Ctrl+Alt+Win+Arrow moves focus, add Shift to move the window, Ctrl+Alt+Win+= and - \
+     resize, F floats, Enter fills the screen, R retiles and C opens the Code workspace. Drag a window onto another \
+     to swap them.";
+
+const HOTKEY_BASE: i32 = 0x5400;
+
+thread_local! {
+    static EVENTS: RefCell<VecDeque<Event>> = const { RefCell::new(VecDeque::new()) };
+}
+
+unsafe extern "system" fn on_win_event(
+    _hook: HWINEVENTHOOK,
+    event: u32,
+    hwnd: HWND,
+    id_object: i32,
+    id_child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    if id_object != OBJID_WINDOW.0 || id_child != 0 || hwnd.is_invalid() {
+        return;
+    }
+    let window = hwnd.0 as usize as WindowId;
+    let event = match event {
+        EVENT_OBJECT_SHOW | EVENT_OBJECT_UNCLOAKED | EVENT_SYSTEM_MINIMIZEEND => Event::Shown(window),
+        EVENT_OBJECT_DESTROY | EVENT_OBJECT_HIDE | EVENT_OBJECT_CLOAKED => Event::Gone(window),
+        EVENT_SYSTEM_MINIMIZESTART => Event::Minimized(window),
+        EVENT_SYSTEM_FOREGROUND => Event::Foreground(window),
+        EVENT_SYSTEM_MOVESIZEEND => Event::MoveSizeEnd(window),
+        _ => return,
+    };
+    EVENTS.with(|events| events.borrow_mut().push_back(event));
+}
+
+unsafe extern "system" fn sink_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if message == WM_DISPLAYCHANGE || (message == WM_SETTINGCHANGE && wparam.0 == SPI_SETWORKAREA.0 as usize) {
+        EVENTS.with(|events| events.borrow_mut().push_back(Event::DisplaysChanged));
+    }
+    // SAFETY: default handling for a window this thread created.
+    unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+}
+
+fn hwnd(window: WindowId) -> HWND {
+    HWND(window as usize as *mut c_void)
+}
+
+fn rect(r: RECT) -> Rect {
+    Rect::new(r.left, r.top, r.right - r.left, r.bottom - r.top)
+}
+
+/// The desktop through Win32.
+struct Win32Desk {
+    own_pid: u32,
+}
+
+impl Win32Desk {
+    fn monitor_key(monitor: HMONITOR) -> Option<String> {
+        // SAFETY: plain monitor and device queries into stack buffers sized for them.
+        unsafe {
+            let mut info = MONITORINFOEXW::default();
+            info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+            if !GetMonitorInfoW(monitor, &mut info.monitorInfo as *mut MONITORINFO).as_bool() {
+                return None;
+            }
+            let device = String::from_utf16_lossy(&info.szDevice[..info.szDevice.iter().position(|&c| c == 0)?]);
+            let mut adapter = DISPLAY_DEVICEW { cb: size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
+            // The monitor's device interface name stays the same across sessions and docking; DISPLAYn does not.
+            let interface = EnumDisplayDevicesW(PCWSTR(info.szDevice.as_ptr()), 0, &mut adapter, 1).as_bool();
+            let id = &adapter.DeviceID;
+            let id = String::from_utf16_lossy(&id[..id.iter().position(|&c| c == 0).unwrap_or(id.len())]);
+            Some(if interface && !id.is_empty() { id } else { device })
+        }
+    }
+}
+
+fn process_of(window: HWND) -> u32 {
+    let mut pid = 0;
+    // SAFETY: accepts stale handles.
+    unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+    pid
+}
+
+impl Desk for Win32Desk {
+    fn windows(&self) -> Vec<WindowId> {
+        unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            // SAFETY: lparam is the Vec passed below, alive for the enumeration.
+            let found = unsafe { &mut *(lparam.0 as *mut Vec<WindowId>) };
+            // SAFETY: read-only query.
+            if unsafe { IsWindowVisible(hwnd) }.as_bool() {
+                found.push(hwnd.0 as usize as WindowId);
+            }
+            BOOL(1)
+        }
+        let mut found = Vec::new();
+        // SAFETY: the callback only touches `found`.
+        unsafe {
+            let _ = EnumWindows(Some(visit), LPARAM(&mut found as *mut Vec<WindowId> as isize));
+        }
+        found
+    }
+
+    fn candidate(&self, window: WindowId) -> Option<Candidate> {
+        let h = hwnd(window);
+        // SAFETY: read-only queries on a window handle; a stale one fails them.
+        unsafe {
+            if !IsWindow(Some(h)).as_bool() {
+                return None;
+            }
+            let style = GetWindowLongPtrW(h, GWL_STYLE) as u32;
+            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+            let mut cloaked = 0u32;
+            let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, (&mut cloaked as *mut u32).cast(), 4);
+            let tool = ex & WS_EX_TOOLWINDOW.0 != 0 && ex & WS_EX_APPWINDOW.0 == 0;
+            let owned = GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid());
+            let visible = IsWindowVisible(h).as_bool();
+            let pid = process_of(h);
+            let mut class = [0u16; 128];
+            let length = GetClassNameW(h, &mut class);
+            let class_name = (length > 0).then(|| String::from_utf16_lossy(&class[..length as usize]));
+            let frame = self.frame(window);
+            let monitor = {
+                let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut info)
+                    .as_bool()
+                    .then(|| rect(info.rcMonitor))
+            };
+            let covers = matches!((frame, monitor), (Some(f), Some(m)) if f.x <= m.x && f.y <= m.y && f.right() >= m.right() && f.bottom() >= m.bottom());
+            let helios = pid == self.own_pid
+                || crate::win32::process_identity(pid).is_some_and(|(exe, _)| is_helios_executable(&exe));
+            Some(Candidate {
+                switcher_candidate: visible && !tool && ex & WS_EX_NOACTIVATE.0 == 0 && GetWindowTextLengthW(h) > 0,
+                resizable: style & WS_THICKFRAME.0 != 0,
+                maximizable: style & WS_MAXIMIZEBOX.0 != 0,
+                owned,
+                topmost: ex & WS_EX_TOPMOST.0 != 0,
+                helios,
+                game: false,
+                privileged: !crate::win32::input_reaches(h),
+                cloaked: cloaked != 0,
+                minimized: IsIconic(h).as_bool(),
+                // A captionless window over its whole monitor: a borderless game, a video, a presentation.
+                fullscreen: covers && style & WS_CAPTION.0 != WS_CAPTION.0 && !IsZoomed(h).as_bool(),
+                class_name,
+            })
+        }
+    }
+
+    fn frame(&self, window: WindowId) -> Option<Rect> {
+        let mut bounds = RECT::default();
+        // SAFETY: a DWM attribute read into a RECT; falls back to the window rect.
+        unsafe {
+            if DwmGetWindowAttribute(
+                hwnd(window),
+                DWMWA_EXTENDED_FRAME_BOUNDS,
+                (&mut bounds as *mut RECT).cast(),
+                size_of::<RECT>() as u32,
+            )
+            .is_err()
+            {
+                GetWindowRect(hwnd(window), &mut bounds).ok()?;
+            }
+        }
+        Some(rect(bounds))
+    }
+
+    fn display_of(&self, window: WindowId) -> Option<String> {
+        // SAFETY: monitor lookup for a window handle.
+        Self::monitor_key(unsafe { MonitorFromWindow(hwnd(window), MONITOR_DEFAULTTONEAREST) })
+    }
+
+    fn displays(&self) -> Vec<Display> {
+        unsafe extern "system" fn visit(monitor: HMONITOR, _dc: HDC, _clip: *mut RECT, lparam: LPARAM) -> BOOL {
+            // SAFETY: lparam is the Vec passed below.
+            let found = unsafe { &mut *(lparam.0 as *mut Vec<(bool, Display)>) };
+            let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            // SAFETY: monitor queries for a handle Windows just gave us.
+            unsafe {
+                if GetMonitorInfoW(monitor, &mut info).as_bool()
+                    && let Some(key) = Win32Desk::monitor_key(monitor)
+                {
+                    let (mut x, mut y) = (96u32, 96u32);
+                    let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y);
+                    found.push((
+                        info.dwFlags & 1 != 0,
+                        Display { key, work_area: rect(info.rcWork), scale: f64::from(x) / 96.0 },
+                    ));
+                }
+            }
+            BOOL(1)
+        }
+        let mut found: Vec<(bool, Display)> = Vec::new();
+        // SAFETY: the callback only touches `found`.
+        unsafe {
+            let _ = EnumDisplayMonitors(None, None, Some(visit), LPARAM(&mut found as *mut _ as isize));
+        }
+        found.sort_by_key(|(primary, _)| !primary);
+        found.into_iter().map(|(_, d)| d).collect()
+    }
+
+    fn app_of(&self, window: WindowId) -> Option<String> {
+        let (exe, app_id) = crate::win32::process_identity(process_of(hwnd(window)))?;
+        Some(app_id.unwrap_or(exe))
+    }
+
+    fn foreground(&self) -> Option<WindowId> {
+        // SAFETY: no arguments.
+        let h = unsafe { GetForegroundWindow() };
+        (!h.is_invalid()).then_some(h.0 as usize as WindowId)
+    }
+
+    fn place(&mut self, window: WindowId, target: Rect) {
+        let h = hwnd(window);
+        // SAFETY: window management calls that never wait on the target app (async positioning).
+        unsafe {
+            if IsZoomed(h).as_bool() {
+                let _ = ShowWindowAsync(h, SW_RESTORE);
+            }
+            let mut outer = RECT::default();
+            let (Ok(()), Some(frame)) = (GetWindowRect(h, &mut outer), self.frame(window)) else {
+                return;
+            };
+            // The window rect includes invisible resize borders; the frame is what the user sees.
+            let (left, top) = (frame.x - outer.left, frame.y - outer.top);
+            let (right, bottom) = (outer.right - frame.right(), outer.bottom - frame.bottom());
+            let _ = SetWindowPos(
+                h,
+                None,
+                target.x - left,
+                target.y - top,
+                target.width + left + right,
+                target.height + top + bottom,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS,
+            );
+        }
+    }
+
+    fn activate(&mut self, window: WindowId) {
+        // SAFETY: the hot key that asked for this gave this thread the right to set the foreground window.
+        unsafe {
+            let _ = SetForegroundWindow(hwnd(window));
+        }
+    }
+
+    fn launch(&mut self, app: &str) {
+        let target =
+            if app.contains('!') && !app.contains('\\') { format!(r"shell:AppsFolder\{app}") } else { app.into() };
+        if let Err(error) = crate::win32::shell_open(&target, None, None, None) {
+            eprintln!("helios-gpui-shell: could not start {target}: {error}");
+        }
+    }
+}
+
+/// Helios's own processes never tile.
+fn is_helios_executable(path: &str) -> bool {
+    let name = path.rsplit('\\').next().unwrap_or(path).to_lowercase();
+    matches!(name.as_str(), "helios.launcher.exe" | "helios-gpui-shell.exe" | "helios-guard.exe" | "helios-core.exe")
+}
+
+/// The browser Windows opens `https` links with.
+pub fn default_browser() -> Option<String> {
+    let mut buffer = [0u16; 1024];
+    let mut length = buffer.len() as u32;
+    // SAFETY: the buffer and its length outlive the call.
+    let ok = unsafe {
+        AssocQueryStringW(
+            ASSOCF_IS_PROTOCOL,
+            ASSOCSTR_EXECUTABLE,
+            w!("https"),
+            w!("open"),
+            Some(PWSTR(buffer.as_mut_ptr())),
+            &mut length,
+        )
+    }
+    .is_ok();
+    let text = String::from_utf16_lossy(&buffer[..length.saturating_sub(1) as usize]);
+    (ok && !text.is_empty()).then_some(text)
+}
+
+struct Session {
+    tiler: Tiler,
+    desk: Win32Desk,
+    hooks: Vec<HWINEVENTHOOK>,
+    hotkeys: Vec<(i32, Command)>,
+    verify_at: Option<Instant>,
+    displays_at: Option<Instant>,
+    rechecks: Vec<(Instant, WindowId)>,
+    last_status: Option<Status>,
+    saved_path: PathBuf,
+    reports: UnboundedSender<Report>,
+}
+
+impl Session {
+    fn report(&self, report: Report) {
+        let _ = self.reports.unbounded_send(report);
+    }
+
+    fn start(&mut self) {
+        // SAFETY: hooks and hot keys bound to this thread, removed in `stop`.
+        unsafe {
+            for (min, max, flags) in [
+                (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS),
+                (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS),
+                (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS),
+                (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS),
+                (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS),
+            ] {
+                let hook = SetWinEventHook(min, max, None, Some(on_win_event), 0, 0, flags);
+                if !hook.is_invalid() {
+                    self.hooks.push(hook);
+                }
+            }
+            let mut taken = Vec::new();
+            for (index, (modifiers, vk, command, label)) in shortcuts().into_iter().enumerate() {
+                let id = HOTKEY_BASE + index as i32;
+                if RegisterHotKey(None, id, HOT_KEY_MODIFIERS(modifiers) | MOD_NOREPEAT, vk).is_ok() {
+                    self.hotkeys.push((id, command));
+                } else if !taken.contains(&label) {
+                    taken.push(label);
+                }
+            }
+            if !taken.is_empty() {
+                self.report(Report::ShortcutsTaken(taken.into_iter().map(str::to_owned).collect()));
+            }
+        }
+        self.tiler.enable(&mut self.desk);
+    }
+
+    fn stop(&mut self) {
+        self.tiler.disable(&mut self.desk);
+        // SAFETY: removing what `start` installed on this thread.
+        unsafe {
+            for hook in self.hooks.drain(..) {
+                let _ = UnhookWinEvent(hook);
+            }
+            for (id, _) in self.hotkeys.drain(..) {
+                let _ = UnregisterHotKey(None, id);
+            }
+        }
+        EVENTS.with(|events| events.borrow_mut().clear());
+        self.verify_at = None;
+        self.displays_at = None;
+        self.rechecks.clear();
+    }
+
+    fn command(&mut self, command: Command) {
+        if let Some(notice) = self.tiler.command(command, &mut self.desk) {
+            self.report(Report::Notice(notice));
+        }
+    }
+
+    /// Runs queued events and due timers; returns how long to sleep.
+    fn pump(&mut self) -> Option<Duration> {
+        let now = Instant::now();
+        while let Some(event) = EVENTS.with(|events| events.borrow_mut().pop_front()) {
+            match event {
+                Event::DisplaysChanged => self.displays_at = Some(now + DISPLAYS_SETTLE),
+                Event::Shown(window) => {
+                    self.tiler.handle(event, &mut self.desk);
+                    if self.tiler.active() && !self.tiler.tiled(window) {
+                        self.rechecks.push((now + RECHECK_AFTER, window));
+                    }
+                }
+                _ => self.tiler.handle(event, &mut self.desk),
+            }
+        }
+        if self.displays_at.is_some_and(|at| at <= now) {
+            self.displays_at = None;
+            self.tiler.handle(Event::DisplaysChanged, &mut self.desk);
+        }
+        let due: Vec<WindowId> = self.rechecks.iter().filter(|(at, _)| *at <= now).map(|(_, w)| *w).collect();
+        self.rechecks.retain(|(at, _)| *at > now);
+        for window in due {
+            self.tiler.handle(Event::Shown(window), &mut self.desk);
+        }
+        if self.verify_at.is_some_and(|at| at <= now) {
+            self.verify_at = None;
+            if let Some(notice) = self.tiler.verify(&mut self.desk) {
+                self.report(Report::Notice(notice));
+            }
+        }
+        if self.verify_at.is_none() && self.tiler.has_pending() {
+            self.verify_at = Some(now + VERIFY_AFTER);
+        }
+        if let Some(text) = self.tiler.take_saved() {
+            let temporary = self.saved_path.with_extension("json.tmp");
+            if std::fs::write(&temporary, text).is_ok() {
+                let _ = std::fs::rename(&temporary, &self.saved_path);
+            }
+        }
+        let status = self.tiler.status(&self.desk);
+        if self.last_status.as_ref() != Some(&status) {
+            self.report(Report::Status(status.clone()));
+            self.last_status = Some(status);
+        }
+        [self.verify_at, self.displays_at, self.rechecks.iter().map(|(at, _)| *at).min()]
+            .into_iter()
+            .flatten()
+            .min()
+            .map(|at| at.saturating_duration_since(Instant::now()))
+    }
+}
+
+/// Starts the tiling thread, off until `Request::Enable(true)`.
+pub fn start(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>) -> io::Result<TilerThread> {
+    let (requests, inbox) = channel::<Request>();
+    let (ready, started) = channel::<u32>();
+    std::thread::Builder::new().name("helios-shell-tiler".into()).spawn(move || {
+        // SAFETY: plain thread id query.
+        let _ = ready.send(unsafe { GetCurrentThreadId() });
+        run(data_dir, gaps, reports, inbox);
+    })?;
+    let thread_id = started.recv().map_err(io::Error::other)?;
+    Ok(TilerThread { thread_id, requests })
+}
+
+fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox: Receiver<Request>) {
+    let saved_path = data_dir.join(saved::FILE_NAME);
+    let saved = std::fs::read_to_string(&saved_path).map(|t| SavedLayouts::from_json(&t)).unwrap_or_default();
+    // SAFETY: a process id query.
+    let own_pid = unsafe { GetCurrentProcessId() };
+    let mut session = Session {
+        tiler: Tiler::new(saved, &gaps),
+        desk: Win32Desk { own_pid },
+        hooks: Vec::new(),
+        hotkeys: Vec::new(),
+        verify_at: None,
+        displays_at: None,
+        rechecks: Vec::new(),
+        last_status: None,
+        saved_path,
+        reports,
+    };
+    // SAFETY: a named mutex this thread owns while tiling and releases on this same thread, and a hidden window
+    // that only receives broadcasts; both are released before the thread ends.
+    unsafe {
+        let Ok(mutex) = CreateMutexW(None, false, &windows::core::HSTRING::from(MUTEX_NAME)) else {
+            session.report(Report::Notice("Window tiling could not start (no session mutex).".into()));
+            return;
+        };
+        let class =
+            WNDCLASSW { lpfnWndProc: Some(sink_proc), lpszClassName: w!("HeliosTilerSink"), ..Default::default() };
+        RegisterClassW(&class);
+        let sink = CreateWindowExW(
+            WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0),
+            w!("HeliosTilerSink"),
+            w!(""),
+            WINDOW_STYLE(0),
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            None,
+            None,
+        )
+        .ok();
+        let mut wanted = false;
+        let mut owned = false;
+        let mut waiting_reported = false;
+        let mut sleep: Option<Duration> = None;
+        'thread: loop {
+            let handles = [mutex];
+            let waits: &[HANDLE] = if wanted && !owned { &handles } else { &[] };
+            let timeout = sleep.map_or(u32::MAX, |d| d.as_millis().min(u128::from(u32::MAX - 1)) as u32);
+            let result = MsgWaitForMultipleObjects(Some(waits), false, timeout, QS_ALLINPUT);
+            if !waits.is_empty() && (result == WAIT_OBJECT_0 || result == WAIT_ABANDONED_0) {
+                owned = true;
+                if waiting_reported {
+                    session.report(Report::WaitingForHub(false));
+                    waiting_reported = false;
+                }
+                session.start();
+            }
+            let mut message = MSG::default();
+            while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                match message.message {
+                    WM_QUIT => break 'thread,
+                    WM_HOTKEY => {
+                        let id = message.wParam.0 as i32;
+                        if let Some(command) = session.hotkeys.iter().find(|(h, _)| *h == id).map(|(_, c)| c.clone()) {
+                            session.command(command);
+                        }
+                    }
+                    _ => {
+                        let _ = TranslateMessage(&message);
+                        DispatchMessageW(&message);
+                    }
+                }
+            }
+            while let Ok(request) = inbox.try_recv() {
+                match request {
+                    Request::Enable(on) if on != wanted => {
+                        wanted = on;
+                        if on {
+                            match windows::Win32::System::Threading::WaitForSingleObject(mutex, 0) {
+                                r if r == WAIT_OBJECT_0 || r == WAIT_ABANDONED_0 => {
+                                    owned = true;
+                                    session.start();
+                                }
+                                _ => {
+                                    session.report(Report::WaitingForHub(true));
+                                    waiting_reported = true;
+                                }
+                            }
+                        } else {
+                            if owned {
+                                session.stop();
+                                let _ = ReleaseMutex(mutex);
+                                owned = false;
+                            }
+                            if waiting_reported {
+                                session.report(Report::WaitingForHub(false));
+                                waiting_reported = false;
+                            }
+                        }
+                    }
+                    Request::Enable(_) => {}
+                    Request::Gaps(gaps) => session.tiler.set_gaps(&gaps, &mut session.desk),
+                    Request::Roles(roles) => session.tiler.roles = roles,
+                    Request::Command(command) => {
+                        if owned {
+                            session.command(command);
+                        } else {
+                            session.report(Report::Notice(if wanted {
+                                "The hub is tiling windows in Helios mode; Helios Desktop takes over when it stops."
+                                    .into()
+                            } else {
+                                "Window tiling is off. Turn it on from Quick Access.".into()
+                            }));
+                        }
+                    }
+                }
+            }
+            sleep = if owned { session.pump() } else { None };
+        }
+        if owned {
+            session.stop();
+            let _ = ReleaseMutex(mutex);
+        }
+        if let Some(sink) = sink {
+            let _ = DestroyWindow(sink);
+        }
+        let _ = CloseHandle(mutex);
+    }
+}

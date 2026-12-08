@@ -73,7 +73,8 @@ pub fn apply_hub_message(store: &mut Store, session: u64, message: ShellMessage,
         ShellMessage::Hello { .. }
         | ShellMessage::HubClosing
         | ShellMessage::OpenSettings { .. }
-        | ShellMessage::RunningApps { .. } => {}
+        | ShellMessage::RunningApps { .. }
+        | ShellMessage::Tiling { .. } => {}
     }
 }
 

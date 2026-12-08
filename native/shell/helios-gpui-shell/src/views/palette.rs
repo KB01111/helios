@@ -45,6 +45,12 @@ enum Command {
     ReturnToWindows,
     /// Shows Windows' own taskbar for a moment while Helios replaces it (tray icons, the clock flyout).
     TaskbarPeek,
+    /// Turns Helios Desktop's window tiling on or off.
+    Tiling,
+    /// Editor on the left, browser top right, AI app bottom right.
+    CodeWorkspace,
+    Retile,
+    TilingGaps,
     HeliosSettings,
     WindowsSettings,
     Lock,
@@ -176,6 +182,40 @@ fn commands(store: &Store) -> Vec<Entry<Row>> {
             "tray notification area system icons overflow clock calendar taskbar hidden icons",
             glyph::WINDOWED,
             Command::TaskbarPeek,
+        ),
+        command(
+            if state.tiling { "Stop tiling windows" } else { "Tile windows" },
+            if store.tiling_waiting {
+                "Waiting for the hub's Helios mode tiling to stop"
+            } else if state.tiling {
+                "Windows go back where they were"
+            } else {
+                "Open apps share the screen: a main window and a stack (Ctrl+Alt+Win+Arrow to move around)"
+            },
+            "tile tiling tiler layout master stack arrange snap windows grid",
+            glyph::WINDOWED,
+            Command::Tiling,
+        ),
+        command(
+            "Code workspace",
+            "Your editor on the left, browser top right and AI app bottom right (Ctrl+Alt+Win+C)",
+            "code coding develop programming editor browser ai workspace layout",
+            glyph::CODE,
+            Command::CodeWorkspace,
+        ),
+        command(
+            "Retile windows",
+            if state.tiling { "Put every window back in its tile" } else { "Window tiling is off" },
+            "tile tiling arrange reflow fix layout",
+            glyph::WINDOWED,
+            Command::Retile,
+        ),
+        command(
+            "Tile gaps",
+            &format!("Now {}; steps through none, small, medium and large", state.tiling_gaps),
+            "tile tiling gap gaps spacing margin padding",
+            glyph::WINDOWED,
+            Command::TilingGaps,
         ),
         command(
             "Helios settings",
@@ -491,6 +531,13 @@ impl Palette {
                         store.clear_summoner();
                     }
                 }
+                Command::Tiling => store.toggle_tiling(cx),
+                Command::CodeWorkspace => {
+                    store.clear_summoner();
+                    store.tiling_command(crate::tiler::Command::Workspace("code".into()), cx);
+                }
+                Command::Retile => store.tiling_command(crate::tiler::Command::Retile, cx),
+                Command::TilingGaps => store.cycle_tiling_gaps(cx),
                 Command::HeliosSettings => store.open_settings(None, cx),
                 Command::WindowsSettings => match win32::shell_open("ms-settings:", None, None, None) {
                     Ok(()) => store.clear_summoner(),

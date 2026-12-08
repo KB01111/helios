@@ -1,0 +1,961 @@
+//! Helios Desktop's tiling controller: the one owner of window tiling while the shell runs, with or without the hub.
+//!
+//! This half is the decision-making, written against [`Desk`] so every behavior is tested with a fake desktop; the
+//! Win32 half (`tiler_win32.rs`) feeds it window events and hot keys on its own thread and implements `Desk` with
+//! documented calls only (`SetWindowPos`, DWM frame bounds, no injection into other processes).
+//!
+//! - Each display has a workspace (master and stack, `helios_tiling`). Opening, closing, minimizing or cloaking a
+//!   window reflows its display.
+//! - Every move is journaled and verified ([`helios_tiling::journal`]): a window that refuses two moves floats for
+//!   good, and Helios puts back only windows it verifiably moved and that are still where it left them.
+//! - Dragging a tiled window onto another swaps them; dropping it anywhere else snaps it back. Floating a window
+//!   hands it back where it was.
+//! - Nothing moves while a full-screen window or game is in front; the display catches up when it leaves.
+//! - A display that disappears hands its windows to the primary display; layouts are saved per workspace and display
+//!   by app slot, so they survive new window handles and fall back when a monitor is gone.
+
+use std::collections::{HashMap, HashSet};
+
+use helios_tiling::journal::{Check, Journal};
+use helios_tiling::policy::{self, Candidate};
+use helios_tiling::saved::{self, SavedLayouts};
+use helios_tiling::template::{self, Role, Template};
+use helios_tiling::{Direction, Layout, Rect, WindowId, Workspace};
+
+/// One display as the controller needs it. `key` is stable across sessions (the monitor's device interface name).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Display {
+    pub key: String,
+    pub work_area: Rect,
+    pub scale: f64,
+}
+
+/// The desktop as the controller sees it. Implemented with Win32 in `tiler_win32.rs` and by a fake in the tests.
+pub trait Desk {
+    /// Top-level windows, front to back.
+    fn windows(&self) -> Vec<WindowId>;
+    /// `None` once the window is gone.
+    fn candidate(&self, window: WindowId) -> Option<Candidate>;
+    /// The visible frame (DWM extended frame bounds), in physical pixels.
+    fn frame(&self, window: WindowId) -> Option<Rect>;
+    fn display_of(&self, window: WindowId) -> Option<String>;
+    /// Every display, the primary first.
+    fn displays(&self) -> Vec<Display>;
+    /// The window's app: its AppUserModelID, else its executable path.
+    fn app_of(&self, window: WindowId) -> Option<String>;
+    fn foreground(&self) -> Option<WindowId>;
+    /// Moves a window's visible frame to `rect` without activating it.
+    fn place(&mut self, window: WindowId, rect: Rect);
+    fn activate(&mut self, window: WindowId);
+    fn launch(&mut self, app: &str);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// Shown, restored from minimized, uncloaked, or worth another look (a window that was not ready yet).
+    Shown(WindowId),
+    /// Destroyed, hidden or cloaked.
+    Gone(WindowId),
+    Minimized(WindowId),
+    Foreground(WindowId),
+    /// A move or resize the user made with the mouse ended.
+    MoveSizeEnd(WindowId),
+    DisplaysChanged,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Command {
+    Focus(Direction),
+    Move(Direction),
+    Grow,
+    Shrink,
+    /// Floats the foreground window, or tiles it again.
+    ToggleFloat,
+    Fullscreen,
+    /// Takes in every window that should tile and puts every tile back in place.
+    Retile,
+    /// Arranges a template workspace (`code`) on the foreground window's display, starting its missing apps.
+    Workspace(String),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Status {
+    pub active: bool,
+    /// A full-screen window or game is in front.
+    pub paused: bool,
+    pub windows: usize,
+    /// The template workspace on the primary display, if any.
+    pub workspace: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+struct Space {
+    tiles: Workspace,
+    /// The saved-layout name: `desktop`, or a template id once one is applied.
+    name: String,
+    dirty: bool,
+}
+
+impl Space {
+    fn new() -> Self {
+        Self { tiles: Workspace::new(Layout::Master), name: DEFAULT_WORKSPACE.into(), dirty: true }
+    }
+}
+
+pub const DEFAULT_WORKSPACE: &str = "desktop";
+
+#[derive(Default)]
+pub struct Tiler {
+    active: bool,
+    paused: bool,
+    gaps: String,
+    spaces: HashMap<String, Space>,
+    journal: Journal,
+    /// Floated by the user or after refusing to move. Cleared when the window goes away.
+    floating: HashSet<WindowId>,
+    /// Waiting for their move to be verified.
+    pending: Vec<WindowId>,
+    saved: SavedLayouts,
+    saved_changed: bool,
+    /// The app for each Code role; refreshed by the Win32 side before a template runs.
+    pub roles: Vec<(Role, Option<String>)>,
+}
+
+impl Tiler {
+    pub fn new(saved: SavedLayouts, gaps: &str) -> Self {
+        Self { saved, gaps: gaps.into(), ..Self::default() }
+    }
+
+    pub fn active(&self) -> bool {
+        self.active
+    }
+
+    pub fn status(&self, desk: &impl Desk) -> Status {
+        let primary = desk.displays().into_iter().next().map(|d| d.key);
+        Status {
+            active: self.active,
+            paused: self.paused,
+            windows: self.spaces.values().map(|s| s.tiles.len()).sum(),
+            workspace: primary
+                .and_then(|key| self.spaces.get(&key))
+                .map(|s| s.name.clone())
+                .filter(|name| name != DEFAULT_WORKSPACE),
+        }
+    }
+
+    /// Saved layouts to write, when they changed since the last call.
+    pub fn take_saved(&mut self) -> Option<String> {
+        std::mem::take(&mut self.saved_changed).then(|| self.saved.to_json())
+    }
+
+    pub fn tiled(&self, window: WindowId) -> bool {
+        self.space_of(window).is_some()
+    }
+
+    /// Whether a move is waiting to be verified.
+    pub fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    fn space_of(&self, window: WindowId) -> Option<&str> {
+        self.spaces.iter().find(|(_, s)| s.tiles.contains(window)).map(|(k, _)| k.as_str())
+    }
+
+    pub fn set_gaps(&mut self, gaps: &str, desk: &mut impl Desk) {
+        if self.gaps != gaps {
+            self.gaps = gaps.into();
+            self.spaces.values_mut().for_each(|s| s.dirty = true);
+            self.arrange(desk);
+        }
+    }
+
+    /// Starts tiling: takes in every window that should tile, the frontmost focused, and lays out each display.
+    pub fn enable(&mut self, desk: &mut impl Desk) {
+        if self.active {
+            return;
+        }
+        self.active = true;
+        self.paused = desk.foreground().and_then(|w| desk.candidate(w)).is_some_and(|c| policy::suspended(&c));
+        let front_to_back = desk.windows();
+        for &window in front_to_back.iter().rev() {
+            self.adopt(window, desk);
+        }
+        let keys: Vec<String> = self.spaces.keys().cloned().collect();
+        for key in keys {
+            self.apply_saved(&key, desk);
+        }
+        self.arrange(desk);
+    }
+
+    /// Stops tiling and hands every window back: each one Helios moved goes back where it was, unless it has moved
+    /// since.
+    pub fn disable(&mut self, desk: &mut impl Desk) {
+        if !self.active {
+            return;
+        }
+        self.active = false;
+        let windows: Vec<WindowId> = self.spaces.values().flat_map(|s| s.tiles.windows().to_vec()).collect();
+        for window in windows {
+            self.release(window, desk);
+        }
+        self.spaces.clear();
+        self.pending.clear();
+        self.floating.clear();
+    }
+
+    fn release(&mut self, window: WindowId, desk: &mut impl Desk) {
+        if let Some(current) = desk.frame(window)
+            && let Some(original) = self.journal.release(window, current)
+        {
+            desk.place(window, original);
+        }
+        self.journal.forget(window);
+    }
+
+    /// Adds a window to its display's workspace if it should tile. True when added.
+    fn adopt(&mut self, window: WindowId, desk: &impl Desk) -> bool {
+        if self.floating.contains(&window) || self.tiled(window) || self.journal.refused(window) {
+            return false;
+        }
+        let Some(candidate) = desk.candidate(window) else {
+            return false;
+        };
+        if !policy::should_tile(&candidate) {
+            return false;
+        }
+        let Some(display) = desk.display_of(window) else {
+            return false;
+        };
+        let space = self.spaces.entry(display).or_insert_with(Space::new);
+        space.tiles.add(window);
+        space.dirty = true;
+        true
+    }
+
+    fn apply_saved(&mut self, key: &str, desk: &impl Desk) {
+        let Some(space) = self.spaces.get_mut(key) else {
+            return;
+        };
+        if let Some(layout) = self.saved.find(&space.name, key)
+            && saved::apply(layout, &mut space.tiles, |w| desk.app_of(w))
+        {
+            space.dirty = true;
+        }
+    }
+
+    fn remember(&mut self, key: &str, desk: &impl Desk) {
+        if let Some(space) = self.spaces.get(key) {
+            self.saved.save(&space.name, key, &space.tiles, |w| desk.app_of(w));
+            self.saved_changed = true;
+        }
+    }
+
+    fn remove(&mut self, window: WindowId) -> bool {
+        self.pending.retain(|&w| w != window);
+        let mut removed = false;
+        for space in self.spaces.values_mut() {
+            if space.tiles.remove(window) {
+                space.dirty = true;
+                removed = true;
+            }
+        }
+        removed
+    }
+
+    pub fn handle(&mut self, event: Event, desk: &mut impl Desk) {
+        if !self.active {
+            return;
+        }
+        match event {
+            Event::Shown(window) => {
+                if self.adopt(window, desk) {
+                    self.follow_template(window, desk);
+                }
+            }
+            Event::Gone(window) => {
+                self.remove(window);
+                self.floating.remove(&window);
+                self.journal.forget(window);
+            }
+            Event::Minimized(window) => {
+                self.remove(window);
+            }
+            Event::Foreground(window) => {
+                let candidate = desk.candidate(window);
+                let suspend = candidate.as_ref().is_some_and(policy::suspended);
+                if suspend != self.paused {
+                    self.paused = suspend;
+                }
+                // A tiled window that went full screen by itself (F11 in a browser, a video) stops being a tile.
+                if candidate.as_ref().is_some_and(|c| c.fullscreen) && self.remove(window) {
+                    self.journal.forget(window);
+                } else if !self.tiled(window) && !self.floating.contains(&window) {
+                    self.adopt(window, desk);
+                }
+                for space in self.spaces.values_mut() {
+                    space.tiles.focus(window);
+                }
+            }
+            Event::MoveSizeEnd(window) => self.dropped(window, desk),
+            Event::DisplaysChanged => self.displays_changed(desk),
+        }
+        self.arrange(desk);
+    }
+
+    /// A user's drag ended. Onto another tile: the two swap (across displays too). Anywhere else: back to its tile.
+    /// A floating window keeps the user's placement, so a later restore leaves it alone.
+    fn dropped(&mut self, window: WindowId, desk: &mut impl Desk) {
+        let Some(frame) = desk.frame(window) else {
+            return;
+        };
+        let Some(from) = self.space_of(window).map(str::to_owned) else {
+            self.journal.user_moved(window, frame);
+            return;
+        };
+        let (x, y) = (frame.x + frame.width / 2, frame.y + frame.height / 2);
+        let target = self
+            .spaces
+            .iter()
+            .find_map(|(key, s)| s.tiles.window_at(x, y, Some(window)).map(|other| (key.clone(), other)));
+        match target {
+            Some((to, other)) if to == from => {
+                let space = self.spaces.get_mut(&from).expect("space");
+                space.tiles.swap(window, other);
+                space.dirty = true;
+                self.journal.unsettle(other);
+                self.remember(&from, desk);
+            }
+            Some((to, other)) => {
+                // Across displays: each takes the other's place.
+                let a = self.spaces.get_mut(&from).expect("space");
+                a.tiles.add(other);
+                a.tiles.swap(window, other);
+                a.tiles.remove(window);
+                a.dirty = true;
+                let b = self.spaces.get_mut(&to).expect("space");
+                b.tiles.add(window);
+                b.tiles.swap(other, window);
+                b.tiles.remove(other);
+                b.dirty = true;
+                self.journal.unsettle(other);
+            }
+            None => {}
+        }
+        self.journal.unsettle(window);
+        if let Some(space) = self.spaces.get_mut(&from) {
+            space.dirty = true;
+        }
+    }
+
+    fn displays_changed(&mut self, desk: &mut impl Desk) {
+        let displays = desk.displays();
+        let Some(primary) = displays.first().map(|d| d.key.clone()) else {
+            return;
+        };
+        let gone: Vec<String> =
+            self.spaces.keys().filter(|key| !displays.iter().any(|d| &d.key == *key)).cloned().collect();
+        for key in gone {
+            let space = self.spaces.remove(&key).expect("space");
+            let target = self.spaces.entry(primary.clone()).or_insert_with(Space::new);
+            for &window in space.tiles.windows() {
+                target.tiles.add(window);
+                self.journal.unsettle(window);
+            }
+            target.dirty = true;
+        }
+        self.apply_saved(&primary, desk);
+        self.spaces.values_mut().for_each(|s| s.dirty = true);
+    }
+
+    /// Keeps a template workspace's roles in place as their apps open.
+    fn follow_template(&mut self, window: WindowId, desk: &impl Desk) {
+        let Some(key) = self.space_of(window).map(str::to_owned) else {
+            return;
+        };
+        let space = self.spaces.get_mut(&key).expect("space");
+        let Some(template) = template_by_id(&space.name) else {
+            return;
+        };
+        let windows: Vec<(WindowId, String)> =
+            space.tiles.windows().iter().map(|&w| (w, desk.app_of(w).unwrap_or_default())).collect();
+        let plan = template::plan(&template, &self.roles, &windows);
+        if space.tiles.reorder(&plan.order) {
+            space.dirty = true;
+        }
+    }
+
+    /// Runs a keyboard or palette command. Returns a line for the shell's notice, when there is something to say.
+    pub fn command(&mut self, command: Command, desk: &mut impl Desk) -> Option<String> {
+        if !self.active {
+            return Some("Window tiling is off. Turn it on from Quick Access.".into());
+        }
+        let foreground = desk.foreground();
+        let key = foreground.and_then(|w| self.space_of(w).map(str::to_owned));
+        let mut notice = None;
+        match command {
+            Command::Focus(direction) => {
+                if let (Some(window), Some(key)) = (foreground, &key) {
+                    let space = self.spaces.get_mut(key).expect("space");
+                    space.tiles.focus(window);
+                    if let Some(next) = space.tiles.neighbor(direction) {
+                        space.tiles.focus(next);
+                        desk.activate(next);
+                    }
+                }
+                return None;
+            }
+            Command::Move(direction) => {
+                if let (Some(window), Some(key)) = (foreground, &key) {
+                    let space = self.spaces.get_mut(key).expect("space");
+                    space.tiles.focus(window);
+                    if space.tiles.swap_direction(direction) {
+                        space.dirty = true;
+                        self.remember(key, desk);
+                    }
+                }
+            }
+            Command::Grow | Command::Shrink => {
+                if let (Some(window), Some(key)) = (foreground, &key) {
+                    let space = self.spaces.get_mut(key).expect("space");
+                    space.tiles.focus(window);
+                    // Grow makes the focused window bigger: the main window's edge moves right, a stack window's left.
+                    let main = space.tiles.windows().first() == Some(&window);
+                    let right = matches!(command, Command::Grow) == main;
+                    if space.tiles.resize(if right { Direction::Right } else { Direction::Left }) {
+                        space.dirty = true;
+                        self.remember(key, desk);
+                    }
+                }
+            }
+            Command::ToggleFloat => {
+                let window = foreground?;
+                if self.remove(window) {
+                    self.floating.insert(window);
+                    self.release(window, desk);
+                    notice = Some("Floating. The same shortcut tiles it again.".into());
+                } else if (self.floating.remove(&window) || desk.candidate(window).is_some())
+                    && !self.adopt(window, desk)
+                {
+                    notice = Some("This window does not tile (a dialog, a game, or an app Helios cannot move).".into());
+                }
+            }
+            Command::Fullscreen => {
+                if let (Some(window), Some(key)) = (foreground, &key) {
+                    let space = self.spaces.get_mut(key).expect("space");
+                    space.tiles.focus(window);
+                    space.tiles.toggle_fullscreen();
+                    space.dirty = true;
+                }
+            }
+            Command::Retile => {
+                self.floating.retain(|w| desk.candidate(*w).is_some());
+                for window in desk.windows().into_iter().rev() {
+                    self.adopt(window, desk);
+                }
+                for space in self.spaces.values_mut() {
+                    for &window in space.tiles.windows() {
+                        self.journal.unsettle(window);
+                    }
+                    space.dirty = true;
+                }
+                let count: usize = self.spaces.values().map(|s| s.tiles.len()).sum();
+                notice = Some(if count == 1 { "Tiled 1 window".into() } else { format!("Tiled {count} windows") });
+            }
+            Command::Workspace(id) => {
+                let template = template_by_id(&id)?;
+                notice = Some(self.open_template(template, foreground, desk));
+            }
+        }
+        self.arrange(desk);
+        notice
+    }
+
+    fn open_template(&mut self, template: Template, foreground: Option<WindowId>, desk: &mut impl Desk) -> String {
+        let key = foreground
+            .and_then(|w| desk.display_of(w))
+            .or_else(|| desk.displays().into_iter().next().map(|d| d.key))
+            .unwrap_or_default();
+        let space = self.spaces.entry(key.clone()).or_insert_with(Space::new);
+        space.name = template.id.into();
+        space.dirty = true;
+        let windows: Vec<(WindowId, String)> =
+            space.tiles.windows().iter().map(|&w| (w, desk.app_of(w).unwrap_or_default())).collect();
+        let plan = template::plan(&template, &self.roles, &windows);
+        space.tiles.reorder(&plan.order);
+        if let Some(layout) = self.saved.find(template.id, &key) {
+            space.tiles.set_master_ratio(layout.master_ratio);
+        }
+        for (_, app) in &plan.launch {
+            desk.launch(app);
+        }
+        self.remember(&key, desk);
+        if plan.missing.is_empty() {
+            match plan.launch.len() {
+                0 => format!("{} workspace", template.name),
+                n => format!("{} workspace: starting {n} app{}", template.name, if n == 1 { "" } else { "s" }),
+            }
+        } else {
+            let missing: Vec<&str> = plan.missing.iter().map(|r| r.label()).collect();
+            format!("{} workspace: choose your {} in Settings", template.name, missing.join(" and "))
+        }
+    }
+
+    /// Lays out every display that changed. Nothing moves while paused; the displays stay marked and catch up.
+    pub fn arrange(&mut self, desk: &mut impl Desk) {
+        if !self.active || self.paused {
+            return;
+        }
+        let displays = desk.displays();
+        let keys: Vec<String> = self.spaces.iter().filter(|(_, s)| s.dirty).map(|(k, _)| k.clone()).collect();
+        for key in keys {
+            let Some(display) = displays.iter().find(|d| d.key == key) else {
+                continue;
+            };
+            let (inner, outer) = policy::gap_pixels(&self.gaps, display.scale);
+            let space = self.spaces.get_mut(&key).expect("space");
+            space.dirty = false;
+            for placement in space.tiles.arrange(display.work_area, inner, outer) {
+                let window = placement.window;
+                if !self.journal.should_move(window, placement.rect) {
+                    continue;
+                }
+                let Some(current) = desk.frame(window) else {
+                    continue;
+                };
+                self.journal.sending(window, current, placement.rect);
+                desk.place(window, placement.rect);
+                if !self.pending.contains(&window) {
+                    self.pending.push(window);
+                }
+            }
+        }
+    }
+
+    /// Checks windows sent somewhere since the last call: re-sends a move once to a window that missed it, and floats
+    /// one that refused twice (and reflows its display). Returns a notice for a window that now floats.
+    pub fn verify(&mut self, desk: &mut impl Desk) -> Option<String> {
+        let mut notice = None;
+        for window in std::mem::take(&mut self.pending) {
+            let Some(frame) = desk.frame(window) else {
+                continue;
+            };
+            match self.journal.verify(window, frame) {
+                Check::Placed => {}
+                Check::Retry => {
+                    if let Some(target) = self.spaces.values().find_map(|s| s.tiles.tile(window)) {
+                        self.journal.sending(window, frame, target);
+                        desk.place(window, target);
+                        self.pending.push(window);
+                    }
+                }
+                Check::Refused => {
+                    self.remove(window);
+                    self.floating.insert(window);
+                    notice = Some("An app refused to move, so it floats.".into());
+                }
+            }
+        }
+        if notice.is_some() {
+            self.arrange(desk);
+        }
+        notice
+    }
+}
+
+pub fn template_by_id(id: &str) -> Option<Template> {
+    [template::CODE].into_iter().find(|t| t.id.eq_ignore_ascii_case(id))
+}
+
+/// AI apps the Code workspace looks for when none is chosen, by their Start menu name.
+pub const KNOWN_AI_APPS: &[&str] = &["Claude", "ChatGPT", "Microsoft Copilot", "Copilot", "Perplexity"];
+
+/// One Start menu app, as `win32::AppEntry` lists it.
+pub struct StartApp<'a> {
+    pub name: &'a str,
+    /// AppUserModelID or parsing name.
+    pub id: &'a str,
+    /// The executable a shortcut points at.
+    pub target: Option<&'a str>,
+}
+
+/// How a role names its app: the executable when there is one (that is what a window's process reports), else
+/// the AppUserModelID (a packaged app's windows report that).
+fn role_app(app: &StartApp) -> String {
+    app.target.filter(|t| t.to_lowercase().ends_with(".exe")).unwrap_or(app.id).to_owned()
+}
+
+/// The app for each Code role. A choice in `shell-state.json` wins; then the hub's coding app (editor), the browser
+/// Windows opens `https` links with, and the first known editor or AI app installed. A role nothing fills stays
+/// `None`, and the workspace says so instead of guessing.
+pub fn resolve_roles(
+    chosen: [&str; 3],
+    coding_app: Option<&str>,
+    default_browser: Option<&str>,
+    apps: &[StartApp],
+) -> Vec<(Role, Option<String>)> {
+    let pick = |value: &str| Some(value.trim().to_owned()).filter(|v| !v.is_empty());
+    let from_start = |id: &str| apps.iter().find(|a| a.id.eq_ignore_ascii_case(id)).map(role_app);
+    let editor = pick(chosen[0])
+        .or_else(|| {
+            let target = coding_app?.trim();
+            let id = target.strip_prefix(r"shell:AppsFolder\").unwrap_or(target);
+            from_start(id).or_else(|| pick(id))
+        })
+        .or_else(|| {
+            template::KNOWN_EDITORS.iter().find_map(|editor| {
+                apps.iter()
+                    .find(|a| a.target.is_some_and(|t| t.to_lowercase().ends_with(&format!(r"\{editor}"))))
+                    .map(role_app)
+            })
+        });
+    let browser = pick(chosen[1]).or_else(|| default_browser.and_then(pick));
+    let ai = pick(chosen[2]).or_else(|| {
+        KNOWN_AI_APPS.iter().find_map(|name| apps.iter().find(|a| a.name.eq_ignore_ascii_case(name)).map(role_app))
+    });
+    vec![(Role::Editor, editor), (Role::Browser, browser), (Role::Ai, ai)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A desktop in memory. Windows obey moves unless marked stubborn; `log` records each move.
+    #[derive(Default)]
+    struct FakeDesk {
+        /// Front to back.
+        order: Vec<WindowId>,
+        frames: HashMap<WindowId, Rect>,
+        candidates: HashMap<WindowId, Candidate>,
+        apps: HashMap<WindowId, String>,
+        on: HashMap<WindowId, String>,
+        displays: Vec<Display>,
+        stubborn: HashSet<WindowId>,
+        foreground: Option<WindowId>,
+        moves: Vec<(WindowId, Rect)>,
+        launched: Vec<String>,
+    }
+
+    fn app_window() -> Candidate {
+        Candidate { switcher_candidate: true, resizable: true, maximizable: true, ..Candidate::default() }
+    }
+
+    const MAIN: Rect = Rect::new(0, 0, 1920, 1080);
+
+    impl FakeDesk {
+        fn new() -> Self {
+            Self { displays: vec![Display { key: "A".into(), work_area: MAIN, scale: 1.0 }], ..Self::default() }
+        }
+
+        fn open(&mut self, window: WindowId, app: &str) {
+            self.order.insert(0, window);
+            self.frames.insert(window, Rect::new(100 + window as i32, 100, 640, 480));
+            self.candidates.insert(window, app_window());
+            self.apps.insert(window, app.into());
+            self.on.insert(window, "A".into());
+            self.foreground = Some(window);
+        }
+
+        fn close(&mut self, window: WindowId) {
+            self.order.retain(|&w| w != window);
+            self.candidates.remove(&window);
+            self.frames.remove(&window);
+        }
+
+        fn frame_of(&self, window: WindowId) -> Rect {
+            self.frames[&window]
+        }
+    }
+
+    impl Desk for FakeDesk {
+        fn windows(&self) -> Vec<WindowId> {
+            self.order.clone()
+        }
+        fn candidate(&self, window: WindowId) -> Option<Candidate> {
+            self.candidates.get(&window).cloned()
+        }
+        fn frame(&self, window: WindowId) -> Option<Rect> {
+            self.frames.get(&window).copied()
+        }
+        fn display_of(&self, window: WindowId) -> Option<String> {
+            self.on.get(&window).cloned()
+        }
+        fn displays(&self) -> Vec<Display> {
+            self.displays.clone()
+        }
+        fn app_of(&self, window: WindowId) -> Option<String> {
+            self.apps.get(&window).cloned()
+        }
+        fn foreground(&self) -> Option<WindowId> {
+            self.foreground
+        }
+        fn place(&mut self, window: WindowId, rect: Rect) {
+            self.moves.push((window, rect));
+            if !self.stubborn.contains(&window) {
+                self.frames.insert(window, rect);
+            }
+        }
+        fn activate(&mut self, window: WindowId) {
+            self.foreground = Some(window);
+        }
+        fn launch(&mut self, app: &str) {
+            self.launched.push(app.into());
+        }
+    }
+
+    fn tiler() -> Tiler {
+        Tiler::new(SavedLayouts::default(), "none")
+    }
+
+    #[test]
+    fn enabling_tiles_open_windows_and_disabling_puts_them_back() {
+        let mut desk = FakeDesk::new();
+        desk.open(1, "a.exe");
+        desk.open(2, "b.exe");
+        let before = (desk.frame_of(1), desk.frame_of(2));
+        let mut tiler = tiler();
+        tiler.enable(&mut desk);
+        tiler.verify(&mut desk);
+        // 2 was in front, so it is focused and was added last: 1 is the main window.
+        assert_eq!(desk.frame_of(1), Rect::new(0, 0, 1056, 1080));
+        assert_eq!(desk.frame_of(2), Rect::new(1056, 0, 864, 1080));
+        tiler.disable(&mut desk);
+        assert_eq!((desk.frame_of(1), desk.frame_of(2)), before);
+    }
+
+    #[test]
+    fn opening_and_closing_windows_reflows() {
+        let mut desk = FakeDesk::new();
+        desk.open(1, "a.exe");
+        let mut tiler = tiler();
+        tiler.enable(&mut desk);
+        assert_eq!(desk.frame_of(1), MAIN);
+        desk.open(2, "b.exe");
+        tiler.handle(Event::Shown(2), &mut desk);
+        assert_eq!(desk.frame_of(1).width, 1056);
+        desk.close(2);
+        tiler.handle(Event::Gone(2), &mut desk);
+        assert_eq!(desk.frame_of(1), MAIN);
+    }
+
+    #[test]
+    fn dialogs_games_and_privileged_windows_never_tile() {
+        let mut desk = FakeDesk::new();
+        desk.open(1, "a.exe");
+        for (window, change) in [
+            (2, Candidate { owned: true, ..app_window() }),
+            (3, Candidate { privileged: true, ..app_window() }),
+            (4, Candidate { topmost: true, ..app_window() }),
+            (5, Candidate { resizable: false, ..app_window() }),
+        ] {
+            desk.open(window, "x.exe");
+            desk.candidates.insert(window, change);
+        }
+        let mut tiler = tiler();
+        tiler.enable(&mut desk);
+        assert!(tiler.tiled(1));
+        assert!((2..=5).all(|w| !tiler.tiled(w)));
+        assert!(desk.moves.iter().all(|(w, _)| *w == 1));
+    }
+
+    #[test]
+    fn a_window_that_refuses_floats_without_endless_retries() {
+        let mut desk = FakeDesk::new();
+        desk.open(1, "a.exe");
+        desk.open(2, "stubborn.exe");
+        desk.stubborn.insert(2);
+        let mut tiler = tiler();
+        tiler.enable(&mut desk);
+        assert_eq!(tiler.verify(&mut desk), None, "one retry first");
+        assert!(tiler.verify(&mut desk).is_some(), "then it floats");
+        assert!(!tiler.tiled(2));
+        assert_eq!(desk.frame_of(1), MAIN, "the rest reflow");
+        let attempts = desk.moves.iter().filter(|(w, _)| *w == 2).count();
+        tiler.command(Command::Retile, &mut desk);
+        tiler.handle(Event::Shown(2), &mut desk);
+        for _ in 0..5 {
+            tiler.verify(&mut desk);
+        }
+        assert_eq!(desk.moves.iter().filter(|(w, _)| *w == 2).count(), attempts, "never sent again");
+        assert!(!tiler.has_pending());
+    }
+
+    #[test]
+    fn dragging_onto_another_tile_swaps_and_elsewhere_snaps_back() {
+        let mut desk = FakeDesk::new();
+        desk.open(1, "a.exe");
+        desk.open(2, "b.exe");
+        let mut tiler = tiler();
+        tiler.enable(&mut desk);
+        tiler.verify(&mut desk);
+        let (left, right) = (desk.frame_of(1), desk.frame_of(2));
+        // Drag 1 over 2's tile.
+        desk.frames.insert(1, Rect::new(1200, 200, 640, 480));
+        tiler.handle(Event::MoveSizeEnd(1), &mut desk);
+        assert_eq!((desk.frame_of(1), desk.frame_of(2)), (right, left));
+        // Drag 1 over its own tile: back where it was.
+        desk.frames.insert(1, Rect::new(1100, 10, 300, 300));
+        tiler.handle(Event::MoveSizeEnd(1), &mut desk);
+        assert_eq!(desk.frame_of(1), right);
+    }
+
+    #[test]
+    fn a_user_move_of_a_floating_window_is_kept_when_tiling_stops() {
+        let mut desk = FakeDesk::new();
+        desk.open(1, "a.exe");
+        desk.open(2, "b.exe");
+        let mut tiler = tiler();
+        tiler.enable(&mut desk);
+        tiler.verify(&mut desk);
+        desk.foreground = Some(2);
+        let original = Rect::new(102, 100, 640, 480);
+        tiler.command(Command::ToggleFloat, &mut desk);
+        assert_eq!(desk.frame_of(2), original, "floating hands it back");
+        assert_eq!(desk.frame_of(1), MAIN);
+        let moved = Rect::new(500, 500, 700, 400);
+        desk.frames.insert(2, moved);
+        tiler.handle(Event::MoveSizeEnd(2), &mut desk);
+        tiler.disable(&mut desk);
+        assert_eq!(desk.frame_of(2), moved);
+    }
+
+    #[test]
+    fn a_window_the_user_moved_some_other_way_is_not_restored() {
+        let mut desk = FakeDesk::new();
+        desk.open(1, "a.exe");
+        let mut tiler = tiler();
+        tiler.enable(&mut desk);
+        tiler.verify(&mut desk);
+        let snapped = Rect::new(0, 0, 960, 1080);
+        desk.frames.insert(1, snapped);
+        tiler.disable(&mut desk);
+        assert_eq!(desk.frame_of(1), snapped);
+    }
+
+    #[test]
+    fn nothing_moves_behind_a_fullscreen_game_and_it_catches_up_after() {
+        let mut desk = FakeDesk::new();
+        desk.open(1, "a.exe");
+        let mut tiler = tiler();
+        tiler.enable(&mut desk);
+        desk.open(9, "game.exe");
+        desk.candidates.insert(9, Candidate { fullscreen: true, ..app_window() });
+        tiler.handle(Event::Foreground(9), &mut desk);
+        assert!(tiler.status(&desk).paused);
+        desk.open(2, "b.exe");
+        desk.foreground = Some(9);
+        let moves = desk.moves.len();
+        tiler.handle(Event::Shown(2), &mut desk);
+        assert_eq!(desk.moves.len(), moves, "paused");
+        desk.foreground = Some(2);
+        tiler.handle(Event::Foreground(2), &mut desk);
+        assert!(!tiler.status(&desk).paused);
+        assert_eq!(desk.frame_of(1).width, 1056);
+    }
+
+    #[test]
+    fn a_display_that_disappears_hands_its_windows_to_the_primary() {
+        let mut desk = FakeDesk::new();
+        desk.displays.push(Display { key: "B".into(), work_area: Rect::new(1920, 0, 1280, 1024), scale: 1.0 });
+        desk.open(1, "a.exe");
+        desk.open(2, "b.exe");
+        desk.on.insert(2, "B".into());
+        let mut tiler = tiler();
+        tiler.enable(&mut desk);
+        assert_eq!(desk.frame_of(2), Rect::new(1920, 0, 1280, 1024));
+        desk.displays.truncate(1);
+        desk.on.insert(2, "A".into());
+        tiler.handle(Event::DisplaysChanged, &mut desk);
+        assert_eq!(tiler.status(&desk).windows, 2);
+        assert!(desk.frame_of(2).x < 1920);
+    }
+
+    #[test]
+    fn code_puts_editor_left_browser_top_right_and_ai_bottom_right() {
+        let mut desk = FakeDesk::new();
+        desk.open(1, "claude.exe");
+        desk.open(2, "firefox.exe");
+        let mut tiler = tiler();
+        tiler.roles = vec![
+            (Role::Editor, Some("code.exe".into())),
+            (Role::Browser, Some("firefox.exe".into())),
+            (Role::Ai, Some("claude.exe".into())),
+        ];
+        tiler.enable(&mut desk);
+        let notice = tiler.command(Command::Workspace("code".into()), &mut desk).unwrap();
+        assert_eq!(notice, "Code workspace: starting 1 app");
+        assert_eq!(desk.launched, vec!["code.exe".to_string()]);
+        desk.open(3, "code.exe");
+        tiler.handle(Event::Shown(3), &mut desk);
+        tiler.verify(&mut desk);
+        assert_eq!(desk.frame_of(3), Rect::new(0, 0, 1056, 1080), "editor on the left");
+        assert_eq!(desk.frame_of(2), Rect::new(1056, 0, 864, 540), "browser top right");
+        assert_eq!(desk.frame_of(1), Rect::new(1056, 540, 864, 540), "AI bottom right");
+        assert_eq!(tiler.status(&desk).workspace.as_deref(), Some("code"));
+    }
+
+    #[test]
+    fn layouts_are_saved_by_app_and_come_back_with_new_windows() {
+        let mut desk = FakeDesk::new();
+        desk.open(1, "a.exe");
+        desk.open(2, "b.exe");
+        let mut tiler = tiler();
+        tiler.enable(&mut desk);
+        desk.foreground = Some(1);
+        tiler.command(Command::Move(Direction::Right), &mut desk);
+        let saved = tiler.take_saved().expect("saved after a move");
+        assert!(tiler.take_saved().is_none());
+
+        // Next session, new handles.
+        let mut desk = FakeDesk::new();
+        desk.open(7, "a.exe");
+        desk.open(8, "b.exe");
+        let mut tiler = Tiler::new(SavedLayouts::from_json(&saved), "none");
+        tiler.enable(&mut desk);
+        assert_eq!(desk.frame_of(8).x, 0, "b.exe is the main window again");
+    }
+
+    #[test]
+    fn keyboard_focus_moves_between_tiles() {
+        let mut desk = FakeDesk::new();
+        desk.open(1, "a.exe");
+        desk.open(2, "b.exe");
+        let mut tiler = tiler();
+        tiler.enable(&mut desk);
+        desk.foreground = Some(2);
+        tiler.command(Command::Focus(Direction::Left), &mut desk);
+        assert_eq!(desk.foreground, Some(1));
+        tiler.command(Command::Grow, &mut desk);
+        assert!(desk.frame_of(1).width > 1056);
+    }
+
+    #[test]
+    fn roles_come_from_choices_then_the_hub_then_what_is_installed() {
+        let apps = [
+            StartApp {
+                name: "Visual Studio Code",
+                id: "Microsoft.VisualStudioCode",
+                target: Some(r"C:\VS Code\Code.exe"),
+            },
+            StartApp { name: "Claude", id: "Claude_pzs8sxrjxfjjc!Claude", target: None },
+            StartApp { name: "Zed", id: "dev.zed.Zed", target: Some(r"C:\Zed\zed.exe") },
+        ];
+        let roles = resolve_roles(["", "", ""], None, Some(r"C:\Firefoxirefox.exe"), &apps);
+        assert_eq!(roles[0].1.as_deref(), Some(r"C:\VS Code\Code.exe"), "first known editor, as its executable");
+        assert_eq!(roles[1].1.as_deref(), Some(r"C:\Firefoxirefox.exe"), "the default browser");
+        assert_eq!(roles[2].1.as_deref(), Some("Claude_pzs8sxrjxfjjc!Claude"), "a packaged AI app by its id");
+
+        let roles = resolve_roles(["", "", ""], Some(r"shell:AppsFolder\dev.zed.Zed"), None, &apps);
+        assert_eq!(roles[0].1.as_deref(), Some(r"C:\Zed\zed.exe"), "the hub's coding app");
+        assert_eq!(roles[1].1, None, "no browser found is not guessed");
+
+        let roles = resolve_roles([r"D:im.exe", "", "ChatGPT.exe"], None, None, &[]);
+        assert_eq!(roles[0].1.as_deref(), Some(r"D:im.exe"));
+        assert_eq!(roles[2].1.as_deref(), Some("ChatGPT.exe"));
+    }
+
+    #[test]
+    fn commands_while_off_say_so() {
+        let mut desk = FakeDesk::new();
+        assert!(tiler().command(Command::Retile, &mut desk).unwrap().contains("off"));
+    }
+}

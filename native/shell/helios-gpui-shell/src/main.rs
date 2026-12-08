@@ -23,6 +23,8 @@ mod store;
 mod system_search;
 mod takeover;
 mod theme;
+mod tiler;
+mod tiler_win32;
 mod views;
 mod wallpaper;
 mod widget_grid;

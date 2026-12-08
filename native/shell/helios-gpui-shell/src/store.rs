@@ -109,6 +109,14 @@ pub struct Store {
     takeover_events: UnboundedSender<(u64, crate::takeover::GuardEvent)>,
     /// A blocked takeover (the hub's Helios mode has the taskbar) is tried again after this.
     takeover_blocked_until: Option<std::time::Instant>,
+    /// Helios Desktop's tiling thread (`tiler_win32.rs`); `None` if it could not start.
+    tiler: Option<crate::tiler_win32::TilerThread>,
+    /// What tiling is doing, as Quick Access shows it.
+    pub tiling: crate::tiler::Status,
+    /// The hub's tiler holds the session; this one starts when the hub lets go.
+    pub tiling_waiting: bool,
+    /// Counts the tiling states sent to hubs (`ShellMessage::Tiling::revision`).
+    tiling_revision: u64,
     pub apps: Vec<AppEntry>,
     pub apps_loaded: bool,
     /// `shell:Recent`, newest first; read again each time Quick Access opens.
@@ -294,7 +302,34 @@ impl Store {
             crate::takeover::recover_in_background(data_dir, &["--only-stale"]);
         }
 
+        // Tiling: one thread for the session, off until the setting is on. It waits for the hub's tiler to let go.
+        let (tiling_reports, mut tiling_events) = unbounded::<crate::tiler_win32::Report>();
+        let tiler = match crate::tiler_win32::start(data_dir.to_path_buf(), state.tiling_gaps.clone(), tiling_reports) {
+            Ok(tiler) => Some(tiler),
+            Err(error) => {
+                eprintln!("helios-gpui-shell: window tiling could not start: {error}");
+                None
+            }
+        };
+        if state.tiling
+            && let Some(tiler) = &tiler
+        {
+            tiler.send(crate::tiler_win32::Request::Enable(true));
+        }
+        cx.spawn(async move |this, cx| {
+            while let Some(report) = tiling_events.next().await {
+                if this.update(cx, |store, cx| store.tiling_report(report, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
         let mut store = Self {
+            tiler,
+            tiling: crate::tiler::Status::default(),
+            tiling_waiting: false,
+            tiling_revision: 0,
             projects: Vec::new(),
             project_read: 0,
             shared_projects_loaded: false,
@@ -640,6 +675,118 @@ impl Store {
         self.apply_takeover(scale, cx);
     }
 
+    fn tiling_report(&mut self, report: crate::tiler_win32::Report, cx: &mut Context<Self>) {
+        use crate::tiler_win32::Report;
+        match report {
+            Report::Status(status) => {
+                self.tiling = status;
+                let message = self.tiling_message();
+                self.send(message);
+            }
+            Report::Notice(text) => self.notice = Some(text),
+            Report::WaitingForHub(waiting) => {
+                self.tiling_waiting = waiting;
+                if waiting {
+                    self.notice = Some(
+                        "The hub is tiling windows in Helios mode. Helios Desktop takes over tiling when it stops."
+                            .into(),
+                    );
+                }
+            }
+            Report::ShortcutsTaken(taken) => {
+                self.notice = Some(format!(
+                    "Another app already uses {}, so that tiling shortcut stays with it.",
+                    taken.join(" and ")
+                ));
+            }
+        }
+        cx.emit(StoreEvent::Hub);
+    }
+
+    fn tiling_message(&mut self) -> ShellMessage {
+        self.tiling_revision += 1;
+        ShellMessage::Tiling {
+            revision: self.tiling_revision,
+            active: self.tiling.active,
+            paused: self.tiling.paused,
+            windows: u32::try_from(self.tiling.windows).unwrap_or(u32::MAX),
+            workspace: self.tiling.workspace.clone(),
+        }
+    }
+
+    /// Turns Helios Desktop's tiling on or off. Off hands every window back where it was, unless it moved since.
+    pub fn toggle_tiling(&mut self, cx: &mut Context<Self>) {
+        self.state.tiling = !self.state.tiling;
+        self.save();
+        let Some(tiler) = &self.tiler else {
+            self.notice = Some("Window tiling is not available in this session.".into());
+            cx.emit(StoreEvent::Hub);
+            return;
+        };
+        tiler.send(crate::tiler_win32::Request::Enable(self.state.tiling));
+        if !self.state.tiling {
+            self.tiling = crate::tiler::Status::default();
+            self.tiling_waiting = false;
+        }
+        self.notice = Some(if self.state.tiling {
+            format!("Tiling app windows. {}", crate::tiler_win32::SHORTCUTS_HELP)
+        } else {
+            "Stopped tiling. Windows went back where they were.".into()
+        });
+        cx.emit(StoreEvent::Hub);
+    }
+
+    /// Steps the space between tiles: none, small, medium, large.
+    pub fn cycle_tiling_gaps(&mut self, cx: &mut Context<Self>) {
+        const STEPS: [&str; 4] = ["none", "small", "medium", "large"];
+        let index = STEPS.iter().position(|s| *s == self.state.tiling_gaps).map_or(1, |i| (i + 1) % STEPS.len());
+        self.state.tiling_gaps = STEPS[index].into();
+        self.save();
+        if let Some(tiler) = &self.tiler {
+            tiler.send(crate::tiler_win32::Request::Gaps(self.state.tiling_gaps.clone()));
+        }
+        self.notice = Some(format!("Tile gaps: {}", self.state.tiling_gaps));
+        cx.emit(StoreEvent::Hub);
+    }
+
+    /// Runs a tiling command. The Code workspace first gets its apps resolved here, where the app list lives.
+    pub fn tiling_command(&mut self, command: crate::tiler::Command, cx: &mut Context<Self>) {
+        if self.tiler.is_none() {
+            return;
+        }
+        let workspace = matches!(command, crate::tiler::Command::Workspace(_));
+        let enable = workspace && !self.state.tiling;
+        if enable {
+            // Asking for a workspace is asking for tiling.
+            self.state.tiling = true;
+            self.save();
+        }
+        let roles = workspace.then(|| self.code_roles());
+        let tiler = self.tiler.as_ref().expect("checked above");
+        if enable {
+            tiler.send(crate::tiler_win32::Request::Enable(true));
+        }
+        if let Some(roles) = roles {
+            tiler.send(crate::tiler_win32::Request::Roles(roles));
+        }
+        tiler.send(crate::tiler_win32::Request::Command(command));
+        cx.emit(StoreEvent::Hub);
+    }
+
+    fn code_roles(&self) -> Vec<(helios_tiling::template::Role, Option<String>)> {
+        let apps: Vec<crate::tiler::StartApp> = self
+            .apps
+            .iter()
+            .map(|app| crate::tiler::StartApp { name: &app.name, id: &app.id, target: app.target.as_deref() })
+            .collect();
+        crate::tiler::resolve_roles(
+            [&self.state.code_editor, &self.state.code_browser, &self.state.code_ai],
+            self.coding_app.as_ref().map(|app| app.target.as_str()),
+            crate::tiler_win32::default_browser().as_deref(),
+            &apps,
+        )
+    }
+
     /// Return to Windows: the taskbar comes back, the setting is off, and Helios becomes a minimized window. The same
     /// as Helios Recovery, from inside the shell.
     pub fn return_to_windows(&mut self, cx: &mut Context<Self>) {
@@ -705,6 +852,8 @@ impl Store {
         self.hub = Some(client);
         self.send(ShellMessage::Mode { mode: self.state.mode });
         self.send(ShellMessage::RunningApps { apps: self.running_apps() });
+        let tiling = self.tiling_message();
+        self.send(tiling);
         if self.hub.as_deref() == Some("helios-hub") {
             self.send_pending_project(session);
         }

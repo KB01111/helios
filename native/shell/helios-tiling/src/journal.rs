@@ -123,6 +123,21 @@ impl Journal {
         }
     }
 
+    /// The window left its tile and Helios is about to put it back (a drag that landed on no other tile): send the
+    /// move again, keeping the original placement.
+    pub fn unsettle(&mut self, window: WindowId) {
+        if let Some(entry) = self.entries.get_mut(&window) {
+            entry.settled = None;
+            entry.placed = None;
+            entry.attempts = 0;
+        }
+    }
+
+    /// Whether a move to this window is waiting to be verified.
+    pub fn pending(&self, window: WindowId) -> bool {
+        self.entries.get(&window).is_some_and(|e| e.target.is_some() && e.settled != e.target && !e.refused)
+    }
+
     /// Where to put a window back when Helios lets go of it (tiling off, it floats, Helios exits): its original
     /// placement, only if Helios verifiably moved it and it is still where Helios last put it. Forgets the window.
     pub fn release(&mut self, window: WindowId, current: Rect) -> Option<Rect> {

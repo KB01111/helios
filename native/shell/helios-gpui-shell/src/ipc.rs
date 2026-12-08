@@ -238,6 +238,88 @@ mod tests {
         .expect("the session makes progress in both directions");
     }
 
+    async fn hello(client: &mut tokio::io::DuplexStream, protocol: u32) {
+        let hello = ShellMessage::Hello { protocol, client: "helios-hub".into() };
+        write_shell_async(client, &hello).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn another_protocol_version_is_hung_up_on_without_connecting() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut client, pipe) = duplex(1024);
+            let (inbound, mut events) = futures::channel::mpsc::unbounded();
+            let (_outbound, broadcast) = broadcast::channel(4);
+            let server = tokio::spawn(serve(1, pipe, inbound, broadcast));
+            hello(&mut client, SHELL_PROTOCOL_VERSION + 1).await;
+            server.await.unwrap();
+            assert!(read_shell_async(&mut client).await.unwrap().is_none(), "no hello back, just a hang-up");
+            drop(client);
+            assert!(events.next().await.is_none(), "the hub never counted as connected");
+        })
+        .await
+        .expect("finishes");
+    }
+
+    #[tokio::test]
+    async fn malformed_and_unknown_frames_are_skipped_and_the_session_continues() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut client, pipe) = duplex(1024);
+            let (inbound, mut events) = futures::channel::mpsc::unbounded();
+            let (outbound, broadcast) = broadcast::channel(4);
+            let _server = tokio::spawn(serve(7, pipe, inbound, broadcast));
+            hello(&mut client, SHELL_PROTOCOL_VERSION).await;
+            assert!(matches!(read_shell_async(&mut client).await.unwrap(), Some(ShellMessage::Hello { .. })));
+            assert!(matches!(events.next().await, Some(Inbound::Connected(7, _))));
+            for body in
+                [&b"{not json"[..], br#"{"type":"from_the_future","x":1}"#, br#"{"type":"tiling","revision":"x"}"#]
+            {
+                let mut frame = (body.len() as u32).to_le_bytes().to_vec();
+                frame.extend_from_slice(body);
+                client.write_all(&frame).await.unwrap();
+            }
+            let mode = ShellMessage::Mode { mode: ShellMode::Play };
+            write_shell_async(&mut client, &mode).await.unwrap();
+            assert!(matches!(events.next().await, Some(Inbound::Message(7, message)) if message == mode));
+            // The shell's state still reaches the hub, newest revision last.
+            for revision in [1, 2] {
+                let tiling =
+                    ShellMessage::Tiling { revision, active: true, paused: false, windows: 1, workspace: None };
+                outbound.send((None, tiling)).unwrap();
+            }
+            for revision in [1, 2] {
+                assert!(matches!(
+                    read_shell_async(&mut client).await.unwrap(),
+                    Some(ShellMessage::Tiling { revision: r, .. }) if r == revision
+                ));
+            }
+        })
+        .await
+        .expect("finishes");
+    }
+
+    #[test]
+    fn a_hub_that_reconnects_gets_a_new_session() {
+        let name = format!(r"\\.\pipe\helios-shell-test-{}-reconnect", std::process::id());
+        let (inbound, mut events) = futures::channel::mpsc::unbounded();
+        let _ipc = start(name.clone(), inbound).unwrap();
+        handoff_show(&name, None).unwrap();
+        handoff_show(&name, None).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                let mut connected = Vec::new();
+                while connected.len() < 2 {
+                    if let Some(Inbound::Connected(session, _)) = events.next().await {
+                        connected.push(session);
+                    }
+                }
+                assert_eq!(connected, vec![1, 2]);
+            })
+            .await
+            .expect("both connections arrive");
+        });
+    }
+
     #[test]
     fn handoff_show_delivers_windowed_request_to_existing_pipe() {
         let name = format!(r"\\.\pipe\helios-shell-test-{}-handoff", std::process::id());

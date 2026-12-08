@@ -765,7 +765,7 @@ pub fn explorer_taskbar_visible(shell: Option<HWND>) -> bool {
     }
 }
 
-fn process_identity(pid: u32) -> Option<(String, Option<String>)> {
+pub(crate) fn process_identity(pid: u32) -> Option<(String, Option<String>)> {
     // SAFETY: limited query access; the handle is closed before returning.
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;

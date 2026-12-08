@@ -91,6 +91,18 @@ pub struct ShellState {
     pub replace_taskbar: bool,
     /// Failed takeover starts in a row; at `takeover::MAX_FAILED_STARTS` the takeover turns itself off.
     pub takeover_failures: u8,
+    /// Helios Desktop tiles app windows itself (`tiler.rs`), with or without the hub. Off by default.
+    pub tiling: bool,
+    /// Space between tiles: `none`, `small`, `medium` or `large`.
+    pub tiling_gaps: String,
+    /// The Code workspace's apps, each a path or AppUserModelID. Empty: the hub's coding app (else the first editor
+    /// installed), the browser Windows opens links with, and the first AI app installed.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub code_editor: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub code_browser: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub code_ai: String,
 }
 
 impl Default for ShellState {
@@ -109,6 +121,11 @@ impl Default for ShellState {
             win_key: crate::winkey::WinKeyMode::default(),
             replace_taskbar: false,
             takeover_failures: 0,
+            tiling: false,
+            tiling_gaps: "small".into(),
+            code_editor: String::new(),
+            code_browser: String::new(),
+            code_ai: String::new(),
         }
     }
 }

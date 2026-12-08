@@ -95,6 +95,18 @@ pub enum ShellMessage {
     },
     /// Hub → shell: the hub is closing (its process exits after this).
     HubClosing,
+    /// Shell → hub after `hello` and whenever it changes: what Helios Desktop's tiler is doing. `revision` grows with
+    /// every state one shell sends, so the hub keeps the newest of a connection even if an older one arrives late.
+    Tiling {
+        revision: u64,
+        active: bool,
+        #[serde(default)]
+        paused: bool,
+        #[serde(default)]
+        windows: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace: Option<String>,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -231,6 +243,26 @@ mod tests {
         assert_eq!(
             serde_json::from_value::<ShellMessage>(json!({ "type": "unpin_folder", "path": r"C:\src" })).unwrap(),
             ShellMessage::UnpinFolder { path: r"C:\src".into(), request_id: None }
+        );
+        assert_eq!(
+            shape(&ShellMessage::Tiling {
+                revision: 3,
+                active: true,
+                paused: false,
+                windows: 2,
+                workspace: Some("code".into())
+            }),
+            json!({ "type": "tiling", "revision": 3, "active": true, "paused": false, "windows": 2, "workspace": "code" })
+        );
+        assert_eq!(
+            serde_json::from_value::<ShellMessage>(json!({ "type": "tiling", "revision": 1, "active": false }))
+                .unwrap(),
+            ShellMessage::Tiling { revision: 1, active: false, paused: false, windows: 0, workspace: None }
+        );
+        assert!(
+            serde_json::from_value::<ShellMessage>(json!({ "type": "tiling", "revision": "x", "active": true }))
+                .is_err(),
+            "a malformed tiling frame is a JSON error, which the reader skips"
         );
         assert_eq!(
             shape(&ShellMessage::RunningApps {
