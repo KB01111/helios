@@ -378,8 +378,13 @@ internal static class ExplorerTaskbar
             try
             {
                 var info = new ProcessStartInfo(guard) { UseShellExecute = false, CreateNoWindow = true };
-                // --kind hub: never release Helios Desktop's live takeover while cleaning up after the hub's own guard.
-                foreach (string argument in new[] { "--recover", "--quiet", "--kind", "hub", "--record", record, onlyStale ? "--only-stale" : "--no-marker" })
+                // After the hub's own guard failed, --kind hub: never release Helios Desktop's live takeover. A stale-only
+                // check at start restores whichever owner's record was abandoned (Desktop's too); the guard leaves a
+                // live one alone.
+                string[] arguments = onlyStale
+                    ? ["--recover", "--quiet", "--record", record, "--only-stale"]
+                    : ["--recover", "--quiet", "--kind", "hub", "--record", record, "--no-marker"];
+                foreach (string argument in arguments)
                     info.ArgumentList.Add(argument);
                 using var process = Process.Start(info);
                 process?.WaitForExit(40_000);

@@ -797,6 +797,7 @@ pub fn recover(
     only_stale: bool,
     no_marker: bool,
     only_kind: Option<OwnerKind>,
+    only_guard: Option<u32>,
 ) -> i32 {
     let records = match record {
         Some(path) => vec![path],
@@ -821,7 +822,7 @@ pub fn recover(
     for path in records.iter().filter(|path| path.exists()) {
         let log = |message: &str| log_to(path, message);
         log(&format!("recovery requested ({})", if only_stale { "stale only" } else { "by the user" }));
-        let result = recover_one(path, only_stale, only_kind, &log);
+        let result = recover_one(path, only_stale, only_kind, only_guard, &log);
         outcome = outcome.max(result);
     }
     if outcome == Recovery::NothingFound && !only_stale {
@@ -897,15 +898,27 @@ fn show_taskbars() -> bool {
     false
 }
 
-fn recover_one(path: &Path, only_stale: bool, only_kind: Option<OwnerKind>, log: &dyn Fn(&str)) -> Recovery {
+fn recover_one(
+    path: &Path,
+    only_stale: bool,
+    only_kind: Option<OwnerKind>,
+    only_guard: Option<u32>,
+    log: &dyn Fn(&str),
+) -> Recovery {
+    // Another owner's record, or a newer guard's: not this recovery's to undo.
+    let not_ours = |record: &Record| {
+        only_kind.is_some_and(|kind| record.owner_kind.is_some_and(|owner| owner != kind))
+            || only_guard.is_some_and(|pid| record.guard_pid != Some(pid))
+    };
     let Some(record) = read_record(path, log) else {
         // Damaged and moved aside by `read_record`: the original state is unknown, but the taskbars come back.
         return if show_taskbars() { Recovery::Restored } else { Recovery::Incomplete };
     };
-    if let Some(kind) = only_kind
-        && record.owner_kind.is_some_and(|owner| owner != kind)
-    {
-        log(&format!("the record is {:?}'s takeover, not {kind:?}'s; leaving it", record.owner_kind));
+    if not_ours(&record) {
+        log(&format!(
+            "the record is another takeover's ({:?}, guard {:?}); leaving it",
+            record.owner_kind, record.guard_pid
+        ));
         return Recovery::LeftLive;
     }
     let status = status_of(&record);
@@ -941,9 +954,7 @@ fn recover_one(path: &Path, only_stale: bool, only_kind: Option<OwnerKind>, log:
         return Recovery::Restored;
     };
     // The journal may be a new guard's by now (it took the mutex while this one waited).
-    if (only_stale && status_of(&record) == RecordStatus::Live)
-        || only_kind.is_some_and(|kind| record.owner_kind.is_some_and(|owner| owner != kind))
-    {
+    if (only_stale && status_of(&record) == RecordStatus::Live) || not_ours(&record) {
         return Recovery::LeftLive;
     }
     if restore_record(&record, path, log, RestoreLimits::normal()) { Recovery::Restored } else { Recovery::Incomplete }

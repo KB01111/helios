@@ -407,6 +407,29 @@ impl Desk for Win32Desk {
         }
     }
 
+    fn normal_frame(&self, window: WindowId) -> Option<Rect> {
+        let h = hwnd(window);
+        // SAFETY: read-only placement and monitor queries.
+        unsafe {
+            let mut placement = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+            GetWindowPlacement(h, &mut placement).ok()?;
+            // The restore position is in workspace coordinates (relative to the work area) and includes the invisible
+            // borders, which stay within the journal's tolerance.
+            let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if !GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut info).as_bool() {
+                return None;
+            }
+            let normal = placement.rcNormalPosition;
+            let (dx, dy) = (info.rcWork.left - info.rcMonitor.left, info.rcWork.top - info.rcMonitor.top);
+            Some(rect(RECT {
+                left: normal.left + dx,
+                top: normal.top + dy,
+                right: normal.right + dx,
+                bottom: normal.bottom + dy,
+            }))
+        }
+    }
+
     fn activate(&mut self, window: WindowId) {
         // SAFETY: the hot key that asked for this gave this thread the right to set the foreground window.
         unsafe {

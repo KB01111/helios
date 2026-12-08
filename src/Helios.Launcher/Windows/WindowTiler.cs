@@ -113,7 +113,14 @@ internal sealed partial class WindowTiler : IDisposable
         HeldByDesktop = false;
         _active = true;
         Start();
+        SessionTaken?.Invoke();
     }
+
+    /// <summary>
+    /// The retry took the session after Helios Desktop let go: the owner syncs what depends on <see cref="IsActive"/>
+    /// (the tiling shortcuts, the status line). Raised on the UI thread.
+    /// </summary>
+    internal event Action? SessionTaken;
 
     /// <summary>True for the process of a game Helios is tracking; its windows always float.</summary>
     internal Func<uint, bool>? IsGameProcess { get; set; }

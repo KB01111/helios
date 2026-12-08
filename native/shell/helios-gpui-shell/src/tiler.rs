@@ -49,6 +49,9 @@ pub trait Desk {
     /// A minimized window: moves its restore position by however far `to` is from `from` (both visible frames),
     /// leaving it minimized.
     fn place_normal(&mut self, window: WindowId, from: Rect, to: Rect);
+    /// A minimized window's restore frame, roughly (from its placement record; borders within the journal's
+    /// tolerance).
+    fn normal_frame(&self, window: WindowId) -> Option<Rect>;
     fn activate(&mut self, window: WindowId);
     fn launch(&mut self, app: &str);
 }
@@ -203,7 +206,7 @@ impl Tiler {
         windows.extend(self.journal.moved().filter(|w| !windows.contains(w)).collect::<Vec<_>>());
         for window in windows {
             if desk.candidate(window).is_some_and(|c| c.minimized) {
-                if let Some((placed, original)) = self.journal.release_minimized(window) {
+                if let Some((placed, original)) = self.journal.release_minimized(window, desk.normal_frame(window)) {
                     desk.place_normal(window, placed, original);
                 }
                 continue;
@@ -727,6 +730,10 @@ mod tests {
         fn place_normal(&mut self, window: WindowId, from: Rect, to: Rect) {
             self.normal_moves.push((window, from, to));
         }
+        fn normal_frame(&self, window: WindowId) -> Option<Rect> {
+            // A minimized fake window keeps its last frame as its restore position.
+            self.frames.get(&window).copied()
+        }
         fn activate(&mut self, window: WindowId) {
             self.foreground = Some(window);
         }
@@ -753,6 +760,27 @@ mod tests {
         tiler.handle(Event::Minimized(1), &mut desk);
         tiler.disable(&mut desk);
         assert_eq!(desk.normal_moves, vec![(1, tile, before)]);
+    }
+
+    #[test]
+    fn a_tile_minimized_before_its_move_is_verified_is_put_back_from_where_it_landed() {
+        let mut desk = FakeDesk::new();
+        desk.open(1, "a.exe");
+        desk.open(2, "b.exe");
+        let before = desk.frame_of(2);
+        let mut tiler = tiler();
+        tiler.enable(&mut desk);
+        tiler.verify(&mut desk);
+        let first = desk.frame_of(2);
+        // A third window reflows the stack: 2 is sent a new tile, lands there, and is minimized before the check.
+        desk.open(3, "c.exe");
+        tiler.handle(Event::Shown(3), &mut desk);
+        let second = desk.frame_of(2);
+        assert_ne!(first, second);
+        desk.candidates.get_mut(&2).expect("window").minimized = true;
+        tiler.handle(Event::Minimized(2), &mut desk);
+        tiler.disable(&mut desk);
+        assert!(desk.normal_moves.contains(&(2, second, before)), "{:?}", desk.normal_moves);
     }
 
     #[test]

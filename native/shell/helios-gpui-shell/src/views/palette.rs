@@ -417,6 +417,7 @@ impl Palette {
                     | StoreEvent::RecentFiles
                     // Tiling and takeover state show in command descriptions ("waiting for the hub", "Stop tiling").
                     | StoreEvent::Hub
+                    | StoreEvent::Takeover
                         if open =>
                     {
                         this.refresh(cx)

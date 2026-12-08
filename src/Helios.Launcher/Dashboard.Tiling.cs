@@ -23,6 +23,11 @@ public sealed partial class Dashboard
         };
         if (_altTab is { } hook)
             hook.TilingKeyPressed += TilingKeyPressed;
+        _tiler.SessionTaken += () =>
+        {
+            SyncKeyboardHook();
+            RenderTilingStatus();
+        };
         _window.Closed += (_, _) => _tiler.Dispose(); // Hands every window back: nothing stays parked off screen.
         ApplyTiling();
     }

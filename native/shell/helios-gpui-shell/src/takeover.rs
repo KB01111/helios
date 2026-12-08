@@ -210,6 +210,8 @@ impl Drop for Event {
 /// A running guard owned by this process. Dropping it releases the guard, which restores Windows on its own.
 pub struct Takeover {
     pub generation: u64,
+    /// The guard's process id, which its record names: cleanup after it dies touches only that record.
+    pub guard_pid: u32,
     release: Arc<Event>,
     peek: Arc<Event>,
     reserve: (i32, i32),
@@ -267,8 +269,9 @@ impl Takeover {
                 .creation_flags(CREATE_NO_WINDOW)
                 .spawn()?
         };
+        let guard_pid = child.id();
         let _ = handoff.send(child);
-        Ok(Self { generation, release, peek, reserve })
+        Ok(Self { generation, guard_pid, release, peek, reserve })
     }
 
     pub fn reserve(&self) -> (i32, i32) {
@@ -327,7 +330,7 @@ fn guard_path() -> std::io::Result<PathBuf> {
 /// Runs `helios-guard --recover --quiet` with `extra` arguments on a worker thread: at start, when the takeover is
 /// off, to restore a record a crashed shell and guard both left (`--only-stale`); and after the failure budget is
 /// spent with this shell's own guard dead (`--no-marker`).
-pub fn recover_in_background(data_dir: &Path, extra: &'static [&'static str]) {
+pub fn recover_in_background(data_dir: &Path, extra: Vec<String>) {
     let record = data_dir.join(RECORD_FILE_NAME);
     if !record.exists() {
         return;

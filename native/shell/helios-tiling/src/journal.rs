@@ -161,9 +161,18 @@ impl Journal {
     }
 
     /// For a minimized window (whose frame says nothing): where Helios last placed it and where it was before, so its
-    /// restore position can be moved back. Forgets the window.
-    pub fn release_minimized(&mut self, window: WindowId) -> Option<(Rect, Rect)> {
-        let entry = self.entries.remove(&window)?;
+    /// restore position can be moved back. `normal` is the frame it restores to, when known: a move that landed
+    /// before the window was minimized, but was not verified yet, counts as placed. Forgets the window.
+    pub fn release_minimized(&mut self, window: WindowId, normal: Option<Rect>) -> Option<(Rect, Rect)> {
+        let mut entry = self.entries.remove(&window)?;
+        if let (Some(target), Some(normal)) = (entry.target, normal)
+            && entry.settled != entry.target
+            && !entry.refused
+            && near(normal, target, TOLERANCE)
+        {
+            entry.original = entry.original.or(entry.before);
+            entry.placed = Some(target);
+        }
         Some((entry.placed?, entry.original?))
     }
 

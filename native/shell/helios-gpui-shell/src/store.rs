@@ -106,6 +106,8 @@ pub struct Store {
     pub takeover_phase: crate::takeover::Phase,
     /// Guards this shell released on purpose; their exits are expected.
     takeover_released: Vec<u64>,
+    /// The process id of this shell's last guard that exited on its own, until its record is cleaned up.
+    abandoned_guard: Option<u32>,
     takeover_events: UnboundedSender<(u64, crate::takeover::GuardEvent)>,
     /// A blocked takeover (the hub's Helios mode has the taskbar) is tried again after this.
     takeover_blocked_until: Option<std::time::Instant>,
@@ -299,7 +301,7 @@ impl Store {
         }
         // A shell and guard that both died leave their record behind; with the takeover off nobody would adopt it.
         if !state.replace_taskbar {
-            crate::takeover::recover_in_background(data_dir, &["--only-stale"]);
+            crate::takeover::recover_in_background(data_dir, vec!["--only-stale".into()]);
         }
 
         // Tiling: one thread for the session, off until the setting is on. It waits for the hub's tiler to let go.
@@ -343,6 +345,7 @@ impl Store {
             takeover_scale: 1.0,
             takeover_phase: crate::takeover::Phase::Off,
             takeover_released: Vec::new(),
+            abandoned_guard: None,
             takeover_events,
             takeover_blocked_until: None,
             apps: Vec::new(),
@@ -545,6 +548,17 @@ impl Store {
         }
     }
 
+    /// Restores Windows from the record a dead guard left, in the background. Only that guard's record: by the time
+    /// the cleanup runs, a newer takeover may own the journal, and it is not this cleanup's to release. With no guard
+    /// of this shell's on record, only a stale record (owner and guard both gone) is touched.
+    fn recover_abandoned(&mut self) {
+        let extra = match self.abandoned_guard.take() {
+            Some(pid) => vec!["--guard".into(), pid.to_string(), "--no-marker".into()],
+            None => vec!["--only-stale".into()],
+        };
+        crate::takeover::recover_in_background(&self.data_dir(), extra);
+    }
+
     /// Releases the running guard (it restores Windows and exits; its exit is expected).
     fn release_takeover(&mut self, cx: &mut Context<Self>) {
         if let Some(takeover) = self.takeover.take() {
@@ -611,8 +625,8 @@ impl Store {
             self.save();
         }
         if current && matches!(event, GuardEvent::Exited(_)) {
-            // Gone on its own: nothing left to release.
-            self.takeover = None;
+            // Gone on its own: nothing left to release, but its record may be left for cleanup.
+            self.abandoned_guard = self.takeover.take().map(|takeover| takeover.guard_pid);
         }
         match reaction {
             Reaction::Confirmed => {
@@ -646,7 +660,7 @@ impl Store {
                 self.release_takeover(cx);
                 // A guard that died without restoring (killed) left its record: put Windows back from it now.
                 if matches!(event, GuardEvent::Exited(code) if ![0, 9, 10, 12].contains(&code)) {
-                    crate::takeover::recover_in_background(&self.data_dir(), &["--no-marker"]);
+                    self.recover_abandoned();
                 }
                 eprintln!("helios-gpui-shell: {why}");
                 self.notice = Some(why);
@@ -802,7 +816,7 @@ impl Store {
         // No guard to ask (it died and its retry has not run): restore from its journal directly, as Helios Recovery
         // would. Without a journal there is nothing to undo.
         if !guarded {
-            crate::takeover::recover_in_background(&self.data_dir(), &["--no-marker"]);
+            self.recover_abandoned();
         }
         self.clear_summoner();
         self.notice = Some(

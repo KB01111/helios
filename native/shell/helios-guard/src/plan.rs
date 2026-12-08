@@ -363,6 +363,9 @@ pub enum Command {
         /// `--kind` with `--recover`: only a record this kind of owner wrote. An owner cleaning up after its own guard
         /// never releases the other owner's live takeover.
         only_kind: Option<OwnerKind>,
+        /// `--guard <pid>`: only the record that guard wrote. An owner cleaning up after a guard that died never
+        /// releases a newer one that has taken over since.
+        only_guard: Option<u32>,
     },
 }
 
@@ -382,7 +385,7 @@ pub struct Args {
 
 const USAGE: &str = "usage: helios-guard --owner <pid> --record <file> [--kind desktop|hub] [--reserve <top>,<bottom>] \
                      [--release <event>] [--ack <event>] [--peek <event>]\n       helios-guard [--recover [--record \
-                     <file>] [--quiet] [--only-stale] [--no-marker]]";
+                     <file>] [--quiet] [--only-stale] [--no-marker] [--kind desktop|hub] [--guard <pid>]]";
 
 const EVENT_PREFIX: &str = "Local\\HeliosTaskbarGuard.";
 
@@ -406,6 +409,7 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, Str
             only_stale: false,
             no_marker: false,
             only_kind: None,
+            only_guard: None,
         });
     }
     let mut owner = None;
@@ -416,6 +420,7 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, Str
     let mut peek = None;
     let mut kind = OwnerKind::Hub;
     let mut kind_given = None;
+    let mut only_guard = None;
     let (mut recover, mut quiet, mut only_stale, mut no_marker) = (false, false, false, false);
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -438,6 +443,10 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, Str
                 kind = OwnerKind::parse(&value).ok_or_else(|| format!("--kind wants desktop or hub, not {value}"))?;
                 kind_given = Some(kind);
             }
+            "--guard" => match args.next().and_then(|v| v.parse::<u32>().ok()).filter(|&pid| pid != 0) {
+                Some(pid) => only_guard = Some(pid),
+                None => return Err("--guard wants a process id".into()),
+            },
             "--release" => release = Some(event_arg(args.next(), "Release")?),
             "--ack" => ack = Some(event_arg(args.next(), "Ack")?),
             "--peek" => peek = Some(event_arg(args.next(), "Peek")?),
@@ -449,7 +458,7 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, Str
         }
     }
     if recover {
-        return Ok(Command::Recover { record, quiet, only_stale, no_marker, only_kind: kind_given });
+        return Ok(Command::Recover { record, quiet, only_stale, no_marker, only_kind: kind_given, only_guard });
     }
     match (owner, record) {
         (Some(owner), Some(record)) => Ok(Command::Guard(Args {
@@ -701,7 +710,14 @@ mod tests {
         // Recovery: Start's Helios Recovery entry and the helios-recover alias run the guard with no arguments.
         assert_eq!(
             args(&[]),
-            Ok(Command::Recover { record: None, quiet: false, only_stale: false, no_marker: false, only_kind: None })
+            Ok(Command::Recover {
+                record: None,
+                quiet: false,
+                only_stale: false,
+                no_marker: false,
+                only_kind: None,
+                only_guard: None
+            })
         );
         assert_eq!(
             args(&["--recover", "--kind", "hub", "--no-marker"]),
@@ -710,7 +726,8 @@ mod tests {
                 quiet: false,
                 only_stale: false,
                 no_marker: true,
-                only_kind: Some(OwnerKind::Hub)
+                only_kind: Some(OwnerKind::Hub),
+                only_guard: None
             })
         );
         assert_eq!(
@@ -720,9 +737,23 @@ mod tests {
                 quiet: true,
                 only_stale: true,
                 no_marker: true,
-                only_kind: None
+                only_kind: None,
+                only_guard: None
             })
         );
+        assert_eq!(
+            args(&["--recover", "--kind", "desktop", "--guard", "4242", "--no-marker"]),
+            Ok(Command::Recover {
+                record: None,
+                quiet: false,
+                only_stale: false,
+                no_marker: true,
+                only_kind: Some(OwnerKind::Desktop),
+                only_guard: Some(4242)
+            })
+        );
+        assert!(args(&["--recover", "--guard"]).is_err());
+        assert!(args(&["--recover", "--guard", "0"]).is_err());
         assert!(args(&["--recover", "--record", "--only-stale"]).is_err());
         assert!(args(&["--recover", "--record"]).is_err());
     }

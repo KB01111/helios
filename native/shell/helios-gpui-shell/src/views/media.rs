@@ -116,7 +116,8 @@ fn play_button(t: &helios_theme::Theme, playing: bool, size: f32, store: Entity<
         .cursor_pointer()
         .hover(move |s| s.bg(crate::theme::mix(accent, gpui::white(), 0.12)))
         .active(move |s| s.bg(crate::theme::mix(accent, gpui::black(), 0.12)))
-        .focus_visible(move |s| s.border_2().border_color(gpui::white()).shadow(focus_glow.clone()))
+        // The ring uses the glyph's colour, which contrasts with the fill (a white contrast highlight included).
+        .focus_visible(move |s| s.border_2().border_color(hsla(crate::access::on_accent())).shadow(focus_glow.clone()))
         .tooltip(tooltip(if playing { "Pause" } else { "Play" }))
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(move |_, _, cx| store.read(cx).media_command(MediaCommand::TogglePlay))
