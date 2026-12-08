@@ -9,6 +9,13 @@ capability's developer descriptor (CustomCapability.SCCD) only while Developer M
 Developer Mode on for the install if needed and restores the previous setting afterwards. Run it from an
 elevated PowerShell prompt that is signed in as the user who will play.
 
+Install from a release's Helios.appinstaller (-AppInstaller) to keep the copy updated: Windows registers the file as
+the update source and installs later releases signed with the same certificate in place. A bare -Package install does
+not update itself.
+
+.EXAMPLE
+.\Install-Helios.ps1 -AppInstaller https://github.com/KB01111/helios/releases/latest/download/Helios.appinstaller -Certificate .\Helios-Preview.cer
+
 .EXAMPLE
 .\Install-Helios.ps1 -Package .\Helios-Launcher-0.5.0-x64.msix -Certificate .\Helios-Preview.cer
 
@@ -20,8 +27,12 @@ elevated PowerShell prompt that is signed in as the user who will play.
 #>
 [CmdletBinding(DefaultParameterSetName = 'Install')]
 param(
-    [Parameter(ParameterSetName = 'Install', Mandatory)]
+    [Parameter(ParameterSetName = 'Install')]
     [string] $Package,
+
+    # A Helios.appinstaller file or URL. Installing through it registers the update feed.
+    [Parameter(ParameterSetName = 'Install')]
+    [string] $AppInstaller,
 
     [Parameter(ParameterSetName = 'Install')]
     [string] $Certificate,
@@ -46,8 +57,13 @@ $XboxApp = 'Microsoft.GamingApp_8wekyb3d8bbwe!Microsoft.Xbox.App'
 $GamingKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\GamingConfiguration'
 $UnlockKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock'
 
-if ($PSCmdlet.ParameterSetName -eq 'Install' -and $StartInXboxMode -and -not $SetAsXboxHome) {
-    throw '-StartInXboxMode requires -SetAsXboxHome when installing Helios.'
+if ($PSCmdlet.ParameterSetName -eq 'Install') {
+    if ([bool]$Package -eq [bool]$AppInstaller) {
+        throw 'Give either -Package (a one-off install) or -AppInstaller (an install that follows releases).'
+    }
+    if ($StartInXboxMode -and -not $SetAsXboxHome) {
+        throw '-StartInXboxMode requires -SetAsXboxHome when installing Helios.'
+    }
 }
 
 function Test-Administrator {
@@ -85,7 +101,8 @@ switch ($PSCmdlet.ParameterSetName) {
 if (-not (Test-Administrator)) {
     throw 'Run this script from an elevated PowerShell prompt. Installing the certificate and toggling Developer Mode need administrator rights.'
 }
-$Package = (Resolve-Path $Package).Path
+if ($Package) { $Package = (Resolve-Path $Package).Path }
+elseif ($AppInstaller -notmatch '^https://') { $AppInstaller = (Resolve-Path $AppInstaller).Path }
 
 if ($Certificate) {
     $Certificate = (Resolve-Path $Certificate).Path
@@ -101,8 +118,14 @@ try {
         Set-ItemProperty -Path $UnlockKey -Name AllowDevelopmentWithoutDevLicense -Value 1 -Type DWord
         Write-Host 'Developer Mode turned on for the install.'
     }
-    Add-AppxPackage -Path $Package -ForceApplicationShutdown
-    Write-Host 'Helios Launcher installed.'
+    if ($AppInstaller) {
+        # The App Installer parameter set has no -ForceApplicationShutdown; this is its equivalent.
+        Add-AppxPackage -AppInstallerFile $AppInstaller -ForceTargetApplicationShutdown
+        Write-Host 'Helios Launcher installed. Windows checks the release feed for updates.'
+    } else {
+        Add-AppxPackage -Path $Package -ForceApplicationShutdown
+        Write-Host 'Helios Launcher installed. This copy does not update itself; use -AppInstaller for that.'
+    }
 }
 finally {
     if ($enabledHere) {

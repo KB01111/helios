@@ -84,6 +84,8 @@ pub struct ShellState {
     /// The system-wide Quick Access shortcut in GPUI's form (`alt-space`, `ctrl-shift-k`); empty disables the
     /// global shortcut and keeps the in-window fallback (`ctrl-shift-p`). Read at start.
     pub quick_access_shortcut: String,
+    /// What a lone tap of the Windows key does (see `winkey.rs`). Read at start.
+    pub win_key: crate::winkey::WinKeyMode,
 }
 
 impl Default for ShellState {
@@ -99,21 +101,63 @@ impl Default for ShellState {
             widgets: WidgetLayout::default(),
             wallpaper: WallpaperSource::default(),
             quick_access_shortcut: crate::hotkey::DEFAULT.into(),
+            win_key: crate::winkey::WinKeyMode::default(),
         }
     }
 }
 
 impl ShellState {
+    #[cfg(test)]
     pub fn load(path: &Path) -> Self {
-        let read = || -> Option<Self> {
-            if std::fs::metadata(path).ok()?.len() > MAX_FILE_BYTES {
-                return None;
-            }
-            serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+        Self::load_checked(path).0
+    }
+
+    /// Loads the state. A file that exists but cannot be used (too large, not JSON, wrong shape) is moved aside as
+    /// `shell-state.json.corrupt-<seconds>` before the defaults take over, so the next save does not destroy the
+    /// layout someone might still recover by hand; the second value says where it went.
+    pub fn load_checked(path: &Path) -> (Self, Option<PathBuf>) {
+        let Ok(metadata) = std::fs::metadata(path) else {
+            return (Self::default(), None);
         };
-        let mut state = read().unwrap_or_default();
+        let parsed = (metadata.len() <= MAX_FILE_BYTES)
+            .then(|| std::fs::read_to_string(path).ok())
+            .flatten()
+            .and_then(|text| serde_json::from_str::<Self>(&text).ok());
+        let (mut state, quarantined) = match parsed {
+            Some(state) => (state, None),
+            None => {
+                let seconds =
+                    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                let aside = path.with_extension(format!("json.corrupt-{seconds}"));
+                let moved = std::fs::rename(path, &aside).is_ok();
+                (Self::default(), moved.then_some(aside))
+            }
+        };
         state.widgets = std::mem::take(&mut state.widgets).sanitized();
-        state
+        (state, quarantined)
+    }
+
+    /// The safe start after a crash: the Windows wallpaper and custom widgets are the likeliest culprits, so this run
+    /// uses the Blue Space sky and the default widgets. Nothing is lost:
+    /// - settings that differ from those defaults are copied to `shell-state.before-restart.json` first;
+    /// - settings that already are the defaults (a second crash after a safe start saved them) leave the earlier copy
+    ///   alone, so it still holds the layout from before the first crash;
+    /// - when the copy cannot be written, the settings are not reset: a later save would otherwise replace the only
+    ///   copy of them. The crash restart's minimum uptime keeps a crash that this leaves in place from looping.
+    pub fn safe_start(&mut self, path: &Path) -> SafeStart {
+        let aside = path.with_extension("before-restart.json");
+        if self.wallpaper == WallpaperSource::default() && self.widgets == WidgetLayout::default() {
+            return if aside.exists() { SafeStart::Kept(aside) } else { SafeStart::Reset };
+        }
+        match std::fs::copy(path, &aside) {
+            Ok(_) => {}
+            // No file: these settings were never saved, so there is nothing to keep.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return SafeStart::NotKept(error),
+        }
+        self.wallpaper = WallpaperSource::default();
+        self.widgets = WidgetLayout::default();
+        if aside.exists() { SafeStart::Kept(aside) } else { SafeStart::Reset }
     }
 
     /// Writes through a temporary file, so a crash mid-write never leaves half a file.
@@ -181,6 +225,17 @@ fn normalize_folder(folder: &str) -> &str {
 }
 
 /// A pinned folder as the Projects card shows it.
+/// What [`ShellState::safe_start`] did.
+#[derive(Debug)]
+pub enum SafeStart {
+    /// Defaults are in use and the settings from before the crash are in this file.
+    Kept(PathBuf),
+    /// Defaults are in use; there were no saved settings to keep.
+    Reset,
+    /// The settings could not be copied aside, so they were left as they were.
+    NotKept(std::io::Error),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Project {
     pub path: PathBuf,
@@ -239,6 +294,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_second_crash_keeps_the_settings_from_before_the_first() {
+        let dir = scratch("safe-start");
+        let path = dir.join(FILE_NAME);
+        let mut custom = ShellState { wallpaper: WallpaperSource::Windows, ..ShellState::default() };
+        custom.save(&path).unwrap();
+
+        let mut first = ShellState::load_checked(&path).0;
+        let aside = match first.safe_start(&path) {
+            SafeStart::Kept(aside) => aside,
+            other => panic!("expected a copy, got {other:?}"),
+        };
+        assert_eq!(first.wallpaper, WallpaperSource::default());
+        // The safe run saves its defaults (F11 does), then crashes again.
+        first.save(&path).unwrap();
+        let mut second = ShellState::load_checked(&path).0;
+        assert!(matches!(second.safe_start(&path), SafeStart::Kept(ref kept) if *kept == aside));
+        assert_eq!(ShellState::load_checked(&aside).0.wallpaper, WallpaperSource::Windows, "the first copy survives");
+
+        // Without a saved file there is nothing to keep.
+        custom.wallpaper = WallpaperSource::Windows;
+        assert!(matches!(custom.safe_start(&dir.join("missing.json")), SafeStart::Reset));
+        assert_eq!(custom.wallpaper, WallpaperSource::default());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn settings_that_cannot_be_copied_aside_are_not_reset() {
+        let dir = scratch("safe-start-locked");
+        // A folder where the copy should go makes the copy fail.
+        let path = dir.join(FILE_NAME);
+        ShellState { wallpaper: WallpaperSource::Windows, ..ShellState::default() }.save(&path).unwrap();
+        std::fs::create_dir(path.with_extension("before-restart.json")).unwrap();
+        let mut state = ShellState::load_checked(&path).0;
+        assert!(matches!(state.safe_start(&path), SafeStart::NotKept(_)));
+        assert_eq!(state.wallpaper, WallpaperSource::Windows);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -304,7 +398,13 @@ mod tests {
         state.save(&path).unwrap();
         assert_eq!(ShellState::load(&path), state);
         std::fs::write(&path, "{ broken").unwrap();
-        assert_eq!(ShellState::load(&path), ShellState::default());
+        let (loaded, aside) = ShellState::load_checked(&path);
+        assert_eq!(loaded, ShellState::default());
+        // The broken file is kept beside it, not overwritten by the next save.
+        let aside = aside.expect("a damaged state file is moved aside");
+        assert_eq!(std::fs::read_to_string(&aside).unwrap(), "{ broken");
+        assert!(!path.exists());
+        assert_eq!(ShellState::load_checked(&path).1, None, "a missing file is not damage");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -115,6 +115,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'signtool failed.' }
           Remove-Item $pfx -Force
           Copy-Item scripts/Install-Helios.ps1 artifacts/Install-Helios.ps1
+          # Installed copies follow releases through Windows App Installer. That needs every release signed with the
+          # same certificate: a feed for a throwaway certificate would offer updates Windows then refuses.
+          if ($env:PFX_BASE64) {
+            ./scripts/New-AppInstaller.ps1 -Manifest src/Helios.Launcher/Package.appxmanifest -Version $env:VERSION `
+              -Repository $env:GITHUB_REPOSITORY -Output artifacts/Helios.appinstaller
+          } else {
+            Write-Host '::warning::HELIOS_SIGNING_PFX is not set: this release is signed with a throwaway certificate and publishes no update feed.'
+          }
 
       - name: Create the tag and publish the release
         if: steps.released.outputs.exists == 'false'

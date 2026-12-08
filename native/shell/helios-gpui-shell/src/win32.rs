@@ -23,7 +23,8 @@ use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows::Win32::Security::{
-    GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
+    TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenIntegrityLevel, TokenUser,
 };
 use windows::Win32::Storage::EnhancedStorage::PKEY_Link_TargetParsingPath;
 use windows::Win32::Storage::Packaging::Appx::{GetApplicationUserModelId, GetCurrentPackageFamilyName};
@@ -75,6 +76,48 @@ pub fn current_user_sid() -> io::Result<String> {
         let sid = wide_to_string(text);
         LocalFree(Some(HLOCAL(text.0.cast())));
         Ok(sid)
+    }
+}
+
+/// The mandatory integrity level of a process (its label's last sub-authority: 0x2000 medium, 0x3000 high), or `None`
+/// when its token cannot be read.
+fn integrity_level(process: HANDLE) -> Option<u32> {
+    // SAFETY: standard token query; the token handle is closed and the buffer outlives every read of it.
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(process, TOKEN_QUERY, &mut token).ok()?;
+        let mut length = 0u32;
+        let _ = GetTokenInformation(token, TokenIntegrityLevel, None, 0, &mut length);
+        let mut buffer = vec![0u8; length as usize];
+        let ok = GetTokenInformation(token, TokenIntegrityLevel, Some(buffer.as_mut_ptr().cast()), length, &mut length);
+        let _ = CloseHandle(token);
+        ok.ok()?;
+        let label = &*(buffer.as_ptr().cast::<TOKEN_MANDATORY_LABEL>());
+        let count = *GetSidSubAuthorityCount(label.Label.Sid);
+        Some(*GetSidSubAuthority(label.Label.Sid, u32::from(count.checked_sub(1)?)))
+    }
+}
+
+/// Whether keyboard input this process synthesizes reaches `hwnd`. Windows drops `SendInput` aimed at a window of a
+/// higher integrity level (an elevated app) without reporting it, so the caller must ask first. A process whose level
+/// cannot be read is treated as higher: from a normal process that is almost always why.
+pub fn input_reaches(hwnd: HWND) -> bool {
+    let mut pid = 0u32;
+    // SAFETY: plain window and process queries; the process handle is closed before returning.
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 || pid == GetCurrentProcessId() {
+            return true;
+        }
+        let Some(ours) = integrity_level(GetCurrentProcess()) else {
+            return false;
+        };
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return false;
+        };
+        let theirs = integrity_level(process);
+        let _ = CloseHandle(process);
+        theirs.is_some_and(|theirs| theirs <= ours)
     }
 }
 
@@ -192,6 +235,7 @@ pub fn style_shell_window(hwnd: HWND, desktop: bool) {
         let corners = if desktop { DWMWCP_DONOTROUND } else { DWMWCP_ROUND };
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corners as *const _ as *const c_void, 4);
     }
+    crate::zorder::set_desktop(hwnd, desktop);
 }
 
 /// Clicking the shell's quick controls must not pull focus from the window the user is working in.
@@ -408,12 +452,18 @@ impl TaskWindow {
 
 /// Brings the shell window forward, restoring it if minimized.
 pub fn present_window(hwnd: HWND) {
+    crate::zorder::raise();
     // SAFETY: plain window management calls on our own HWND.
-    unsafe {
+    let activated = unsafe {
         if IsIconic(hwnd).as_bool() {
             let _ = ShowWindowAsync(hwnd, SW_RESTORE);
         }
-        let _ = SetForegroundWindow(hwnd);
+        SetForegroundWindow(hwnd).as_bool()
+    };
+    if !activated {
+        // Windows refused the foreground, so no deactivation will clear the permission: drop it now, or a later click
+        // on the desktop would raise it over apps.
+        crate::zorder::settle(hwnd);
     }
 }
 
@@ -432,12 +482,17 @@ pub fn focus_task_window(window: &TaskWindow) -> bool {
 /// Brings the shell's own window to the front (restoring it if minimized), for the Quick Access shortcut.
 /// Windows lets the process that received the hotkey take the foreground.
 pub fn bring_forward(hwnd: HWND) {
+    crate::zorder::raise();
     // SAFETY: window management calls on our own window.
-    unsafe {
+    let activated = unsafe {
         if IsIconic(hwnd).as_bool() {
             let _ = ShowWindow(hwnd, SW_RESTORE);
         }
-        let _ = SetForegroundWindow(hwnd);
+        SetForegroundWindow(hwnd).as_bool()
+    };
+    if !activated {
+        // As in `present_window`: a refused activation must not leave the shell allowed to come forward.
+        crate::zorder::settle(hwnd);
     }
 }
 
@@ -522,6 +577,9 @@ pub fn start_hotkey(
 /// True when the shell's desktop cannot be seen: it is minimized, or the foreground window is maximized or full
 /// screen on the shell's monitor (see `crate::occlusion`). Cheap: a handful of window queries.
 pub fn desktop_occluded(shell: HWND) -> bool {
+    if crate::session::hidden() {
+        return true; // Locked or disconnected: nobody can see it.
+    }
     use windows::Win32::Foundation::RECT;
     use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
     use windows::Win32::UI::WindowsAndMessaging::GetClassNameW;
@@ -890,6 +948,14 @@ pub fn shell_icon(parsing_name: &str, size: i32) -> Option<IconPixels> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn reads_this_process_integrity_level() {
+        // SAFETY: the pseudo-handle of this process.
+        let level = super::integrity_level(unsafe { super::GetCurrentProcess() });
+        // At least low (0x1000): a test runner is a normal or elevated process. The Win key check relies on this read.
+        assert!(level.is_some_and(|level| level >= 0x1000), "{level:?}");
+    }
 
     #[test]
     fn finds_the_installed_hub_folder() {

@@ -28,6 +28,8 @@ public sealed partial class Dashboard
     private void LoadHeliosMode(IReadOnlyDictionary<string, string> settings)
     {
         _heliosMode = HeliosModeSession.FromJson(settings.GetValueOrDefault(HeliosModeSession.SettingKey));
+        // A taskbar guard that was killed along with Helios leaves its record behind; finish what it started.
+        ExplorerTaskbar.RecoverAbandoned();
         bool stale = _heliosMode.IsStale(XboxMode.IsActive(), _launch.FromGamingShell);
         bool coverAtSignIn = _replacement.Enabled && _launch.FromStartupTask && XboxMode.IsSupported() == false;
         if (stale || (coverAtSignIn && !_heliosMode.Active))

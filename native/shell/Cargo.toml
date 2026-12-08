@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["helios-gpui-shell"]
+members = ["helios-gpui-shell", "helios-guard"]
 
 [workspace.package]
 version = "0.5.0"

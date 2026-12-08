@@ -16,7 +16,7 @@ use windows::Win32::Foundation::HWND;
 use crate::ipc::ShellIpc;
 use crate::media::{MediaCommand, MediaHandle, NowPlaying};
 use crate::quick::{AudioWatcher, VolumeChange};
-use crate::state::{self, CodingApp, Project, SharedProjects, ShellState};
+use crate::state::{self, CodingApp, Project, SafeStart, SharedProjects, ShellState};
 use crate::wallpaper::{LoadOutcome, Picture, WallpaperSource};
 use crate::win32::{self, AppEntry, TaskWindow};
 
@@ -174,9 +174,40 @@ fn skip_app(name: &str) -> bool {
 }
 
 impl Store {
-    pub fn new(data_dir: &Path, ipc: Option<ShellIpc>, cx: &mut Context<Self>) -> Self {
+    /// `restarted`: Windows restarted the shell after a crash, so it starts safe (see [`ShellState::safe_start`]).
+    pub fn new(data_dir: &Path, ipc: Option<ShellIpc>, restarted: bool, cx: &mut Context<Self>) -> Self {
         let state_path = data_dir.join(state::FILE_NAME);
-        let state = ShellState::load(&state_path);
+        let (mut state, quarantined) = ShellState::load_checked(&state_path);
+        let file_name = |path: &Path| path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let notice = if let Some(aside) = quarantined {
+            Some(format!(
+                "shell-state.json could not be read, so the desktop starts fresh. The old file is kept as {}.",
+                file_name(&aside)
+            ))
+        } else if restarted {
+            // Before anything reads the wallpaper or the widgets.
+            let log = crate::crash::LOG_FILE_NAME;
+            Some(match state.safe_start(&state_path) {
+                SafeStart::Kept(kept) => format!(
+                    "Helios Desktop restarted after a problem, with the default wallpaper and widgets. Details are in \
+                     {log}. Your previous settings are kept in {}.",
+                    file_name(&kept)
+                ),
+                SafeStart::Reset => format!(
+                    "Helios Desktop restarted after a problem, with the default wallpaper and widgets. Details are in \
+                     {log}."
+                ),
+                SafeStart::NotKept(error) => {
+                    eprintln!("helios-gpui-shell: could not copy the settings aside ({error}); keeping them unchanged");
+                    format!(
+                        "Helios Desktop restarted after a problem. Your settings could not be backed up, so they are \
+                         unchanged. Details are in {log}."
+                    )
+                }
+            })
+        } else {
+            None
+        };
         let (icon_requests, icon_jobs) = unbounded::<(String, String)>();
         let (icon_results, mut icon_done) = unbounded::<(String, Option<win32::IconPixels>)>();
         std::thread::Builder::new()
@@ -237,7 +268,7 @@ impl Store {
             ipc,
             hwnd: None,
             pending_present: None,
-            notice: None,
+            notice,
             editing_widgets: false,
             widget_canvas: (3, 5),
             now_playing: None,
@@ -391,6 +422,11 @@ impl Store {
         }
         self.state.windowed = windowed;
         self.save();
+        crate::crash::set_presentation(windowed);
+        // Leave the desktop z-order rules before GPUI resizes the window, so the preview does not open behind apps.
+        if let Some(hwnd) = self.hwnd.filter(|_| windowed) {
+            crate::zorder::set_desktop(hwnd, false);
+        }
         window.toggle_fullscreen();
         if let Some(hwnd) = self.hwnd {
             win32::style_shell_window(hwnd, !self.state.windowed);
@@ -1084,8 +1120,13 @@ pub fn find_player_app<'a>(apps: &'a [AppEntry], app_id: &str) -> Option<&'a App
 }
 
 /// Creates the store and wires window events into it.
-pub fn create(data_dir: &Path, ipc: Option<ShellIpc>, cx: &mut App) -> (Entity<Store>, win32::WindowEvents) {
-    let store = cx.new(|cx| Store::new(data_dir, ipc, cx));
+pub fn create(
+    data_dir: &Path,
+    ipc: Option<ShellIpc>,
+    restarted: bool,
+    cx: &mut App,
+) -> (Entity<Store>, win32::WindowEvents) {
+    let store = cx.new(|cx| Store::new(data_dir, ipc, restarted, cx));
     let (poke, mut pokes) = unbounded::<()>();
     let events = win32::WindowEvents::install(poke);
     let weak = store.downgrade();

@@ -28,4 +28,29 @@ try {
 }
 if ($writes.Count -ne 0) { throw 'Invalid usage changed Windows settings.' }
 
+foreach ($arguments in @(@{}, @{ Package = 'a.msix'; AppInstaller = 'Helios.appinstaller' })) {
+    try {
+        & $installer @arguments
+        throw 'Install accepted neither or both of -Package and -AppInstaller.'
+    } catch {
+        if ($_.Exception.Message -notlike 'Give either -Package*') { throw }
+    }
+}
+if ($writes.Count -ne 0) { throw 'Invalid usage changed Windows settings.' }
+
+# Every Add-AppxPackage call must bind: its parameters have to share one of the cmdlet's parameter sets (the App
+# Installer set, for one, has no -ForceApplicationShutdown).
+$sets = (Get-Command Add-AppxPackage).ParameterSets
+$script = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $installer), [ref] $null, [ref] $null)
+$calls = $script.FindAll({ param($node)
+    $node -is [System.Management.Automation.Language.CommandAst] -and $node.GetCommandName() -eq 'Add-AppxPackage'
+}, $true)
+if (@($calls).Count -lt 2) { throw 'Expected the -Package and -AppInstaller installs to call Add-AppxPackage.' }
+foreach ($call in $calls) {
+    $used = @($call.CommandElements | Where-Object { $_ -is [System.Management.Automation.Language.CommandParameterAst] } |
+        ForEach-Object ParameterName)
+    $fits = $sets | Where-Object { $names = $_.Parameters.Name; -not ($used | Where-Object { $names -notcontains $_ }) }
+    if (-not $fits) { throw "No Add-AppxPackage parameter set takes $($used -join ', '): $($call.Extent.Text)" }
+}
+
 Write-Output 'Installer argument checks passed.'

@@ -142,11 +142,42 @@ GPUI is the way in to what you do every day; only deep settings start the WinUI 
   - As the desktop it is fullscreen, frameless, `WS_EX_TOOLWINDOW` (not in Alt+Tab or the taskbar), with no DWM border and square corners.
   - F11 or the **Desktop view** tile toggles a windowed view: 1600×960, rounded corners, in the taskbar.
   - An inactive window refreshes at most every 33 ms.
+  - As the desktop it stays behind every app window (`zorder.rs`): a window subclass rewrites each z-order change to
+    `HWND_BOTTOM`, so clicking an icon or a widget never raises the full-screen shell over open apps. Quick Access
+    from another app and a hub "show" raise it on purpose; it settles to the bottom again when it loses activation.
+  - Lock, Fast User Switching and Remote Desktop disconnects (`WM_WTSSESSION_CHANGE`, `session.rs`) count as
+    occluded, so sampling stops while nobody can see the session.
+- **Windows key** (`winkey.rs`): a tap of Win on its own opens Quick Access instead of Start, by default only while
+  Explorer's taskbar is hidden. `winKey` in `shell-state.json` is `whenTaskbarHidden` (the default), `always` or
+  `windows` (never touch the key). Every Win+ chord reaches Windows. A low-level hook on its own thread recognizes the
+  tap; it swallows only that Win release and replays it after a masking key, so Start stays closed.
+- **Failure** (`crash.rs`): every panic is appended to `shell-crash.log` with a backtrace. A panic on the UI thread
+  aborts so Windows Error Reporting restarts the shell (`RegisterApplicationRestart`, after at least 60 s of run
+  time), and the restarted shell says so in its notice line. A `shell-state.json` that cannot be read is kept as
+  `shell-state.json.corrupt-<seconds>` instead of being overwritten by the defaults.
 - **Measuring:**
   - Ctrl+Shift+F shows the telemetry pill: fps, slowest frame and display rate from GPUI's own draw histograms. It leaves out its own repaints.
   - Set `HELIOS_SHELL_FRAME_LOG=1` to also print per-250 ms frame percentiles to stderr.
   - `HELIOS_SHELL_TIME=HH:MM` pins the clock for repeatable screenshots.
   - `HELIOS_SHELL_OPEN=control-center` opens the Control Center at start, for screenshots.
+
+## Taskbar guard
+
+`helios-guard.exe` (`native/shell/helios-guard`, shipped beside the shell in `HeliosDesktop\`) owns hiding Explorer's
+taskbars while Helios replaces them. The process that takes over (today the hub, in Helios mode without Xbox mode)
+starts `helios-guard --owner <pid> --record <data>\taskbar-guard.json` and signals the named event
+`Local\HeliosTaskbarGuard.Release.<pid>` to end it. The guard:
+
+- hides `Shell_TrayWnd` and every `Shell_SecondaryTrayWnd`, and gives each monitor's reserved edge back to apps,
+  writing the original work areas to the record first;
+- re-hides a taskbar that Explorer shows again: after an Explorer restart (`TaskbarCreated`), after a display change,
+  and whenever Explorer shows a tray window (an out-of-context `EVENT_OBJECT_SHOW` hook on Explorer only);
+- restores everything as soon as the owner's process handle is signaled, so a fail-fast, a hang killed from Task
+  Manager or a crash never leaves the PC without a taskbar;
+- runs once per session (`Local\HeliosTaskbarGuard`) and logs to `taskbar-guard.log`.
+
+If the guard itself is killed, the hub's next start finds the record and puts the work areas back
+(`ExplorerTaskbar.RecoverAbandoned`). Development builds without the guard keep the hub's in-process path.
 
 ## Look
 
