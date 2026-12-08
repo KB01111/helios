@@ -404,7 +404,9 @@ impl Palette {
             }),
             Target::File(link) => store.update(cx, |store, cx| {
                 store.set_palette(false, cx);
-                open_or_report(store, &link, "the file", cx);
+                // The link is `<file name>.lnk`, so its stem is the name of the file it points at.
+                let name = link.file_stem().map(|stem| stem.to_string_lossy().into_owned());
+                open_or_report(store, &link, name.as_deref().unwrap_or("the file"), cx);
             }),
             Target::Setting(uri) => store.update(cx, |store, cx| {
                 store.set_palette(false, cx);

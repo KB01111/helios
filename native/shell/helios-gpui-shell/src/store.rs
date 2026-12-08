@@ -164,10 +164,10 @@ pub struct Store {
 
 impl EventEmitter<StoreEvent> for Store {}
 
-/// Apps that go on a fresh desktop, in this order, when they are installed.
 /// How many recent files Quick Access searches.
 const RECENT_FILES: usize = 40;
 
+/// Apps that go on a fresh desktop, in this order, when they are installed.
 const STARTER_APPS: &[&str] = &[
     "T3 Code",
     "ChatGPT",
