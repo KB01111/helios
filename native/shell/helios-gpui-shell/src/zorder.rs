@@ -13,8 +13,8 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     HWND_BOTTOM, MA_NOACTIVATE, PostMessageW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
-    WA_INACTIVE, WINDOWPOS, WM_ACTIVATE, WM_APP, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_POWERBROADCAST,
-    WM_WINDOWPOSCHANGING, WM_WTSSESSION_CHANGE,
+    WA_INACTIVE, WINDOWPOS, WM_ACTIVATE, WM_APP, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_POWERBROADCAST, WM_SETTINGCHANGE,
+    WM_SYSCOLORCHANGE, WM_WINDOWPOSCHANGING, WM_WTSSESSION_CHANGE,
 };
 
 /// The shell is the full-screen desktop (not the windowed preview).
@@ -36,7 +36,8 @@ pub fn force_bottom(desktop: bool, raised: bool, changes_z_order: bool) -> bool 
 }
 
 /// Installs the subclass (once per window; installing again only updates it) and records the presentation. The same
-/// subclass forwards session changes to `session.rs` and power status changes to `power.rs`.
+/// subclass forwards session changes to `session.rs`, power status changes to `power.rs` and accessibility setting
+/// changes to `access.rs`.
 pub fn set_desktop(hwnd: HWND, desktop: bool) {
     DESKTOP.store(desktop, Ordering::Relaxed);
     if !desktop {
@@ -136,6 +137,8 @@ unsafe extern "system" fn subclass(
         }
         WM_WTSSESSION_CHANGE => crate::session::on_session_change(wparam.0 as u32),
         WM_POWERBROADCAST => crate::power::on_power_broadcast(wparam.0 as u32),
+        // A contrast theme, Text size or system colors may have changed: the theme is adapted again.
+        WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => crate::access::on_settings_change(),
         WM_SETTLE => {
             if settle_applies(wparam.0, SUMMONS.load(Ordering::Relaxed)) {
                 settle(hwnd);

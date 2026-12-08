@@ -5,6 +5,7 @@
 //! the widget rail and the dock. Heavy configuration stays in the WinUI 3 hub, which runs only while open; the
 //! two talk over `\\.\pipe\helios-shell-ipc-<SID>` and share `theme.json`. See docs/architecture/gpui-shell.md.
 
+mod access;
 mod clock;
 mod crash;
 mod displays;
@@ -294,7 +295,7 @@ fn main() {
         fonts::register(cx);
         let installed_fonts = cx.text_system().all_font_names();
         cx.set_global(ThemeGlobal {
-            theme: Arc::new(theme::resolve_fonts(theme, &installed_fonts)),
+            theme: Arc::new(access::adapt(theme::resolve_fonts(theme, &installed_fonts), &access::system())),
             installed_fonts,
             path: theme_path.clone(),
             error: error.map(Into::into),
@@ -328,6 +329,24 @@ fn main() {
                 cx.background_executor().timer(Duration::from_millis(120)).await;
                 while theme_changes.try_recv().is_ok() {}
                 cx.update(views::reload_theme);
+            }
+        })
+        .detach();
+
+        // Contrast themes and Text size: Windows broadcasts a settings change, the shell window's subclass pokes this,
+        // and the theme is adapted again only when one of them really changed (the broadcast is frequent).
+        let (access_changes, mut access_pokes) = futures::channel::mpsc::unbounded::<()>();
+        access::watch(access_changes);
+        cx.spawn(async move |cx| {
+            let mut last = access::system();
+            while access_pokes.next().await.is_some() {
+                cx.background_executor().timer(Duration::from_millis(250)).await;
+                while access_pokes.try_recv().is_ok() {}
+                let now = access::system();
+                if now != last {
+                    last = now;
+                    cx.update(views::reload_theme);
+                }
             }
         })
         .detach();

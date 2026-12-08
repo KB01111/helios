@@ -84,7 +84,10 @@ pub fn reload_theme(cx: &mut App) {
     match Theme::load(&path) {
         Ok(theme) => {
             let global = cx.global_mut::<ThemeGlobal>();
-            let theme = crate::theme::resolve_fonts(theme, &global.installed_fonts);
+            let theme = crate::access::adapt(
+                crate::theme::resolve_fonts(theme, &global.installed_fonts),
+                &crate::access::system(),
+            );
             if *global.theme != theme || global.error.is_some() {
                 global.theme = Arc::new(theme);
                 global.error = None;

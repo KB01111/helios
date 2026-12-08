@@ -51,6 +51,10 @@ enum Command {
     CodeWorkspace,
     Retile,
     TilingGaps,
+    /// Windows' own flyouts and dialogs, opened as they are: nothing here imitates them.
+    Networks,
+    Notifications,
+    PowerOptions,
     HeliosSettings,
     WindowsSettings,
     Lock,
@@ -230,6 +234,27 @@ fn commands(store: &Store) -> Vec<Entry<Row>> {
             "ms-settings control panel preferences",
             glyph::SETTINGS,
             Command::WindowsSettings,
+        ),
+        command(
+            "Wi-Fi networks",
+            "Windows' network list: connect, disconnect, VPN",
+            "wifi wireless network internet connect ssid vpn ethernet",
+            glyph::WIFI,
+            Command::Networks,
+        ),
+        command(
+            "Notifications",
+            "Windows' notification center and calendar",
+            "notification center toast alerts calendar action center messages",
+            glyph::BELL,
+            Command::Notifications,
+        ),
+        command(
+            "Sleep, restart or shut down",
+            "Windows' shut-down dialog",
+            "power off shutdown restart reboot sleep hibernate sign out log off",
+            glyph::POWER,
+            Command::PowerOptions,
         ),
         command("Lock", "Lock the PC", "sign out away", glyph::LOCK, Command::Lock),
         command("Turn off display", "Wakes on input", "screen monitor sleep", glyph::DISPLAY, Command::DisplayOff),
@@ -539,6 +564,20 @@ impl Palette {
                 Command::Retile => store.tiling_command(crate::tiler::Command::Retile, cx),
                 Command::TilingGaps => store.cycle_tiling_gaps(cx),
                 Command::HeliosSettings => store.open_settings(None, cx),
+                Command::Networks | Command::Notifications | Command::PowerOptions => {
+                    let (target, what) = match command {
+                        Command::Networks => ("ms-availablenetworks:", "the network list"),
+                        Command::Notifications => ("ms-actioncenter:", "notifications"),
+                        _ => (crate::system_search::SHUT_DOWN_DIALOG, "the shut-down dialog"),
+                    };
+                    match win32::shell_open(target, None, None, None) {
+                        Ok(()) => store.clear_summoner(),
+                        Err(error) => {
+                            store.notice = Some(format!("Could not open {what}: {error}"));
+                            cx.emit(StoreEvent::Hub);
+                        }
+                    }
+                }
                 Command::WindowsSettings => match win32::shell_open("ms-settings:", None, None, None) {
                     Ok(()) => store.clear_summoner(),
                     Err(error) => {
