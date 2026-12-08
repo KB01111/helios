@@ -22,6 +22,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::UnboundedSender;
+use helios_tiling::journal;
 use helios_tiling::policy::Candidate;
 use helios_tiling::saved::{self, SavedLayouts};
 use helios_tiling::template::Role;
@@ -45,12 +46,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY,
     EVENT_OBJECT_HIDE, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
     EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW,
-    GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowThreadProcessId,
-    IsIconic, IsWindow, IsWindowVisible, IsZoomed, MSG, MsgWaitForMultipleObjects, OBJID_WINDOW, PM_REMOVE,
-    PeekMessageW, PostThreadMessageW, QS_ALLINPUT, RegisterClassW, SPI_SETWORKAREA, SW_RESTORE, SWP_ASYNCWINDOWPOS,
-    SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, ShowWindowAsync,
-    TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP,
-    WM_DISPLAYCHANGE, WM_HOTKEY, WM_QUIT, WM_SETTINGCHANGE, WNDCLASSW, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
+    GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowTextLengthW,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, MSG, MsgWaitForMultipleObjects,
+    OBJID_WINDOW, PM_NOREMOVE, PM_REMOVE, PeekMessageW, PostThreadMessageW, QS_ALLINPUT, RegisterClassW,
+    SPI_SETWORKAREA, SW_RESTORE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER,
+    SetForegroundWindow, SetWindowPlacement, SetWindowPos, ShowWindowAsync, TranslateMessage, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WINDOWPLACEMENT, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_DISPLAYCHANGE, WM_HOTKEY,
+    WM_QUIT, WM_SETTINGCHANGE, WM_USER, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_THICKFRAME,
 };
 use windows::core::{BOOL, PCWSTR, PWSTR, w};
@@ -65,6 +67,8 @@ const VERIFY_AFTER: Duration = Duration::from_millis(250);
 const RECHECK_AFTER: Duration = Duration::from_millis(500);
 /// Display changes come in bursts; lay out once they settle.
 const DISPLAYS_SETTLE: Duration = Duration::from_millis(400);
+/// How long stopping waits for the posted restores to land before handing the session to the hub.
+const RESTORE_SETTLE: Duration = Duration::from_millis(500);
 const WAKE: u32 = WM_APP + 1;
 
 pub enum Request {
@@ -82,6 +86,8 @@ pub enum Report {
     WaitingForHub(bool),
     /// Shortcuts another app already owns, as hints write them.
     ShortcutsTaken(Vec<String>),
+    /// A shortcut asked for a command the Store has to prepare (a workspace template needs its apps resolved).
+    Requested(Command),
 }
 
 pub struct TilerThread {
@@ -188,6 +194,8 @@ fn rect(r: RECT) -> Rect {
 /// The desktop through Win32.
 struct Win32Desk {
     own_pid: u32,
+    /// While set, every placement is also written here (the restores when tiling stops, so they can be awaited).
+    recording: Option<Vec<(WindowId, Rect)>>,
 }
 
 impl Win32Desk {
@@ -244,6 +252,11 @@ impl Desk for Win32Desk {
                 return None;
             }
             let style = GetWindowLongPtrW(h, GWL_STYLE) as u32;
+            // WinEvents also report child windows (an MDI child can look like an app window): only top-level
+            // windows are placed in screen coordinates.
+            if style & WS_CHILD.0 != 0 {
+                return None;
+            }
             let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
             let mut cloaked = 0u32;
             let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, (&mut cloaked as *mut u32).cast(), 4);
@@ -262,8 +275,9 @@ impl Desk for Win32Desk {
                     .then(|| rect(info.rcMonitor))
             };
             let covers = matches!((frame, monitor), (Some(f), Some(m)) if f.x <= m.x && f.y <= m.y && f.right() >= m.right() && f.bottom() >= m.bottom());
-            let helios = pid == self.own_pid
-                || crate::win32::process_identity(pid).is_some_and(|(exe, _)| is_helios_executable(&exe));
+            let identity = crate::win32::process_identity(pid);
+            let helios = pid == self.own_pid || identity.as_ref().is_some_and(|(exe, _)| is_helios_executable(exe));
+            let game = identity.as_ref().is_some_and(|(exe, _)| helios_tiling::policy::looks_like_game(exe));
             Some(Candidate {
                 switcher_candidate: visible && !tool && ex & WS_EX_NOACTIVATE.0 == 0 && GetWindowTextLengthW(h) > 0,
                 resizable: style & WS_THICKFRAME.0 != 0,
@@ -271,7 +285,7 @@ impl Desk for Win32Desk {
                 owned,
                 topmost: ex & WS_EX_TOPMOST.0 != 0,
                 helios,
-                game: false,
+                game,
                 privileged: !crate::win32::input_reaches(h),
                 cloaked: cloaked != 0,
                 minimized: IsIconic(h).as_bool(),
@@ -346,6 +360,9 @@ impl Desk for Win32Desk {
     }
 
     fn place(&mut self, window: WindowId, target: Rect) {
+        if let Some(log) = self.recording.as_mut() {
+            log.push((window, target));
+        }
         let h = hwnd(window);
         // SAFETY: window management calls that never wait on the target app (async positioning).
         unsafe {
@@ -368,6 +385,25 @@ impl Desk for Win32Desk {
                 target.height + top + bottom,
                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS,
             );
+        }
+    }
+
+    fn place_normal(&mut self, window: WindowId, from: Rect, to: Rect) {
+        let h = hwnd(window);
+        // SAFETY: reads and writes the window's placement record; a minimized window stays minimized.
+        unsafe {
+            let mut placement = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+            if GetWindowPlacement(h, &mut placement).is_err() {
+                return;
+            }
+            // The restore position is the outer window rect in workspace coordinates: shift each edge by the
+            // difference between the two visible frames, which keeps the borders and the coordinate offset intact.
+            let normal = &mut placement.rcNormalPosition;
+            normal.left += to.x - from.x;
+            normal.top += to.y - from.y;
+            normal.right += to.right() - from.right();
+            normal.bottom += to.bottom() - from.bottom();
+            let _ = SetWindowPlacement(h, &placement);
         }
     }
 
@@ -423,6 +459,8 @@ struct Session {
     rechecks: Vec<(Instant, WindowId)>,
     last_status: Option<Status>,
     saved_path: PathBuf,
+    /// Layouts not yet on disk: kept until a write and rename both succeed, and retried on the next pump.
+    unsaved: Option<String>,
     reports: UnboundedSender<Report>,
 }
 
@@ -463,7 +501,19 @@ impl Session {
     }
 
     fn stop(&mut self) {
+        self.desk.recording = Some(Vec::new());
         self.tiler.disable(&mut self.desk);
+        let restores = self.desk.recording.take().unwrap_or_default();
+        // The restores are posted (SWP_ASYNCWINDOWPOS). Wait, briefly, until they land before the mutex goes to the
+        // hub, or the hub could record a Helios tile as a window's original placement.
+        let deadline = Instant::now() + RESTORE_SETTLE;
+        while Instant::now() < deadline
+            && restores.iter().any(|(window, target)| {
+                self.desk.frame(*window).is_some_and(|frame| !journal::near(frame, *target, journal::TOLERANCE))
+            })
+        {
+            std::thread::sleep(Duration::from_millis(15));
+        }
         // SAFETY: removing what `start` installed on this thread.
         unsafe {
             for hook in self.hooks.drain(..) {
@@ -477,6 +527,29 @@ impl Session {
         self.verify_at = None;
         self.displays_at = None;
         self.rechecks.clear();
+        self.save();
+        self.publish_status();
+    }
+
+    /// Tells the Store (and through it the hub) when the tiling status changed.
+    fn publish_status(&mut self) {
+        let status = self.tiler.status(&self.desk);
+        if self.last_status.as_ref() != Some(&status) {
+            self.report(Report::Status(status.clone()));
+            self.last_status = Some(status);
+        }
+    }
+
+    /// Writes changed layouts atomically; a failed write or rename keeps them for the next try.
+    fn save(&mut self) {
+        if let Some(text) = self.tiler.take_saved() {
+            self.unsaved = Some(text);
+        }
+        let Some(text) = self.unsaved.as_ref() else { return };
+        let temporary = self.saved_path.with_extension("json.tmp");
+        if std::fs::write(&temporary, text).and_then(|()| std::fs::rename(&temporary, &self.saved_path)).is_ok() {
+            self.unsaved = None;
+        }
     }
 
     fn command(&mut self, command: Command) {
@@ -518,17 +591,8 @@ impl Session {
         if self.verify_at.is_none() && self.tiler.has_pending() {
             self.verify_at = Some(now + VERIFY_AFTER);
         }
-        if let Some(text) = self.tiler.take_saved() {
-            let temporary = self.saved_path.with_extension("json.tmp");
-            if std::fs::write(&temporary, text).is_ok() {
-                let _ = std::fs::rename(&temporary, &self.saved_path);
-            }
-        }
-        let status = self.tiler.status(&self.desk);
-        if self.last_status.as_ref() != Some(&status) {
-            self.report(Report::Status(status.clone()));
-            self.last_status = Some(status);
-        }
+        self.save();
+        self.publish_status();
         [self.verify_at, self.displays_at, self.rechecks.iter().map(|(at, _)| *at).min()]
             .into_iter()
             .flatten()
@@ -542,8 +606,13 @@ pub fn start(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>) 
     let (requests, inbox) = channel::<Request>();
     let (ready, started) = channel::<u32>();
     std::thread::Builder::new().name("helios-shell-tiler".into()).spawn(move || {
-        // SAFETY: plain thread id query.
-        let _ = ready.send(unsafe { GetCurrentThreadId() });
+        // SAFETY: plain thread id query, and a peek that creates this thread's message queue before anyone is told
+        // the thread id: PostThreadMessageW fails on a thread that has no queue yet.
+        unsafe {
+            let mut message = MSG::default();
+            let _ = PeekMessageW(&mut message, None, WM_USER, WM_USER, PM_NOREMOVE);
+            let _ = ready.send(GetCurrentThreadId());
+        }
         run(data_dir, gaps, reports, inbox);
     })?;
     let thread_id = started.recv().map_err(io::Error::other)?;
@@ -557,7 +626,7 @@ fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox:
     let own_pid = unsafe { GetCurrentProcessId() };
     let mut session = Session {
         tiler: Tiler::new(saved, &gaps),
-        desk: Win32Desk { own_pid },
+        desk: Win32Desk { own_pid, recording: None },
         hooks: Vec::new(),
         hotkeys: Vec::new(),
         verify_at: None,
@@ -565,6 +634,7 @@ fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox:
         rechecks: Vec::new(),
         last_status: None,
         saved_path,
+        unsaved: None,
         reports,
     };
     // SAFETY: a named mutex this thread owns while tiling and releases on this same thread, and a hidden window
@@ -615,8 +685,11 @@ fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox:
                     WM_QUIT => break 'thread,
                     WM_HOTKEY => {
                         let id = message.wParam.0 as i32;
-                        if let Some(command) = session.hotkeys.iter().find(|(h, _)| *h == id).map(|(_, c)| c.clone()) {
-                            session.command(command);
+                        match session.hotkeys.iter().find(|(h, _)| *h == id).map(|(_, c)| c.clone()) {
+                            // A template needs its apps resolved by the Store, which sends them and the command back.
+                            Some(command @ Command::Workspace(_)) => session.report(Report::Requested(command)),
+                            Some(command) => session.command(command),
+                            None => {}
                         }
                     }
                     _ => {

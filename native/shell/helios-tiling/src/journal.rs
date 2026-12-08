@@ -60,11 +60,12 @@ pub struct Journal {
 }
 
 impl Journal {
-    /// Whether to send a move at all: false for a window that refused, or one already where it should be.
+    /// Whether to send a move at all: false for a window that refused, or one verified at this target with no other
+    /// move outstanding (a Grow sent elsewhere and not yet verified still needs the move back).
     pub fn should_move(&self, window: WindowId, target: Rect) -> bool {
         match self.entries.get(&window) {
             Some(entry) if entry.refused => false,
-            Some(entry) => entry.settled != Some(target),
+            Some(entry) => !(entry.settled == Some(target) && entry.target == Some(target)),
             None => true,
         }
     }
@@ -129,6 +130,8 @@ impl Journal {
         if let Some(entry) = self.entries.get_mut(&window) {
             entry.settled = None;
             entry.placed = None;
+            // Whatever was outstanding is moot: the window is somewhere else now.
+            entry.target = None;
             entry.attempts = 0;
         }
     }
@@ -141,11 +144,32 @@ impl Journal {
     /// Where to put a window back when Helios lets go of it (tiling off, it floats, Helios exits): its original
     /// placement, only if Helios verifiably moved it and it is still where Helios last put it. Forgets the window.
     pub fn release(&mut self, window: WindowId, current: Rect) -> Option<Rect> {
-        let entry = self.entries.remove(&window)?;
+        let mut entry = self.entries.remove(&window)?;
+        // A move that already landed but was not verified yet counts as placed.
+        if let Some(target) = entry.target
+            && entry.settled != entry.target
+            && !entry.refused
+            && near(current, target, TOLERANCE)
+        {
+            entry.original = entry.original.or(entry.before);
+            entry.placed = Some(current);
+        }
         match (entry.original, entry.placed) {
             (Some(original), Some(placed)) if near(placed, current, 1) && original != current => Some(original),
             _ => None,
         }
+    }
+
+    /// For a minimized window (whose frame says nothing): where Helios last placed it and where it was before, so its
+    /// restore position can be moved back. Forgets the window.
+    pub fn release_minimized(&mut self, window: WindowId) -> Option<(Rect, Rect)> {
+        let entry = self.entries.remove(&window)?;
+        Some((entry.placed?, entry.original?))
+    }
+
+    /// The target of a move still waiting to be verified, if any.
+    pub fn outstanding(&self, window: WindowId) -> Option<Rect> {
+        if self.pending(window) { self.entries.get(&window).and_then(|e| e.target) } else { None }
     }
 
     /// The window closed.
@@ -165,6 +189,25 @@ mod tests {
 
     const START: Rect = Rect::new(100, 100, 800, 600);
     const TILE: Rect = Rect::new(0, 0, 960, 1080);
+
+    #[test]
+    fn a_move_back_is_sent_while_another_target_is_outstanding() {
+        let mut journal = Journal::default();
+        let grown = Rect::new(0, 0, 1100, 1080);
+        journal.sending(1, START, TILE);
+        assert_eq!(journal.verify(1, TILE), Check::Placed);
+        assert!(!journal.should_move(1, TILE));
+        journal.sending(1, TILE, grown);
+        // Shrink before the Grow was verified: the window must be sent back to TILE.
+        assert!(journal.should_move(1, TILE));
+    }
+
+    #[test]
+    fn a_landed_but_unverified_move_is_restored_on_release() {
+        let mut journal = Journal::default();
+        journal.sending(1, START, TILE);
+        assert_eq!(journal.release(1, TILE), Some(START));
+    }
 
     #[test]
     fn a_verified_move_is_restored() {

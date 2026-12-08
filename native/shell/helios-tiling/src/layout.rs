@@ -330,9 +330,15 @@ impl Workspace {
         self.arranged.iter().find(|(w, rect)| Some(*w) != except && rect.contains(x, y)).map(|(w, _)| *w)
     }
 
-    /// The tile a window was last given.
+    /// Where a window was last placed: the whole area for the fullscreen window, else its tile. A retried move
+    /// must go to the same place as the first.
     pub fn tile(&self, window: WindowId) -> Option<Rect> {
-        self.arranged.iter().find(|(w, _)| *w == window).map(|(_, rect)| *rect)
+        let tile = self.arranged.iter().find(|(w, _)| *w == window).map(|(_, rect)| *rect)?;
+        Some(if self.fullscreen == Some(window) && !self.fullscreen_rect.is_empty() {
+            self.fullscreen_rect
+        } else {
+            tile
+        })
     }
 
     /// Lays every window out in `area` (the display's work area, in physical pixels).

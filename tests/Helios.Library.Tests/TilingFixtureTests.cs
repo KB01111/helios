@@ -67,9 +67,9 @@ public sealed class TilingFixtureTests
                 continue;
             }
             Assert.True(step.ContainsKey("expect"), $"{name} step {index} ({step["op"]}) has no expect; bless the fixture.");
-            string expected = step["expect"]?.ToJsonString() ?? "null";
-            string got = actual?.ToJsonString() ?? "null";
-            Assert.True(expected == got, $"{name} step {index} ({step.ToJsonString()}): expected {expected}, got {got}");
+            // Compared as JSON values, so property order in a hand-edited fixture does not matter (as in Rust).
+            Assert.True(JsonNode.DeepEquals(step["expect"], actual),
+                $"{name} step {index} ({step.ToJsonString()}): expected {step["expect"]?.ToJsonString() ?? "null"}, got {actual?.ToJsonString() ?? "null"}");
         }
         if (bless)
             File.WriteAllText(path, Format(fixture));

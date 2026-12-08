@@ -24,7 +24,7 @@
     {"op":"swapDirection","direction":"right","expect":false},
     {"op":"toggleFullscreen","expect":true},
     {"op":"arrange","area":[0,0,1920,1080],"inner":8,"outer":8,"expect":[[20,8,8,1043,1064,true],[30,8,8,1904,1064,true],[10,1059,544,853,528,true]]},
-    {"op":"windowAt","x":1800,"y":100,"expect":30},
+    {"op":"windowAt","x":100,"y":100,"expect":30},
     {"op":"focus","window":20,"expect":true},
     {"op":"state","expect":{"windows":[20,30,10],"focused":20,"fullscreen":null}},
     {"op":"toggleFullscreen","expect":true},

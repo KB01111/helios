@@ -46,6 +46,9 @@ pub trait Desk {
     fn foreground(&self) -> Option<WindowId>;
     /// Moves a window's visible frame to `rect` without activating it.
     fn place(&mut self, window: WindowId, rect: Rect);
+    /// A minimized window: moves its restore position by however far `to` is from `from` (both visible frames),
+    /// leaving it minimized.
+    fn place_normal(&mut self, window: WindowId, from: Rect, to: Rect);
     fn activate(&mut self, window: WindowId);
     fn launch(&mut self, app: &str);
 }
@@ -153,8 +156,9 @@ impl Tiler {
     }
 
     /// Whether a move is waiting to be verified.
+    /// Moves wait to be checked. Never while paused: a fullscreen game gets no timers from Helios.
     pub fn has_pending(&self) -> bool {
-        !self.pending.is_empty()
+        !self.paused && !self.pending.is_empty()
     }
 
     fn space_of(&self, window: WindowId) -> Option<&str> {
@@ -194,8 +198,16 @@ impl Tiler {
             return;
         }
         self.active = false;
-        let windows: Vec<WindowId> = self.spaces.values().flat_map(|s| s.tiles.windows().to_vec()).collect();
+        let mut windows: Vec<WindowId> = self.spaces.values().flat_map(|s| s.tiles.windows().to_vec()).collect();
+        // Minimized tiles left the layout but still have their restore position on a tile.
+        windows.extend(self.journal.moved().filter(|w| !windows.contains(w)).collect::<Vec<_>>());
         for window in windows {
+            if desk.candidate(window).is_some_and(|c| c.minimized) {
+                if let Some((placed, original)) = self.journal.release_minimized(window) {
+                    desk.place_normal(window, placed, original);
+                }
+                continue;
+            }
             self.release(window, desk);
         }
         self.spaces.clear();
@@ -293,7 +305,12 @@ impl Tiler {
                     self.adopt(window, desk);
                 }
                 for space in self.spaces.values_mut() {
+                    let fullscreen = space.tiles.fullscreen();
                     space.tiles.focus(window);
+                    // Focus moving off a fullscreen tile ends its fullscreen: lay the display out again.
+                    if space.tiles.fullscreen() != fullscreen {
+                        space.dirty = true;
+                    }
                 }
             }
             Event::MoveSizeEnd(window) => self.dropped(window, desk),
@@ -397,9 +414,14 @@ impl Tiler {
                 if let (Some(window), Some(key)) = (foreground, &key) {
                     let space = self.spaces.get_mut(key).expect("space");
                     space.tiles.focus(window);
+                    let fullscreen = space.tiles.fullscreen();
                     if let Some(next) = space.tiles.neighbor(direction) {
                         space.tiles.focus(next);
                         desk.activate(next);
+                    }
+                    if space.tiles.fullscreen() != fullscreen {
+                        space.dirty = true;
+                        self.arrange(desk);
                     }
                 }
                 return None;
@@ -516,7 +538,10 @@ impl Tiler {
             space.dirty = false;
             for placement in space.tiles.arrange(display.work_area, inner, outer) {
                 let window = placement.window;
-                if !self.journal.should_move(window, placement.rect) {
+                // Already sent there and not checked yet: sending again would spend its retry before the first check.
+                if !self.journal.should_move(window, placement.rect)
+                    || self.journal.outstanding(window) == Some(placement.rect)
+                {
                     continue;
                 }
                 let Some(current) = desk.frame(window) else {
@@ -534,6 +559,10 @@ impl Tiler {
     /// Checks windows sent somewhere since the last call: re-sends a move once to a window that missed it, and floats
     /// one that refused twice (and reflows its display). Returns a notice for a window that now floats.
     pub fn verify(&mut self, desk: &mut impl Desk) -> Option<String> {
+        // Paused (a fullscreen game): keep the moves waiting, unsent, until it leaves.
+        if self.paused {
+            return None;
+        }
         let mut notice = None;
         for window in std::mem::take(&mut self.pending) {
             let Some(frame) = desk.frame(window) else {
@@ -632,6 +661,7 @@ mod tests {
         stubborn: HashSet<WindowId>,
         foreground: Option<WindowId>,
         moves: Vec<(WindowId, Rect)>,
+        normal_moves: Vec<(WindowId, Rect, Rect)>,
         launched: Vec<String>,
     }
 
@@ -694,6 +724,9 @@ mod tests {
                 self.frames.insert(window, rect);
             }
         }
+        fn place_normal(&mut self, window: WindowId, from: Rect, to: Rect) {
+            self.normal_moves.push((window, from, to));
+        }
         fn activate(&mut self, window: WindowId) {
             self.foreground = Some(window);
         }
@@ -704,6 +737,22 @@ mod tests {
 
     fn tiler() -> Tiler {
         Tiler::new(SavedLayouts::default(), "none")
+    }
+
+    #[test]
+    fn a_minimized_tile_gets_its_restore_position_back_when_tiling_stops() {
+        let mut desk = FakeDesk::new();
+        desk.open(1, "a.exe");
+        desk.open(2, "b.exe");
+        let before = desk.frame_of(1);
+        let mut tiler = tiler();
+        tiler.enable(&mut desk);
+        tiler.verify(&mut desk);
+        let tile = desk.frame_of(1);
+        desk.candidates.get_mut(&1).expect("window").minimized = true;
+        tiler.handle(Event::Minimized(1), &mut desk);
+        tiler.disable(&mut desk);
+        assert_eq!(desk.normal_moves, vec![(1, tile, before)]);
     }
 
     #[test]

@@ -106,9 +106,38 @@ pub fn gap_pixels(preset: &str, scale: f64) -> (i32, i32) {
     ((inner * scale).round_ties_even() as i32, (outer * scale).round_ties_even() as i32)
 }
 
+/// Install folders of the common PC game stores and launchers. A window whose executable lives under one is a game,
+/// windowed or not, and is never tiled (a fullscreen one also pauses tiling through `suspended`).
+const GAME_FOLDERS: [&str; 9] = [
+    r"\steamapps\common\",
+    r"\epic games\",
+    r"\xboxgames\",
+    r"\gog games\",
+    r"\gog galaxy\games\",
+    r"\riot games\",
+    r"\ea games\",
+    r"\ubisoft game launcher\games\",
+    r"\battle.net\games\",
+];
+
+/// Whether an executable path looks like an installed game (see `GAME_FOLDERS`).
+pub fn looks_like_game(executable: &str) -> bool {
+    let path = executable.replace('/', r"\").to_lowercase();
+    GAME_FOLDERS.iter().any(|folder| path.contains(folder))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn games_are_recognised_by_their_store_folder() {
+        assert!(looks_like_game(r"D:\SteamLibrary\steamapps\common\Hades\Hades.exe"));
+        assert!(looks_like_game(r"C:\Program Files\Epic Games\Fortnite\FortniteClient.exe"));
+        assert!(looks_like_game("C:/XboxGames/Forza/Content/forza.exe"));
+        assert!(!looks_like_game(r"C:\Program Files\Microsoft VS Code\Code.exe"));
+        assert!(!looks_like_game(r"C:\Program Files (x86)\Steam\steam.exe"));
+    }
 
     fn app() -> Candidate {
         Candidate { switcher_candidate: true, resizable: true, maximizable: true, ..Candidate::default() }

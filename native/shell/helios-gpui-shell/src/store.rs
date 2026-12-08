@@ -693,6 +693,10 @@ impl Store {
                     );
                 }
             }
+            Report::Requested(command) => {
+                self.tiling_command(command, cx);
+                return;
+            }
             Report::ShortcutsTaken(taken) => {
                 self.notice = Some(format!(
                     "Another app already uses {}, so that tiling shortcut stays with it.",
