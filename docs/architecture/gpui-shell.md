@@ -186,7 +186,7 @@ GPUI is the way in to what you do every day; only deep settings start the WinUI 
 taskbar while Helios replaces it. It is the only thing that changes the taskbar: the hub has no in-process fallback in
 a packaged build. The process that takes over starts
 
-`helios-guard --owner <pid> --kind desktop|hub --record <data>	askbar-guard.json [--reserve <top>,<bottom>] --release <event> --ack <event> [--peek <event>]`
+`helios-guard --owner <pid> --kind desktop|hub --record <data>\taskbar-guard.json [--reserve <top>,<bottom>] --release <event> --ack <event> [--peek <event>]`
 
 and signals the release event to end it. Each guard gets its own events (`Local\HeliosTaskbarGuard.{Release,Ack,Peek}.<pid>.<n>`).
 
