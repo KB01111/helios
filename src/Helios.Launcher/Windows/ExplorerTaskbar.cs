@@ -193,9 +193,22 @@ internal static class ExplorerTaskbar
         {
             return;
         }
+        // A record that cannot be read right now (a sharing violation, a scanner holding it) is kept: it holds the
+        // original work areas, and the next start can still apply them. Only a record that is read, or is damaged
+        // beyond reading, is deleted.
+        string text;
         try
         {
-            using var document = JsonDocument.Parse(File.ReadAllText(path));
+            text = File.ReadAllText(path);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            ShowHiddenTaskbars();
+            return;
+        }
+        try
+        {
+            using var document = JsonDocument.Parse(text);
             var currentMonitors = new HashSet<Rect>(EnumMonitors().Select(m => m.Monitor));
             if (document.RootElement.TryGetProperty("workAreas", out var areas) && areas.ValueKind == JsonValueKind.Array)
             {
@@ -207,22 +220,27 @@ internal static class ExplorerTaskbar
                     SystemParametersInfo(SpiSetWorkArea, 0, ref work, SpifSendChange);
                 }
             }
-            foreach (nint bar in TaskbarWindows())
-            {
-                if (!IsWindowVisible(bar))
-                    ShowWindow(bar, SwShowNoActivate);
-            }
         }
-        catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException)
+        catch (JsonException)
         {
-            // A damaged record: the taskbars are still shown below by the caller's `any` path.
+            // Damaged beyond reading: there are no originals to apply, but the taskbars below still come back.
         }
+        ShowHiddenTaskbars();
         try
         {
             File.Delete(path);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
+        }
+    }
+
+    private static void ShowHiddenTaskbars()
+    {
+        foreach (nint bar in TaskbarWindows())
+        {
+            if (!IsWindowVisible(bar))
+                ShowWindow(bar, SwShowNoActivate);
         }
     }
 
