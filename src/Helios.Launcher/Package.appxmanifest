@@ -68,6 +68,32 @@
         </uap:Extension>
       </Extensions>
     </Application>
+    <!--
+      Helios Recovery: the way back to Windows that needs neither Helios Desktop nor this app to open. It runs the
+      taskbar guard with no arguments, which restores every takeover record it finds and turns the takeover off until
+      the user turns it on again. Reachable from Start (the Windows key still opens Start while Helios replaces the
+      taskbar) and from Run as helios-recover. See docs/architecture/gpui-shell.md, "Getting back to Windows".
+    -->
+    <Application Id="Recovery"
+      Executable="HeliosDesktop\helios-guard.exe"
+      EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="Helios Recovery"
+        Description="Bring back the Windows taskbar and turn off Helios's taskbar replacement"
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png">
+        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" />
+      </uap:VisualElements>
+      <Extensions>
+        <uap3:Extension Category="windows.appExecutionAlias"
+          Executable="HeliosDesktop\helios-guard.exe" EntryPoint="Windows.FullTrustApplication">
+          <uap3:AppExecutionAlias>
+            <desktop:ExecutionAlias Alias="helios-recover.exe" />
+          </uap3:AppExecutionAlias>
+        </uap3:Extension>
+      </Extensions>
+    </Application>
   </Applications>
 
   <Capabilities>

@@ -1,0 +1,390 @@
+<#
+.SYNOPSIS
+Exercises the taskbar takeover and every way back to Windows on a disposable PC, and times each recovery.
+
+.DESCRIPTION
+Drives the real helios-guard.exe against a stand-in owner process (a sleeping PowerShell), so neither Helios Desktop
+nor the hub has to run. Each scenario changes Explorer's taskbar the way Helios does and then takes a way back:
+
+  start-ack            Preparing -> Active: time until the guard's ack, then the result checked from outside.
+  release              The owner lets go: time until the taskbar is back, its state restored, the record gone.
+  owner-killed         The shell dies (Stop-Process -Force on the owner).
+  guard-killed         The guard dies; the owner cleans up with --recover --no-marker.
+  guard-killed-adopt   The guard dies; a new guard adopts its record and later restores the true original.
+  both-dead            Owner and guard die; Helios Recovery (no arguments, as Start runs it) restores.
+  both-dead-next-start Owner and guard die; the next start's --only-stale restores.
+  explorer-restart     Explorer is killed and restarts; the guard hides the new taskbar again, then restores.
+  autohide-was-on      Auto-hide was already on: nothing is changed back.
+  user-changed         The user turns auto-hide off mid-takeover: the guard releases and keeps that choice.
+  rapid-toggles        Ten start/release cycles in a row.
+  competing-owners     A hub guard while Desktop's takeover is live is refused; it succeeds once Desktop lets go.
+
+A recovery passes when the primary taskbar is visible again, its auto-hide state is the expected one and no record
+is left, within -BudgetMilliseconds (5000 by default) of the trigger. The report records the measured times
+separately from that budget.
+
+Whatever happens, the script puts back the taskbar state it found (state and visibility) before it exits.
+
+THIS CHANGES EXPLORER'S TASKBAR. Run it only on a disposable or test PC (a VM, a CI runner) and pass -Disposable to
+say so; without it the script exits with 2 and changes nothing.
+
+.PARAMETER Guard
+helios-guard.exe to test.
+
+.PARAMETER Report
+Where to write the JSON report.
+
+.PARAMETER Scenario
+Run only these scenarios.
+
+.PARAMETER Evaluate
+Judge a saved report instead of running anything (no -Disposable needed).
+
+.OUTPUTS
+Exit code 0 when every scenario passed, 1 when any failed, 2 when refused, 3 when blocked (no Explorer taskbar here).
+#>
+[CmdletBinding(DefaultParameterSetName = 'Run')]
+param(
+    [Parameter(ParameterSetName = 'Run', Mandatory)][string]$Guard,
+    [Parameter(ParameterSetName = 'Run')][string]$Report = 'takeover-recovery.json',
+    [Parameter(ParameterSetName = 'Run')][string[]]$Scenario,
+    [Parameter(ParameterSetName = 'Run')][int]$BudgetMilliseconds = 5000,
+    [Parameter(ParameterSetName = 'Run')][switch]$Disposable,
+    [Parameter(ParameterSetName = 'Evaluate', Mandatory)][string]$Evaluate
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 3
+
+function Get-Verdict($report) {
+    # PASS only when every scenario ran and passed; BLOCKED when the environment could not run them at all.
+    if ($report.blocked) { return 'BLOCKED' }
+    $results = @($report.scenarios)
+    if ($results.Count -eq 0) { return 'NOT RUN' }
+    if (@($results | Where-Object { $_.result -ne 'PASS' }).Count -gt 0) { return 'FAIL' }
+    return 'PASS'
+}
+
+if ($PSCmdlet.ParameterSetName -eq 'Evaluate') {
+    $saved = Get-Content $Evaluate -Raw | ConvertFrom-Json
+    $verdict = Get-Verdict $saved
+    Write-Host "takeover-recovery: $verdict"
+    exit $(switch ($verdict) { 'PASS' { 0 } 'BLOCKED' { 3 } default { 1 } })
+}
+
+if (-not $Disposable) {
+    Write-Host 'Refusing: this script changes Explorer''s taskbar. Run it on a disposable or test PC with -Disposable.'
+    exit 2
+}
+
+$Guard = (Resolve-Path $Guard).Path
+
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class HeliosTaskbarProbe {
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] public struct APPBARDATA { public int cbSize; public IntPtr hWnd; public uint uCallbackMessage; public uint uEdge; public RECT rc; public IntPtr lParam; }
+    [StructLayout(LayoutKind.Sequential)] public struct MONITORINFO { public int cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags; }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hwnd, int cmd);
+    [DllImport("shell32.dll")] public static extern UIntPtr SHAppBarMessage(uint msg, ref APPBARDATA data);
+    [DllImport("user32.dll")] public static extern IntPtr MonitorFromPoint(POINT pt, uint flags);
+    [DllImport("user32.dll")] public static extern bool GetMonitorInfo(IntPtr monitor, ref MONITORINFO info);
+    [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+    public static IntPtr Tray() { return FindWindow("Shell_TrayWnd", null); }
+    public static bool TaskbarVisible() { IntPtr t = Tray(); return t != IntPtr.Zero && IsWindowVisible(t); }
+    public static uint State() { var d = new APPBARDATA(); d.cbSize = Marshal.SizeOf(d); return (uint)SHAppBarMessage(4, ref d); }
+    public static void SetState(uint state) { var d = new APPBARDATA(); d.cbSize = Marshal.SizeOf(d); d.hWnd = Tray(); d.lParam = (IntPtr)state; SHAppBarMessage(10, ref d); }
+    public static void ShowTaskbar() { IntPtr t = Tray(); if (t != IntPtr.Zero) ShowWindowAsync(t, 8); }
+    public static int[] Primary() {
+        var info = new MONITORINFO(); info.cbSize = Marshal.SizeOf(info);
+        GetMonitorInfo(MonitorFromPoint(new POINT(), 1), ref info);
+        return new[] { info.rcMonitor.Left, info.rcMonitor.Top, info.rcMonitor.Right, info.rcMonitor.Bottom,
+                       info.rcWork.Left, info.rcWork.Top, info.rcWork.Right, info.rcWork.Bottom };
+    }
+}
+'@
+# Physical pixels, as the guard sees them (PER_MONITOR_AWARE_V2). Ignored when the process already chose.
+[void][HeliosTaskbarProbe]::SetProcessDpiAwarenessContext([IntPtr]-4)
+
+$data = Join-Path ([IO.Path]::GetTempPath()) "helios-takeover-$PID"
+New-Item -ItemType Directory -Force $data | Out-Null
+$record = Join-Path $data 'taskbar-guard.json'
+$log = Join-Path $data 'taskbar-guard.log'
+$reserve = @(60, 90)
+$original = @{ state = [HeliosTaskbarProbe]::State(); visible = [HeliosTaskbarProbe]::TaskbarVisible() }
+$script:events = 0
+$results = [System.Collections.Generic.List[object]]::new()
+
+function Start-Owner {
+    Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList '-NoProfile', '-Command', 'Start-Sleep 900' `
+        -WindowStyle Hidden -PassThru
+}
+
+function New-Events {
+    $script:events++
+    $n = "$PID.$script:events"
+    @{
+        release = "Local\HeliosTaskbarGuard.Release.$n"
+        ack = "Local\HeliosTaskbarGuard.Ack.$n"
+        releaseHandle = [Threading.EventWaitHandle]::new($false, 'ManualReset', "Local\HeliosTaskbarGuard.Release.$n")
+        ackHandle = [Threading.EventWaitHandle]::new($false, 'ManualReset', "Local\HeliosTaskbarGuard.Ack.$n")
+    }
+}
+
+function Start-Guard($owner, $events, [string]$kind = 'desktop', [int[]]$reserveArg = $reserve) {
+    $arguments = @('--owner', $owner.Id, '--kind', $kind, '--record', "`"$record`"", '--reserve',
+        "$($reserveArg[0]),$($reserveArg[1])", '--release', $events.release, '--ack', $events.ack)
+    Start-Process -FilePath $Guard -ArgumentList $arguments -PassThru
+}
+
+function Wait-Until([scriptblock]$condition, [int]$timeoutMs) {
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    while ($watch.ElapsedMilliseconds -lt $timeoutMs) {
+        if (& $condition) { return $watch.ElapsedMilliseconds }
+        Start-Sleep -Milliseconds 20
+    }
+    return $null
+}
+
+function Test-Active {
+    $p = [HeliosTaskbarProbe]::Primary()
+    (-not [HeliosTaskbarProbe]::TaskbarVisible()) -and (([HeliosTaskbarProbe]::State() -band 1) -eq 1) -and
+        ($p[5] -ge $p[1] + $reserve[0]) -and ($p[7] -le $p[3] - $reserve[1])
+}
+
+function Test-Restored([uint32]$state) {
+    [HeliosTaskbarProbe]::TaskbarVisible() -and ([HeliosTaskbarProbe]::State() -eq $state) -and -not (Test-Path $record)
+}
+
+function Add-Result($name, $pass, $ms, $detail) {
+    $results.Add([pscustomobject]@{ name = $name; result = $(if ($pass) { 'PASS' } else { 'FAIL' }); ms = $ms; detail = $detail })
+    Write-Host ("{0,-22} {1,-5} {2,6} ms  {3}" -f $name, $(if ($pass) { 'PASS' } else { 'FAIL' }), $ms, $detail)
+}
+
+function Stop-Quietly($process) {
+    if ($process -and -not $process.HasExited) { Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue }
+}
+
+# A takeover that reached Active, for the scenarios that then break it. Returns owner, guard, events and ack time.
+function Start-Takeover([string]$kind = 'desktop') {
+    $owner = Start-Owner
+    $events = New-Events
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $guardProcess = Start-Guard $owner $events $kind
+    $acked = $events.ackHandle.WaitOne($BudgetMilliseconds + 4000)
+    @{ owner = $owner; guard = $guardProcess; events = $events; ackMs = $watch.ElapsedMilliseconds; acked = $acked }
+}
+
+function Invoke-Recover([string[]]$extra) {
+    $process = Start-Process -FilePath $Guard -ArgumentList (@('--recover', '--quiet', '--record', "`"$record`"") + $extra) -PassThru
+    $process.WaitForExit(40000) | Out-Null
+    $process
+}
+
+$scenarios = [ordered]@{
+    'start-ack' = {
+        $t = Start-Takeover
+        $active = Test-Active
+        Add-Result 'start-ack' ($t.acked -and $active -and $t.ackMs -le $BudgetMilliseconds) $t.ackMs "acked=$($t.acked) verifiedFromOutside=$active"
+        $t.events.releaseHandle.Set() | Out-Null
+        $t.guard.WaitForExit(10000) | Out-Null
+        Stop-Quietly $t.owner
+    }
+    'release' = {
+        $t = Start-Takeover
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        $t.events.releaseHandle.Set() | Out-Null
+        $ms = Wait-Until { Test-Restored $original.state } 15000
+        $t.guard.WaitForExit(10000) | Out-Null
+        Add-Result 'release' ($null -ne $ms -and $ms -le $BudgetMilliseconds -and $t.guard.ExitCode -eq 0) $ms "exit=$($t.guard.ExitCode)"
+        Stop-Quietly $t.owner
+    }
+    'owner-killed' = {
+        $t = Start-Takeover
+        Stop-Quietly $t.owner
+        $ms = Wait-Until { Test-Restored $original.state } 15000
+        $t.guard.WaitForExit(10000) | Out-Null
+        Add-Result 'owner-killed' ($null -ne $ms -and $ms -le $BudgetMilliseconds) $ms "exit=$($t.guard.ExitCode)"
+    }
+    'guard-killed' = {
+        $t = Start-Takeover
+        Stop-Quietly $t.guard
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        $recover = Invoke-Recover @('--no-marker')
+        $ms = Wait-Until { Test-Restored $original.state } 15000
+        $total = if ($null -ne $ms) { $watch.ElapsedMilliseconds } else { $null }
+        Add-Result 'guard-killed' ($null -ne $ms -and $total -le $BudgetMilliseconds) $total "recover exit=$($recover.ExitCode)"
+        Stop-Quietly $t.owner
+    }
+    'guard-killed-adopt' = {
+        $t = Start-Takeover
+        Stop-Quietly $t.guard
+        $events = New-Events
+        $next = Start-Guard $t.owner $events
+        $acked = $events.ackHandle.WaitOne($BudgetMilliseconds + 4000)
+        $events.releaseHandle.Set() | Out-Null
+        $ms = Wait-Until { Test-Restored $original.state } 15000
+        $next.WaitForExit(10000) | Out-Null
+        Add-Result 'guard-killed-adopt' ($acked -and $null -ne $ms) $ms "adopted and restored the original state $($original.state)"
+        Stop-Quietly $t.owner
+    }
+    'both-dead' = {
+        $t = Start-Takeover
+        Stop-Quietly $t.guard
+        Stop-Quietly $t.owner
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        $recover = Invoke-Recover @()
+        $ms = Wait-Until { Test-Restored $original.state } 15000
+        $total = if ($null -ne $ms) { $watch.ElapsedMilliseconds } else { $null }
+        $marker = Test-Path (Join-Path $data 'taskbar-recovered.json')
+        Add-Result 'both-dead' ($null -ne $ms -and $total -le $BudgetMilliseconds -and $marker) $total "recover exit=$($recover.ExitCode) marker=$marker"
+        Remove-Item (Join-Path $data 'taskbar-recovered.json') -ErrorAction SilentlyContinue
+    }
+    'both-dead-next-start' = {
+        $t = Start-Takeover
+        Stop-Quietly $t.guard
+        Stop-Quietly $t.owner
+        Start-Sleep -Milliseconds 200
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        $recover = Invoke-Recover @('--only-stale')
+        $ms = Wait-Until { Test-Restored $original.state } 15000
+        $total = if ($null -ne $ms) { $watch.ElapsedMilliseconds } else { $null }
+        Add-Result 'both-dead-next-start' ($null -ne $ms -and $total -le $BudgetMilliseconds) $total "recover exit=$($recover.ExitCode)"
+    }
+    'explorer-restart' = {
+        $t = Start-Takeover
+        $before = [HeliosTaskbarProbe]::Tray()
+        Get-Process explorer -ErrorAction SilentlyContinue | Stop-Process -Force
+        # Windows restarts the shell by itself (AutoRestartShell); start it if it has not within 10 s.
+        $up = Wait-Until { $tray = [HeliosTaskbarProbe]::Tray(); $tray -ne [IntPtr]::Zero -and $tray -ne $before } 10000
+        if ($null -eq $up) { Start-Process explorer.exe; $up = Wait-Until { [HeliosTaskbarProbe]::Tray() -ne [IntPtr]::Zero } 20000 }
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        $rehidden = Wait-Until { Test-Active } 15000
+        $alive = -not $t.guard.HasExited
+        $t.events.releaseHandle.Set() | Out-Null
+        $ms = Wait-Until { Test-Restored $original.state } 15000
+        $t.guard.WaitForExit(10000) | Out-Null
+        Add-Result 'explorer-restart' ($alive -and $null -ne $rehidden -and $null -ne $ms -and $ms -le $BudgetMilliseconds) $ms `
+            "explorer back after $up ms; re-hidden after $rehidden ms; restored after release in $ms ms"
+        Stop-Quietly $t.owner
+    }
+    'autohide-was-on' = {
+        [HeliosTaskbarProbe]::SetState($original.state -bor 1)
+        Start-Sleep -Milliseconds 300
+        $t = Start-Takeover
+        $t.events.releaseHandle.Set() | Out-Null
+        $ms = Wait-Until { Test-Restored ($original.state -bor 1) } 15000
+        $t.guard.WaitForExit(10000) | Out-Null
+        Add-Result 'autohide-was-on' ($t.acked -and $null -ne $ms) $ms 'auto-hide stays on after the restore'
+        Stop-Quietly $t.owner
+        [HeliosTaskbarProbe]::SetState($original.state)
+        Start-Sleep -Milliseconds 300
+    }
+    'user-changed' = {
+        if (($original.state -band 1) -eq 1) {
+            Add-Result 'user-changed' $true 0 'skipped: auto-hide was on before the run, so there is no user change to simulate'
+            return
+        }
+        $t = Start-Takeover
+        [HeliosTaskbarProbe]::SetState($original.state)  # The user turns auto-hide off in Settings.
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        $exited = $t.guard.WaitForExit(10000)
+        $ms = Wait-Until { [HeliosTaskbarProbe]::TaskbarVisible() -and -not (Test-Path $record) } 10000
+        $kept = [HeliosTaskbarProbe]::State() -eq $original.state
+        Add-Result 'user-changed' ($exited -and $t.guard.ExitCode -eq 9 -and $kept -and $null -ne $ms) $watch.ElapsedMilliseconds `
+            "exit=$(if ($exited) { $t.guard.ExitCode } else { 'running' }) userStateKept=$kept"
+        Stop-Quietly $t.guard
+        Stop-Quietly $t.owner
+    }
+    'rapid-toggles' = {
+        $times = @()
+        $ok = $true
+        foreach ($i in 1..10) {
+            $t = Start-Takeover
+            $t.events.releaseHandle.Set() | Out-Null
+            $ms = Wait-Until { Test-Restored $original.state } 15000
+            $t.guard.WaitForExit(10000) | Out-Null
+            Stop-Quietly $t.owner
+            $ok = $ok -and $t.acked -and $null -ne $ms
+            $times += $ms
+        }
+        $max = ($times | Measure-Object -Maximum).Maximum
+        Add-Result 'rapid-toggles' ($ok -and (Test-Restored $original.state)) $max "10 cycles; slowest restore $max ms"
+    }
+    'competing-owners' = {
+        $desktop = Start-Takeover 'desktop'
+        $hubOwner = Start-Owner
+        $hubEvents = New-Events
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        $hub = Start-Guard $hubOwner $hubEvents 'hub' @(0, 0)
+        $refused = $hub.WaitForExit(5000) -and $hub.ExitCode -eq 6
+        $refusedMs = $watch.ElapsedMilliseconds
+        $stillActive = Test-Active
+        $desktop.events.releaseHandle.Set() | Out-Null
+        $desktop.guard.WaitForExit(10000) | Out-Null
+        $hubEvents = New-Events
+        $hub = Start-Guard $hubOwner $hubEvents 'hub' @(0, 0)
+        $hubAcked = $hubEvents.ackHandle.WaitOne($BudgetMilliseconds + 4000)
+        $hubEvents.releaseHandle.Set() | Out-Null
+        $ms = Wait-Until { Test-Restored $original.state } 15000
+        $hub.WaitForExit(10000) | Out-Null
+        Add-Result 'competing-owners' ($refused -and $stillActive -and $hubAcked -and $null -ne $ms) $refusedMs `
+            "hub refused in $refusedMs ms while Desktop stayed active; hub took over after Desktop let go"
+        Stop-Quietly $desktop.owner
+        Stop-Quietly $hubOwner
+    }
+}
+
+$blocked = [HeliosTaskbarProbe]::Tray() -eq [IntPtr]::Zero
+try {
+    if (-not $blocked) {
+        foreach ($name in $scenarios.Keys) {
+            if ($Scenario -and $name -notin $Scenario) { continue }
+            try {
+                & $scenarios[$name]
+            } catch {
+                Add-Result $name $false $null "error: $($_.Exception.Message)"
+            }
+            # Between scenarios: nothing left over from the last one.
+            Get-Process helios-guard -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Guard } | Stop-Process -Force
+            if (Test-Path $record) { Invoke-Recover @('--no-marker') | Out-Null }
+        }
+    }
+} finally {
+    # Put back what this script found, whatever happened.
+    Get-Process helios-guard -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Guard } | Stop-Process -Force
+    if (Test-Path $record) { Invoke-Recover @('--no-marker') | Out-Null }
+    if (-not $blocked) {
+        if ([HeliosTaskbarProbe]::State() -ne $original.state) { [HeliosTaskbarProbe]::SetState($original.state) }
+        if ($original.visible) { [HeliosTaskbarProbe]::ShowTaskbar() }
+    }
+    $p = if (-not $blocked) { [HeliosTaskbarProbe]::Primary() } else { @() }
+    $os = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    $output = [ordered]@{
+        tool = 'Test-TakeoverRecovery.ps1'
+        guard = $Guard
+        guardSha256 = (Get-FileHash $Guard -Algorithm SHA256).Hash
+        commit = $env:GITHUB_SHA
+        os = "$($os.ProductName) $($os.DisplayVersion) build $($os.CurrentBuild).$($os.UBR)"
+        machine = $env:COMPUTERNAME
+        gpu = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object Name)
+        primaryMonitor = $p
+        budgetMs = $BudgetMilliseconds
+        originalTaskbarState = $original.state
+        blocked = $blocked
+        blockedReason = $(if ($blocked) { 'No Explorer taskbar (Shell_TrayWnd) in this session' } else { $null })
+        scenarios = $results
+        guardLog = @(Get-Content $log -ErrorAction SilentlyContinue)
+        finishedUtc = (Get-Date).ToUniversalTime().ToString('o')
+    }
+    $output | ConvertTo-Json -Depth 5 | Set-Content $Report -Encoding utf8
+    Remove-Item -Recurse -Force $data -ErrorAction SilentlyContinue
+}
+
+$verdict = Get-Verdict ([pscustomobject]@{ blocked = $blocked; scenarios = $results })
+Write-Host "takeover-recovery: $verdict (report: $Report)"
+exit $(switch ($verdict) { 'PASS' { 0 } 'BLOCKED' { 3 } default { 1 } })
