@@ -273,6 +273,52 @@ wallpaper, is never activated, and is pinned to the bottom of the z-order. It fo
 that appears gets a window, and one that is removed or changes bounds loses it. The bar and the dock stay on the
 primary display.
 
+## Tiling
+
+Helios Desktop tiles ordinary Windows apps itself, with the hub closed. The rules are in the pure `helios-tiling`
+crate; `tiler.rs` is the controller and `tiler_win32.rs` runs it on its own thread.
+
+- **Layout:** Master + Stack, ported line for line from the hub's `TilingWorkspace`. The golden fixtures in
+  `tests/fixtures/tiling/*.json` run against both (`cargo test -p helios-tiling` and `TilingFixtureTests`), so the
+  two never drift. Rounding matches C#'s `Math.Round` (ties to even).
+- **One tiler at a time:** both tilers take the session mutex `Local\HeliosTiler` before moving anything. While
+  Helios Desktop holds it, the hub's tiling stays off and says so.
+- **Events, not polling:** an out-of-context WinEvent hook (shown, hidden, minimized, foreground, move/size end) and
+  a hidden window for display and work-area changes. Windows are placed with `SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE`,
+  so nothing steals focus.
+- **What tiles:** resizable, maximizable, unowned top-level app windows from the Alt+Tab set. Dialogs, tool
+  windows, topmost, cloaked, elevated (`input_reaches` fails), Helios' own windows and games are left alone. Tiling
+  pauses while a fullscreen game or app has the foreground.
+- **Moves are verified:** each placement is checked 250 ms later against the window's DWM frame. A window that
+  refuses twice floats; there is no retry loop. If you move or resize a window yourself, Helios forgets its
+  original placement; on Stop tiling it restores only the windows that are still where it put them.
+- **Drag:** dropping a tile on another swaps them, also across displays; dropping it anywhere else snaps it back.
+- **Layouts persist** in `tiling-layouts.json`, keyed by workspace and display (the monitor's device interface name,
+  not its position). Slots are app identities, never window handles. When a display disappears, its windows move to
+  the primary display; when a saved display is missing, the workspace's most recent layout is used.
+- **Code workspace:** Alt+Space → *Code workspace* (or Ctrl+Alt+Win+C) opens the editor on the left, the default
+  browser (`AssocQueryStringW` for `https`) top right and the chosen AI app bottom right. It launches only what is
+  not already open, and places windows in role order as they appear. The editor, browser and AI app can be set in
+  `shell-state.json` (`codeEditor`, `codeBrowser`, `codeAi`); otherwise the coding app, the default browser and the
+  first installed known AI app are used. Your browser profile, logins and extensions are the browser's own.
+
+Shortcuts are registered only while tiling is on. Each one uses Ctrl+Alt+Win, so no Windows shortcut is taken, and a
+chord that another app already holds is reported, not stolen.
+
+| Keys | Action |
+|---|---|
+| Ctrl+Alt+Win+Arrow | Focus the neighbour |
+| Ctrl+Alt+Win+Shift+Arrow | Swap with the neighbour |
+| Ctrl+Alt+Win+= / - | Grow / shrink the master |
+| Ctrl+Alt+Win+F | Float or tile the focused window |
+| Ctrl+Alt+Win+Enter | Fullscreen the focused tile |
+| Ctrl+Alt+Win+R | Retile |
+| Ctrl+Alt+Win+C | Code workspace |
+
+The palette has *Tile windows* / *Stop tiling windows*, *Code workspace*, *Retile* and *Tiling gaps*. The shell
+reports its tiling state to the hub as a `tiling` message with a revision; the hub drops stale or out-of-order
+revisions.
+
 ## Accessibility
 
 gpui-fast builds an AccessKit tree whenever a UI Automation client (Narrator, Inspect, a test) asks for one, and
@@ -300,6 +346,16 @@ property: an unavailable menu item or media button says "Unavailable" in its des
 desktop under an open overlay stays in the tree, and the dock orb and the Control Center button report
 `expanded` without naming what they open. To list the tree, start the shell and walk it with
 `System.Windows.Automation` (no input is sent).
+
+Windows settings: the shell follows **Contrast themes**, using the system's own colors with no transparency,
+glow or shadow, and **Text size** (type and bar height scale with it). It also follows **Animation effects**
+(reduced motion). Changes apply live through `WM_SETTINGCHANGE` and `WM_SYSCOLORCHANGE`, debounced by 250 ms. The
+palette and Quick Access hand off to Windows-owned surfaces rather than imitating them:
+
+- Sound output, Bluetooth and network flyouts
+- Notifications
+- Power options and lock
+- Narrator, Contrast themes and Text size settings
 
 ## Look
 

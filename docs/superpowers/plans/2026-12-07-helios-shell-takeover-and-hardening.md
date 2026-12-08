@@ -16,11 +16,11 @@
 | Command palette | Implemented **twice**: the hub palette (`Dashboard.Palette.cs`, `CommandPalette.cs`) and GPUI Quick Access (`palette.rs`) | Both |
 | Control Center | Implemented **twice**, with different features (the hub has HDR, power mode and tiling; GPUI has brightness and G-Helper) | Both |
 | Alt+Tab ring and frames switcher | Low-level keyboard hook plus DWM thumbnails, polished in #32 | Hub only |
-| Window tiling (dwindle, master, columns) | WinEvent-driven, with pure tested layouts | Hub only |
+| Window tiling (dwindle, master, columns) | WinEvent-driven, with pure tested layouts. Master + Stack also runs in Helios Desktop with the hub closed (Dec 8); one session mutex keeps the two tilers apart | Hub; Desktop (`helios-tiling`, `tiler.rs`) |
 | In-game overlay, Xbox button, controller | Implemented | Hub, plus the Game Bar widget |
 | Media, volume OSD, wallpaper | GSMTC, Core Audio callbacks, TranscodedWallpaper watcher | GPUI (media is in both) |
 | Plugins | Sandboxed Wasmtime host in Helios Core over a per-user pipe | Core |
-| Release | The MSIX is built, tagged and published on every push to master | `release.yml` |
+| Release | Master pushes publish **previews** (prerelease, Desktop and Xbox channels, no feed). Stable is a gated promotion of one SHA (Dec 8) | `release.yml`, `promote-stable.yml` |
 
 ### What blocks a complete, correct takeover
 
@@ -68,7 +68,10 @@ areas within a second, then restart the shell with backoff
 | 2.4 Shell-owned takeover | **Done in the shell** (`takeover.rs`, the `replaceTaskbar` setting, a Quick Access command). The hub still starts its own guard for Helios mode, now as `--kind hub`, so the guard refuses it while Desktop owns the takeover. |
 | 2.5 Win key | **Done** (`winkey.rs`, `winKey` setting). Unit-tested; not exercised live, because the tests send no keystrokes. |
 | 2.6 Session events | **Lock, switch and disconnect done** (`session.rs`). The guard re-hides and re-verifies on resume (`PBT_APMRESUMEAUTOMATIC`) and display changes. |
-| 4.3 Auto-update | **Done.** `scripts/New-AppInstaller.ps1` publishes `Helios.appinstaller` with each release. Needs the `HELIOS_SIGNING_PFX` secret for in-place updates. |
+| 4.3 Auto-update | **Done.** `scripts/New-AppInstaller.ps1` writes `Helios.appinstaller`, now only for a promoted stable release. It points at the Desktop package. |
+| 4.3b Channels and stable promotion (Dec 8) | **Code done; promotion BLOCKED on maintainer setup.** The Desktop channel has no Xbox custom capability, so it installs as a standard user (`Set-PackageChannel.ps1`, `Build-Package.ps1`, both channels built and checked in CI). `release.yml` publishes previews only. `promote-stable.yml` is gated on: the exact SHA on master, CI green, the acceptance matrix, the pinned signing identity, `signtool verify /pa`, and the verified feed. The lifecycle harness is `Test-PackageLifecycle.ps1`. To promote, the maintainer needs the signing secrets, `HELIOS_SIGNING_THUMBPRINTS`, the `stable` environment and a passing matrix. See `docs/release/README.md`. |
+| M2 Workspace with the hub closed (Dec 8) | **Code done, live run pending.** Tiling is owned by GPUI (`helios-tiling`, `tiler.rs`, `tiler_win32.rs`). Master + Stack has golden fixtures shared with C#, verified, refusing windows float, placement restore that respects user moves, per-display layouts and the Code workspace. See the Tiling section of `gpui-shell.md`. Live tiling is not run on the dev PC, because it would move the user's own windows. |
+| M3 Daily tasks and system accessibility (Dec 8) | **Done in code.** Native handoffs: network, notifications, power options and Settings pages. The shell follows contrast themes, Text size and reduced motion live. A Narrator and UIA pass on hardware is pending. |
 | 3.7 OSDs | **Power notices done** (`power.rs`): charger in or out, low and critical battery, from `WM_POWERBROADCAST`. Brightness and keyboard-layout OSDs not started. |
 | 3.9 Virtual desktops | **Already satisfied.** Windows on another virtual desktop are DWM-cloaked, and `task_windows` skips cloaked windows, so the dock, the switcher and Quick Access follow the current desktop. Mapping workspaces to desktops not started. |
 | 3.10 Search | **Settings pages and recent files done** (`system_search.rs`). The Windows Search indexer is not started. |
