@@ -553,7 +553,8 @@ impl Render for Drawer {
                             .aria_label("Search apps")
                             .aria_value(SharedString::from(query.clone()))
                             .aria_placeholder(SEARCH_PLACEHOLDER)
-                            .aria_expanded(true)
+                            // As in Quick Access: the list is always in the tree, and an empty one counts as collapsed.
+                            .aria_expanded(count > 0)
                             .track_focus(&self.focus)
                             .on_key_down(cx.listener(Self::on_key))
                             .flex_1()
