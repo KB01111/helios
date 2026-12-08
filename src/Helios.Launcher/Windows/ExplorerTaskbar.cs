@@ -36,6 +36,7 @@ internal static class ExplorerTaskbar
 
     private const string GuardMutexName = @"Local\HeliosTaskbarGuard";
     internal const string RecordFileName = "taskbar-guard.json";
+    internal const string RecoveredFileName = "taskbar-recovered.json";
 
     private static string GuardPath => Path.Combine(AppContext.BaseDirectory, "HeliosDesktop", "helios-guard.exe");
 
@@ -66,6 +67,38 @@ internal static class ExplorerTaskbar
     }
 
     /// <summary>Hides the primary taskbar and switches it to auto-hide so it reserves no space.</summary>
+    private static FileSystemWatcher? _recoveryWatcher;
+
+    /// <summary>
+    /// Helios Recovery writes taskbar-recovered.json beside the record. The hub's own guard reports that as its exit
+    /// code, but when it has none (it stepped aside because Helios Desktop owned the taskbar), the marker is the only
+    /// sign: Helios mode is left either way.
+    /// </summary>
+    private static void WatchRecovery()
+    {
+        try
+        {
+            string folder = Path.GetDirectoryName(RecordPath)!;
+            Directory.CreateDirectory(folder);
+            _recoveryWatcher = new FileSystemWatcher(folder, RecoveredFileName)
+            {
+                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.CreationTime,
+            };
+            FileSystemEventHandler recovered = (_, _) =>
+            {
+                if (!GuardRunning)
+                    GuardStopped?.Invoke(GuardStopReaction.LeaveHeliosMode);
+            };
+            _recoveryWatcher.Created += recovered;
+            _recoveryWatcher.Changed += recovered;
+            _recoveryWatcher.EnableRaisingEvents = true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            _recoveryWatcher = null;
+        }
+    }
+
     internal static void Hide()
     {
         if (Inspection.Enabled)
@@ -77,6 +110,7 @@ internal static class ExplorerTaskbar
                 _exitHooked = true;
                 AppDomain.CurrentDomain.ProcessExit += (_, _) => Restore();
                 AppDomain.CurrentDomain.UnhandledException += (_, _) => Restore();
+                WatchRecovery();
             }
             _guardRetries = 0;
             if (GuardRunning)
@@ -344,7 +378,8 @@ internal static class ExplorerTaskbar
             try
             {
                 var info = new ProcessStartInfo(guard) { UseShellExecute = false, CreateNoWindow = true };
-                foreach (string argument in new[] { "--recover", "--quiet", "--record", record, onlyStale ? "--only-stale" : "--no-marker" })
+                // --kind hub: never release Helios Desktop's live takeover while cleaning up after the hub's own guard.
+                foreach (string argument in new[] { "--recover", "--quiet", "--kind", "hub", "--record", record, onlyStale ? "--only-stale" : "--no-marker" })
                     info.ArgumentList.Add(argument);
                 using var process = Process.Start(info);
                 process?.WaitForExit(40_000);

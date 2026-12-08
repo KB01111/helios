@@ -12,7 +12,11 @@ use gpui::{
 use helios_theme::{Color, Theme};
 
 pub struct ThemeGlobal {
+    /// What the views draw with: `base` adapted to Windows' accessibility settings.
     pub theme: Arc<Theme>,
+    /// The last theme.json that loaded, fonts resolved, before the accessibility settings: a contrast or Text size
+    /// change is applied to it even while theme.json is broken.
+    pub base: Arc<Theme>,
     /// Installed font families, read once, to resolve the theme's fonts against.
     pub installed_fonts: Vec<String>,
     pub path: PathBuf,

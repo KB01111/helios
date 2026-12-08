@@ -389,7 +389,7 @@ impl TopBar {
                     // Windows' own Shut Down Windows dialog: sleep, restart, shut down, sign out and switch user, with
                     // whatever the PC's policy allows. Helios does not reimplement any of them.
                     MenuItem::new("Sleep, restart or shut down…", |_, _| {
-                        let _ = win32::shell_open(crate::system_search::SHUT_DOWN_DIALOG, None, None, None);
+                        let _ = win32::shut_down_dialog();
                     }),
                     MenuItem::new("Power & battery settings…", |_, _| {
                         let _ = win32::shell_open("ms-settings:powersleep", None, None, None);

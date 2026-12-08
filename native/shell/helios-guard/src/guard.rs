@@ -12,7 +12,7 @@
 //! The guard is per-monitor DPI aware: a DPI-unaware process sees scaled rectangles, and app bars registered with
 //! them would reserve the wrong amount of space.
 
-use crate::plan::{self, Args, Edge, Event, Exit, Observed, Phase, Record, RecordStatus, Rect};
+use crate::plan::{self, Args, Edge, Event, Exit, Observed, OwnerKind, Phase, Record, RecordStatus, Rect};
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::io::Write;
@@ -100,6 +100,9 @@ struct Guard {
     applied_to: Option<isize>,
     /// When a new Explorer taskbar was first seen (see `plan::EXPLORER_SETTLE_MS`).
     explorer_restarted_at: Option<Instant>,
+    /// Windows has been seen with the takeover state. Until then a state that is still the original is a write that
+    /// has not happened yet (a guard that died between saving the record and writing it), not a user's change.
+    applied_confirmed: bool,
     ack: Option<HANDLE>,
     /// Set by a message handler: the loop restores and exits with this.
     finish: Option<(Exit, String)>,
@@ -230,6 +233,7 @@ pub fn run(args: Args) -> i32 {
             peeking_since: None,
             applied_to: None,
             explorer_restarted_at: None,
+            applied_confirmed: false,
             ack,
             finish: None,
         });
@@ -391,7 +395,11 @@ impl Guard {
         }
         let restarted =
             self.explorer_restarted_at.is_some_and(|at| at.elapsed() < Duration::from_millis(plan::EXPLORER_SETTLE_MS));
-        if plan::user_changed_state(self.record.applied_state, current, restarted) {
+        if self.record.applied_state == Some(current) {
+            self.applied_confirmed = true;
+        }
+        let unwritten = !self.applied_confirmed && self.record.taskbar_state == Some(current);
+        if plan::user_changed_state(self.record.applied_state, current, restarted || unwritten) {
             self.log(&format!("the taskbar state changed to {current:#x} outside Helios; keeping the user's choice"));
             self.fail(Exit::UserChanged, "the taskbar setting was changed in Windows");
             return;
@@ -468,6 +476,8 @@ impl Guard {
         match plan::check_active(&observed, self.reserve) {
             Ok(()) => {
                 self.verifying_since = None;
+                self.appbar_failures = 0;
+                self.applied_confirmed = true;
                 kill(TIMER_VERIFY);
                 if self.record.phase == Phase::Preparing {
                     self.transition(Event::Verified);
@@ -701,9 +711,13 @@ fn restore_record(record: &Record, path: &Path, log: &dyn Fn(&str), limits: Rest
         }
     }
     let mut wrote: Option<Option<u32>> = None;
+    // The verification budget runs from when Explorer is there to verify against, not from the start: a restore that
+    // waited for Explorer to come back still gets its full budget.
+    let mut explorer_since: Option<Instant> = None;
     loop {
         let bars = tray_windows();
         if !bars.is_empty() {
+            let since = *explorer_since.get_or_insert_with(Instant::now);
             for &bar in &bars {
                 // SAFETY: shows Explorer's own bars again without taking focus.
                 unsafe {
@@ -728,7 +742,7 @@ fn restore_record(record: &Record, path: &Path, log: &dyn Fn(&str), limits: Rest
                 log(&format!("restored and verified in {} ms", started.elapsed().as_millis()));
                 return true;
             }
-            if started.elapsed() > limits.verify {
+            if since.elapsed() > limits.verify {
                 break;
             }
         } else if started.elapsed() > limits.explorer {
@@ -777,7 +791,13 @@ fn observe(bars_registered: usize, bars_wanted: usize) -> Observed {
 /// `helios-guard --recover` (and the guard with no arguments: Start's Helios Recovery, `helios-recover`): puts Windows
 /// back from every takeover record it can find, asks a live guard to let go first, and tells every owner to stop
 /// replacing the taskbar until the user turns it on again. Works with GPUI and WinUI both closed or broken.
-pub fn recover(record: Option<PathBuf>, quiet: bool, only_stale: bool, no_marker: bool) -> i32 {
+pub fn recover(
+    record: Option<PathBuf>,
+    quiet: bool,
+    only_stale: bool,
+    no_marker: bool,
+    only_kind: Option<OwnerKind>,
+) -> i32 {
     let records = match record {
         Some(path) => vec![path],
         None => data_dirs().into_iter().map(|dir| dir.join(RECORD_FILE_NAME)).collect(),
@@ -801,19 +821,17 @@ pub fn recover(record: Option<PathBuf>, quiet: bool, only_stale: bool, no_marker
     for path in records.iter().filter(|path| path.exists()) {
         let log = |message: &str| log_to(path, message);
         log(&format!("recovery requested ({})", if only_stale { "stale only" } else { "by the user" }));
-        let result = recover_one(path, only_stale, &log);
+        let result = recover_one(path, only_stale, only_kind, &log);
         outcome = outcome.max(result);
     }
     if outcome == Recovery::NothingFound && !only_stale {
-        // No journal anywhere: the safest thing that never guesses is to show every taskbar again.
-        for bar in tray_windows() {
-            // SAFETY: shows Explorer's own bars again.
-            unsafe {
-                if !IsWindowVisible(bar).as_bool() {
-                    let _ = ShowWindowAsync(bar, SW_SHOWNOACTIVATE);
-                    outcome = Recovery::Restored;
-                }
-            }
+        // No journal anywhere: the safest thing that never guesses is to show every taskbar again, and say so only
+        // once Windows shows them (no taskbar at all, while Explorer restarts, is not "back").
+        let bars = tray_windows();
+        // SAFETY: read-only visibility checks.
+        let hidden = bars.is_empty() || bars.iter().any(|&bar| !unsafe { IsWindowVisible(bar) }.as_bool());
+        if hidden {
+            outcome = if show_taskbars() { Recovery::Restored } else { Recovery::Incomplete };
         }
     }
     let elapsed = started.elapsed().as_millis();
@@ -855,17 +873,41 @@ enum Recovery {
     Incomplete,
 }
 
-fn recover_one(path: &Path, only_stale: bool, log: &dyn Fn(&str)) -> Recovery {
+/// Shows every Explorer taskbar and waits (up to 2 s) until Windows reports them visible. False when there is no
+/// taskbar to show (Explorer is not running) or they did not appear.
+fn show_taskbars() -> bool {
+    let bars = tray_windows();
+    if bars.is_empty() {
+        return false;
+    }
+    for &bar in &bars {
+        // SAFETY: shows Explorer's own bars again without taking focus.
+        unsafe {
+            let _ = ShowWindowAsync(bar, SW_SHOWNOACTIVATE);
+        }
+    }
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_millis(2_000) {
+        // SAFETY: read-only visibility checks.
+        if bars.iter().all(|&bar| unsafe { IsWindowVisible(bar) }.as_bool()) {
+            return true;
+        }
+        pump_for(Duration::from_millis(25));
+    }
+    false
+}
+
+fn recover_one(path: &Path, only_stale: bool, only_kind: Option<OwnerKind>, log: &dyn Fn(&str)) -> Recovery {
     let Some(record) = read_record(path, log) else {
         // Damaged and moved aside by `read_record`: the original state is unknown, but the taskbars come back.
-        for bar in tray_windows() {
-            // SAFETY: shows Explorer's own bars again.
-            unsafe {
-                let _ = ShowWindowAsync(bar, SW_SHOWNOACTIVATE);
-            }
-        }
-        return Recovery::Restored;
+        return if show_taskbars() { Recovery::Restored } else { Recovery::Incomplete };
     };
+    if let Some(kind) = only_kind
+        && record.owner_kind.is_some_and(|owner| owner != kind)
+    {
+        log(&format!("the record is {:?}'s takeover, not {kind:?}'s; leaving it", record.owner_kind));
+        return Recovery::LeftLive;
+    }
     let status = status_of(&record);
     if only_stale && status == RecordStatus::Live {
         return Recovery::LeftLive;
@@ -884,15 +926,26 @@ fn recover_one(path: &Path, only_stale: bool, log: &dyn Fn(&str)) -> Recovery {
             log("asked the live guard to restore");
         }
     }
-    // A live guard holds the session mutex until it has restored; a hung one is overridden after the wait.
+    // A live guard holds the session mutex until it has restored; a hung one is overridden after the wait, but only
+    // when a person asked: a stale-only check (an owner starting up) never touches a session another guard holds.
     let mutex = SessionMutex::acquire(plan::RESTORE_DEADLINE_MS as u32, log);
     if mutex.is_none() {
+        if only_stale {
+            log("another guard holds the session; leaving it alone");
+            return Recovery::LeftLive;
+        }
         log("the guard did not let go in time; restoring anyway");
     }
     let Some(record) = read_record(path, log) else {
         log("the guard restored Windows");
         return Recovery::Restored;
     };
+    // The journal may be a new guard's by now (it took the mutex while this one waited).
+    if (only_stale && status_of(&record) == RecordStatus::Live)
+        || only_kind.is_some_and(|kind| record.owner_kind.is_some_and(|owner| owner != kind))
+    {
+        return Recovery::LeftLive;
+    }
     if restore_record(&record, path, log, RestoreLimits::normal()) { Recovery::Restored } else { Recovery::Incomplete }
 }
 

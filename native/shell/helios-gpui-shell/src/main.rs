@@ -294,8 +294,10 @@ fn main() {
         let (theme, error) = load_theme(&theme_path);
         fonts::register(cx);
         let installed_fonts = cx.text_system().all_font_names();
+        let base = theme::resolve_fonts(theme, &installed_fonts);
         cx.set_global(ThemeGlobal {
-            theme: Arc::new(access::adapt(theme::resolve_fonts(theme, &installed_fonts), &access::system())),
+            theme: Arc::new(access::adapt(base.clone(), &access::system())),
+            base: Arc::new(base),
             installed_fonts,
             path: theme_path.clone(),
             error: error.map(Into::into),

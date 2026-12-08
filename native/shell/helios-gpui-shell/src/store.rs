@@ -600,7 +600,8 @@ impl Store {
             }
             None => false,
         };
-        if !current && !asked {
+        // A released guard only finishes its restore: its late ack or timeout says nothing about the current one.
+        if !current && (!asked || !matches!(event, GuardEvent::Exited(_))) {
             return;
         }
         let mut budget = FailureBudget { failures: self.state.takeover_failures };
@@ -796,7 +797,13 @@ impl Store {
     pub fn return_to_windows(&mut self, cx: &mut Context<Self>) {
         self.state.replace_taskbar = false;
         self.save();
+        let guarded = self.takeover.is_some();
         self.release_takeover(cx);
+        // No guard to ask (it died and its retry has not run): restore from its journal directly, as Helios Recovery
+        // would. Without a journal there is nothing to undo.
+        if !guarded {
+            crate::takeover::recover_in_background(&self.data_dir(), &["--no-marker"]);
+        }
         self.clear_summoner();
         self.notice = Some(
             "Back to Windows. Helios is a window now: F11 brings the desktop back, and Quick Access can replace the \

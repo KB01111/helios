@@ -28,8 +28,8 @@ fn main() {
     #[cfg(windows)]
     std::process::exit(match command {
         plan::Command::Guard(args) => guard::run(args),
-        plan::Command::Recover { record, quiet, only_stale, no_marker } => {
-            guard::recover(record, quiet, only_stale, no_marker)
+        plan::Command::Recover { record, quiet, only_stale, no_marker, only_kind } => {
+            guard::recover(record, quiet, only_stale, no_marker, only_kind)
         }
     });
     #[cfg(not(windows))]

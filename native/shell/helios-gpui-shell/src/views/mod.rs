@@ -81,19 +81,19 @@ pub fn apply_hub_message(store: &mut Store, session: u64, message: ShellMessage,
 /// Re-reads theme.json. A bad edit keeps the current theme and shows why; the next good edit clears it.
 pub fn reload_theme(cx: &mut App) {
     let path = cx.global::<ThemeGlobal>().path.clone();
+    let system = crate::access::system();
+    let global = cx.global_mut::<ThemeGlobal>();
     match Theme::load(&path) {
         Ok(theme) => {
-            let global = cx.global_mut::<ThemeGlobal>();
-            let theme = crate::access::adapt(
-                crate::theme::resolve_fonts(theme, &global.installed_fonts),
-                &crate::access::system(),
-            );
-            if *global.theme != theme || global.error.is_some() {
-                global.theme = Arc::new(theme);
-                global.error = None;
-            }
+            global.base = Arc::new(crate::theme::resolve_fonts(theme, &global.installed_fonts));
+            global.error = None;
         }
-        Err(error) => cx.global_mut::<ThemeGlobal>().error = Some(SharedString::from(error.to_string())),
+        // Keep the last good theme.json, and still follow the Windows settings that may have changed.
+        Err(error) => global.error = Some(SharedString::from(error.to_string())),
+    }
+    let theme = crate::access::adapt((*global.base).clone(), &system);
+    if *global.theme != theme {
+        global.theme = Arc::new(theme);
     }
 }
 

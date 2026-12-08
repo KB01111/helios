@@ -290,8 +290,9 @@ crate; `tiler.rs` is the controller and `tiler_win32.rs` runs it on its own thre
   a hidden window for display and work-area changes. Windows are placed with `SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE`,
   so nothing steals focus.
 - **What tiles:** resizable, maximizable, unowned top-level app windows from the Alt+Tab set. Dialogs, tool
-  windows, topmost, cloaked, elevated (`input_reaches` fails), Helios' own windows and games are left alone. Tiling
-  pauses while a fullscreen game or app has the foreground.
+  windows, topmost, cloaked, elevated (`input_reaches` fails), Helios' own windows and games are left alone. A game
+  is a window whose executable sits under a store's install folder (`steamapps\common`, `Epic Games`, `XboxGames`,
+  GOG, Riot, EA, Ubisoft, Battle.net). Tiling pauses while a fullscreen game or app has the foreground.
 - **Moves are verified:** each placement is checked 250 ms later against the window's DWM frame. A window that
   refuses twice floats; there is no retry loop. If you move or resize a window yourself, Helios forgets its
   original placement; on Stop tiling it restores only the windows that are still where it put them.

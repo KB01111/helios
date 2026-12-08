@@ -120,7 +120,7 @@ fn play_button(t: &helios_theme::Theme, playing: bool, size: f32, store: Entity<
         .tooltip(tooltip(if playing { "Pause" } else { "Play" }))
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(move |_, _, cx| store.read(cx).media_command(MediaCommand::TogglePlay))
-        .child(icon(if playing { glyph::PAUSE } else { glyph::PLAY }, size * 0.42, gpui::white()))
+        .child(icon(if playing { glyph::PAUSE } else { glyph::PLAY }, size * 0.42, hsla(crate::access::on_accent())))
 }
 
 fn transport_button(

@@ -28,6 +28,8 @@ pub const SHELL_BINDINGS: &[(&str, &str)] = &[
     ("f11", "Helios window mode"),
     ("ctrl-space", "All apps drawer"),
     ("shift-f10", "context menu"),
+    // The advertised way out must never open Quick Access instead.
+    (RETURN_TO_WINDOWS, "Return to Windows"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

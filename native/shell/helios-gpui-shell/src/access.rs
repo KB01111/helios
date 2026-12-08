@@ -8,6 +8,7 @@
 //! (`zorder.rs`) forwards those here and the theme is adapted again, so no restart is needed.
 
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use futures::channel::mpsc::UnboundedSender;
 use helios_theme::{Color, Theme};
@@ -36,13 +37,28 @@ impl Default for System {
     }
 }
 
+/// No contrast theme: glyphs on an accent fill are white.
+const NO_CONTRAST: u32 = u32::MAX;
+static ON_ACCENT: AtomicU32 = AtomicU32::new(NO_CONTRAST);
+
+/// The color for a glyph drawn on an accent fill (the play button, the dock orb): white, or the contrast theme's
+/// highlight text, so it never ends up the same color as the fill.
+pub fn on_accent() -> Color {
+    match ON_ACCENT.load(Ordering::Relaxed) {
+        NO_CONTRAST => Color::rgb(0xFFFFFF),
+        rgb => Color::rgb(rgb),
+    }
+}
+
 /// The theme as Windows' accessibility settings ask for it.
 pub fn adapt(mut theme: Theme, system: &System) -> Theme {
+    ON_ACCENT.store(system.contrast.map_or(NO_CONTRAST, |c| c.highlight_text), Ordering::Relaxed);
     let scale = system.text_scale.clamp(1.0, 2.25);
     if scale > 1.0 {
         let t = &mut theme.type_scale;
+        // The clock is display-size numerals sized to its widget cell (larger than any scaled body text), so Text
+        // size leaves it alone; scaling it would clip it in the Small clock.
         for size in [
-            &mut t.clock,
             &mut t.date,
             &mut t.eyebrow,
             &mut t.card_title,
@@ -65,7 +81,8 @@ pub fn adapt(mut theme: Theme, system: &System) -> Theme {
         let c = &mut theme.color;
         c.accent = highlight;
         c.accent_bright = highlight;
-        c.accent_glow = highlight;
+        // No glow in a contrast theme: focus shows as a solid border instead of a blurred halo.
+        c.accent_glow = clear;
         c.glass_base = window;
         c.glass_elevated = window;
         c.tile_rest = window;
@@ -184,6 +201,7 @@ mod tests {
         assert_eq!(c.accent, Color::rgb(0x37006E));
         assert_eq!(c.hairline, Color::rgb(0x000000), "borders are visible");
         assert_eq!(c.shadow.to_rgba_u32() & 0xFF, 0, "no shadows or glows");
+        assert_eq!(c.accent_glow.to_rgba_u32() & 0xFF, 0, "focus is a border, not a glow");
         assert_eq!(theme.type_scale, Theme::default().type_scale);
     }
 
@@ -193,6 +211,7 @@ mod tests {
         let base = Theme::default();
         assert_eq!(theme.type_scale.body, (base.type_scale.body * 1.5).round());
         assert_eq!(theme.type_scale.clock_tracking, base.type_scale.clock_tracking, "tracking is not a size");
+        assert_eq!(theme.type_scale.clock, base.type_scale.clock, "the clock is sized to its cell");
         assert_eq!(theme.metrics.top_bar_height, (base.metrics.top_bar_height * 1.5).round());
         assert_eq!(theme.color, base.color);
     }

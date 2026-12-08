@@ -58,6 +58,7 @@ internal sealed partial class WindowTiler : IDisposable
     private bool _active, _paused, _border = true;
     /// <summary>Held while this tiler runs; Helios Desktop's tiler takes the same one, so only one tiles.</summary>
     private Mutex? _session;
+    private readonly DispatcherQueueTimer _sessionRetry;
     private TilingLayout _layout = TilingLayout.Dwindle;
     private TilingGaps _gaps = TilingGaps.Small;
     private uint _accent = 0x006BB8FF;
@@ -92,6 +93,26 @@ internal sealed partial class WindowTiler : IDisposable
         _verify.Interval = TimeSpan.FromMilliseconds(450);
         _verify.IsRepeating = false;
         _verify.Tick += (_, _) => Verify();
+        // While Helios Desktop tiles, look again every few seconds: when it stops, this tiler starts by itself.
+        _sessionRetry = queue.CreateTimer();
+        _sessionRetry.Interval = TimeSpan.FromSeconds(2);
+        _sessionRetry.IsRepeating = true;
+        _sessionRetry.Tick += (_, _) => RetrySession();
+    }
+
+    private void RetrySession()
+    {
+        if (_active || !HeldByDesktop)
+        {
+            _sessionRetry.Stop();
+            return;
+        }
+        if (!TakeSession())
+            return;
+        _sessionRetry.Stop();
+        HeldByDesktop = false;
+        _active = true;
+        Start();
     }
 
     /// <summary>True for the process of a game Helios is tracking; its windows always float.</summary>
@@ -123,9 +144,11 @@ internal sealed partial class WindowTiler : IDisposable
             if (active && !TakeSession())
             {
                 HeldByDesktop = true;
+                _sessionRetry.Start();
                 return;
             }
             HeldByDesktop = false;
+            _sessionRetry.Stop();
             _active = active;
             if (active)
             {
@@ -138,7 +161,11 @@ internal sealed partial class WindowTiler : IDisposable
             }
             return;
         }
-        HeldByDesktop = false;
+        if (!active)
+        {
+            HeldByDesktop = false;
+            _sessionRetry.Stop();
+        }
         if (!_active)
             return;
         if (relayout)
@@ -262,6 +289,7 @@ internal sealed partial class WindowTiler : IDisposable
 
     public void Dispose()
     {
+        _sessionRetry.Stop();
         _active = false;
         Stop();
         ReleaseSession();

@@ -235,6 +235,17 @@ impl Takeover {
         let release = Event::create(&release_name, true)?;
         let ack = Event::create(&ack_name, true)?;
         let peek = Event::create(&peek_name, false)?;
+        // The watcher starts first and is handed the guard once it runs: if the thread cannot start, no guard is
+        // launched, and if the guard cannot start, the watcher ends with nothing to watch. Either way no guard runs
+        // without a watcher that can release it.
+        let generation = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
+        let (handoff, handed) = std::sync::mpsc::channel::<std::process::Child>();
+        let held = release.clone();
+        std::thread::Builder::new().name("helios-shell-guard-watch".into()).spawn(move || {
+            if let Ok(child) = handed.recv() {
+                watch(child, ack, held, generation, events);
+            }
+        })?;
         let child = {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -256,11 +267,7 @@ impl Takeover {
                 .creation_flags(CREATE_NO_WINDOW)
                 .spawn()?
         };
-        let generation = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
-        let held = release.clone();
-        std::thread::Builder::new()
-            .name("helios-shell-guard-watch".into())
-            .spawn(move || watch(child, ack, held, generation, events))?;
+        let _ = handoff.send(child);
         Ok(Self { generation, release, peek, reserve })
     }
 
@@ -330,7 +337,7 @@ pub fn recover_in_background(data_dir: &Path, extra: &'static [&'static str]) {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let _ = Command::new(guard)
-            .args(["--recover", "--quiet", "--record"])
+            .args(["--recover", "--quiet", "--kind", "desktop", "--record"])
             .arg(record)
             .args(extra)
             .creation_flags(CREATE_NO_WINDOW)

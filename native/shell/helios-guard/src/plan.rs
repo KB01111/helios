@@ -360,6 +360,9 @@ pub enum Command {
         only_stale: bool,
         /// Restore without turning the takeover off (an owner cleaning up after its own dead guard).
         no_marker: bool,
+        /// `--kind` with `--recover`: only a record this kind of owner wrote. An owner cleaning up after its own guard
+        /// never releases the other owner's live takeover.
+        only_kind: Option<OwnerKind>,
     },
 }
 
@@ -397,7 +400,13 @@ fn event_arg(name: Option<String>, kind: &str) -> Result<String, String> {
 pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
     let args: Vec<String> = args.into_iter().collect();
     if args.is_empty() {
-        return Ok(Command::Recover { record: None, quiet: false, only_stale: false, no_marker: false });
+        return Ok(Command::Recover {
+            record: None,
+            quiet: false,
+            only_stale: false,
+            no_marker: false,
+            only_kind: None,
+        });
     }
     let mut owner = None;
     let mut record = None;
@@ -406,12 +415,18 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, Str
     let mut ack = None;
     let mut peek = None;
     let mut kind = OwnerKind::Hub;
+    let mut kind_given = None;
     let (mut recover, mut quiet, mut only_stale, mut no_marker) = (false, false, false, false);
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--owner" => owner = args.next().and_then(|v| v.parse::<u32>().ok()).filter(|&pid| pid != 0),
-            "--record" => record = args.next().map(PathBuf::from),
+            // A missing value must not swallow the next option: `--record --only-stale` would recover a file named
+            // "--only-stale" and, finding none, show taskbars a live guard is replacing.
+            "--record" => match args.next() {
+                Some(value) if !value.starts_with("--") => record = Some(PathBuf::from(value)),
+                _ => return Err("--record wants a path".into()),
+            },
             "--reserve" => {
                 let value = args.next().unwrap_or_default();
                 let parts: Vec<i32> = value.split(',').filter_map(|p| p.trim().parse().ok()).collect();
@@ -421,6 +436,7 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, Str
             "--kind" => {
                 let value = args.next().unwrap_or_default();
                 kind = OwnerKind::parse(&value).ok_or_else(|| format!("--kind wants desktop or hub, not {value}"))?;
+                kind_given = Some(kind);
             }
             "--release" => release = Some(event_arg(args.next(), "Release")?),
             "--ack" => ack = Some(event_arg(args.next(), "Ack")?),
@@ -433,7 +449,7 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, Str
         }
     }
     if recover {
-        return Ok(Command::Recover { record, quiet, only_stale, no_marker });
+        return Ok(Command::Recover { record, quiet, only_stale, no_marker, only_kind: kind_given });
     }
     match (owner, record) {
         (Some(owner), Some(record)) => Ok(Command::Guard(Args {
@@ -683,10 +699,31 @@ mod tests {
         assert!(args(&["--verbose"]).is_err());
         assert_eq!(release_event_name(12), "Local\\HeliosTaskbarGuard.Release.12");
         // Recovery: Start's Helios Recovery entry and the helios-recover alias run the guard with no arguments.
-        assert_eq!(args(&[]), Ok(Command::Recover { record: None, quiet: false, only_stale: false, no_marker: false }));
+        assert_eq!(
+            args(&[]),
+            Ok(Command::Recover { record: None, quiet: false, only_stale: false, no_marker: false, only_kind: None })
+        );
+        assert_eq!(
+            args(&["--recover", "--kind", "hub", "--no-marker"]),
+            Ok(Command::Recover {
+                record: None,
+                quiet: false,
+                only_stale: false,
+                no_marker: true,
+                only_kind: Some(OwnerKind::Hub)
+            })
+        );
         assert_eq!(
             args(&["--recover", "--record", "r", "--quiet", "--only-stale", "--no-marker"]),
-            Ok(Command::Recover { record: Some(PathBuf::from("r")), quiet: true, only_stale: true, no_marker: true })
+            Ok(Command::Recover {
+                record: Some(PathBuf::from("r")),
+                quiet: true,
+                only_stale: true,
+                no_marker: true,
+                only_kind: None
+            })
         );
+        assert!(args(&["--recover", "--record", "--only-stale"]).is_err());
+        assert!(args(&["--recover", "--record"]).is_err());
     }
 }

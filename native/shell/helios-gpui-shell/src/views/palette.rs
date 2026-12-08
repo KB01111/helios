@@ -415,6 +415,8 @@ impl Palette {
                     | StoreEvent::Projects
                     | StoreEvent::Mode
                     | StoreEvent::RecentFiles
+                    // Tiling and takeover state show in command descriptions ("waiting for the hub", "Stop tiling").
+                    | StoreEvent::Hub
                         if open =>
                     {
                         this.refresh(cx)
@@ -568,9 +570,14 @@ impl Palette {
                     let (target, what) = match command {
                         Command::Networks => ("ms-availablenetworks:", "the network list"),
                         Command::Notifications => ("ms-actioncenter:", "notifications"),
-                        _ => (crate::system_search::SHUT_DOWN_DIALOG, "the shut-down dialog"),
+                        _ => ("", "the shut-down dialog"),
                     };
-                    match win32::shell_open(target, None, None, None) {
+                    let opened = if target.is_empty() {
+                        win32::shut_down_dialog()
+                    } else {
+                        win32::shell_open(target, None, None, None)
+                    };
+                    match opened {
                         Ok(()) => store.clear_summoner(),
                         Err(error) => {
                             store.notice = Some(format!("Could not open {what}: {error}"));
