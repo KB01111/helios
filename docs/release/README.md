@@ -52,7 +52,8 @@ stop partway (see *Recovery after a failure in step 7* below):
    - Its thumbprint is in `HELIOS_SIGNING_THUMBPRINTS`, and it is valid for at least another week.
    - Its subject equals the manifest `Publisher`.
    - The current stable release was signed by the same subject with a pinned thumbprint. A lookup that fails for any
-     reason other than "there is no stable release yet" (404) stops the promotion; it never skips this check.
+     reason other than "there is no stable release yet" stops the promotion; it never skips this check. That means an HTTP 404
+     **and** a readable release list with no published non-preview release in it.
 5. It rebuilds the Desktop package from that SHA, signs and timestamps it, and runs `signtool verify /pa`. That
    check uses the runner's default trust and imports nothing, so a certificate that a standard user's PC would not
    trust fails here.

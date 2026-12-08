@@ -135,7 +135,12 @@ jobs:
           $lookupCode = $LASTEXITCODE
           $lookupText = ($lookup | Out-String).Trim()
           if ($lookupCode -ne 0) {
-            if ($lookupText -notmatch 'HTTP 404|Not Found') { throw "Could not look up the previous stable release (exit $lookupCode): $lookupText" }
+            # Only the HTTP status counts (gh prints "(HTTP 404)"), and a 404 is believed only if listing the
+            # releases works and shows no published non-preview release: a 404 for any other reason stops here.
+            if ($lookupText -notmatch '\(HTTP 404\)') { throw "Could not look up the previous stable release (exit $lookupCode): $lookupText" }
+            $stable = gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" --paginate --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name'
+            if ($LASTEXITCODE -ne 0) { throw 'releases/latest returned 404 but the release list could not be read, so a first stable is not confirmed.' }
+            if (@($stable | Where-Object { $_ }).Count -gt 0) { throw "releases/latest returned 404 but stable releases exist ($(@($stable) -join ', ')); not treating this as a first stable." }
             Write-Output 'No stable release exists yet: this is the first stable, so there is no previous signer to match.'
           } else {
             $previous = $lookupText | ConvertFrom-Json
