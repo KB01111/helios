@@ -997,6 +997,7 @@ impl Store {
             let files = read.await;
             let _ = this.update(cx, |store, cx| {
                 if store.recent_read == generation && store.recent_files != files {
+                    crate::system_search::forget_icons_of_gone_files(&mut store.icons, &files);
                     store.recent_files = files;
                     cx.emit(StoreEvent::RecentFiles);
                 }

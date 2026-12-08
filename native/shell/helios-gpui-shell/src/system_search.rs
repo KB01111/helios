@@ -92,6 +92,29 @@ pub struct RecentFile {
     pub modified: SystemTime,
 }
 
+impl RecentFile {
+    /// The icon cache key for this file: one icon per file type, not per file, because recent files come and go and the
+    /// icon cache lives as long as the shell. The type comes from the name, since every entry's link is a `.lnk`.
+    /// Programs, shortcuts, icons and anything without an extension (folders, mostly) carry their own pictures, so
+    /// they keep one each, under `recent:` keys that `forget_icons_of_gone_files` clears once the file leaves the list.
+    pub fn icon_key(&self) -> String {
+        let extension =
+            Path::new(&self.name).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        match extension.as_str() {
+            "exe" | "lnk" | "url" | "ico" | "" => format!("recent:{}", self.link.display()),
+            _ => format!("recent-type:{extension}"),
+        }
+    }
+}
+
+/// Drops the per-file icons (`recent:` keys) of files that are no longer in `files`, so a long-running shell does not
+/// keep a picture for every program and folder that ever passed through the list. A dropped icon that comes back is
+/// simply loaded again.
+pub fn forget_icons_of_gone_files<V>(icons: &mut std::collections::HashMap<String, V>, files: &[RecentFile]) {
+    let current: std::collections::HashSet<String> = files.iter().map(RecentFile::icon_key).collect();
+    icons.retain(|key, _| !key.starts_with("recent:") || current.contains(key));
+}
+
 /// `%APPDATA%\Microsoft\Windows\Recent`, the folder behind `shell:Recent`.
 pub fn recent_dir() -> Option<PathBuf> {
     std::env::var_os("APPDATA").map(|appdata| PathBuf::from(appdata).join(r"Microsoft\Windows\Recent"))
@@ -176,5 +199,40 @@ mod tests {
         assert_eq!(files[0].link, dir.join("photo.png.lnk"));
         assert!(recent_files(&dir.join("missing"), 5).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recent_files_share_an_icon_per_type() {
+        let file = |name: &str| RecentFile {
+            name: name.into(),
+            link: PathBuf::from(format!(r"C:\Recent\{name}.lnk")),
+            modified: SystemTime::UNIX_EPOCH,
+        };
+        assert_eq!(file("report.docx").icon_key(), "recent-type:docx");
+        assert_eq!(file("Notes.DOCX").icon_key(), file("report.docx").icon_key(), "one entry for every Word file");
+        // Their own pictures: one each.
+        assert_eq!(file("setup.exe").icon_key(), r"recent:C:\Recent\setup.exe.lnk");
+        assert_eq!(file("Downloads").icon_key(), r"recent:C:\Recent\Downloads.lnk");
+    }
+
+    #[test]
+    fn icons_of_files_that_left_the_list_are_forgotten() {
+        let file = |name: &str| RecentFile {
+            name: name.into(),
+            link: PathBuf::from(format!(r"C:\Recent\{name}.lnk")),
+            modified: SystemTime::UNIX_EPOCH,
+        };
+        let mut icons: std::collections::HashMap<String, u8> = [
+            (file("Downloads").icon_key(), 1),
+            (file("Projects").icon_key(), 2),
+            (file("report.docx").icon_key(), 3),
+            ("notepad".to_string(), 4),
+        ]
+        .into();
+        forget_icons_of_gone_files(&mut icons, &[file("Projects")]);
+        let mut keys: Vec<&str> = icons.keys().map(String::as_str).collect();
+        keys.sort();
+        // The shared per-type icon and other kinds of keys (apps) are not the recent list's to clear.
+        assert_eq!(keys, ["notepad", r"recent-type:docx", r"recent:C:\Recent\Projects.lnk"]);
     }
 }
