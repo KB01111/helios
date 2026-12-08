@@ -10,10 +10,11 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    HWND_BOTTOM, PostMessageW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WA_INACTIVE,
-    WINDOWPOS, WM_ACTIVATE, WM_APP, WM_WINDOWPOSCHANGING, WM_WTSSESSION_CHANGE,
+    HWND_BOTTOM, MA_NOACTIVATE, PostMessageW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+    WA_INACTIVE, WINDOWPOS, WM_ACTIVATE, WM_APP, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_WINDOWPOSCHANGING,
+    WM_WTSSESSION_CHANGE,
 };
 
 /// The shell is the full-screen desktop (not the windowed preview).
@@ -25,6 +26,8 @@ static INSTALLED: AtomicBool = AtomicBool::new(false);
 static SUMMONS: AtomicUsize = AtomicUsize::new(0);
 
 const SUBCLASS_ID: usize = 0x4845_4C5A; // "HELZ"
+/// Reference data marking a window that always stays at the bottom and never activates (secondary displays).
+const PINNED: usize = 1;
 const WM_SETTLE: u32 = WM_APP + 0x51;
 
 /// Where a z-order change should put the shell: `true` to force the bottom.
@@ -47,6 +50,16 @@ pub fn set_desktop(hwnd: HWND, desktop: bool) {
     }
     if desktop {
         settle(hwnd);
+    }
+}
+
+/// A desktop window that is never summoned (a secondary display's wallpaper): always at the bottom, and a click on
+/// it does not activate it, so focus stays with the app the user was in.
+pub fn pin_to_bottom(hwnd: HWND) {
+    // SAFETY: subclassing our own window on its thread.
+    unsafe {
+        let _ = SetWindowSubclass(hwnd, Some(subclass), SUBCLASS_ID, PINNED);
+        let _ = SetWindowPos(hwnd, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
 }
 
@@ -78,9 +91,32 @@ unsafe extern "system" fn subclass(
     message: u32,
     wparam: WPARAM,
     lparam: LPARAM,
-    _id: usize,
-    _data: usize,
+    id: usize,
+    data: usize,
 ) -> LRESULT {
+    if message == WM_NCDESTROY {
+        // The window's last message: take the subclass off, as comctl32 asks, before passing it on.
+        // SAFETY: removing the subclass installed on this window with this procedure and id.
+        unsafe {
+            let _ = RemoveWindowSubclass(hwnd, Some(subclass), id);
+            return DefSubclassProc(hwnd, message, wparam, lparam);
+        }
+    }
+    if data == PINNED {
+        match message {
+            WM_WINDOWPOSCHANGING if lparam.0 != 0 => {
+                // SAFETY: Windows passes a valid WINDOWPOS for this message.
+                let position = unsafe { &mut *(lparam.0 as *mut WINDOWPOS) };
+                if (position.flags & SWP_NOZORDER).0 == 0 {
+                    position.hwndInsertAfter = HWND_BOTTOM;
+                }
+            }
+            WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+            _ => {}
+        }
+        // SAFETY: the rest of the chain handles every message as before.
+        return unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
+    }
     match message {
         WM_WINDOWPOSCHANGING if lparam.0 != 0 => {
             // SAFETY: Windows passes a valid WINDOWPOS for this message.

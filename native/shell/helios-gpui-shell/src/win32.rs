@@ -220,6 +220,12 @@ pub fn hwnd_of(window: &gpui::Window) -> Option<HWND> {
 /// corners against the monitor edge; the preview window is an ordinary rounded app window. Both drop DWM's 1px
 /// accent border, which otherwise draws a light line around the glass.
 pub fn style_shell_window(hwnd: HWND, desktop: bool) {
+    style_shell_window_only(hwnd, desktop);
+    crate::zorder::set_desktop(hwnd, desktop);
+}
+
+/// The styles alone, for windows whose z-order is managed elsewhere (the secondary displays' desktops).
+pub fn style_shell_window_only(hwnd: HWND, desktop: bool) {
     // SAFETY: plain style and attribute updates on our own window.
     unsafe {
         let mut ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
@@ -235,7 +241,6 @@ pub fn style_shell_window(hwnd: HWND, desktop: bool) {
         let corners = if desktop { DWMWCP_DONOTROUND } else { DWMWCP_ROUND };
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corners as *const _ as *const c_void, 4);
     }
-    crate::zorder::set_desktop(hwnd, desktop);
 }
 
 /// Clicking the shell's quick controls must not pull focus from the window the user is working in.
@@ -572,6 +577,30 @@ pub fn start_hotkey(
     })?;
     let thread_id = registered.recv().map_err(io::Error::other)??;
     Ok(HotkeyThread { thread_id })
+}
+
+/// Moves the full-screen shell onto the primary display when Windows made another display primary. True when it moved.
+pub fn move_to_primary(shell: HWND) -> bool {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
+        MonitorFromWindow,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos};
+    // SAFETY: window and monitor queries, and a move of our own window that never activates it.
+    unsafe {
+        let primary = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        if MonitorFromWindow(shell, MONITOR_DEFAULTTONEAREST) == primary {
+            return false;
+        }
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(primary, &mut info).as_bool() {
+            return false;
+        }
+        let r = info.rcMonitor;
+        SetWindowPos(shell, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_NOZORDER)
+            .is_ok()
+    }
 }
 
 /// True when the shell's desktop cannot be seen: it is minimized, or the foreground window is maximized or full

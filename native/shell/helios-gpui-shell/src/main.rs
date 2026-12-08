@@ -7,6 +7,7 @@
 
 mod clock;
 mod crash;
+mod displays;
 mod fonts;
 mod hotkey;
 mod icons;
@@ -18,6 +19,7 @@ mod quick;
 mod session;
 mod state;
 mod store;
+mod takeover;
 mod theme;
 mod views;
 mod wallpaper;
@@ -334,9 +336,11 @@ fn main() {
             if let Some(hwnd) = hwnd {
                 win32::style_shell_window(hwnd, !windowed);
             }
+            let scale = window.scale_factor();
             store_for_window.update(cx, |store, cx| {
                 store.hwnd = hwnd;
                 store.refresh_windows(cx);
+                store.apply_takeover(scale, cx);
             });
             cx.new(|cx| views::HomeView::new(store_for_window.clone(), window, cx))
         });
@@ -349,6 +353,7 @@ fn main() {
         std::mem::forget(window_events);
         start_quick_access(&store, cx);
         start_win_key(&store, cx);
+        displays::start(&store, cx);
         // `HELIOS_SHELL_OPEN=quick-access` opens Quick Access at start, for screenshots and checks.
         if std::env::var("HELIOS_SHELL_OPEN").is_ok_and(|v| v == "quick-access") {
             store.update(cx, |store, cx| store.set_palette(true, cx));

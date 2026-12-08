@@ -1,11 +1,12 @@
 //! `helios-guard`: keeps Explorer's taskbars hidden while a Helios process (the owner) replaces them, and puts them
 //! back the moment the owner ends, however it ends: a clean exit, a fail-fast, Task Manager, or a hang someone killed.
 //!
-//! The owner starts `helios-guard --owner <pid> --record <file>` and signals `Local\HeliosTaskbarGuard.Release.<pid>`
-//! to end the takeover. While it runs the guard also re-hides a taskbar that Explorer shows again (an Explorer restart
-//! broadcasts `TaskbarCreated`; a display change makes Explorer re-lay out its bars), so Helios mode survives both.
-//! Before changing a work area it writes the record file; if the guard itself is killed, the hub's next start reads
-//! it and finishes the job. Nothing is written to Explorer's configuration: hiding is a window state.
+//! The owner starts `helios-guard --owner <pid> --record <file> [--release <event>]` and signals the release event
+//! (`Local\HeliosTaskbarGuard.Release.<pid>` unless named) to end the takeover. While it runs the guard also re-hides a
+//! taskbar that Explorer shows again (an Explorer restart broadcasts `TaskbarCreated`; a display change makes Explorer
+//! re-lay out its bars), so Helios mode survives both. It writes the record file before it changes anything in
+//! Explorer, and changes nothing while the record cannot be saved; if the guard itself is killed, the hub reads the
+//! record and finishes the job. The one Explorer setting it touches, auto-hide, is put back from that record.
 
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 

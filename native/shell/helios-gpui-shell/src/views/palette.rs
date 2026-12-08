@@ -39,6 +39,7 @@ enum Command {
     EditWidgets,
     Telemetry,
     Windowed,
+    ReplaceTaskbar,
     HeliosSettings,
     WindowsSettings,
     Lock,
@@ -138,6 +139,13 @@ fn commands(store: &Store) -> Vec<Entry<Row>> {
             "helios mode fullscreen windowed preview f11",
             if state.windowed { glyph::FULL_SCREEN } else { glyph::WINDOWED },
             Command::Windowed,
+        ),
+        command(
+            if state.replace_taskbar { "Bring back the Windows taskbar" } else { "Replace the Windows taskbar" },
+            "Helios's bar and dock take its place on the full-screen desktop",
+            "taskbar explorer hide replace shell panel",
+            glyph::WINDOWED,
+            Command::ReplaceTaskbar,
         ),
         command(
             "Helios settings",
@@ -407,6 +415,7 @@ impl Palette {
                 Command::EditWidgets => store.set_editing_widgets(true, cx),
                 Command::Telemetry => store.toggle_telemetry(cx),
                 Command::Windowed => store.toggle_windowed(window, cx),
+                Command::ReplaceTaskbar => store.toggle_replace_taskbar(window.scale_factor(), cx),
                 Command::HeliosSettings => store.open_settings(None, cx),
                 Command::WindowsSettings => match win32::shell_open("ms-settings:", None, None, None) {
                     Ok(()) => store.clear_summoner(),

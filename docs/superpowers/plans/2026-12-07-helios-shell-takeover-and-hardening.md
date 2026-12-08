@@ -56,16 +56,19 @@ areas within a second, then restart the shell with backoff
 
 | Item | State |
 | --- | --- |
-| 1.2 Taskbar crash safety | **Done.** `native/shell/helios-guard`, used by `ExplorerTaskbar`, packaged in `HeliosDesktop\`, checked in the MSIX by CI. Verified live: owner killed → taskbar and work area restored, record removed. Explorer-restart re-hide is implemented but not run live. |
+| 1.2 Taskbar crash safety | **Done.** `native/shell/helios-guard`, used by `ExplorerTaskbar`, packaged in `HeliosDesktop\`, checked in the MSIX by CI. Verified live: when the owner is killed, the taskbar and its state are restored and the record is removed. When the guard is killed, the next guard adopts the record and restores. Explorer-restart re-hide is implemented but not run live. Phase 1 wrote work areas directly, which Explorer undid; 2.3 fixes this. |
 | 1.3 GPUI crash handling | **Done.** `crash.rs` (panic log, abort on UI-thread panic, `RegisterApplicationRestart`, `--restarted` notice) and quarantine of a corrupt `shell-state.json`. |
 | 1.4 Hub items from 2026-11-29 | **Already fixed in code** (scan-vs-pin, stale marker, startup toggle, exception handler). |
 | 1.5 IPC robustness | **Done.** Truncation and corruption test for shell frames. |
 | 1.6 Hook hygiene | **Already satisfied.** The hub's LL hook runs on its own thread and only posts. |
 | 2.1 Z-order | **Done.** `zorder.rs`. Verified live: the desktop sits directly above `Progman`, behind every app. Win+D not yet checked. |
+| 2.2 Multi-monitor | **Desktop windows done** (`displays.rs`): a wallpaper window per secondary display, following hot-plug and bounds changes. The bar and dock stay on the primary display. Unit-tested; not run live, because this PC has one display. Per-monitor bar placement not started. |
+| 2.3 AppBar | **Done** in `helios-guard`. The taskbar is switched to auto-hide (`ABM_SETSTATE`, with the original recorded), and hidden app bars reserve the bar and the dock. Verified live at 150%: the work area is `0,84,2560,1486` while guarding, and the original is restored within a second of the owner being killed or releasing. `ABN_FULLSCREENAPP` needs no handling, because the bars are hidden windows. |
+| 2.4 Shell-owned takeover | **Done in the shell** (`takeover.rs`, the `replaceTaskbar` setting, a Quick Access command). The hub still starts its own guard for Helios mode; moving that request to IPC waits for decision 3.0. |
 | 2.5 Win key | **Done** (`winkey.rs`, `winKey` setting). Unit-tested; not exercised live, because the tests send no keystrokes. |
 | 2.6 Session events | **Lock, switch and disconnect done** (`session.rs`). Suspend and resume not added: existing timers recover on their own. |
 | 4.3 Auto-update | **Done.** `scripts/New-AppInstaller.ps1` publishes `Helios.appinstaller` with each release. Needs the `HELIOS_SIGNING_PFX` secret for in-place updates. |
-| 2.2, 2.3, 2.4, Phase 3, 4.1, 4.2, 4.4, Phase 5 | Not started. Next: the spikes (tray hijack, an FSE home that hides itself, GPUI accessibility), then multi-monitor and the AppBar. |
+| Phase 3, 4.1, 4.2, 4.4, Phase 5 | Not started. Next: the spikes (tray hijack, an FSE home that hides itself, GPUI accessibility). |
 
 ## 3. Plan
 
