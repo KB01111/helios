@@ -351,6 +351,8 @@ pub enum Command {
         record: Option<PathBuf>,
         quiet: bool,
         only_stale: bool,
+        /// Restore without turning the takeover off (an owner cleaning up after its own dead guard).
+        no_marker: bool,
     },
 }
 
@@ -370,7 +372,7 @@ pub struct Args {
 
 const USAGE: &str = "usage: helios-guard --owner <pid> --record <file> [--kind desktop|hub] [--reserve <top>,<bottom>] \
                      [--release <event>] [--ack <event>] [--peek <event>]\n       helios-guard [--recover [--record \
-                     <file>] [--quiet] [--only-stale]]";
+                     <file>] [--quiet] [--only-stale] [--no-marker]]";
 
 const EVENT_PREFIX: &str = "Local\\HeliosTaskbarGuard.";
 
@@ -388,7 +390,7 @@ fn event_arg(name: Option<String>, kind: &str) -> Result<String, String> {
 pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
     let args: Vec<String> = args.into_iter().collect();
     if args.is_empty() {
-        return Ok(Command::Recover { record: None, quiet: false, only_stale: false });
+        return Ok(Command::Recover { record: None, quiet: false, only_stale: false, no_marker: false });
     }
     let mut owner = None;
     let mut record = None;
@@ -397,7 +399,7 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, Str
     let mut ack = None;
     let mut peek = None;
     let mut kind = OwnerKind::Hub;
-    let (mut recover, mut quiet, mut only_stale) = (false, false, false);
+    let (mut recover, mut quiet, mut only_stale, mut no_marker) = (false, false, false, false);
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -419,11 +421,12 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, Str
             "--recover" => recover = true,
             "--quiet" => quiet = true,
             "--only-stale" => only_stale = true,
+            "--no-marker" => no_marker = true,
             other => return Err(format!("unknown argument {other}")),
         }
     }
     if recover {
-        return Ok(Command::Recover { record, quiet, only_stale });
+        return Ok(Command::Recover { record, quiet, only_stale, no_marker });
     }
     match (owner, record) {
         (Some(owner), Some(record)) => Ok(Command::Guard(Args {
@@ -671,10 +674,10 @@ mod tests {
         assert!(args(&["--verbose"]).is_err());
         assert_eq!(release_event_name(12), "Local\\HeliosTaskbarGuard.Release.12");
         // Recovery: Start's Helios Recovery entry and the helios-recover alias run the guard with no arguments.
-        assert_eq!(args(&[]), Ok(Command::Recover { record: None, quiet: false, only_stale: false }));
+        assert_eq!(args(&[]), Ok(Command::Recover { record: None, quiet: false, only_stale: false, no_marker: false }));
         assert_eq!(
-            args(&["--recover", "--record", "r", "--quiet", "--only-stale"]),
-            Ok(Command::Recover { record: Some(PathBuf::from("r")), quiet: true, only_stale: true })
+            args(&["--recover", "--record", "r", "--quiet", "--only-stale", "--no-marker"]),
+            Ok(Command::Recover { record: Some(PathBuf::from("r")), quiet: true, only_stale: true, no_marker: true })
         );
     }
 }

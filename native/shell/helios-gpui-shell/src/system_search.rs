@@ -21,6 +21,10 @@ const fn page(title: &'static str, uri: &'static str, keywords: &'static str) ->
 /// Windows 11 PC; a few depend on the edition or the hardware (Remote Desktop needs Pro or better; pen, touchpad,
 /// mobile hotspot). Where a page is missing, Settings opens on its nearest page or its home, and a URI Windows
 /// refuses outright is reported like any other failed open.
+/// Windows' own Shut Down Windows dialog (sleep, restart, shut down, sign out, switch user), as Alt+F4 on the desktop
+/// opens it.
+pub const SHUT_DOWN_DIALOG: &str = "shell:::{3080F90D-D7AD-11D9-BD98-0000947B0257}";
+
 pub const SETTINGS_PAGES: &[SettingsPage] = &[
     page("Display", "ms-settings:display", "screen resolution scale monitor brightness hdr night light"),
     page("Night light", "ms-settings:nightlight", "blue light warm color evening"),

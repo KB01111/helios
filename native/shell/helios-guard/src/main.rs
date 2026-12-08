@@ -28,7 +28,9 @@ fn main() {
     #[cfg(windows)]
     std::process::exit(match command {
         plan::Command::Guard(args) => guard::run(args),
-        plan::Command::Recover { record, quiet, only_stale } => guard::recover(record, quiet, only_stale),
+        plan::Command::Recover { record, quiet, only_stale, no_marker } => {
+            guard::recover(record, quiet, only_stale, no_marker)
+        }
     });
     #[cfg(not(windows))]
     {

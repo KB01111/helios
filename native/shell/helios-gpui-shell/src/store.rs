@@ -35,6 +35,10 @@ pub enum StoreEvent {
     Hub,
     /// Bring the shell window forward and optionally switch windowed/desktop mode.
     Present,
+    /// Return to Windows: leave the desktop for a minimized window (the takeover is already released).
+    ReturnToWindows,
+    /// The taskbar takeover moved to another phase (see [`Store::takeover_phase`]).
+    Takeover,
     /// The widget layout or the Edit widgets mode changed.
     Widgets,
     /// The media session (track, playback state, timeline or art) changed.
@@ -98,8 +102,13 @@ pub struct Store {
     takeover: Option<crate::takeover::Takeover>,
     /// The display scale the takeover was last applied at, for a retry.
     takeover_scale: f32,
-    /// Restarts of a guard that exited on its own (another guard still finishing), so a stuck one is not retried forever.
-    takeover_retries: u8,
+    /// Where the taskbar takeover is, as Quick Access and the Helios menu show it.
+    pub takeover_phase: crate::takeover::Phase,
+    /// Guards this shell released on purpose; their exits are expected.
+    takeover_released: Vec<u64>,
+    takeover_events: UnboundedSender<(u64, crate::takeover::GuardEvent)>,
+    /// A blocked takeover (the hub's Helios mode has the taskbar) is tried again after this.
+    takeover_blocked_until: Option<std::time::Instant>,
     pub apps: Vec<AppEntry>,
     pub apps_loaded: bool,
     /// `shell:Recent`, newest first; read again each time Quick Access opens.
@@ -260,6 +269,31 @@ impl Store {
         })
         .detach();
 
+        let (takeover_events, mut guard_events) = unbounded::<(u64, crate::takeover::GuardEvent)>();
+        cx.spawn(async move |this, cx| {
+            while let Some((generation, event)) = guard_events.next().await {
+                if this.update(cx, |store, cx| store.takeover_event(generation, event, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        // Helios Recovery ran: the takeover stays off until the user turns it on again (which clears the marker).
+        let mut notice = notice;
+        if state.replace_taskbar && data_dir.join(crate::takeover::RECOVERED_FILE_NAME).exists() {
+            state.replace_taskbar = false;
+            let _ = state.save(&state_path);
+            notice = Some(
+                "Helios Recovery brought back the Windows taskbar, so Replace the Windows taskbar is off. Turn it on \
+                 again from Quick Access when you want it."
+                    .into(),
+            );
+        }
+        // A shell and guard that both died leave their record behind; with the takeover off nobody would adopt it.
+        if !state.replace_taskbar {
+            crate::takeover::recover_in_background(data_dir, &["--only-stale"]);
+        }
+
         let mut store = Self {
             projects: Vec::new(),
             project_read: 0,
@@ -272,7 +306,10 @@ impl Store {
             state_path,
             takeover: None,
             takeover_scale: 1.0,
-            takeover_retries: 0,
+            takeover_phase: crate::takeover::Phase::Off,
+            takeover_released: Vec::new(),
+            takeover_events,
+            takeover_blocked_until: None,
             apps: Vec::new(),
             apps_loaded: false,
             recent_files: Vec::new(),
@@ -462,51 +499,130 @@ impl Store {
         cx.emit(StoreEvent::Windowed);
     }
 
-    /// A started guard can still give up: it waits up to 3 s for a guard that is finishing an earlier takeover, then
-    /// exits. Look again after that and start another, a few times, before saying so.
-    fn check_takeover_later(&mut self, cx: &mut Context<Self>) {
-        const RETRIES: u8 = 3;
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(std::time::Duration::from_secs(4)).await;
-            let _ = this.update(cx, |store, cx| {
-                let Some(takeover) = store.takeover.as_mut() else { return };
-                if takeover.running() {
-                    store.takeover_retries = 0;
-                } else if store.takeover_retries < RETRIES {
-                    store.takeover_retries += 1;
-                    store.apply_takeover(store.takeover_scale, cx);
-                } else {
-                    store.takeover = None;
-                    store.takeover_retries = 0;
-                    store.notice =
-                        Some("Could not replace the Windows taskbar: the taskbar guard keeps exiting.".into());
-                    cx.emit(StoreEvent::Hub);
-                }
-            });
-        })
-        .detach();
+    fn data_dir(&self) -> PathBuf {
+        self.state_path.parent().map(Path::to_path_buf).unwrap_or_default()
+    }
+
+    fn set_takeover_phase(&mut self, phase: crate::takeover::Phase, cx: &mut Context<Self>) {
+        if self.takeover_phase != phase {
+            self.takeover_phase = phase;
+            cx.emit(StoreEvent::Takeover);
+        }
+    }
+
+    /// Releases the running guard (it restores Windows and exits; its exit is expected).
+    fn release_takeover(&mut self, cx: &mut Context<Self>) {
+        if let Some(takeover) = self.takeover.take() {
+            self.takeover_released.push(takeover.generation);
+            drop(takeover);
+            self.set_takeover_phase(crate::takeover::Phase::Restoring, cx);
+        }
     }
 
     /// Starts or stops replacing Explorer's taskbar to match the setting and the presentation.
     pub fn apply_takeover(&mut self, scale: f32, cx: &mut Context<Self>) {
+        use crate::takeover::Phase;
         self.takeover_scale = scale;
         let wanted = self.state.replace_taskbar && !self.state.windowed;
         let reserve = crate::takeover::reserve(&crate::theme::theme(cx).metrics, scale);
-        if let Some(current) = self.takeover.as_mut()
-            && (!wanted || current.reserve() != reserve || !current.running())
+        if self.takeover.as_ref().is_some_and(|current| !wanted || current.reserve() != reserve) {
+            self.release_takeover(cx);
+        }
+        if !wanted {
+            self.takeover_blocked_until = None;
+            if self.takeover.is_none() && matches!(self.takeover_phase, Phase::Blocked(_) | Phase::Preparing) {
+                self.set_takeover_phase(Phase::Off, cx);
+            }
+            return;
+        }
+        if self.takeover.is_some() || self.takeover_blocked_until.is_some_and(|until| std::time::Instant::now() < until)
         {
+            return;
+        }
+        match crate::takeover::Takeover::start(&self.data_dir(), reserve, self.takeover_events.clone()) {
+            Ok(takeover) => {
+                self.takeover = Some(takeover);
+                self.set_takeover_phase(Phase::Preparing, cx);
+            }
+            Err(error) => {
+                self.notice = Some(format!("Could not replace the Windows taskbar: {error}"));
+                self.set_takeover_phase(Phase::Blocked(error.to_string()), cx);
+                cx.emit(StoreEvent::Hub);
+            }
+        }
+    }
+
+    /// What the guard reported. Stale generations (a guard released long ago) only finish their restore.
+    fn takeover_event(&mut self, generation: u64, event: crate::takeover::GuardEvent, cx: &mut Context<Self>) {
+        use crate::takeover::{FailureBudget, GuardEvent, Phase, Reaction};
+        let current = self.takeover.as_ref().is_some_and(|t| t.generation == generation);
+        let asked = match self.takeover_released.iter().position(|&g| g == generation) {
+            Some(index) => {
+                if matches!(event, GuardEvent::Exited(_)) {
+                    self.takeover_released.remove(index);
+                }
+                true
+            }
+            None => false,
+        };
+        if !current && !asked {
+            return;
+        }
+        let mut budget = FailureBudget { failures: self.state.takeover_failures };
+        let reaction = crate::takeover::react(event, asked, &mut budget);
+        if budget.failures != self.state.takeover_failures {
+            self.state.takeover_failures = budget.failures;
+            self.save();
+        }
+        if current && matches!(event, GuardEvent::Exited(_)) {
+            // Gone on its own: nothing left to release.
             self.takeover = None;
         }
-        if wanted && self.takeover.is_none() {
-            let data_dir = self.state_path.parent().map(Path::to_path_buf).unwrap_or_default();
-            match crate::takeover::Takeover::start(&data_dir, reserve) {
-                Ok(takeover) => {
-                    self.takeover = Some(takeover);
-                    self.check_takeover_later(cx);
+        match reaction {
+            Reaction::Confirmed => {
+                self.takeover_blocked_until = None;
+                self.set_takeover_phase(Phase::Active, cx);
+            }
+            Reaction::Retry => {
+                self.release_takeover(cx);
+                self.set_takeover_phase(Phase::Preparing, cx);
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                    let _ = this.update(cx, |store, cx| store.apply_takeover(store.takeover_scale, cx));
+                })
+                .detach();
+            }
+            Reaction::Blocked(why) => {
+                self.release_takeover(cx);
+                self.takeover_blocked_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(30));
+                self.notice = Some(why.clone());
+                self.set_takeover_phase(Phase::Blocked(why), cx);
+                cx.emit(StoreEvent::Hub);
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_secs(31)).await;
+                    let _ = this.update(cx, |store, cx| store.apply_takeover(store.takeover_scale, cx));
+                })
+                .detach();
+            }
+            Reaction::TurnOff { why, windowed } => {
+                self.state.replace_taskbar = false;
+                self.save();
+                self.release_takeover(cx);
+                // A guard that died without restoring (killed) left its record: put Windows back from it now.
+                if matches!(event, GuardEvent::Exited(code) if ![0, 9, 10, 12].contains(&code)) {
+                    crate::takeover::recover_in_background(&self.data_dir(), &["--no-marker"]);
                 }
-                Err(error) => {
-                    self.notice = Some(format!("Could not replace the Windows taskbar: {error}"));
-                    cx.emit(StoreEvent::Hub);
+                eprintln!("helios-gpui-shell: {why}");
+                self.notice = Some(why);
+                self.set_takeover_phase(Phase::Off, cx);
+                cx.emit(StoreEvent::Hub);
+                if windowed && !self.state.windowed {
+                    cx.emit(StoreEvent::ReturnToWindows);
+                }
+            }
+            Reaction::Nothing => {
+                if self.takeover.is_none() {
+                    self.set_takeover_phase(Phase::Off, cx);
                 }
             }
         }
@@ -514,8 +630,42 @@ impl Store {
 
     pub fn toggle_replace_taskbar(&mut self, scale: f32, cx: &mut Context<Self>) {
         self.state.replace_taskbar = !self.state.replace_taskbar;
+        if self.state.replace_taskbar {
+            // Turned on by the user: a fresh start, whatever Recovery or a failure budget decided before.
+            let _ = std::fs::remove_file(self.data_dir().join(crate::takeover::RECOVERED_FILE_NAME));
+            self.state.takeover_failures = 0;
+            self.takeover_blocked_until = None;
+        }
         self.save();
         self.apply_takeover(scale, cx);
+    }
+
+    /// Return to Windows: the taskbar comes back, the setting is off, and Helios becomes a minimized window. The same
+    /// as Helios Recovery, from inside the shell.
+    pub fn return_to_windows(&mut self, cx: &mut Context<Self>) {
+        self.state.replace_taskbar = false;
+        self.save();
+        self.release_takeover(cx);
+        self.clear_summoner();
+        self.notice = Some(
+            "Back to Windows. Helios is a window now: F11 brings the desktop back, and Quick Access can replace the \
+             taskbar again."
+                .into(),
+        );
+        cx.emit(StoreEvent::Hub);
+        cx.emit(StoreEvent::ReturnToWindows);
+    }
+
+    /// Shows Windows' own taskbar for a moment (tray icons, the clock and notification flyouts) while Helios replaces
+    /// it. Without a takeover the taskbar is already there.
+    pub fn peek_taskbar(&mut self) -> bool {
+        match &self.takeover {
+            Some(takeover) if self.takeover_phase == crate::takeover::Phase::Active => {
+                takeover.peek();
+                true
+            }
+            _ => false,
+        }
     }
 
     pub fn request_present(&mut self, windowed: Option<bool>, cx: &mut Context<Self>) {

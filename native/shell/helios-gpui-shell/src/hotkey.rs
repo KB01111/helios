@@ -11,6 +11,10 @@ pub const MOD_WIN: u32 = 0x8;
 /// The default shortcut. Alt+Space is what launchers on Windows use; the window menu it replaces stays on
 /// Alt+Space in apps whenever Helios's shortcut is set to something else or turned off.
 pub const DEFAULT: &str = "alt-space";
+/// Return to Windows from anywhere: releases the taskbar takeover and puts the shell in a minimized window. A chord
+/// Windows does not use, registered with `RegisterHotKey`, so no other shortcut is swallowed.
+pub const RETURN_TO_WINDOWS: &str = "ctrl-alt-shift-w";
+pub const RETURN_TO_WINDOWS_LABEL: &str = "Ctrl+Alt+Shift+W";
 
 /// The in-window fallback shortcut when the system-wide shortcut is turned off, invalid, conflicts with a shell
 /// binding, or is already owned by another app.

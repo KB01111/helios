@@ -758,7 +758,7 @@ fn observe(bars_registered: usize, bars_wanted: usize) -> Observed {
 /// `helios-guard --recover` (and the guard with no arguments: Start's Helios Recovery, `helios-recover`): puts Windows
 /// back from every takeover record it can find, asks a live guard to let go first, and tells every owner to stop
 /// replacing the taskbar until the user turns it on again. Works with GPUI and WinUI both closed or broken.
-pub fn recover(record: Option<PathBuf>, quiet: bool, only_stale: bool) -> i32 {
+pub fn recover(record: Option<PathBuf>, quiet: bool, only_stale: bool, no_marker: bool) -> i32 {
     let records = match record {
         Some(path) => vec![path],
         None => data_dirs().into_iter().map(|dir| dir.join(RECORD_FILE_NAME)).collect(),
@@ -769,7 +769,7 @@ pub fn recover(record: Option<PathBuf>, quiet: bool, only_stale: bool) -> i32 {
         become_dpi_aware(&|m| write_log(path, m));
     }
     let started = Instant::now();
-    if !only_stale {
+    if !only_stale && !no_marker {
         // Owners read this when their guard ends or before they take over again.
         let marker = format!("{{\"atMs\":{},\"by\":\"recovery\"}}", now_ms());
         for path in &records {

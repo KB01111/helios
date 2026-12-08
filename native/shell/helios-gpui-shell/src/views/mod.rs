@@ -255,6 +255,10 @@ impl HomeView {
                         window.activate_window();
                     }
                 }
+                StoreEvent::ReturnToWindows => {
+                    this.store.update(cx, |store, cx| store.set_windowed(true, window, cx));
+                    window.minimize_window();
+                }
                 StoreEvent::Windowed => cx.notify(),
                 _ => {}
             }),

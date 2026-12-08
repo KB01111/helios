@@ -342,6 +342,7 @@ impl TopBar {
                 let readout = store.clone();
                 let home = store.clone();
                 let quick = store.clone();
+                let back = store.clone();
                 let quick_shortcut = {
                     let store = store.read(cx);
                     store.quick_access_hotkey.as_deref().or(store.quick_access_local_shortcut.as_deref())
@@ -364,11 +365,18 @@ impl TopBar {
                         if windowed { "Fill the screen (F11)" } else { "Show in a window (F11)" },
                         move |window, cx| window_mode.update(cx, |store, cx| store.toggle_windowed(window, cx)),
                     ),
+                    MenuItem::new(
+                        format!("Return to Windows ({})", crate::hotkey::RETURN_TO_WINDOWS_LABEL),
+                        move |_, cx| {
+                            back.update(cx, |store, cx| store.return_to_windows(cx));
+                        },
+                    ),
                     MenuItem::new("Exit the Helios desktop", |_, cx: &mut App| cx.quit()),
                 ]
             }
             BarMenu::Power => {
                 let display = store.clone();
+                let back = store.clone();
                 vec![
                     MenuItem::new("Lock", |_, _| {
                         let _ = win32::lock();
@@ -378,8 +386,16 @@ impl TopBar {
                             win32::display_off(hwnd);
                         }
                     }),
+                    // Windows' own Shut Down Windows dialog: sleep, restart, shut down, sign out and switch user, with
+                    // whatever the PC's policy allows. Helios does not reimplement any of them.
+                    MenuItem::new("Sleep, restart or shut down…", |_, _| {
+                        let _ = win32::shell_open(crate::system_search::SHUT_DOWN_DIALOG, None, None, None);
+                    }),
                     MenuItem::new("Power & battery settings…", |_, _| {
                         let _ = win32::shell_open("ms-settings:powersleep", None, None, None);
+                    }),
+                    MenuItem::new("Return to Windows", move |_, cx| {
+                        back.update(cx, |store, cx| store.return_to_windows(cx));
                     }),
                 ]
             }

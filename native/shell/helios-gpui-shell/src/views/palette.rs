@@ -42,6 +42,9 @@ enum Command {
     Telemetry,
     Windowed,
     ReplaceTaskbar,
+    ReturnToWindows,
+    /// Shows Windows' own taskbar for a moment while Helios replaces it (tray icons, the clock flyout).
+    TaskbarPeek,
     HeliosSettings,
     WindowsSettings,
     Lock,
@@ -152,6 +155,27 @@ fn commands(store: &Store) -> Vec<Entry<Row>> {
             "taskbar explorer hide replace shell panel",
             glyph::WINDOWED,
             Command::ReplaceTaskbar,
+        ),
+        command(
+            "Return to Windows",
+            &format!(
+                "The Windows taskbar comes back and Helios becomes a window ({})",
+                crate::hotkey::RETURN_TO_WINDOWS_LABEL
+            ),
+            "exit leave quit restore taskbar explorer escape recovery back windows desktop",
+            glyph::WINDOWED,
+            Command::ReturnToWindows,
+        ),
+        command(
+            "Taskbar and tray icons",
+            if store.takeover_phase == crate::takeover::Phase::Active {
+                "Shows the Windows taskbar until you leave it"
+            } else {
+                "The Windows taskbar is already showing"
+            },
+            "tray notification area system icons overflow clock calendar taskbar hidden icons",
+            glyph::WINDOWED,
+            Command::TaskbarPeek,
         ),
         command(
             "Helios settings",
@@ -461,6 +485,12 @@ impl Palette {
                 Command::Telemetry => store.toggle_telemetry(cx),
                 Command::Windowed => store.toggle_windowed(window, cx),
                 Command::ReplaceTaskbar => store.toggle_replace_taskbar(window.scale_factor(), cx),
+                Command::ReturnToWindows => store.return_to_windows(cx),
+                Command::TaskbarPeek => {
+                    if store.peek_taskbar() {
+                        store.clear_summoner();
+                    }
+                }
                 Command::HeliosSettings => store.open_settings(None, cx),
                 Command::WindowsSettings => match win32::shell_open("ms-settings:", None, None, None) {
                     Ok(()) => store.clear_summoner(),

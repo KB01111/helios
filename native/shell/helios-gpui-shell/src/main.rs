@@ -203,6 +203,32 @@ fn start_power(store: &gpui::Entity<store::Store>, cx: &mut App) {
     .detach();
 }
 
+/// Ctrl+Alt+Shift+W from any app: back to Windows (see `Store::return_to_windows`). Registered on a thread of its own,
+/// like the Quick Access shortcut, so it works with the shell in the background; Helios Recovery in Start covers a
+/// shell that no longer responds.
+fn start_return_to_windows(store: &gpui::Entity<store::Store>, cx: &mut App) {
+    let Ok(key) = hotkey::parse(hotkey::RETURN_TO_WINDOWS) else { return };
+    let (pressed, mut presses) = unbounded::<isize>();
+    match win32::start_hotkey(key, pressed) {
+        Ok(thread) => {
+            let weak = store.downgrade();
+            cx.spawn(async move |cx| {
+                let _thread = thread;
+                while presses.next().await.is_some() {
+                    if weak.update(cx, |store, cx| store.return_to_windows(cx)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+        Err(error) => eprintln!(
+            "helios-gpui-shell: {} is unavailable ({error}); Return to Windows stays in the Helios menu and Quick Access",
+            hotkey::RETURN_TO_WINDOWS_LABEL
+        ),
+    }
+}
+
 fn start_win_key(store: &gpui::Entity<store::Store>, cx: &mut App) {
     let (taps, mut tapped) = unbounded::<isize>();
     let mode = store.read(cx).state.win_key;
@@ -369,6 +395,7 @@ fn main() {
         std::mem::forget(window_events);
         start_quick_access(&store, cx);
         start_win_key(&store, cx);
+        start_return_to_windows(&store, cx);
         start_power(&store, cx);
         displays::start(&store, cx);
         // `HELIOS_SHELL_OPEN=quick-access` opens Quick Access at start, for screenshots and checks.
