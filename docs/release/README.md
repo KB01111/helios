@@ -42,7 +42,7 @@ Run **Actions → Promote to stable → Run workflow** with the preview's tag (`
 workflow stops at the first check that fails, before anything is published:
 
 1. The tag points at that SHA, the SHA is on master, the release is a published preview, and its `build-info.json`
-   names the same SHA and version.
+   names the same SHA and version and a real (not throwaway) signer.
 2. The latest completed *Windows build and tests* run on that exact SHA succeeded.
 3. The preview has an `acceptance-matrix.json` for that exact SHA, and every gate in
    [`acceptance-gates.json`](acceptance-gates.json) is a PASS with the evidence it accepts (see below).
@@ -54,11 +54,11 @@ workflow stops at the first check that fails, before anything is published:
 5. It rebuilds the Desktop package from that SHA, signs and timestamps it, and runs `signtool verify /pa`. That
    check uses the runner's default trust and imports nothing, so a certificate that a standard user's PC would not
    trust fails here.
-6. It writes `Helios.appinstaller` and checks that it names this release's MSIX, version, identity and publisher.
+6. It writes `Helios-Desktop.appinstaller` and checks that it names this release's MSIX, version, identity and publisher.
 7. Only then does it:
    - upload the stable files, removing the Xbox MSIX and any preview certificate from the release;
    - mark the release non-prerelease and **latest**;
-   - fetch `releases/latest/download/Helios.appinstaller` and confirm it serves the exact MSIX it signed.
+   - fetch `releases/latest/download/Helios-Desktop.appinstaller` and confirm it serves the exact MSIX it signed.
 
 ### One-time setup (maintainer)
 
@@ -95,10 +95,12 @@ A gate missing from the matrix is NOT RUN. A PASS does not count if any of these
 
 To prepare a promotion:
 
-1. Install the preview on disposable machines and run the gates:
-   - `Test-TakeoverRecovery.ps1 -Disposable`
-   - `Test-PackageLifecycle.ps1 -Disposable`
-   - the manual gates, following their titles
+1. Run the gates on disposable machines:
+   - `Test-PackageLifecycle.ps1 -Disposable -Previous <last stable Desktop msix> -Current <this preview's Desktop
+     msix>` on a **clean** machine without Helios. It installs and removes the packages itself, and stops (BLOCKED)
+     when Helios is already installed.
+   - On a second machine with the preview installed: `Test-TakeoverRecovery.ps1 -Disposable` and the manual gates,
+     following their titles.
 2. Merge the results into `acceptance-matrix.json` and run
    `./scripts/Test-AcceptanceMatrix.ps1 -Matrix acceptance-matrix.json -Sha <sha> -ForPromotion` locally.
 3. Upload it with `gh release upload v<v> acceptance-matrix.json`.
@@ -106,8 +108,8 @@ To prepare a promotion:
 
 ## Install, upgrade and rollback
 
-- **Install (stable):** open `Helios.appinstaller` from the latest release, or run
-  `.\Install-Helios.ps1 -AppInstaller https://github.com/KB01111/helios/releases/latest/download/Helios.appinstaller`
+- **Install (stable):** open `Helios-Desktop.appinstaller` from the latest release, or run
+  `.\Install-Helios.ps1 -AppInstaller https://github.com/KB01111/helios/releases/latest/download/Helios-Desktop.appinstaller`
   in an ordinary PowerShell window. Windows then checks the feed at launch (at most every 12 hours) and in the
   background, and updates in place.
 - **Preferences:** theme, shell state, tiling layouts and hub settings live in the package's `LocalState`.

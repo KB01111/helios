@@ -62,6 +62,9 @@ jobs:
           if (-not (Test-Path preview/build-info.json)) { throw 'The preview has no build-info.json.' }
           $info = Get-Content preview/build-info.json -Raw | ConvertFrom-Json
           if ($info.sha -ne $env:SHA -or $info.version -ne $env:VERSION) { throw "The preview was built from $($info.sha) as $($info.version)." }
+          # A throwaway-certificate preview is preview only, even if the real certificate exists by now: promote a
+          # preview that was signed with it.
+          if ($info.signer.throwaway -ne $false) { throw "$env:TAG was signed with a throwaway certificate and cannot become stable." }
 
       - name: CI is green on this exact SHA
         shell: pwsh
@@ -164,8 +167,8 @@ jobs:
           $msix = "artifacts/Helios-Desktop-$env:VERSION-x64.msix"
           ./scripts/Set-PackageChannel.ps1 -Manifest src/Helios.Launcher/Package.appxmanifest -Channel Desktop -Output "$env:RUNNER_TEMP/desktop.appxmanifest"
           ./scripts/New-AppInstaller.ps1 -Manifest "$env:RUNNER_TEMP/desktop.appxmanifest" -Version $env:VERSION `
-            -Repository $env:GITHUB_REPOSITORY -Output artifacts/Helios.appinstaller
-          [xml]$feed = Get-Content artifacts/Helios.appinstaller -Raw
+            -Repository $env:GITHUB_REPOSITORY -Output artifacts/Helios-Desktop.appinstaller
+          [xml]$feed = Get-Content artifacts/Helios-Desktop.appinstaller -Raw
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $msix))
           try {
@@ -194,8 +197,11 @@ jobs:
           gh release upload $env:TAG @files --clobber --repo $env:GITHUB_REPOSITORY
           if ($LASTEXITCODE -ne 0) { throw 'Could not upload the stable files.' }
           # Stable carries the Desktop package only: the Xbox channel and a preview certificate stay with previews.
+          $assets = @(gh release view $env:TAG --repo $env:GITHUB_REPOSITORY --json assets --jq '.assets[].name')
           foreach ($name in "Helios-Launcher-$env:VERSION-x64.msix", 'Helios-Preview.cer') {
-            gh release delete-asset $env:TAG $name --repo $env:GITHUB_REPOSITORY --yes 2>$null
+            if ($name -notin $assets) { continue }
+            gh release delete-asset $env:TAG $name --repo $env:GITHUB_REPOSITORY --yes
+            if ($LASTEXITCODE -ne 0) { throw "Could not remove $name; the release stays a preview." }
           }
           gh release edit $env:TAG --repo $env:GITHUB_REPOSITORY --title "Helios $env:VERSION" --prerelease=false --latest
           if ($LASTEXITCODE -ne 0) { throw 'Could not mark the release stable.' }
@@ -203,7 +209,7 @@ jobs:
       - name: The published feed serves this build
         shell: pwsh
         run: |
-          $feedUrl = "https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download/Helios.appinstaller"
+          $feedUrl = "https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download/Helios-Desktop.appinstaller"
           $hash = (Get-FileHash "artifacts/Helios-Desktop-$env:VERSION-x64.msix").Hash
           for ($attempt = 1; $attempt -le 10; $attempt++) {
             try {

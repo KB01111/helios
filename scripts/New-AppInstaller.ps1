@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Writes Helios.appinstaller for a stable release, so installed copies update themselves.
+Writes Helios-Desktop.appinstaller for a stable release, so installed copies update themselves.
 
 .DESCRIPTION
 The file points at the versioned Desktop MSIX (Helios-Desktop-<version>-x64.msix) of this release and is itself
@@ -35,7 +35,7 @@ $identity = $package.Package.Identity
 if (-not $identity.Name -or -not $identity.Publisher) { throw 'The manifest has no package identity.' }
 
 $base = "https://github.com/$Repository/releases"
-$self = "$base/latest/download/Helios.appinstaller"
+$self = "$base/latest/download/Helios-Desktop.appinstaller"
 $msix = "$base/download/v$Version/Helios-Desktop-$Version-x64.msix"
 $escape = { param($text) [Security.SecurityElement]::Escape($text) }
 
@@ -52,4 +52,4 @@ $xml = @"
 </AppInstaller>
 "@
 Set-Content -Path $Output -Value $xml -Encoding utf8
-Write-Host "Helios.appinstaller: $msix"
+Write-Host "Helios-Desktop.appinstaller: $msix"

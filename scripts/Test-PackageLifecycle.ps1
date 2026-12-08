@@ -7,10 +7,12 @@ acceptance gate. Run it only on a disposable machine or VM.
 Give it two signed Desktop packages with the same identity and signer: -Previous (the last stable) and -Current
 (the candidate). With Helios not installed, it:
 
-  clean-install          installs -Previous and checks the installed version
+  clean-install          installs -Current, the candidate, on the clean machine and checks the installed version
+                         (then removes it and installs -Previous for the update steps)
   standard-user-install  passes only when that install ran unelevated with Developer Mode off
-  interrupted-update     offers a truncated copy of -Current (it must fail), then cancels a real update part way;
-                         either way one whole version stays installed and the preferences survive
+  interrupted-update     offers a truncated copy of -Current (it must fail), then kills the installing process while
+                         an update to -Current is under way; either way one whole version stays installed and the
+                         preferences survive. BLOCKED when the update finished before it could be interrupted
   upgrade                updates to -Current in place; the preferences survive
   rollback               goes back to -Previous with -ForceUpdateFromAnyVersion; the preferences survive
   uninstall              removes the package; nothing of Helios keeps running and the taskbar is visible
@@ -20,7 +22,8 @@ plus a marker the script writes, compared by hash. The report is JSON whose "gat
 matrix (scripts/Test-AcceptanceMatrix.ps1); add the environment and artifact links there.
 
 It changes installed packages and so refuses to run without -Disposable. Exit codes: 0 every step passed, 1 a step
-failed, 2 refused, 3 blocked (Helios already installed, or the packages do not fit together).
+failed, 2 refused, 3 a step or the whole run was blocked (Helios already installed, the packages do not fit together,
+an elevated run, or an update that could not be interrupted).
 
 .EXAMPLE
 ./scripts/Test-PackageLifecycle.ps1 -Disposable -Previous Helios-Desktop-0.5.2-x64.msix -Current Helios-Desktop-0.5.3-x64.msix -Report lifecycle.json
@@ -74,6 +77,7 @@ function Add-Gate([string] $id, [string] $result, [string] $steps, [double] $mil
     $gates.Add([ordered]@{ id = $id; result = $result; steps = $steps; measured = "$([math]::Round($milliseconds)) ms"; notes = $notes })
     Write-Output ('{0,-22} {1,-8} {2,7:n0} ms  {3}' -f $id, $result, $milliseconds, $notes)
     if ($result -eq 'FAIL') { $script:verdict = 1 }
+    elseif ($result -eq 'BLOCKED' -and $script:verdict -eq 0) { $script:verdict = 3 }
 }
 
 function Write-Report {
@@ -131,17 +135,28 @@ function Measure-Step([scriptblock] $step) {
     [pscustomobject]@{ Problem = $problem; Milliseconds = $watch.Elapsed.TotalMilliseconds }
 }
 
-# 1. Clean install, and whether it proved a standard-user install.
+# 1. Clean install of the candidate, and whether it proved a standard-user install.
 $step = Measure-Step {
-    Add-AppxPackage -Path $Previous
+    Add-AppxPackage -Path $Current
     $installed = Get-Installed
-    if (-not $installed -or [version]$installed.Version -ne $old.Version) { return "installed version is $($installed.Version), not $($old.Version)" }
+    if (-not $installed -or [version]$installed.Version -ne $new.Version) { return "installed version is $($installed.Version), not $($new.Version)" }
 }
-Add-Gate 'clean-install' $(if ($step.Problem) { 'FAIL' } else { 'PASS' }) "Add-AppxPackage $(Split-Path $Previous -Leaf) on a machine without Helios" $step.Milliseconds $step.Problem
+Add-Gate 'clean-install' $(if ($step.Problem) { 'FAIL' } else { 'PASS' }) "Add-AppxPackage $(Split-Path $Current -Leaf) on a machine without Helios" $step.Milliseconds $step.Problem
 if ($step.Problem) { Write-Report; exit 1 }
 $standard = if ($elevated) { 'BLOCKED' } elseif ($developerMode) { 'BLOCKED' } else { 'PASS' }
 Add-Gate 'standard-user-install' $standard 'The clean install above, run unelevated with Developer Mode off' $step.Milliseconds $(
     if ($elevated) { 'ran elevated: rerun as a standard user' } elseif ($developerMode) { 'Developer Mode is on: turn it off and rerun' } else { '' })
+
+# The update steps start from the previous stable.
+try {
+    Get-Installed | Remove-AppxPackage
+    Add-AppxPackage -Path $Previous
+    if ([version](Get-Installed).Version -ne $old.Version) { throw "installed version is $((Get-Installed).Version)" }
+} catch {
+    Write-Output "Could not set up $($old.Version) for the update steps: $($_.Exception.Message)"
+    Write-Report
+    exit 1
+}
 
 # Preferences: a marker plus whatever the app keeps in LocalState.
 $state = Get-LocalState
@@ -149,7 +164,8 @@ New-Item -ItemType Directory -Force $state | Out-Null
 @{ written = (Get-Date).ToString('o'); by = 'Test-PackageLifecycle' } | ConvertTo-Json | Set-Content (Join-Path $state 'lifecycle-marker.json')
 $preferences = Get-Preferences
 
-# 2. An update that never completes: a damaged download, then a real update cancelled part way.
+# 2. An update that never completes: a damaged download, then a real update whose installer is killed part way.
+$interrupted = $null
 $step = Measure-Step {
     $damaged = Join-Path ([IO.Path]::GetTempPath()) "helios-damaged-$PID.msix"
     $bytes = [IO.File]::ReadAllBytes($Current)
@@ -160,9 +176,23 @@ $step = Measure-Step {
         if (-not $failed) { return 'a truncated package installed' }
     } finally { Remove-Item $damaged -Force -ErrorAction SilentlyContinue }
     if ([version](Get-Installed).Version -ne $old.Version) { return 'the damaged update changed the installed version' }
-    $job = Start-Job { param($path) Import-Module Appx -ErrorAction SilentlyContinue; Add-AppxPackage -Path $path -ForceApplicationShutdown } -ArgumentList $Current
-    Start-Sleep -Milliseconds 400
+    $started = Join-Path ([IO.Path]::GetTempPath()) "helios-update-started-$PID"
+    Remove-Item $started -ErrorAction SilentlyContinue
+    $job = Start-Job {
+        param($path, $marker)
+        Import-Module Appx -ErrorAction SilentlyContinue
+        Set-Content $marker 'started'
+        Add-AppxPackage -Path $path -ForceApplicationShutdown
+    } -ArgumentList $Current, $started
+    $deadline = [Diagnostics.Stopwatch]::StartNew()
+    while (-not (Test-Path $started) -and $job.State -eq 'Running' -and $deadline.ElapsedMilliseconds -lt 30000) { Start-Sleep -Milliseconds 20 }
+    Start-Sleep -Milliseconds 300
+    # Only an installer still running when it is killed is an interruption; anything else is reported as such.
+    $script:interrupted = (Test-Path $started) -and $job.State -eq 'Running'
+    $errors = @($job.ChildJobs | ForEach-Object { $_.Error } | ForEach-Object { "$_" })
     Stop-Job $job; Remove-Job $job -Force
+    Remove-Item $started -ErrorAction SilentlyContinue
+    if ($errors -and -not $script:interrupted) { return "the update failed on its own: $($errors -join '; ')" }
     Start-Sleep -Seconds 2
     $installed = Get-Installed
     if (-not $installed) { return 'no version is installed after the cancelled update' }
@@ -170,7 +200,9 @@ $step = Measure-Step {
     if ($installed.Status -ne 'Ok') { return "package status is $($installed.Status)" }
     Test-Preferences $preferences
 }
-Add-Gate 'interrupted-update' $(if ($step.Problem) { 'FAIL' } else { 'PASS' }) 'Offer a truncated copy of -Current (must fail), then cancel Add-AppxPackage of -Current after 400 ms; check one whole version and the preferences' $step.Milliseconds $step.Problem
+$result = if ($step.Problem) { 'FAIL' } elseif (-not $interrupted) { 'BLOCKED' } else { 'PASS' }
+$notes = if ($step.Problem) { $step.Problem } elseif (-not $interrupted) { 'the update finished (or never started) before the installer could be killed; rerun' } else { '' }
+Add-Gate 'interrupted-update' $result 'Offer a truncated copy of -Current (must fail), then kill the process running Add-AppxPackage of -Current 300 ms after it starts; check one whole version and the preferences' $step.Milliseconds $notes
 
 # 3. Upgrade in place (or confirm it if the cancelled update had already finished).
 $step = Measure-Step {

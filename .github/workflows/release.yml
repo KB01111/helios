@@ -121,7 +121,7 @@ jobs:
           Remove-Item $pfx -Force
           Copy-Item scripts/Install-Helios.ps1 artifacts/Install-Helios.ps1
           # What promote-stable.yml checks against: the exact commit, the signer and each package's hash. No update
-          # feed here; only a promoted stable release publishes Helios.appinstaller.
+          # feed here; only a promoted stable release publishes Helios-Desktop.appinstaller.
           [ordered]@{
             version = $env:VERSION
             sha = $env:GITHUB_SHA

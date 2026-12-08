@@ -176,14 +176,35 @@ function Start-Takeover([string]$kind = 'desktop') {
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $guardProcess = Start-Guard $owner $events $kind
     $acked = $events.ackHandle.WaitOne($BudgetMilliseconds + 4000)
-    @{ owner = $owner; guard = $guardProcess; events = $events; ackMs = $watch.ElapsedMilliseconds; acked = $acked }
+    $ackMs = $watch.ElapsedMilliseconds
+    # Verified from outside too: a guard that never took over would make every "restored" check pass trivially.
+    $ready = $acked -and $null -ne (Wait-Until { (Test-Active) -and (Test-Path $record) } 2000)
+    @{ owner = $owner; guard = $guardProcess; events = $events; ackMs = $ackMs; acked = $acked; ready = $ready }
 }
 
-function Invoke-Recover([string[]]$extra) {
-    $process = Start-Process -FilePath $Guard -ArgumentList (@('--recover', '--quiet', '--record', "`"$record`"") + $extra) -PassThru
+# Fails the scenario (and cleans up) when its takeover never became active; returns whether it may go on.
+function Confirm-Takeover($t, [string]$name) {
+    if ($t.ready) { return $true }
+    Add-Result $name $false $null "the takeover never became active (acked=$($t.acked)); nothing to recover from"
+    $t.events.releaseHandle.Set() | Out-Null
+    if (-not $t.guard.WaitForExit(10000)) { Stop-Quietly $t.guard }
+    Stop-Quietly $t.owner
+    return $false
+}
+
+# -Discover leaves out --record, so the guard has to find the journal the way Helios Recovery does (HELIOS_DATA_DIR
+# here, then the package and %LOCALAPPDATA% folders).
+function Invoke-Recover([string[]]$extra, [switch]$Discover) {
+    $arguments = @('--recover', '--quiet') + $(if ($Discover) { @() } else { @('--record', "`"$record`"") }) + $extra
+    $previous = $env:HELIOS_DATA_DIR
+    $env:HELIOS_DATA_DIR = $data
+    try { $process = Start-Process -FilePath $Guard -ArgumentList $arguments -PassThru }
+    finally { $env:HELIOS_DATA_DIR = $previous }
     $process.WaitForExit(40000) | Out-Null
     $process
 }
+
+function Test-Budget($ms) { $null -ne $ms -and $ms -le $BudgetMilliseconds }
 
 $scenarios = [ordered]@{
     'start-ack' = {
@@ -205,6 +226,7 @@ $scenarios = [ordered]@{
     }
     'owner-killed' = {
         $t = Start-Takeover
+        if (-not (Confirm-Takeover $t 'owner-killed')) { return }
         Stop-Quietly $t.owner
         $ms = Wait-Until { Test-Restored $original.state } 15000
         $t.guard.WaitForExit(10000) | Out-Null
@@ -212,6 +234,7 @@ $scenarios = [ordered]@{
     }
     'guard-killed' = {
         $t = Start-Takeover
+        if (-not (Confirm-Takeover $t 'guard-killed')) { return }
         Stop-Quietly $t.guard
         $watch = [Diagnostics.Stopwatch]::StartNew()
         $recover = Invoke-Recover @('--no-marker')
@@ -222,6 +245,7 @@ $scenarios = [ordered]@{
     }
     'guard-killed-adopt' = {
         $t = Start-Takeover
+        if (-not (Confirm-Takeover $t 'guard-killed-adopt')) { return }
         Stop-Quietly $t.guard
         $events = New-Events
         $next = Start-Guard $t.owner $events
@@ -229,15 +253,16 @@ $scenarios = [ordered]@{
         $events.releaseHandle.Set() | Out-Null
         $ms = Wait-Until { Test-Restored $original.state } 15000
         $next.WaitForExit(10000) | Out-Null
-        Add-Result 'guard-killed-adopt' ($acked -and $null -ne $ms) $ms "adopted and restored the original state $($original.state)"
+        Add-Result 'guard-killed-adopt' ($acked -and (Test-Budget $ms)) $ms "adopted and restored the original state $($original.state)"
         Stop-Quietly $t.owner
     }
     'both-dead' = {
         $t = Start-Takeover
+        if (-not (Confirm-Takeover $t 'both-dead')) { return }
         Stop-Quietly $t.guard
         Stop-Quietly $t.owner
         $watch = [Diagnostics.Stopwatch]::StartNew()
-        $recover = Invoke-Recover @()
+        $recover = Invoke-Recover @() -Discover
         $ms = Wait-Until { Test-Restored $original.state } 15000
         $total = if ($null -ne $ms) { $watch.ElapsedMilliseconds } else { $null }
         $marker = Test-Path (Join-Path $data 'taskbar-recovered.json')
@@ -246,6 +271,7 @@ $scenarios = [ordered]@{
     }
     'both-dead-next-start' = {
         $t = Start-Takeover
+        if (-not (Confirm-Takeover $t 'both-dead-next-start')) { return }
         Stop-Quietly $t.guard
         Stop-Quietly $t.owner
         Start-Sleep -Milliseconds 200
@@ -257,6 +283,7 @@ $scenarios = [ordered]@{
     }
     'explorer-restart' = {
         $t = Start-Takeover
+        if (-not (Confirm-Takeover $t 'explorer-restart')) { return }
         $before = [HeliosTaskbarProbe]::Tray()
         Get-Process explorer -ErrorAction SilentlyContinue | Stop-Process -Force
         # Windows restarts the shell by itself (AutoRestartShell); start it if it has not within 10 s.
@@ -279,26 +306,30 @@ $scenarios = [ordered]@{
         $t.events.releaseHandle.Set() | Out-Null
         $ms = Wait-Until { Test-Restored ($original.state -bor 1) } 15000
         $t.guard.WaitForExit(10000) | Out-Null
-        Add-Result 'autohide-was-on' ($t.acked -and $null -ne $ms) $ms 'auto-hide stays on after the restore'
+        Add-Result 'autohide-was-on' ($t.acked -and (Test-Budget $ms)) $ms 'auto-hide stays on after the restore'
         Stop-Quietly $t.owner
         [HeliosTaskbarProbe]::SetState($original.state)
         Start-Sleep -Milliseconds 300
     }
     'user-changed' = {
-        if (($original.state -band 1) -eq 1) {
-            Add-Result 'user-changed' $true 0 'skipped: auto-hide was on before the run, so there is no user change to simulate'
-            return
-        }
+        # Start from auto-hide off, so there is a user change to make (the finally block puts the original back).
+        $baseline = $original.state -band (-bnot 1)
+        [HeliosTaskbarProbe]::SetState($baseline)
+        Start-Sleep -Milliseconds 300
         $t = Start-Takeover
-        [HeliosTaskbarProbe]::SetState($original.state)  # The user turns auto-hide off in Settings.
+        if (-not (Confirm-Takeover $t 'user-changed')) { [HeliosTaskbarProbe]::SetState($original.state); return }
+        [HeliosTaskbarProbe]::SetState($baseline)  # The user turns auto-hide off in Settings.
         $watch = [Diagnostics.Stopwatch]::StartNew()
         $exited = $t.guard.WaitForExit(10000)
         $ms = Wait-Until { [HeliosTaskbarProbe]::TaskbarVisible() -and -not (Test-Path $record) } 10000
-        $kept = [HeliosTaskbarProbe]::State() -eq $original.state
-        Add-Result 'user-changed' ($exited -and $t.guard.ExitCode -eq 9 -and $kept -and $null -ne $ms) $watch.ElapsedMilliseconds `
+        $total = if ($null -ne $ms) { $watch.ElapsedMilliseconds } else { $null }
+        $kept = [HeliosTaskbarProbe]::State() -eq $baseline
+        Add-Result 'user-changed' ($exited -and $t.guard.ExitCode -eq 9 -and $kept -and (Test-Budget $total)) $total `
             "exit=$(if ($exited) { $t.guard.ExitCode } else { 'running' }) userStateKept=$kept"
         Stop-Quietly $t.guard
         Stop-Quietly $t.owner
+        [HeliosTaskbarProbe]::SetState($original.state)
+        Start-Sleep -Milliseconds 300
     }
     'rapid-toggles' = {
         $times = @()
@@ -309,7 +340,7 @@ $scenarios = [ordered]@{
             $ms = Wait-Until { Test-Restored $original.state } 15000
             $t.guard.WaitForExit(10000) | Out-Null
             Stop-Quietly $t.owner
-            $ok = $ok -and $t.acked -and $null -ne $ms
+            $ok = $ok -and $t.ready -and (Test-Budget $ms)
             $times += $ms
         }
         $max = ($times | Measure-Object -Maximum).Maximum
@@ -317,6 +348,7 @@ $scenarios = [ordered]@{
     }
     'competing-owners' = {
         $desktop = Start-Takeover 'desktop'
+        if (-not (Confirm-Takeover $desktop 'competing-owners')) { return }
         $hubOwner = Start-Owner
         $hubEvents = New-Events
         $watch = [Diagnostics.Stopwatch]::StartNew()
@@ -332,7 +364,7 @@ $scenarios = [ordered]@{
         $hubEvents.releaseHandle.Set() | Out-Null
         $ms = Wait-Until { Test-Restored $original.state } 15000
         $hub.WaitForExit(10000) | Out-Null
-        Add-Result 'competing-owners' ($refused -and $stillActive -and $hubAcked -and $null -ne $ms) $refusedMs `
+        Add-Result 'competing-owners' ($refused -and (Test-Budget $refusedMs) -and $stillActive -and $hubAcked -and (Test-Budget $ms)) $refusedMs `
             "hub refused in $refusedMs ms while Desktop stayed active; hub took over after Desktop let go"
         Stop-Quietly $desktop.owner
         Stop-Quietly $hubOwner

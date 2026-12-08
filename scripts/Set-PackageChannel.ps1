@@ -29,7 +29,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $path = (Resolve-Path $Manifest).Path
-$target = if ($Output) { [IO.Path]::GetFullPath($Output) } else { $path }
+$target = if ($Output) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Output) } else { $path }
 $bytes = [IO.File]::ReadAllBytes($path)
 $bom = $bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF
 $text = [Text.Encoding]::UTF8.GetString($bytes, $(if ($bom) { 3 } else { 0 }), $bytes.Length - $(if ($bom) { 3 } else { 0 }))

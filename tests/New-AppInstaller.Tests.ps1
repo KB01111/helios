@@ -8,7 +8,7 @@ try {
     [xml]$file = Get-Content $output -Raw
     $root = $file.AppInstaller
     if ($root.Version -ne '0.5.7.0') { throw "Unexpected file version $($root.Version)." }
-    if ($root.Uri -ne 'https://github.com/owner/helios-xbox/releases/latest/download/Helios.appinstaller') {
+    if ($root.Uri -ne 'https://github.com/owner/helios-xbox/releases/latest/download/Helios-Desktop.appinstaller') {
         throw "The appinstaller must point at its stable latest URL, not $($root.Uri)."
     }
     $main = $root.MainPackage
