@@ -34,6 +34,15 @@ public sealed class TilingFixtureTests
     [Fact]
     public void ThereAreFixtures() => Assert.NotEmpty(Fixtures());
 
+    /// <summary>The hub's tiler and Helios Desktop's take the same mutex, so the two never tile at once.</summary>
+    [Fact]
+    public void BothTilersShareOneSessionMutex()
+    {
+        string root = Path.GetFullPath(Path.Combine(FixtureFolder(), "..", "..", ".."));
+        string rust = File.ReadAllText(Path.Combine(root, "native", "shell", "helios-gpui-shell", "src", "tiler_win32.rs"));
+        Assert.Contains($"pub const MUTEX_NAME: &str = r\"{TilingPolicy.SessionMutexName}\";", rust);
+    }
+
     [Theory]
     [MemberData(nameof(Fixtures))]
     public void FixtureMatches(string name)

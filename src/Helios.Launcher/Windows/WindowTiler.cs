@@ -56,6 +56,8 @@ internal sealed partial class WindowTiler : IDisposable
     private readonly DispatcherQueueTimer _verify;
     private readonly uint _ownProcess = (uint)Environment.ProcessId;
     private bool _active, _paused, _border = true;
+    /// <summary>Held while this tiler runs; Helios Desktop's tiler takes the same one, so only one tiles.</summary>
+    private Mutex? _session;
     private TilingLayout _layout = TilingLayout.Dwindle;
     private TilingGaps _gaps = TilingGaps.Small;
     private uint _accent = 0x006BB8FF;
@@ -97,6 +99,12 @@ internal sealed partial class WindowTiler : IDisposable
 
     internal bool IsActive => _active;
 
+    /// <summary>
+    /// Helios Desktop's tiler holds the session (<see cref="TilingPolicy.SessionMutexName"/>), so this one stays off
+    /// and tries again on the next <see cref="Configure"/>.
+    /// </summary>
+    internal bool HeldByDesktop { get; private set; }
+
     /// <summary>Windows currently tiled, across every monitor.</summary>
     internal int Count => _managed.Count;
 
@@ -112,13 +120,25 @@ internal sealed partial class WindowTiler : IDisposable
         _accent = color;
         if (active != _active)
         {
+            if (active && !TakeSession())
+            {
+                HeldByDesktop = true;
+                return;
+            }
+            HeldByDesktop = false;
             _active = active;
             if (active)
+            {
                 Start();
+            }
             else
+            {
                 Stop();
+                ReleaseSession();
+            }
             return;
         }
+        HeldByDesktop = false;
         if (!_active)
             return;
         if (relayout)
@@ -244,6 +264,45 @@ internal sealed partial class WindowTiler : IDisposable
     {
         _active = false;
         Stop();
+        ReleaseSession();
+    }
+
+    /// <summary>Takes the session's tiling mutex, unless Helios Desktop's tiler has it. Called on the UI thread only.</summary>
+    private bool TakeSession()
+    {
+        if (_session is not null)
+            return true;
+        var mutex = new Mutex(false, TilingPolicy.SessionMutexName);
+        try
+        {
+            if (!mutex.WaitOne(0))
+            {
+                mutex.Dispose();
+                return false;
+            }
+        }
+        catch (AbandonedMutexException)
+        {
+            // The last holder died without letting go; the mutex is now ours.
+        }
+        _session = mutex;
+        return true;
+    }
+
+    private void ReleaseSession()
+    {
+        if (_session is not { } mutex)
+            return;
+        _session = null;
+        try
+        {
+            mutex.ReleaseMutex();
+        }
+        catch (ApplicationException)
+        {
+            // Not held by this thread: nothing to release.
+        }
+        mutex.Dispose();
     }
 
     // ---- Lifecycle ----

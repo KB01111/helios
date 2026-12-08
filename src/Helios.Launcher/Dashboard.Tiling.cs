@@ -103,6 +103,9 @@ public sealed partial class Dashboard
             return;
         bool xbox = XboxMode.IsActive() == true;
         TilingMessage.Text = !_preferences.Tiling ? "App windows open the way Windows places them."
+            : _tiler?.HeldByDesktop == true
+                ? (_desktopTiling is { } desktop && ReferenceEquals(desktop.Link, _shellLink) ? desktop.State.Describe() + " " : "")
+                  + "The hub's tiling waits while Helios Desktop tiles. Turn tiling off in Helios Desktop's Quick Access to tile from here."
             : TilingActive ? TilingPolicy.Describe(_preferences.Layout)
             : xbox ? "Tiling starts again when the PC wakes."
             : "Tiling starts when you enter Xbox mode. Turn on desktop tiling to use it here too.";
