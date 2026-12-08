@@ -566,6 +566,7 @@ fn window_pid(window: HWND) -> u32 {
 fn primary_monitor() -> Option<Rect> {
     // SAFETY: monitor queries.
     unsafe {
+        // Windows puts the primary monitor's top-left corner at (0, 0) of the virtual screen, so that point always lies on it.
         let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
         let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
         GetMonitorInfoW(monitor, &mut info).as_bool().then(|| rect(info.rcMonitor))
