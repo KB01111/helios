@@ -33,7 +33,8 @@
     <!-- Blue Space type: the GPUI shell's bundled Inter and JetBrains Mono (SIL OFL 1.1), so both shells render the same faces. -->
     <Content Include="..\..\native\shell\helios-gpui-shell\assets\fonts\*.ttf" Link="Assets\Fonts\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\native\shell\helios-gpui-shell\assets\fonts\*-LICENSE.txt" Link="Assets\Fonts\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="CustomCapability.SCCD" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Xbox channel only: the Desktop package (HeliosChannel=Desktop, scripts/Set-PackageChannel.ps1) has no custom capability to describe. -->
+    <Content Include="CustomCapability.SCCD" CopyToOutputDirectory="PreserveNewest" Condition="'$(HeliosChannel)' != 'Desktop'" />
   </ItemGroup>
 
   <ItemGroup>

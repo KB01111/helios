@@ -1,0 +1,42 @@
+<#
+.SYNOPSIS
+Builds the Helios Launcher MSIX for one channel and checks what is in it.
+
+.DESCRIPTION
+Desktop is the stable everyday package: no Xbox custom capability, so it installs as a standard user with
+Developer Mode off. Xbox is the preview package that can be the Xbox mode home app. Both come from
+src/Helios.Launcher: the Desktop build runs scripts/Set-PackageChannel.ps1 over Package.appxmanifest for the
+duration of the build (the original is put back afterwards) and leaves CustomCapability.SCCD out. Build Helios Core
+and Desktop first (scripts/Build-Native.ps1 -Desktop). The package is unsigned; signing is the release workflows' job.
+
+.EXAMPLE
+./scripts/Build-Package.ps1 -Channel Desktop -Output artifacts/Helios-Desktop-0.5.3-x64.msix
+#>
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][ValidateSet('Desktop', 'Xbox')][string] $Channel,
+    [Parameter(Mandatory)][string] $Output
+)
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot -Parent
+$project = Join-Path $root 'src/Helios.Launcher/Helios.Launcher.csproj'
+$manifest = Join-Path $root 'src/Helios.Launcher/Package.appxmanifest'
+$packages = Join-Path $root 'src/Helios.Launcher/AppPackages'
+$original = [IO.File]::ReadAllBytes($manifest)
+try {
+    if (Test-Path $packages) { Remove-Item $packages -Recurse -Force }
+    & (Join-Path $PSScriptRoot 'Set-PackageChannel.ps1') -Manifest $manifest -Channel $Channel -Output $manifest
+    dotnet build $project -c Release -p:Platform=x64 -p:HeliosChannel=$Channel -p:SelfContained=true `
+        -p:WindowsAppSDKSelfContained=true -p:GenerateAppxPackageOnBuild=true -p:AppxBundle=Never `
+        -p:UapAppxPackageBuildMode=SideloadOnly -p:AppxSymbolPackageEnabled=false
+    if ($LASTEXITCODE -ne 0) { throw "The $Channel package build failed ($LASTEXITCODE)." }
+} finally {
+    [IO.File]::WriteAllBytes($manifest, $original)
+}
+$built = @(Get-ChildItem $packages -Recurse -Filter 'Helios.Launcher_*_x64.msix')
+if ($built.Count -ne 1) { throw "Expected one launcher MSIX, found $($built.Count)." }
+$folder = Split-Path $Output -Parent
+if ($folder) { New-Item -ItemType Directory -Force $folder | Out-Null }
+Copy-Item $built[0].FullName $Output -Force
+& (Join-Path $PSScriptRoot 'Test-PackageContents.ps1') -Package $Output -Channel $Channel
