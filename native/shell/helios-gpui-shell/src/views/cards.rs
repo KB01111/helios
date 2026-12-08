@@ -240,7 +240,7 @@ fn project_row(
                     glyph::EXPLORER,
                     "Open in File Explorer",
                     move |_, _| {
-                        let _ = win32::shell_open(&explorer.display().to_string(), None, None, None);
+                        let _ = win32::shell_open(&explorer, None, None, None);
                     },
                 ))
                 .child(icon_button(

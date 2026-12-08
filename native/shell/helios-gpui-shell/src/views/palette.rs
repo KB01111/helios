@@ -1,5 +1,6 @@
 //! Quick Access: the keyboard palette for what you do all day. One field searches apps, open windows, pinned
-//! project folders and Helios commands; Enter runs the selected result. It opens from anywhere with the
+//! project folders, recent files, Helios commands and Windows Settings pages (`crate::system_search`); Enter runs the
+//! selected result. It opens from anywhere with the
 //! `quickAccessShortcut` (Alt+Space by default), and Escape hands the foreground back to the app it came from.
 //! Only "Helios settings" starts the WinUI hub; everything else happens here. Ranking lives in `crate::palette`.
 
@@ -51,7 +52,11 @@ enum Target {
     App(AppEntry),
     Window(TaskWindow),
     Project(PathBuf),
+    /// A `shell:Recent` shortcut.
+    File(PathBuf),
     Command(Command),
+    /// An `ms-settings:` URI.
+    Setting(&'static str),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -233,7 +238,36 @@ fn project_entries(store: &Store) -> Vec<Entry<Row>> {
         .collect()
 }
 
-/// Everything the palette can search, and the shorter list it shows before you type.
+fn recent_file_entries(store: &Store) -> Vec<Entry<Row>> {
+    store
+        .recent_files
+        .iter()
+        .map(|file| {
+            let source = file.link.display().to_string();
+            let key = file.icon_key();
+            Entry {
+                kind: Kind::File,
+                title: file.name.clone(),
+                detail: "Recent file".into(),
+                keywords: "recent file document".into(),
+                target: Row { target: Target::File(file.link.clone()), glyph: Glyph::Shell { key, source } },
+            }
+        })
+        .collect()
+}
+
+fn settings_entries() -> impl Iterator<Item = Entry<Row>> {
+    crate::system_search::SETTINGS_PAGES.iter().map(|page| Entry {
+        kind: Kind::Setting,
+        title: page.title.into(),
+        detail: "Windows Settings".into(),
+        keywords: format!("settings {}", page.keywords),
+        target: Row { target: Target::Setting(page.uri), glyph: Glyph::Static(glyph::SETTINGS) },
+    })
+}
+
+/// Everything the palette can search, and the shorter list it shows before you type. Recent files and Settings pages
+/// only appear once you type, as in the Start menu's search.
 fn candidates(store: &Store, query: &str) -> Vec<Entry<Row>> {
     let mut entries = window_entries(store);
     entries.extend(project_entries(store));
@@ -243,6 +277,8 @@ fn candidates(store: &Store, query: &str) -> Vec<Entry<Row>> {
     } else {
         entries.extend(commands(store));
         entries.extend(store.apps.iter().map(app_entry));
+        entries.extend(recent_file_entries(store));
+        entries.extend(settings_entries());
     }
     entries
 }
@@ -252,7 +288,9 @@ fn kind_label(kind: Kind) -> &'static str {
         Kind::Window => "Window",
         Kind::App => "App",
         Kind::Project => "Folder",
+        Kind::File => "Recent",
         Kind::Command => "Helios",
+        Kind::Setting => "Settings",
     }
 }
 
@@ -282,7 +320,13 @@ impl Palette {
                         this.selected = 0;
                         this.refresh(cx);
                     }
-                    StoreEvent::Apps | StoreEvent::Running | StoreEvent::Projects | StoreEvent::Mode if open => {
+                    StoreEvent::Apps
+                    | StoreEvent::Running
+                    | StoreEvent::Projects
+                    | StoreEvent::Mode
+                    | StoreEvent::RecentFiles
+                        if open =>
+                    {
                         this.refresh(cx)
                     }
                     StoreEvent::Icons if open => cx.notify(),
@@ -307,9 +351,7 @@ impl Palette {
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let previous = self.results.get(self.selected).map(|e| e.target.target.clone());
         self.results = palette::rank(candidates(self.store.read(cx), &self.query), &self.query, LIMIT);
-        self.selected = previous
-            .and_then(|target| self.results.iter().position(|e| same_target(&e.target.target, &target)))
-            .unwrap_or(0);
+        self.selected = reselect(previous.as_ref(), self.results.iter().map(|e| &e.target.target));
         self.scroll.scroll_to_item(self.selected);
         cx.notify();
     }
@@ -355,18 +397,20 @@ impl Palette {
                     } else if let (Some(app), false) = (coding, modifiers.control) {
                         super::cards::open_project_coding_app(&app, &folder)
                     } else {
-                        win32::shell_open(&folder.display().to_string(), None, None, None)
+                        win32::shell_open(&folder, None, None, None)
                     }
                 };
-                match result {
-                    Ok(()) => store.clear_summoner(),
-                    Err(error) => {
-                        let message = format!("Could not open {}: {error}", folder.display());
-                        eprintln!("helios-gpui-shell: {message}");
-                        store.notice = Some(message);
-                        cx.emit(StoreEvent::Hub);
-                    }
-                }
+                report_open(store, result, &folder.display().to_string(), cx);
+            }),
+            Target::File(link) => store.update(cx, |store, cx| {
+                store.set_palette(false, cx);
+                // The link is `<file name>.lnk`, so its stem is the name of the file it points at.
+                let name = link.file_stem().map(|stem| stem.to_string_lossy().into_owned());
+                open_or_report(store, &link, name.as_deref().unwrap_or("the file"), cx);
+            }),
+            Target::Setting(uri) => store.update(cx, |store, cx| {
+                store.set_palette(false, cx);
+                open_or_report(store, uri, "Windows Settings", cx);
             }),
             Target::Command(command) => self.run_command(command, window, cx),
         }
@@ -759,6 +803,24 @@ impl Render for Palette {
     }
 }
 
+/// Opens `target` with the shell and hands the foreground to it, or explains what failed.
+fn open_or_report(store: &mut Store, target: impl AsRef<std::ffi::OsStr>, what: &str, cx: &mut Context<Store>) {
+    report_open(store, win32::shell_open(target, None, None, None), what, cx);
+}
+
+/// After opening something: hands the foreground to it, or puts what failed in the notice.
+fn report_open(store: &mut Store, result: std::io::Result<()>, what: &str, cx: &mut Context<Store>) {
+    match result {
+        Ok(()) => store.clear_summoner(),
+        Err(error) => {
+            let message = format!("Could not open {what}: {error}");
+            eprintln!("helios-gpui-shell: {message}");
+            store.notice = Some(message);
+            cx.emit(StoreEvent::Hub);
+        }
+    }
+}
+
 fn same_target(left: &Target, right: &Target) -> bool {
     match (left, right) {
         (Target::Window(a), Target::Window(b)) => (a.hwnd, a.pid) == (b.hwnd, b.pid),
@@ -766,11 +828,17 @@ fn same_target(left: &Target, right: &Target) -> bool {
     }
 }
 
+/// Where the highlight goes after a re-rank: onto `previous` wherever it moved, else the top result.
+fn reselect<'a>(previous: Option<&Target>, mut ranked: impl Iterator<Item = &'a Target>) -> usize {
+    previous.and_then(|previous| ranked.position(|target| same_target(target, previous))).unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Target, is_local_drive_path, same_target};
+    use super::{Target, is_local_drive_path, reselect, same_target};
     use crate::win32::TaskWindow;
     use std::path::Path;
+    use std::path::PathBuf;
 
     #[test]
     fn project_filter_accepts_only_local_drive_paths() {
@@ -812,5 +880,16 @@ mod tests {
         });
         assert!(same_target(&before, &renamed));
         assert!(!same_target(&before, &other));
+    }
+
+    #[test]
+    fn the_highlight_follows_a_recent_file_when_the_list_reorders() {
+        let file = |name: &str| Target::File(PathBuf::from(format!(r"C:\Users\me\Recent\{name}.lnk")));
+        let (report, notes) = (file("report"), file("notes"));
+        // Recent files changed under an open palette: the highlighted file moved from first to second.
+        assert_eq!(reselect(Some(&report), [&notes, &report].into_iter()), 1);
+        // Gone from the list: back to the top. Nothing highlighted before: the top.
+        assert_eq!(reselect(Some(&report), [&notes].into_iter()), 0);
+        assert_eq!(reselect(None, [&notes, &report].into_iter()), 0);
     }
 }

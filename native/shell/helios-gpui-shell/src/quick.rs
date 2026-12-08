@@ -510,7 +510,7 @@ mod imp {
     /// Opens G-Helper's window. Started from its own folder, a new copy tells a running one (even an elevated one
     /// started at sign-in) to exit and shows its settings, so this works whether or not it is in the tray.
     pub fn open_g_helper(path: &Path) -> std::io::Result<()> {
-        crate::win32::shell_open(&path.to_string_lossy(), None, None, path.parent())
+        crate::win32::shell_open(path, None, None, path.parent())
     }
 }
 

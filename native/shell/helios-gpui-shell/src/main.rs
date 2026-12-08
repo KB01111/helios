@@ -15,10 +15,12 @@ mod ipc;
 mod media;
 mod occlusion;
 mod palette;
+mod power;
 mod quick;
 mod session;
 mod state;
 mod store;
+mod system_search;
 mod takeover;
 mod theme;
 mod views;
@@ -187,6 +189,20 @@ fn start_quick_access(store: &gpui::Entity<store::Store>, cx: &mut App) {
 }
 
 /// A lone Win tap opens Quick Access where Windows' Start would have nowhere to belong (see `winkey.rs`).
+/// Power status broadcasts reach the shell window's subclass (`zorder.rs`), which forwards them here.
+fn start_power(store: &gpui::Entity<store::Store>, cx: &mut App) {
+    let Some(mut changes) = power::subscribe() else { return };
+    let weak = store.downgrade();
+    cx.spawn(async move |cx| {
+        while changes.next().await.is_some() {
+            if weak.update(cx, |store, cx| store.power_changed(cx)).is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
 fn start_win_key(store: &gpui::Entity<store::Store>, cx: &mut App) {
     let (taps, mut tapped) = unbounded::<isize>();
     let mode = store.read(cx).state.win_key;
@@ -353,6 +369,7 @@ fn main() {
         std::mem::forget(window_events);
         start_quick_access(&store, cx);
         start_win_key(&store, cx);
+        start_power(&store, cx);
         displays::start(&store, cx);
         // `HELIOS_SHELL_OPEN=quick-access` opens Quick Access at start, for screenshots and checks.
         if std::env::var("HELIOS_SHELL_OPEN").is_ok_and(|v| v == "quick-access") {

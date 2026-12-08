@@ -48,6 +48,10 @@ pub enum StoreEvent {
     OpenControlCenter,
     /// Quick Access opened or closed.
     Palette,
+    /// `Store::recent_files` was read again.
+    RecentFiles,
+    /// The power source or battery level changed (see [`Store::battery`] and [`Store::last_power`]).
+    Power,
 }
 
 /// Where the Control Center puts keyboard focus when something else opens it.
@@ -98,6 +102,10 @@ pub struct Store {
     takeover_retries: u8,
     pub apps: Vec<AppEntry>,
     pub apps_loaded: bool,
+    /// `shell:Recent`, newest first; read again each time Quick Access opens.
+    pub recent_files: Vec<crate::system_search::RecentFile>,
+    /// Counts reads of `recent_files`; see `load_recent_files`.
+    recent_read: u64,
     pub icons: HashMap<String, Option<Arc<RenderImage>>>,
     icon_requests: UnboundedSender<(String, String)>,
     pub projects: Vec<Project>,
@@ -139,6 +147,10 @@ pub struct Store {
     media: Option<MediaHandle>,
     /// The latest volume change Core Audio reported.
     pub last_volume: Option<VolumeChange>,
+    /// The battery as last read, `None` on a PC without one.
+    pub battery: Option<crate::quick::Battery>,
+    /// What the last power change was worth saying, if anything.
+    pub last_power: Option<crate::power::PowerNotice>,
     _audio_watcher: Option<AudioWatcher>,
     /// While the Control Center is open its own slider shows the volume, so the OSD stays away.
     pub control_center_open: bool,
@@ -151,6 +163,9 @@ pub struct Store {
 }
 
 impl EventEmitter<StoreEvent> for Store {}
+
+/// How many recent files Quick Access searches.
+const RECENT_FILES: usize = 40;
 
 /// Apps that go on a fresh desktop, in this order, when they are installed.
 const STARTER_APPS: &[&str] = &[
@@ -260,6 +275,8 @@ impl Store {
             takeover_retries: 0,
             apps: Vec::new(),
             apps_loaded: false,
+            recent_files: Vec::new(),
+            recent_read: 0,
             icons: HashMap::new(),
             icon_requests,
             dock: Rc::default(),
@@ -282,6 +299,8 @@ impl Store {
             now_playing: None,
             media: None,
             last_volume: None,
+            battery: crate::quick::battery(),
+            last_power: None,
             _audio_watcher: None,
             control_center_open: false,
             wallpaper: None,
@@ -889,7 +908,7 @@ impl Store {
     pub fn launch(&mut self, app: &AppEntry, elevated: bool, cx: &mut Context<Self>) {
         let result = match (&app.target, elevated) {
             (Some(target), true) => win32::shell_open(target, Some("runas"), None, None),
-            _ => win32::shell_open(&app.launch_uri(), None, None, None),
+            _ => win32::shell_open(app.launch_uri(), None, None, None),
         };
         match result {
             Ok(()) => self.summoned_from = None,
@@ -943,6 +962,9 @@ impl Store {
         if open {
             self.set_drawer(None, cx);
             self.refresh_windows_now(cx);
+            if !self.palette_open {
+                self.load_recent_files(cx);
+            }
         }
         if self.palette_open != open {
             self.palette_open = open;
@@ -951,6 +973,37 @@ impl Store {
             }
             cx.emit(StoreEvent::Palette);
         }
+    }
+
+    /// Windows said the power status changed: read the battery again and keep what is worth announcing.
+    pub fn power_changed(&mut self, cx: &mut Context<Self>) {
+        let battery = crate::quick::battery();
+        self.last_power = crate::power::notice(self.battery, battery);
+        self.battery = battery;
+        cx.emit(StoreEvent::Power);
+    }
+
+    /// Reads `shell:Recent` off the UI thread; Quick Access re-ranks when it arrives. Only the newest read lands, so a
+    /// slow earlier one cannot replace a fresher list.
+    fn load_recent_files(&mut self, cx: &mut Context<Self>) {
+        self.recent_read += 1;
+        let generation = self.recent_read;
+        let read = cx.background_spawn(async {
+            crate::system_search::recent_dir()
+                .map(|dir| crate::system_search::recent_files(&dir, RECENT_FILES))
+                .unwrap_or_default()
+        });
+        cx.spawn(async move |this, cx| {
+            let files = read.await;
+            let _ = this.update(cx, |store, cx| {
+                if store.recent_read == generation && store.recent_files != files {
+                    crate::system_search::forget_icons_of_gone_files(&mut store.icons, &files);
+                    store.recent_files = files;
+                    cx.emit(StoreEvent::RecentFiles);
+                }
+            });
+        })
+        .detach();
     }
 
     /// The Quick Access shortcut, pressed while `foreground` was in front. From another app it brings the shell
