@@ -1,26 +1,35 @@
 //! The Win32 side of the guard. Everything runs on one thread: a hidden top-level window receives the broadcasts
-//! (`TaskbarCreated`, `WM_DISPLAYCHANGE`, `WM_ENDSESSION`) and the out-of-context WinEvent hook, hidden app-bar
-//! windows receive Explorer's app-bar notifications, and `MsgWaitForMultipleObjects` waits for the owner process to
-//! end or the release event.
+//! (`TaskbarCreated`, `WM_DISPLAYCHANGE`, `WM_POWERBROADCAST`, `WM_ENDSESSION`) and the out-of-context WinEvent hook,
+//! hidden app-bar windows receive Explorer's app-bar notifications, and `MsgWaitForMultipleObjects` waits for the owner
+//! process to end, the release event, or a peek request.
+//!
+//! A takeover goes Inactive → Preparing → Active → Restoring → Inactive (`plan::next`). The journal (`Record`) is on
+//! disk before anything in Explorer changes, and is rewritten at every phase. Active is announced (the ack event) only
+//! once Windows reports the result (`plan::check_active`); a takeover that cannot be verified within
+//! `PREPARE_DEADLINE_MS` is put back. A restore is verified the same way (`plan::check_restored`) before the record is
+//! deleted; one that cannot finish (Explorer missing) keeps the record for the next start or for Helios Recovery.
 //!
 //! The guard is per-monitor DPI aware: a DPI-unaware process sees scaled rectangles, and app bars registered with
 //! them would reserve the wrong amount of space.
 
-use crate::plan::{self, Args, Edge, Record, Rect};
+use crate::plan::{self, Args, Edge, Event, Exit, Observed, Phase, Record, RecordStatus, Rect};
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows::Win32::Foundation::{
-    CloseHandle, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_ABANDONED, WAIT_OBJECT_0, WPARAM,
+    CloseHandle, FILETIME, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_ABANDONED, WAIT_OBJECT_0,
+    WAIT_TIMEOUT, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint};
+use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFamilyName;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
-    CreateEventW, CreateMutexW, INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-    ReleaseMutex, WaitForSingleObject,
+    CreateEventW, CreateMutexW, EVENT_MODIFY_STATE, GetProcessTimes, INFINITE, OpenEventW, OpenProcess,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW,
+    ReleaseMutex, SetEvent, WaitForSingleObject,
 };
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
@@ -30,31 +39,36 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EVENT_OBJECT_SHOW, FindWindowExW,
-    GetWindowThreadProcessId, IsWindow, IsWindowVisible, KillTimer, MSG, MsgWaitForMultipleObjects, OBJID_WINDOW,
-    PM_REMOVE, PeekMessageW, PostMessageW, QS_ALLINPUT, RegisterClassW, RegisterWindowMessageW, SW_HIDE,
-    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, SetTimer, SetWindowPos, ShowWindowAsync, TranslateMessage,
-    WINEVENT_OUTOFCONTEXT, WM_APP, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_POPUP,
+    GetForegroundWindow, GetWindowThreadProcessId, IsWindow, IsWindowVisible, KillTimer, MB_ICONINFORMATION,
+    MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MSG, MessageBoxW, MsgWaitForMultipleObjects, OBJID_WINDOW,
+    PBT_APMRESUMEAUTOMATIC, PM_REMOVE, PeekMessageW, PostMessageW, QS_ALLINPUT, RegisterClassW, RegisterWindowMessageW,
+    SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, SetTimer, SetWindowPos, ShowWindowAsync,
+    TranslateMessage, WINEVENT_OUTOFCONTEXT, WM_APP, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_POWERBROADCAST, WM_TIMER,
+    WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
-use windows::core::{HSTRING, PCWSTR, w};
+use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
-const EXIT_RESTORED: i32 = 0;
-const EXIT_BUSY: i32 = 3;
-const EXIT_OWNER_GONE: i32 = 4;
-const EXIT_SETUP_FAILED: i32 = 5;
-
-/// A taskbar that Explorer showed again: hide it on the next message, not inside the WinEvent callback.
+/// The primary taskbar was shown again: hide it on the next message, not inside the WinEvent callback.
 const WM_REHIDE: u32 = WM_APP + 1;
 /// Explorer's notifications to the Helios app bars.
 const WM_APPBAR: u32 = WM_APP + 2;
 /// Re-apply after Explorer has finished rebuilding its bars (a restart or a display change arrives in bursts).
 const TIMER_REAPPLY: usize = 1;
+/// Checks a takeover against what Windows reports until it is verified or its deadline passes.
+const TIMER_VERIFY: usize = 2;
+/// Ends a peek at the taskbar.
+const TIMER_PEEK: usize = 3;
 const REAPPLY_AFTER_RESTART_MS: u32 = 500;
 const REAPPLY_AFTER_DISPLAY_MS: u32 = 900;
 /// Another app bar moved: settle ours again once the burst of notifications is over.
 const REAPPLY_AFTER_APPBAR_MS: u32 = 150;
 /// Something the takeover needs failed (saving the record, registering an app bar): try again after this.
-const RETRY_AFTER_FAILURE_MS: u32 = 2000;
+const RETRY_AFTER_FAILURE_MS: u32 = 1000;
+const VERIFY_EVERY_MS: u32 = 100;
+/// A peek shows the taskbar this long, longer while it (or another Explorer window) has the foreground.
+const PEEK_MS: u32 = 12_000;
+const PEEK_EXTEND_MS: u32 = 3_000;
+const PEEK_MAX: Duration = Duration::from_secs(60);
 const LOG_LIMIT: u64 = 256 * 1024;
 
 /// One registered app bar: a hidden window Explorer knows about, and the rectangle it was last given.
@@ -72,10 +86,18 @@ struct Guard {
     bars: Vec<AppBar>,
     hook: Option<HWINEVENTHOOK>,
     hook_pid: u32,
-    released: bool,
     /// The record on disk matches `record`. Explorer is changed only once it does, so a killed guard always leaves
-    /// the original state behind for the hub to restore.
+    /// the original state behind.
     saved: bool,
+    started: Instant,
+    /// The open verification window: since the takeover started, or since a change (Explorer restart, display change,
+    /// resume) made Windows re-lay out its bars. `None` while verified.
+    verifying_since: Option<Instant>,
+    appbar_failures: u32,
+    peeking_since: Option<Instant>,
+    ack: Option<HANDLE>,
+    /// Set by a message handler: the loop restores and exits with this.
+    finish: Option<(Exit, String)>,
 }
 
 thread_local! {
@@ -92,56 +114,101 @@ static REREGISTER: AtomicBool = AtomicBool::new(false);
 pub fn run(args: Args) -> i32 {
     let log_path = args.record.with_file_name("taskbar-guard.log");
     let log = |message: &str| write_log(&log_path, message);
+    become_dpi_aware(&log);
 
-    // The reserve and the monitor rectangles are physical pixels, which only a per-monitor-aware process sees.
-    // SAFETY: process-wide setting, made before any window exists.
-    if let Err(error) = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) } {
-        log(&format!("cannot become per-monitor DPI aware ({error}); a scaled display may get a wrong reserve"));
+    // Desktop and the hub's Helios mode never share the taskbar: refuse at once while the other one's takeover is live.
+    if let Some(existing) = read_record(&args.record, &log)
+        && plan::conflicts(&existing, args.kind, status_of(&existing))
+    {
+        log(&format!(
+            "{:?} owns the taskbar (owner {}); not taking over for {:?}",
+            existing.owner_kind, existing.owner_pid, args.kind
+        ));
+        return Exit::OtherOwner.code();
     }
 
     // One guard per session. A guard that is still finishing for a previous owner gets a moment to let go.
-    let mutex_name = HSTRING::from(plan::MUTEX_NAME);
-    // SAFETY: a named mutex in this session's namespace; the handle lives until process exit.
-    let Ok(mutex) = (unsafe { CreateMutexW(None, false, PCWSTR(mutex_name.as_ptr())) }) else {
-        log("cannot create the session mutex");
-        return EXIT_SETUP_FAILED;
-    };
-    // SAFETY: waiting on our own handle.
-    let wait = unsafe { WaitForSingleObject(mutex, 3000) };
-    if wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED {
+    let Some(mutex) = SessionMutex::acquire(3000, &log) else {
         log("another guard is active");
-        return EXIT_BUSY;
+        return Exit::Busy.code();
+    };
+
+    // A record left by a guard that was killed holds the true original: adopt it, or it would be lost.
+    let adopted = read_record(&args.record, &log);
+    if let Some(existing) = &adopted
+        && plan::conflicts(existing, args.kind, status_of(existing))
+    {
+        log("the other owner took the taskbar meanwhile");
+        return Exit::OtherOwner.code();
     }
 
-    // SAFETY: opening a process by id for SYNCHRONIZE only.
+    // SAFETY: opening a process by id for SYNCHRONIZE and its start time only.
     let owner = match unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, args.owner) }
     {
         Ok(handle) => handle,
         Err(_) => {
             log(&format!("owner {} is gone; nothing to guard", args.owner));
-            return EXIT_OWNER_GONE;
+            if let Some(stale) = adopted {
+                restore_record(&stale, &args.record, &log, RestoreLimits::normal());
+            }
+            return Exit::OwnerGone.code();
         }
     };
+    let owner_started = process_started(owner);
+
+    // Explorer must be the shell and have its taskbar up; otherwise there is nothing to replace and nothing changes.
+    if !wait_for_explorer(Duration::from_millis(plan::START_EXPLORER_WAIT_MS)) {
+        log("Explorer's taskbar is not there; nothing changed");
+        close(owner);
+        return Exit::NoExplorer.code();
+    }
+
     let release_name = HSTRING::from(args.release.as_str());
     // SAFETY: a manual-reset named event; opens the owner's if it created it first.
     let release = match unsafe { CreateEventW(None, true, false, PCWSTR(release_name.as_ptr())) } {
         Ok(handle) => handle,
         Err(error) => {
             log(&format!("cannot open the release event: {error}"));
-            return EXIT_SETUP_FAILED;
+            close(owner);
+            return Exit::SetupFailed.code();
         }
     };
+    let ack = args.ack.as_deref().and_then(|name| {
+        let name = HSTRING::from(name);
+        // SAFETY: the owner's manual-reset event, created by it before starting the guard.
+        unsafe { CreateEventW(None, true, false, PCWSTR(name.as_ptr())) }.ok()
+    });
+    let peek = args.peek.as_deref().and_then(|name| {
+        let name = HSTRING::from(name);
+        // SAFETY: an auto-reset event the owner signals per peek.
+        unsafe { CreateEventW(None, false, false, PCWSTR(name.as_ptr())) }.ok()
+    });
     let Some(window) = register_class().then(|| create_window(w!("Helios taskbar guard"))).flatten() else {
         log("cannot create the message window");
-        return EXIT_SETUP_FAILED;
+        close(owner);
+        close(release);
+        return Exit::SetupFailed.code();
     };
     WINDOW.store(window.0 as isize, Ordering::Relaxed);
     // SAFETY: a constant string.
     TASKBAR_CREATED.store(unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) }, Ordering::Relaxed);
-    // A record left by a guard that was killed holds the true original: adopt it, or it would be lost.
-    let mut record =
-        std::fs::read_to_string(&args.record).ok().and_then(|text| Record::from_json(&text)).unwrap_or_default();
-    record.owner_pid = args.owner;
+
+    let adopted_state = adopted.as_ref().and_then(|record| record.taskbar_state);
+    let record = Record {
+        version: plan::RECORD_VERSION,
+        owner_pid: args.owner,
+        owner_started,
+        owner_kind: Some(args.kind),
+        phase: Phase::Inactive,
+        taskbar_state: adopted_state.or_else(|| Some(taskbar_state())),
+        applied_state: adopted.as_ref().and_then(|record| record.applied_state),
+        guard_pid: Some(std::process::id()),
+        release_event: Some(args.release.clone()),
+        updated_ms: 0,
+    };
+    if adopted.is_some() {
+        log(&format!("adopted an abandoned record (original state {adopted_state:?})"));
+    }
     GUARD.with(|cell| {
         *cell.borrow_mut() = Some(Guard {
             record,
@@ -151,55 +218,106 @@ pub fn run(args: Args) -> i32 {
             bars: Vec::new(),
             hook: None,
             hook_pid: 0,
-            released: false,
             saved: false,
+            started: Instant::now(),
+            verifying_since: None,
+            appbar_failures: 0,
+            peeking_since: None,
+            ack,
+            finish: None,
         });
     });
-    with_guard(|guard| guard.apply());
-    log(&format!("guarding for owner {} (reserve {:?})", args.owner, args.reserve));
+    with_guard(|guard| {
+        guard.transition(Event::Start);
+        guard.apply();
+    });
+    log(&format!("preparing for {:?} owner {} (reserve {:?})", args.kind, args.owner, args.reserve));
 
-    let handles = [owner, release];
-    let reason = loop {
-        // SAFETY: both handles stay open for the loop's lifetime.
+    let mut handles = vec![owner, release];
+    if let Some(peek) = peek {
+        handles.push(peek);
+    }
+    let messages = WAIT_OBJECT_0.0 + handles.len() as u32;
+    let (exit, reason, limits) = loop {
+        if let Some((exit, reason)) = take_finish() {
+            break (exit, reason, RestoreLimits::normal());
+        }
+        // SAFETY: every handle stays open for the loop's lifetime.
         let wait = unsafe { MsgWaitForMultipleObjects(Some(&handles), false, INFINITE, QS_ALLINPUT) };
-        if wait == WAIT_OBJECT_0 {
-            break "the owner ended";
-        }
-        if wait.0 == WAIT_OBJECT_0.0 + 1 {
-            break "the owner released the taskbar";
-        }
-        if wait.0 == WAIT_OBJECT_0.0 + 2 {
-            if pump() {
-                break "the session is ending";
+        match wait.0 {
+            n if n == WAIT_OBJECT_0.0 => break (Exit::Restored, "the owner ended".into(), RestoreLimits::normal()),
+            n if n == WAIT_OBJECT_0.0 + 1 => {
+                break (Exit::Restored, "the owner released the taskbar".into(), RestoreLimits::normal());
             }
-            continue;
+            n if n == WAIT_OBJECT_0.0 + 2 && peek.is_some() => with_guard(Guard::peek),
+            n if n == messages => {
+                if pump() {
+                    break (Exit::Restored, "the session is ending".into(), RestoreLimits::session_ending());
+                }
+            }
+            _ => break (Exit::Restored, "the wait failed".into(), RestoreLimits::normal()),
         }
-        break "the wait failed";
     };
-    with_guard(|guard| guard.restore());
-    log(&format!("restored: {reason}"));
+    let mut restored = false;
+    with_guard(|guard| restored = guard.restore(&reason, limits, exit != Exit::Restored));
+    let recovered = recovered_since(&args.record, SystemTime::now() - started_ago());
+    let code = match (restored, exit) {
+        (false, _) => Exit::RestoreIncomplete,
+        (true, Exit::Restored) if recovered => Exit::Recovered,
+        (true, exit) => exit,
+    };
+    log(&format!("exit {code:?} ({reason})"));
     // SAFETY: our own window and handles, released once.
     unsafe {
         let _ = DestroyWindow(window);
-        let _ = CloseHandle(owner);
-        let _ = CloseHandle(release);
-        let _ = ReleaseMutex(mutex);
     }
-    EXIT_RESTORED
+    for handle in handles {
+        close(handle);
+    }
+    if let Some(ack) = ack {
+        close(ack);
+    }
+    drop(mutex);
+    code.code()
+}
+
+/// How long the guard ran, for judging whether a recovery marker is newer than this takeover.
+fn started_ago() -> Duration {
+    let mut ago = Duration::ZERO;
+    GUARD.with(|cell| {
+        if let Ok(guard) = cell.try_borrow()
+            && let Some(guard) = guard.as_ref()
+        {
+            ago = guard.started.elapsed();
+        }
+    });
+    ago
+}
+
+fn take_finish() -> Option<(Exit, String)> {
+    let mut finish = None;
+    with_guard(|guard| finish = guard.finish.take());
+    finish
 }
 
 /// Dispatches queued messages. True when the session is ending and the guard should restore and leave.
 fn pump() -> bool {
     let mut msg = MSG::default();
+    let mut ending = false;
     // SAFETY: standard message pump on this thread.
     unsafe {
         while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            if msg.message == WM_ENDSESSION && msg.wParam.0 != 0 {
+                ending = true;
+            }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
     }
-    guard_released()
+    ending || SESSION_ENDING.load(Ordering::Relaxed)
 }
+
+static SESSION_ENDING: AtomicBool = AtomicBool::new(false);
 
 /// Runs `action` on the guard unless it is already in use further up this thread's stack (a re-entrant message);
 /// every caller is idempotent, so skipping one is harmless.
@@ -213,48 +331,189 @@ fn with_guard(action: impl FnOnce(&mut Guard)) {
     });
 }
 
-fn guard_released() -> bool {
-    GUARD.with(|cell| cell.try_borrow().is_ok_and(|guard| guard.as_ref().is_some_and(|g| g.released)))
-}
-
 impl Guard {
-    /// Switches Explorer's taskbar to auto-hide (recording the original first), hides every taskbar, and keeps the
-    /// Helios app bars registered where the bar and the dock are.
+    fn log(&self, message: &str) {
+        write_log(&self.log_path, message);
+    }
+
+    /// Moves to the next phase and journals it. An impossible transition is logged and turns into a restore.
+    fn transition(&mut self, event: Event) {
+        match plan::next(self.record.phase, event) {
+            Some(phase) => {
+                if phase != self.record.phase {
+                    self.log(&format!("{:?} -> {phase:?} ({event:?}) after {} ms", self.record.phase, self.ms()));
+                    self.record.phase = phase;
+                    self.saved = false;
+                    self.saved = self.save_record();
+                }
+            }
+            None => {
+                self.log(&format!("impossible transition {:?} on {event:?}; returning to Windows", self.record.phase));
+                self.fail(Exit::NotVerified, "impossible transition");
+            }
+        }
+    }
+
+    fn ms(&self) -> u128 {
+        self.started.elapsed().as_millis()
+    }
+
+    fn fail(&mut self, exit: Exit, why: &str) {
+        if self.finish.is_none() {
+            self.finish = Some((exit, why.to_string()));
+            // Wake the loop: the finish is read between waits.
+            post_wake();
+        }
+    }
+
+    /// Switches Explorer's taskbar to auto-hide (recording the original and what it sets first), hides the primary
+    /// taskbar, and keeps the Helios app bars registered where the bar and the dock are. Opens a verification window.
     fn apply(&mut self) {
-        if self.record.taskbar_state.is_none() {
-            self.record.taskbar_state = Some(taskbar_state());
+        if self.finish.is_some() || matches!(self.record.phase, Phase::Restoring | Phase::Inactive) {
+            return;
+        }
+        if tray_windows().is_empty() {
+            // Explorer is restarting: TaskbarCreated brings us back. The verification window allows for it.
+            self.open_verification();
+            return;
+        }
+        let current = taskbar_state();
+        if plan::user_changed_state(self.record.applied_state, current) {
+            self.log(&format!("the taskbar state changed to {current:#x} outside Helios; keeping the user's choice"));
+            self.fail(Exit::UserChanged, "the taskbar setting was changed in Windows");
+            return;
+        }
+        if self.record.applied_state.is_none()
+            && let Some(target) = self.record.taskbar_state.and_then(plan::takeover_state)
+        {
+            self.record.applied_state = Some(target);
             self.saved = false;
         }
         if !self.saved || !self.record_path.exists() {
             self.saved = self.save_record();
         }
         if !self.saved {
-            write_log(&self.log_path, "cannot save the record; Explorer's taskbar is left alone until it can be");
-            schedule_reapply(RETRY_AFTER_FAILURE_MS);
+            self.log("cannot save the record; Explorer's taskbar is left alone until it can be");
+            self.open_verification();
+            schedule(TIMER_REAPPLY, RETRY_AFTER_FAILURE_MS);
             return;
         }
-        if let Some(target) = self.record.taskbar_state.and_then(plan::takeover_state)
-            && taskbar_state() != target
+        if let Some(target) = self.record.applied_state
+            && current != target
         {
             set_taskbar_state(target);
-            write_log(&self.log_path, &format!("taskbar state {target:#x}"));
+            self.log(&format!("taskbar state {target:#x}"));
         }
-        let mut hidden = 0;
-        for bar in tray_windows() {
-            // SAFETY: window queries and an asynchronous show command: Explorer can be busy for a second after a state
+        self.hide_primary();
+        self.place_bars();
+        self.rehook();
+        self.open_verification();
+    }
+
+    /// Hides the primary taskbar and shows any secondary one an earlier Helios hid: a display without a Helios bar keeps
+    /// Windows' taskbar (auto-hidden, at its edge).
+    fn hide_primary(&self) {
+        if self.peeking_since.is_some() {
+            return;
+        }
+        for (index, bar) in tray_windows().into_iter().enumerate() {
+            // SAFETY: window queries and asynchronous show commands: Explorer can be busy for a second after a state
             // change, and the guard must stay free to notice its owner ending.
             unsafe {
-                if IsWindowVisible(bar).as_bool() {
+                let visible = IsWindowVisible(bar).as_bool();
+                if index == 0 && visible {
                     let _ = ShowWindowAsync(bar, SW_HIDE);
-                    hidden += 1;
+                    self.log("hid the primary taskbar");
+                } else if index > 0 && !visible {
+                    let _ = ShowWindowAsync(bar, SW_SHOWNOACTIVATE);
                 }
             }
         }
-        if hidden > 0 {
-            write_log(&self.log_path, &format!("hid {hidden} taskbar(s)"));
+    }
+
+    fn open_verification(&mut self) {
+        if self.verifying_since.is_none() {
+            self.verifying_since = Some(Instant::now());
         }
-        self.place_bars();
-        self.rehook();
+        schedule(TIMER_VERIFY, VERIFY_EVERY_MS);
+    }
+
+    /// Checks the takeover against what Windows reports. Preparing becomes Active (and the owner is told) only here; an
+    /// unverifiable takeover past its deadline is put back.
+    fn verify(&mut self) {
+        let Some(since) = self.verifying_since else { return };
+        if self.finish.is_some() || self.peeking_since.is_some() {
+            return;
+        }
+        let observed = observe(self.bars.len(), self.wanted_bars());
+        match plan::check_active(&observed, self.reserve) {
+            Ok(()) => {
+                self.verifying_since = None;
+                kill(TIMER_VERIFY);
+                if self.record.phase == Phase::Preparing {
+                    self.transition(Event::Verified);
+                    if let Some(ack) = self.ack {
+                        // SAFETY: the owner's event.
+                        unsafe {
+                            let _ = SetEvent(ack);
+                        }
+                    }
+                    self.log(&format!(
+                        "active and verified after {} ms (work area {:?})",
+                        self.ms(),
+                        observed.work_area
+                    ));
+                } else {
+                    self.log(&format!("re-verified after {} ms", since.elapsed().as_millis()));
+                }
+            }
+            Err(unmet) => {
+                let deadline = if observed.explorer { plan::PREPARE_DEADLINE_MS } else { plan::EXPLORER_WAIT_MS };
+                if self.appbar_failures >= plan::APPBAR_ATTEMPTS {
+                    self.fail(Exit::NotVerified, "Windows refused to register the Helios app bars");
+                } else if since.elapsed() > Duration::from_millis(deadline) {
+                    self.log(&format!("not verified within {deadline} ms: {unmet}"));
+                    self.fail(Exit::NotVerified, unmet);
+                } else if observed.explorer && observed.primary_taskbar_visible {
+                    self.hide_primary();
+                }
+            }
+        }
+    }
+
+    fn wanted_bars(&self) -> usize {
+        primary_monitor().map(|monitor| plan::app_bars(monitor, self.reserve).len()).unwrap_or(0)
+    }
+
+    /// Shows the primary taskbar for a while (tray icons, the clock and notification flyouts are Windows' own), then
+    /// hides it again unless an Explorer window is still in front.
+    fn peek(&mut self) {
+        if self.record.phase != Phase::Active || self.finish.is_some() {
+            return;
+        }
+        if let Some(&primary) = tray_windows().first() {
+            self.peeking_since = Some(Instant::now());
+            // SAFETY: shows Explorer's own taskbar without taking focus.
+            unsafe {
+                let _ = ShowWindowAsync(primary, SW_SHOWNOACTIVATE);
+            }
+            schedule(TIMER_PEEK, PEEK_MS);
+            self.log("peek: showing the taskbar");
+        }
+    }
+
+    fn peek_tick(&mut self) {
+        let Some(since) = self.peeking_since else { return };
+        // SAFETY: foreground query.
+        let front = unsafe { GetForegroundWindow() };
+        if since.elapsed() < PEEK_MAX && self.hook_pid != 0 && window_pid(front) == self.hook_pid {
+            schedule(TIMER_PEEK, PEEK_EXTEND_MS);
+            return;
+        }
+        kill(TIMER_PEEK);
+        self.peeking_since = None;
+        self.log("peek over");
+        self.apply();
     }
 
     /// Registers, moves or removes the Helios app bars to match the reserve on the primary monitor.
@@ -279,9 +538,13 @@ impl Guard {
                         self.bars.len() - 1
                     }
                     None => {
-                        // Maximized apps would cover that edge until it is registered, so keep trying.
-                        write_log(&self.log_path, &format!("cannot register the {edge:?} app bar; retrying"));
-                        schedule_reapply(RETRY_AFTER_FAILURE_MS);
+                        self.appbar_failures += 1;
+                        self.log(&format!(
+                            "cannot register the {edge:?} app bar (attempt {} of {})",
+                            self.appbar_failures,
+                            plan::APPBAR_ATTEMPTS
+                        ));
+                        schedule(TIMER_REAPPLY, RETRY_AFTER_FAILURE_MS);
                         continue;
                     }
                 },
@@ -329,12 +592,7 @@ impl Guard {
         if pid == self.hook_pid && self.hook.is_some() {
             return;
         }
-        if let Some(hook) = self.hook.take() {
-            // SAFETY: a hook we installed.
-            unsafe {
-                let _ = UnhookWinEvent(hook);
-            }
-        }
+        self.unhook();
         self.hook_pid = pid;
         if pid == 0 {
             return;
@@ -346,35 +604,456 @@ impl Guard {
         self.hook = (!hook.is_invalid()).then_some(hook);
     }
 
-    fn restore(&mut self) {
+    fn unhook(&mut self) {
         if let Some(hook) = self.hook.take() {
             // SAFETY: a hook we installed.
             unsafe {
                 let _ = UnhookWinEvent(hook);
             }
         }
+    }
+
+    /// Puts Windows back and verifies it. True once verified and the record is gone; false leaves the record (phase
+    /// Restoring) for the next start or for Helios Recovery.
+    fn restore(&mut self, reason: &str, limits: RestoreLimits, failed: bool) -> bool {
+        for timer in [TIMER_REAPPLY, TIMER_VERIFY, TIMER_PEEK] {
+            kill(timer);
+        }
+        self.log(&format!("restoring: {reason}"));
+        if self.record.phase == Phase::Inactive {
+            // Nothing was changed (the takeover never started): only clear a record this guard may have written.
+            let _ = std::fs::remove_file(&self.record_path);
+            return true;
+        }
+        self.transition(if failed { Event::Failed } else { Event::Release });
+        self.unhook();
         self.remove_bars();
-        for bar in tray_windows() {
-            // SAFETY: shows Explorer's own bars again without taking focus.
-            unsafe {
-                if !IsWindowVisible(bar).as_bool() {
-                    let _ = ShowWindowAsync(bar, SW_SHOWNOACTIVATE);
-                }
-            }
+        let restored = restore_record(&self.record, &self.record_path, &|m| self.log(m), limits);
+        if restored {
+            self.record.phase = plan::next(self.record.phase, Event::Restored).unwrap_or(Phase::Inactive);
         }
-        if let Some(original) = self.record.taskbar_state.take()
-            && taskbar_state() != original
-        {
-            set_taskbar_state(original);
-        }
-        let _ = std::fs::remove_file(&self.record_path);
+        restored
     }
 
     /// Writes the record through a temporary file. True once it is on disk.
-    fn save_record(&self) -> bool {
-        let temp = self.record_path.with_extension("json.tmp");
-        std::fs::write(&temp, self.record.to_json()).is_ok() && std::fs::rename(&temp, &self.record_path).is_ok()
+    fn save_record(&mut self) -> bool {
+        self.record.updated_ms = now_ms();
+        save(&self.record_path, &self.record)
     }
+}
+
+fn save(path: &Path, record: &Record) -> bool {
+    let temp = path.with_extension("json.tmp");
+    std::fs::write(&temp, record.to_json()).is_ok() && std::fs::rename(&temp, path).is_ok()
+}
+
+#[derive(Clone, Copy)]
+struct RestoreLimits {
+    /// How long to wait for the taskbar to show and its state to read back.
+    verify: Duration,
+    /// How long to wait for Explorer to exist at all.
+    explorer: Duration,
+}
+
+impl RestoreLimits {
+    fn normal() -> Self {
+        Self {
+            verify: Duration::from_millis(plan::RESTORE_DEADLINE_MS),
+            explorer: Duration::from_millis(plan::EXPLORER_WAIT_MS),
+        }
+    }
+
+    /// Windows is signing out: do what can be done at once; a record left behind is handled at the next sign-in.
+    fn session_ending() -> Self {
+        Self { verify: Duration::from_millis(1000), explorer: Duration::from_millis(1000) }
+    }
+}
+
+/// Shows every taskbar, writes back the original state unless the user chose a newer one, and verifies the result.
+/// Deletes the record once verified; otherwise journals it as Restoring and keeps it.
+fn restore_record(record: &Record, path: &Path, log: &dyn Fn(&str), limits: RestoreLimits) -> bool {
+    let started = Instant::now();
+    let mut journal = record.clone();
+    if journal.phase != Phase::Restoring {
+        journal.phase = Phase::Restoring;
+        journal.updated_ms = now_ms();
+        if path.exists() {
+            let _ = save(path, &journal);
+        }
+    }
+    let mut wrote: Option<Option<u32>> = None;
+    loop {
+        let bars = tray_windows();
+        if !bars.is_empty() {
+            for &bar in &bars {
+                // SAFETY: shows Explorer's own bars again without taking focus.
+                unsafe {
+                    if !IsWindowVisible(bar).as_bool() {
+                        let _ = ShowWindowAsync(bar, SW_SHOWNOACTIVATE);
+                    }
+                }
+            }
+            if wrote.is_none() {
+                let target = plan::restore_state(record.taskbar_state, record.applied_state, taskbar_state());
+                if let Some(state) = target {
+                    set_taskbar_state(state);
+                    log(&format!("taskbar state {state:#x} (the original)"));
+                } else if record.taskbar_state.is_some() {
+                    log("taskbar state left as the user set it");
+                }
+                wrote = Some(target);
+            }
+            let observed = observe(0, 0);
+            if plan::check_restored(&observed, wrote.flatten()).is_ok() {
+                let _ = std::fs::remove_file(path);
+                log(&format!("restored and verified in {} ms", started.elapsed().as_millis()));
+                return true;
+            }
+            if started.elapsed() > limits.verify {
+                break;
+            }
+        } else if started.elapsed() > limits.explorer {
+            log("Explorer did not come back; the record is kept for the next start or Helios Recovery");
+            return false;
+        }
+        pump_for(Duration::from_millis(100));
+    }
+    log("the restore could not be verified; the record is kept for the next start or Helios Recovery");
+    false
+}
+
+/// Waits while still dispatching messages, so broadcasts sent to this thread's windows never stall.
+fn pump_for(duration: Duration) {
+    let until = Instant::now() + duration;
+    let mut msg = MSG::default();
+    while Instant::now() < until {
+        // SAFETY: a short message wait and pump on this thread.
+        unsafe {
+            let _ = MsgWaitForMultipleObjects(None, false, 20, QS_ALLINPUT);
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+}
+
+fn observe(bars_registered: usize, bars_wanted: usize) -> Observed {
+    let bars = tray_windows();
+    let (monitor, work_area) = primary_monitor_and_work().map_or((None, None), |(m, w)| (Some(m), Some(w)));
+    Observed {
+        explorer: !bars.is_empty(),
+        // SAFETY: visibility query.
+        primary_taskbar_visible: bars.first().is_some_and(|&bar| unsafe { IsWindowVisible(bar).as_bool() }),
+        taskbar_state: taskbar_state(),
+        monitor,
+        work_area,
+        bars_registered,
+        bars_wanted,
+    }
+}
+
+// ---- Recovery ----
+
+/// `helios-guard --recover` (and the guard with no arguments: Start's Helios Recovery, `helios-recover`): puts Windows
+/// back from every takeover record it can find, asks a live guard to let go first, and tells every owner to stop
+/// replacing the taskbar until the user turns it on again. Works with GPUI and WinUI both closed or broken.
+pub fn recover(record: Option<PathBuf>, quiet: bool, only_stale: bool) -> i32 {
+    let records = match record {
+        Some(path) => vec![path],
+        None => data_dirs().into_iter().map(|dir| dir.join(RECORD_FILE_NAME)).collect(),
+    };
+    let first_log = records.first().map(|r| r.with_file_name("taskbar-guard.log"));
+    let log_to = |path: &Path, message: &str| write_log(&path.with_file_name("taskbar-guard.log"), message);
+    if let Some(path) = &first_log {
+        become_dpi_aware(&|m| write_log(path, m));
+    }
+    let started = Instant::now();
+    if !only_stale {
+        // Owners read this when their guard ends or before they take over again.
+        let marker = format!("{{\"atMs\":{},\"by\":\"recovery\"}}", now_ms());
+        for path in &records {
+            if path.parent().is_some_and(Path::is_dir) {
+                let _ = std::fs::write(path.with_file_name(plan::RECOVERED_FILE_NAME), &marker);
+            }
+        }
+    }
+    let mut outcome = Recovery::NothingFound;
+    for path in records.iter().filter(|path| path.exists()) {
+        let log = |message: &str| log_to(path, message);
+        log(&format!("recovery requested ({})", if only_stale { "stale only" } else { "by the user" }));
+        let result = recover_one(path, only_stale, &log);
+        outcome = outcome.max(result);
+    }
+    if outcome == Recovery::NothingFound && !only_stale {
+        // No journal anywhere: the safest thing that never guesses is to show every taskbar again.
+        for bar in tray_windows() {
+            // SAFETY: shows Explorer's own bars again.
+            unsafe {
+                if !IsWindowVisible(bar).as_bool() {
+                    let _ = ShowWindowAsync(bar, SW_SHOWNOACTIVATE);
+                    outcome = Recovery::Restored;
+                }
+            }
+        }
+    }
+    let elapsed = started.elapsed().as_millis();
+    if let Some(path) = &first_log {
+        write_log(path, &format!("recovery finished: {outcome:?} in {elapsed} ms"));
+    }
+    if !quiet {
+        let (text, icon) = match outcome {
+            Recovery::Incomplete => (
+                "Helios could not fully restore the Windows taskbar because Explorer is not responding. Sign out and \
+                 back in, or run Helios Recovery again in a moment."
+                    .to_string(),
+                MB_ICONWARNING,
+            ),
+            _ => (
+                "Windows' taskbar is back. Helios will not replace it again until you turn on \"Replace the Windows \
+                 taskbar\" in Quick Access."
+                    .to_string(),
+                MB_ICONINFORMATION,
+            ),
+        };
+        let text = HSTRING::from(text);
+        // SAFETY: a modal message box owned by no window.
+        unsafe {
+            MessageBoxW(None, &text, w!("Helios Recovery"), MB_OK | icon | MB_SETFOREGROUND);
+        }
+    }
+    match outcome {
+        Recovery::Incomplete => Exit::RestoreIncomplete.code(),
+        _ => Exit::Restored.code(),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Recovery {
+    NothingFound,
+    LeftLive,
+    Restored,
+    Incomplete,
+}
+
+fn recover_one(path: &Path, only_stale: bool, log: &dyn Fn(&str)) -> Recovery {
+    let Some(record) = read_record(path, log) else {
+        // Damaged and moved aside by `read_record`: the original state is unknown, but the taskbars come back.
+        for bar in tray_windows() {
+            // SAFETY: shows Explorer's own bars again.
+            unsafe {
+                let _ = ShowWindowAsync(bar, SW_SHOWNOACTIVATE);
+            }
+        }
+        return Recovery::Restored;
+    };
+    let status = status_of(&record);
+    if only_stale && status == RecordStatus::Live {
+        return Recovery::LeftLive;
+    }
+    if status == RecordStatus::Live
+        && let Some(name) = &record.release_event
+    {
+        // Ask the guard to restore; it verifies and removes the record itself.
+        let name = HSTRING::from(name.as_str());
+        // SAFETY: opening and signaling the live guard's release event.
+        if let Ok(event) = unsafe { OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(name.as_ptr())) } {
+            unsafe {
+                let _ = SetEvent(event);
+            }
+            close(event);
+            log("asked the live guard to restore");
+        }
+    }
+    // A live guard holds the session mutex until it has restored; a hung one is overridden after the wait.
+    let mutex = SessionMutex::acquire(plan::RESTORE_DEADLINE_MS as u32, log);
+    if mutex.is_none() {
+        log("the guard did not let go in time; restoring anyway");
+    }
+    let Some(record) = read_record(path, log) else {
+        log("the guard restored Windows");
+        return Recovery::Restored;
+    };
+    if restore_record(&record, path, log, RestoreLimits::normal()) { Recovery::Restored } else { Recovery::Incomplete }
+}
+
+const RECORD_FILE_NAME: &str = "taskbar-guard.json";
+
+/// Where takeover records can be: `HELIOS_DATA_DIR`, this package's LocalState, any installed Helios package's
+/// LocalState, and the unpackaged fallback. Only folders that exist.
+fn data_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(dir) = std::env::var_os("HELIOS_DATA_DIR") {
+        dirs.push(PathBuf::from(dir));
+    }
+    let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    if let Some(local) = &local {
+        if let Some(family) = package_family_name() {
+            dirs.push(local.join("Packages").join(family).join("LocalState"));
+        }
+        if let Ok(entries) = std::fs::read_dir(local.join("Packages")) {
+            for entry in entries.flatten() {
+                if entry.file_name().to_string_lossy().starts_with("KB01111.HeliosLauncher_") {
+                    dirs.push(entry.path().join("LocalState"));
+                }
+            }
+        }
+        dirs.push(local.join("HeliosLauncher"));
+    }
+    let mut unique = Vec::new();
+    for dir in dirs {
+        if dir.is_dir() && !unique.contains(&dir) {
+            unique.push(dir);
+        }
+    }
+    unique
+}
+
+fn package_family_name() -> Option<String> {
+    let mut length = 0u32;
+    // SAFETY: the documented two-call pattern; the first call asks for the length.
+    unsafe {
+        let _ = GetCurrentPackageFamilyName(&mut length, None);
+        if length == 0 {
+            return None;
+        }
+        let mut buffer = vec![0u16; length as usize];
+        if GetCurrentPackageFamilyName(&mut length, Some(PWSTR(buffer.as_mut_ptr()))).0 != 0 {
+            return None;
+        }
+        Some(String::from_utf16_lossy(&buffer[..length.saturating_sub(1) as usize]))
+    }
+}
+
+/// True when `--recover` ran after `since` (its marker is newer): the owner turns its takeover off.
+fn recovered_since(record: &Path, since: SystemTime) -> bool {
+    std::fs::metadata(record.with_file_name(plan::RECOVERED_FILE_NAME))
+        .and_then(|meta| meta.modified())
+        .is_ok_and(|modified| modified >= since)
+}
+
+/// The record, if there is one. A damaged one is moved aside (`.corrupt-<seconds>`) and treated as absent; the
+/// original state it held is lost, which the log says.
+fn read_record(path: &Path, log: &dyn Fn(&str)) -> Option<Record> {
+    let text = std::fs::read_to_string(path).ok()?;
+    match Record::from_json(&text) {
+        Some(record) => Some(record),
+        None => {
+            let seconds = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let aside = path.with_extension(format!("json.corrupt-{seconds}"));
+            let _ = std::fs::rename(path, &aside);
+            log(&format!("the record was damaged; kept as {}; the original taskbar state is unknown", aside.display()));
+            None
+        }
+    }
+}
+
+fn status_of(record: &Record) -> RecordStatus {
+    let owner_alive =
+        process_alive(record.owner_pid).is_some_and(|started| plan::same_process(record.owner_started, started));
+    let guard_alive = record
+        .guard_pid
+        .filter(|&pid| pid != std::process::id())
+        .is_some_and(|pid| process_alive(pid).is_some() && process_is_guard(pid));
+    plan::record_status(owner_alive, guard_alive)
+}
+
+/// `Some(start time)` while a process with this id runs.
+fn process_alive(pid: u32) -> Option<Option<u64>> {
+    if pid == 0 {
+        return None;
+    }
+    // SAFETY: a query-only handle, closed below.
+    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    // SAFETY: zero-timeout wait on our handle.
+    let running = unsafe { WaitForSingleObject(handle, 0) } == WAIT_TIMEOUT;
+    let started = process_started(handle);
+    close(handle);
+    running.then_some(started)
+}
+
+fn process_started(handle: HANDLE) -> Option<u64> {
+    let (mut created, mut exited, mut kernel, mut user) =
+        (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+    // SAFETY: a process handle with query rights.
+    unsafe { GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) }.ok()?;
+    Some(((created.dwHighDateTime as u64) << 32) | created.dwLowDateTime as u64)
+}
+
+fn process_is_guard(pid: u32) -> bool {
+    // SAFETY: a query-only handle, closed below.
+    let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else { return false };
+    let mut buffer = [0u16; 512];
+    let mut length = buffer.len() as u32;
+    // SAFETY: writes at most `length` characters.
+    let ok = unsafe { QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, PWSTR(buffer.as_mut_ptr()), &mut length) }
+        .is_ok();
+    close(handle);
+    ok && String::from_utf16_lossy(&buffer[..length as usize]).to_lowercase().ends_with("helios-guard.exe")
+}
+
+/// The session's guard mutex, released when dropped.
+struct SessionMutex(HANDLE);
+
+impl SessionMutex {
+    fn acquire(wait_ms: u32, log: &dyn Fn(&str)) -> Option<Self> {
+        let name = HSTRING::from(plan::MUTEX_NAME);
+        // SAFETY: a named mutex in this session's namespace.
+        let Ok(mutex) = (unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) }) else {
+            log("cannot create the session mutex");
+            return None;
+        };
+        // SAFETY: waiting on our own handle. An abandoned mutex (a killed guard) is ours now: exactly the case to adopt.
+        let wait = unsafe { WaitForSingleObject(mutex, wait_ms) };
+        if wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED {
+            Some(Self(mutex))
+        } else {
+            close(mutex);
+            None
+        }
+    }
+}
+
+impl Drop for SessionMutex {
+    fn drop(&mut self) {
+        // SAFETY: owned by this thread since `acquire`.
+        unsafe {
+            let _ = ReleaseMutex(self.0);
+        }
+        close(self.0);
+    }
+}
+
+fn close(handle: HANDLE) {
+    // SAFETY: each caller closes a handle it owns once.
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+}
+
+fn become_dpi_aware(log: &dyn Fn(&str)) {
+    // The reserve and the monitor rectangles are physical pixels, which only a per-monitor-aware process sees.
+    // SAFETY: process-wide setting, made before any window exists.
+    if let Err(error) = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) } {
+        log(&format!("cannot become per-monitor DPI aware ({error}); a scaled display may get a wrong reserve"));
+    }
+}
+
+fn wait_for_explorer(limit: Duration) -> bool {
+    let started = Instant::now();
+    loop {
+        if !tray_windows().is_empty() {
+            return true;
+        }
+        if started.elapsed() > limit {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
 fn new_bar(edge: Edge) -> Option<AppBar> {
@@ -443,7 +1122,8 @@ unsafe extern "system" fn on_show(
     _thread: u32,
     _time: u32,
 ) {
-    if object != OBJID_WINDOW.0 || !tray_windows().contains(&hwnd) {
+    // Only the primary taskbar is Helios's to hide.
+    if object != OBJID_WINDOW.0 || tray_windows().first() != Some(&hwnd) {
         return;
     }
     // SAFETY: posting to our own window.
@@ -456,21 +1136,28 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
     let taskbar_created = TASKBAR_CREATED.load(Ordering::Relaxed);
     let main = window == main_window();
     match message {
-        WM_REHIDE => with_guard(Guard::apply),
-        WM_APPBAR if wparam.0 as u32 == ABN_POSCHANGED => schedule_reapply(REAPPLY_AFTER_APPBAR_MS),
-        WM_APPBAR => {}
-        WM_DISPLAYCHANGE if main => schedule_reapply(REAPPLY_AFTER_DISPLAY_MS),
-        WM_TIMER if wparam.0 == TIMER_REAPPLY => {
-            // SAFETY: our own timer.
-            unsafe {
-                let _ = KillTimer(Some(window), TIMER_REAPPLY);
+        WM_REHIDE => with_guard(|guard| {
+            if guard.peeking_since.is_none() {
+                guard.apply();
             }
+        }),
+        WM_APPBAR if wparam.0 as u32 == ABN_POSCHANGED => schedule(TIMER_REAPPLY, REAPPLY_AFTER_APPBAR_MS),
+        WM_APPBAR => {}
+        WM_DISPLAYCHANGE if main => schedule(TIMER_REAPPLY, REAPPLY_AFTER_DISPLAY_MS),
+        // Back from sleep or hibernation: Explorer may have re-laid out its bars, and the primary monitor may differ.
+        WM_POWERBROADCAST if main && wparam.0 as u32 == PBT_APMRESUMEAUTOMATIC => {
+            schedule(TIMER_REAPPLY, REAPPLY_AFTER_DISPLAY_MS);
+        }
+        WM_TIMER if wparam.0 == TIMER_REAPPLY => {
+            kill(TIMER_REAPPLY);
             with_guard(Guard::apply);
         }
-        WM_ENDSESSION if wparam.0 != 0 => with_guard(|guard| guard.released = true),
+        WM_TIMER if wparam.0 == TIMER_VERIFY => with_guard(Guard::verify),
+        WM_TIMER if wparam.0 == TIMER_PEEK => with_guard(Guard::peek_tick),
+        WM_ENDSESSION if wparam.0 != 0 => SESSION_ENDING.store(true, Ordering::Relaxed),
         _ if main && message != 0 && message == taskbar_created => {
             REREGISTER.store(true, Ordering::Relaxed);
-            schedule_reapply(REAPPLY_AFTER_RESTART_MS);
+            schedule(TIMER_REAPPLY, REAPPLY_AFTER_RESTART_MS);
         }
         // SAFETY: default handling for everything else.
         _ => return unsafe { DefWindowProcW(window, message, wparam, lparam) },
@@ -482,10 +1169,25 @@ fn main_window() -> HWND {
     HWND(WINDOW.load(Ordering::Relaxed) as *mut c_void)
 }
 
-fn schedule_reapply(delay_ms: u32) {
+/// Posts a no-op so `MsgWaitForMultipleObjects` returns and the loop reads `finish`.
+fn post_wake() {
+    // SAFETY: posting to our own window.
+    unsafe {
+        let _ = PostMessageW(Some(main_window()), WM_APP + 3, WPARAM(0), LPARAM(0));
+    }
+}
+
+fn schedule(timer: usize, delay_ms: u32) {
     // SAFETY: a timer on our own window; setting it again restarts the countdown, which coalesces bursts.
     unsafe {
-        SetTimer(Some(main_window()), TIMER_REAPPLY, delay_ms, None);
+        SetTimer(Some(main_window()), timer, delay_ms, None);
+    }
+}
+
+fn kill(timer: usize) {
+    // SAFETY: our own timer.
+    unsafe {
+        let _ = KillTimer(Some(main_window()), timer);
     }
 }
 
@@ -529,7 +1231,7 @@ fn create_window(title: PCWSTR) -> Option<HWND> {
     }
 }
 
-/// Explorer's primary and secondary taskbars.
+/// Explorer's primary taskbar first, then the secondary ones.
 fn tray_windows() -> Vec<HWND> {
     let mut bars = Vec::new();
     // SAFETY: window lookups by class name.
@@ -564,12 +1266,16 @@ fn window_pid(window: HWND) -> u32 {
 
 /// The primary monitor's full rectangle, in physical pixels.
 fn primary_monitor() -> Option<Rect> {
+    primary_monitor_and_work().map(|(monitor, _)| monitor)
+}
+
+fn primary_monitor_and_work() -> Option<(Rect, Rect)> {
     // SAFETY: monitor queries.
     unsafe {
         // Windows puts the primary monitor's top-left corner at (0, 0) of the virtual screen, so that point always lies on it.
         let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
         let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        GetMonitorInfoW(monitor, &mut info).as_bool().then(|| rect(info.rcMonitor))
+        GetMonitorInfoW(monitor, &mut info).as_bool().then(|| (rect(info.rcMonitor), rect(info.rcWork)))
     }
 }
 
