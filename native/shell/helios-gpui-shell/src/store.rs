@@ -117,6 +117,8 @@ pub struct Store {
     pub tiling: crate::tiler::Status,
     /// The hub's tiler holds the session; this one starts when the hub lets go.
     pub tiling_waiting: bool,
+    /// Return to Windows is waiting for the tiler to confirm it stopped before it reports success.
+    leaving_windows: bool,
     /// Counts the tiling states sent to hubs (`ShellMessage::Tiling::revision`).
     tiling_revision: u64,
     pub apps: Vec<AppEntry>,
@@ -331,6 +333,7 @@ impl Store {
             tiler,
             tiling: crate::tiler::Status::default(),
             tiling_waiting: false,
+            leaving_windows: false,
             tiling_revision: 0,
             projects: Vec::new(),
             project_read: 0,
@@ -699,6 +702,12 @@ impl Store {
                 self.send(message);
             }
             Report::Notice(text) => self.notice = Some(text),
+            Report::Stopped => {
+                if self.leaving_windows {
+                    self.finish_return_to_windows(true, cx);
+                    return;
+                }
+            }
             Report::WaitingForHub(waiting) => {
                 self.tiling_waiting = waiting;
                 if waiting {
@@ -806,10 +815,12 @@ impl Store {
         )
     }
 
-    /// Return to Windows: the taskbar comes back, the setting is off, and Helios becomes a minimized window. The same
-    /// as Helios Recovery, from inside the shell.
+    /// Return to Windows: tiling stops, the taskbar comes back, the setting is off, and Helios becomes a minimized
+    /// window. The same as Helios Recovery, from inside the shell. Success is reported once the tiler confirms it
+    /// handed every window back and let go of its shortcuts, so no app opened afterwards is moved.
     pub fn return_to_windows(&mut self, cx: &mut Context<Self>) {
         self.state.replace_taskbar = false;
+        self.state.tiling = false;
         self.save();
         let guarded = self.takeover.is_some();
         self.release_takeover(cx);
@@ -819,11 +830,40 @@ impl Store {
             self.recover_abandoned();
         }
         self.clear_summoner();
-        self.notice = Some(
+        let Some(tiler) = &self.tiler else {
+            self.finish_return_to_windows(true, cx);
+            return;
+        };
+        self.leaving_windows = true;
+        tiler.send(crate::tiler_win32::Request::Enable(false));
+        // The tiler normally answers within its restore settle time. If it never does, leaving must still work.
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
+            let _ = this.update(cx, |store, cx| {
+                if store.leaving_windows {
+                    store.finish_return_to_windows(false, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The tail of Return to Windows. `stopped` is false when the tiler never confirmed (the notice says so).
+    fn finish_return_to_windows(&mut self, stopped: bool, cx: &mut Context<Self>) {
+        self.leaving_windows = false;
+        self.tiling = crate::tiler::Status::default();
+        self.tiling_waiting = false;
+        let message = self.tiling_message();
+        self.send(message);
+        self.notice = Some(if stopped {
             "Back to Windows. Helios is a window now: F11 brings the desktop back, and Quick Access can replace the \
-             taskbar again."
-                .into(),
-        );
+             taskbar and turn tiling on again."
+                .into()
+        } else {
+            "Back to Windows, but Helios could not confirm tiling stopped. Turn tiling off in Quick Access if windows \
+             still move."
+                .into()
+        });
         cx.emit(StoreEvent::Hub);
         cx.emit(StoreEvent::ReturnToWindows);
     }

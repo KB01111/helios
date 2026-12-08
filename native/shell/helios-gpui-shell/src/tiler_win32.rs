@@ -33,7 +33,7 @@ use windows::Win32::Foundation::{
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     DISPLAY_DEVICEW, EnumDisplayDevicesW, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR,
-    MONITOR_DEFAULTTONEAREST, MONITORINFO, MONITORINFOEXW, MonitorFromWindow,
+    MONITOR_DEFAULTTONEAREST, MONITORINFO, MONITORINFOEXW, MonitorFromRect, MonitorFromWindow,
 };
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId, GetCurrentThreadId, ReleaseMutex};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
@@ -49,11 +49,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowTextLengthW,
     GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, MSG, MsgWaitForMultipleObjects,
     OBJID_WINDOW, PM_NOREMOVE, PM_REMOVE, PeekMessageW, PostThreadMessageW, QS_ALLINPUT, RegisterClassW,
-    SPI_SETWORKAREA, SW_RESTORE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER,
-    SetForegroundWindow, SetWindowPlacement, SetWindowPos, ShowWindowAsync, TranslateMessage, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WINDOWPLACEMENT, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_DISPLAYCHANGE, WM_HOTKEY,
-    WM_QUIT, WM_SETTINGCHANGE, WM_USER, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_THICKFRAME,
+    SPI_SETWORKAREA, SW_RESTORE, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
+    SWP_NOOWNERZORDER, SWP_NOZORDER, SetForegroundWindow, SetWindowPlacement, SetWindowPos, ShowWindowAsync,
+    TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WINDOWPLACEMENT, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    WM_APP, WM_DISPLAYCHANGE, WM_HOTKEY, WM_QUIT, WM_SETTINGCHANGE, WM_USER, WNDCLASSW, WPF_RESTORETOMAXIMIZED,
+    WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZEBOX,
+    WS_THICKFRAME,
 };
 use windows::core::{BOOL, PCWSTR, PWSTR, w};
 
@@ -88,6 +89,9 @@ pub enum Report {
     ShortcutsTaken(Vec<String>),
     /// A shortcut asked for a command the Store has to prepare (a workspace template needs its apps resolved).
     Requested(Command),
+    /// A request to stop tiling was handled: the windows are back, the hooks and shortcuts are gone, and the session
+    /// mutex is released. Sent whether or not this session was tiling, so a caller can wait for it.
+    Stopped,
 }
 
 pub struct TilerThread {
@@ -430,6 +434,46 @@ impl Desk for Win32Desk {
         }
     }
 
+    fn maximized_normal(&self, window: WindowId) -> Option<Rect> {
+        // SAFETY: a read-only style query.
+        if unsafe { IsZoomed(hwnd(window)) }.as_bool() { self.normal_frame(window) } else { None }
+    }
+
+    fn restore_maximized(&mut self, window: WindowId, normal: Rect) {
+        let h = hwnd(window);
+        // SAFETY: reads and writes the window's placement record; the monitor queries are read-only.
+        unsafe {
+            let mut placement = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+            if GetWindowPlacement(h, &mut placement).is_err() {
+                return;
+            }
+            // Un-maximizing must land on a screen that exists now: if the display it was on is gone, the nearest one
+            // takes it, with the same size where it fits.
+            let wanted = RECT { left: normal.x, top: normal.y, right: normal.right(), bottom: normal.bottom() };
+            let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if !GetMonitorInfoW(MonitorFromRect(&wanted, MONITOR_DEFAULTTONEAREST), &mut info).as_bool() {
+                return;
+            }
+            let work = info.rcWork;
+            let width = (wanted.right - wanted.left).min(work.right - work.left);
+            let height = (wanted.bottom - wanted.top).min(work.bottom - work.top);
+            let left = wanted.left.clamp(work.left, work.right - width);
+            let top = wanted.top.clamp(work.top, work.bottom - height);
+            // The restore position is in workspace coordinates, relative to the work area.
+            let (dx, dy) = (work.left - info.rcMonitor.left, work.top - info.rcMonitor.top);
+            placement.rcNormalPosition =
+                RECT { left: left - dx, top: top - dy, right: left + width - dx, bottom: top + height - dy };
+            if IsIconic(h).as_bool() {
+                // Stays minimized; it comes back maximized.
+                placement.showCmd = SW_SHOWMINIMIZED.0 as u32;
+                placement.flags |= WPF_RESTORETOMAXIMIZED;
+            } else {
+                placement.showCmd = SW_SHOWMAXIMIZED.0 as u32;
+            }
+            let _ = SetWindowPlacement(h, &placement);
+        }
+    }
+
     fn activate(&mut self, window: WindowId) {
         // SAFETY: the hot key that asked for this gave this thread the right to set the foreground window.
         unsafe {
@@ -746,9 +790,12 @@ fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox:
                                 session.report(Report::WaitingForHub(false));
                                 waiting_reported = false;
                             }
+                            session.report(Report::Stopped);
                         }
                     }
-                    Request::Enable(_) => {}
+                    // Already off: still acknowledged, so "stop tiling" can be waited for.
+                    Request::Enable(false) => session.report(Report::Stopped),
+                    Request::Enable(true) => {}
                     Request::Gaps(gaps) => session.tiler.set_gaps(&gaps, &mut session.desk),
                     Request::Roles(roles) => session.tiler.roles = roles,
                     Request::Command(command) => {

@@ -52,6 +52,12 @@ pub trait Desk {
     /// A minimized window's restore frame, roughly (from its placement record; borders within the journal's
     /// tolerance).
     fn normal_frame(&self, window: WindowId) -> Option<Rect>;
+    /// Where a maximized window goes when un-maximized (its restore frame); `None` for a window that is not
+    /// maximized. Placing a window un-maximizes it, so this is read before the first move.
+    fn maximized_normal(&self, window: WindowId) -> Option<Rect>;
+    /// Puts a window back to maximized, with `normal` as the frame it un-maximizes to. A minimized window stays
+    /// minimized and restores to maximized.
+    fn restore_maximized(&mut self, window: WindowId, normal: Rect);
     fn activate(&mut self, window: WindowId);
     fn launch(&mut self, app: &str);
 }
@@ -121,6 +127,9 @@ pub struct Tiler {
     floating: HashSet<WindowId>,
     /// Waiting for their move to be verified.
     pending: Vec<WindowId>,
+    /// Windows that were maximized before Helios first moved them, with the frame each un-maximizes to. Tiling
+    /// un-maximizes a window, so putting it back means maximizing it again, not placing it at the maximized frame.
+    maximized: HashMap<WindowId, Rect>,
     saved: SavedLayouts,
     saved_changed: bool,
     /// The app for each Code role; refreshed by the Win32 side before a template runs.
@@ -206,8 +215,13 @@ impl Tiler {
         windows.extend(self.journal.moved().filter(|w| !windows.contains(w)).collect::<Vec<_>>());
         for window in windows {
             if desk.candidate(window).is_some_and(|c| c.minimized) {
+                let maximized = self.maximized.remove(&window);
                 if let Some((placed, original)) = self.journal.release_minimized(window, desk.normal_frame(window)) {
-                    desk.place_normal(window, placed, original);
+                    match maximized {
+                        // It will restore to maximized again, un-maximizing to the frame it had.
+                        Some(normal) => desk.restore_maximized(window, normal),
+                        None => desk.place_normal(window, placed, original),
+                    }
                 }
                 continue;
             }
@@ -216,13 +230,18 @@ impl Tiler {
         self.spaces.clear();
         self.pending.clear();
         self.floating.clear();
+        self.maximized.clear();
     }
 
     fn release(&mut self, window: WindowId, desk: &mut impl Desk) {
+        let maximized = self.maximized.remove(&window);
         if let Some(current) = desk.frame(window)
             && let Some(original) = self.journal.release(window, current)
         {
-            desk.place(window, original);
+            match maximized {
+                Some(normal) => desk.restore_maximized(window, normal),
+                None => desk.place(window, original),
+            }
         }
         self.journal.forget(window);
     }
@@ -291,6 +310,7 @@ impl Tiler {
                 self.remove(window);
                 self.floating.remove(&window);
                 self.journal.forget(window);
+                self.maximized.remove(&window);
             }
             Event::Minimized(window) => {
                 self.remove(window);
@@ -304,6 +324,7 @@ impl Tiler {
                 // A tiled window that went full screen by itself (F11 in a browser, a video) stops being a tile.
                 if candidate.as_ref().is_some_and(|c| c.fullscreen) && self.remove(window) {
                     self.journal.forget(window);
+                    self.maximized.remove(&window);
                 } else if !self.tiled(window) && !self.floating.contains(&window) {
                     self.adopt(window, desk);
                 }
@@ -329,7 +350,9 @@ impl Tiler {
             return;
         };
         let Some(from) = self.space_of(window).map(str::to_owned) else {
-            self.journal.user_moved(window, frame);
+            if self.journal.user_moved(window, frame) {
+                self.maximized.remove(&window);
+            }
             return;
         };
         let (x, y) = (frame.x + frame.width / 2, frame.y + frame.height / 2);
@@ -550,6 +573,13 @@ impl Tiler {
                 let Some(current) = desk.frame(window) else {
                     continue;
                 };
+                // Placing a window un-maximizes it: keep where it un-maximizes to, once, before the first move.
+                if !self.journal.started(window) {
+                    match desk.maximized_normal(window) {
+                        Some(normal) => self.maximized.insert(window, normal),
+                        None => self.maximized.remove(&window),
+                    };
+                }
                 self.journal.sending(window, current, placement.rect);
                 desk.place(window, placement.rect);
                 if !self.pending.contains(&window) {
@@ -665,6 +695,9 @@ mod tests {
         foreground: Option<WindowId>,
         moves: Vec<(WindowId, Rect)>,
         normal_moves: Vec<(WindowId, Rect, Rect)>,
+        /// Maximized windows, with the frame each un-maximizes to. Any move un-maximizes, as on Windows.
+        maximized: HashMap<WindowId, Rect>,
+        remaximized: Vec<(WindowId, Rect)>,
         launched: Vec<String>,
     }
 
@@ -724,8 +757,17 @@ mod tests {
         fn place(&mut self, window: WindowId, rect: Rect) {
             self.moves.push((window, rect));
             if !self.stubborn.contains(&window) {
+                self.maximized.remove(&window);
                 self.frames.insert(window, rect);
             }
+        }
+        fn maximized_normal(&self, window: WindowId) -> Option<Rect> {
+            self.maximized.get(&window).copied()
+        }
+        fn restore_maximized(&mut self, window: WindowId, normal: Rect) {
+            self.remaximized.push((window, normal));
+            self.maximized.insert(window, normal);
+            self.frames.insert(window, MAIN);
         }
         fn place_normal(&mut self, window: WindowId, from: Rect, to: Rect) {
             self.normal_moves.push((window, from, to));
@@ -781,6 +823,78 @@ mod tests {
         tiler.handle(Event::Minimized(2), &mut desk);
         tiler.disable(&mut desk);
         assert!(desk.normal_moves.contains(&(2, second, before)), "{:?}", desk.normal_moves);
+    }
+
+    /// A maximized browser, as Windows has it: it fills the display and un-maximizes to a smaller frame.
+    fn maximize(desk: &mut FakeDesk, window: WindowId) -> Rect {
+        let normal = Rect::new(240, 160, 1200, 800);
+        desk.frames.insert(window, MAIN);
+        desk.maximized.insert(window, normal);
+        normal
+    }
+
+    #[test]
+    fn a_maximized_window_is_maximized_again_with_its_normal_frame_when_tiling_stops() {
+        let mut desk = FakeDesk::new();
+        desk.open(1, "browser.exe");
+        desk.open(2, "editor.exe");
+        let normal = maximize(&mut desk, 1);
+        let mut tiler = tiler();
+        tiler.enable(&mut desk);
+        tiler.verify(&mut desk);
+        assert!(desk.maximized_normal(1).is_none(), "tiling un-maximized it");
+        tiler.disable(&mut desk);
+        assert_eq!(desk.remaximized, vec![(1, normal)]);
+        assert_eq!(desk.maximized_normal(1), Some(normal));
+        assert_eq!(desk.frame_of(1), MAIN);
+        // The other window was never maximized: it goes back by frame, as before.
+        assert_eq!(desk.frame_of(2), Rect::new(102, 100, 640, 480));
+    }
+
+    #[test]
+    fn a_maximized_window_the_user_changed_since_is_left_alone() {
+        let mut desk = FakeDesk::new();
+        desk.open(1, "browser.exe");
+        desk.open(2, "editor.exe");
+        maximize(&mut desk, 1);
+        let mut tiler = tiler();
+        tiler.enable(&mut desk);
+        tiler.verify(&mut desk);
+        // The user maximizes it again themselves, then tiling stops: that is theirs.
+        desk.frames.insert(1, MAIN);
+        desk.maximized.insert(1, Rect::new(10, 10, 500, 500));
+        tiler.disable(&mut desk);
+        assert!(desk.remaximized.is_empty());
+        assert_eq!(desk.maximized_normal(1), Some(Rect::new(10, 10, 500, 500)));
+    }
+
+    #[test]
+    fn a_maximized_tile_minimized_afterwards_restores_to_maximized() {
+        let mut desk = FakeDesk::new();
+        desk.open(1, "browser.exe");
+        desk.open(2, "editor.exe");
+        let normal = maximize(&mut desk, 1);
+        let mut tiler = tiler();
+        tiler.enable(&mut desk);
+        tiler.verify(&mut desk);
+        desk.candidates.get_mut(&1).expect("window").minimized = true;
+        tiler.handle(Event::Minimized(1), &mut desk);
+        tiler.disable(&mut desk);
+        assert_eq!(desk.remaximized, vec![(1, normal)]);
+        assert!(desk.normal_moves.is_empty());
+    }
+
+    #[test]
+    fn a_window_that_was_never_maximized_is_unaffected_by_the_maximized_bookkeeping() {
+        let mut desk = FakeDesk::new();
+        desk.open(1, "a.exe");
+        let before = desk.frame_of(1);
+        let mut tiler = tiler();
+        tiler.enable(&mut desk);
+        tiler.verify(&mut desk);
+        tiler.disable(&mut desk);
+        assert!(desk.remaximized.is_empty());
+        assert_eq!(desk.frame_of(1), before);
     }
 
     #[test]

@@ -70,6 +70,12 @@ impl Journal {
         }
     }
 
+    /// Whether a first move was already sent (and not forgotten since): its placement before that move is the one a
+    /// restore goes back to, so anything else about the window's starting state is read before that move only.
+    pub fn started(&self, window: WindowId) -> bool {
+        self.entries.get(&window).is_some_and(|e| e.before.is_some())
+    }
+
     /// Notes a move about to be sent, with the window's placement before it.
     pub fn sending(&mut self, window: WindowId, current: Rect, target: Rect) {
         let entry = self.entries.entry(window).or_default();
@@ -111,8 +117,9 @@ impl Journal {
     }
 
     /// A user's move or resize ended (`EVENT_SYSTEM_MOVESIZEEND`): the window is no longer where Helios put it, so
-    /// later restores must leave it alone. The tiler then swaps or floats it.
-    pub fn user_moved(&mut self, window: WindowId, actual: Rect) {
+    /// later restores must leave it alone. The tiler then swaps or floats it. True when the original placement was
+    /// dropped (whatever the caller kept about that original, such as a maximized state, is stale too).
+    pub fn user_moved(&mut self, window: WindowId, actual: Rect) -> bool {
         if let Some(entry) = self.entries.get_mut(&window)
             && entry.placed.is_some_and(|placed| !near(placed, actual, 1))
         {
@@ -121,7 +128,9 @@ impl Journal {
             entry.placed = None;
             entry.settled = None;
             entry.target = None;
+            return true;
         }
+        false
     }
 
     /// The window left its tile and Helios is about to put it back (a drag that landed on no other tile): send the
