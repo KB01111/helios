@@ -1,0 +1,30 @@
+{
+  "description": "Halves round to even like C#'s Math.Round, the main edge moves in twelfths and stops at 15% and 85%, and the last stack slice takes the remainder.",
+  "layout": "master",
+  "steps": [
+    {"op":"add","window":1,"expect":true},
+    {"op":"add","window":2,"expect":true},
+    {"op":"arrange","area":[0,0,1920,1080],"inner":10,"outer":0,"expect":[[1,0,0,1050,1080,true],[2,1060,0,860,1080,true]]},
+    {"op":"add","window":3,"expect":true},
+    {"op":"add","window":4,"expect":true},
+    {"op":"arrange","area":[0,0,1920,1081],"inner":5,"outer":0,"expect":[[1,0,0,1053,1081,true],[2,1058,0,862,357,true],[3,1058,362,862,357,true],[4,1058,724,862,357,true]]},
+    {"op":"resize","direction":"right","expect":true},
+    {"op":"arrange","area":[0,0,1920,1080],"inner":10,"outer":0,"expect":[[1,0,0,1210,1080,true],[2,1220,0,700,353,true],[3,1220,363,700,353,true],[4,1220,726,700,354,true]]},
+    {"op":"resize","direction":"up","expect":false},
+    {"op":"resize","direction":"right","expect":true},
+    {"op":"resize","direction":"right","expect":true},
+    {"op":"resize","direction":"right","expect":true},
+    {"op":"resize","direction":"right","expect":false},
+    {"op":"arrange","area":[0,0,1920,1080],"inner":10,"outer":0,"expect":[[1,0,0,1624,1080,true],[2,1634,0,286,353,true],[3,1634,363,286,353,true],[4,1634,726,286,354,true]]},
+    {"op":"resize","direction":"left","expect":true},
+    {"op":"resize","direction":"left","expect":true},
+    {"op":"resize","direction":"left","expect":true},
+    {"op":"resize","direction":"left","expect":true},
+    {"op":"resize","direction":"left","expect":true},
+    {"op":"resize","direction":"left","expect":true},
+    {"op":"resize","direction":"left","expect":true},
+    {"op":"resize","direction":"left","expect":true},
+    {"op":"resize","direction":"left","expect":true},
+    {"op":"arrange","area":[7,3,1365,767],"inner":9,"outer":3,"expect":[[1,10,6,202,761,true],[2,221,6,1148,247,true],[3,221,262,1148,247,true],[4,221,518,1148,249,true]]}
+  ]
+}
