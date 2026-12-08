@@ -3,7 +3,10 @@ name: Promote to stable
 # The only way a build becomes stable. A maintainer runs this for one preview release (see docs/release/README.md):
 # it checks that the exact SHA is on master, CI is green on it and its acceptance matrix passes; rebuilds that SHA's
 # Desktop package; signs it with the pinned stable identity; verifies the signature and the update feed; and only
-# then flips the preview to the latest stable release. Any failed check stops it before anything is published.
+# then flips the preview to the latest stable release. Any failed check up to that flip stops it before anything is
+# published. Only the last step, the check that the public feed serves the new build, runs after the flip; if it gives
+# up, run this workflow again for the same tag and SHA with "verify_published" on: it changes nothing and only repeats
+# that check against the published release.
 on:
   workflow_dispatch:
     inputs:
@@ -13,6 +16,10 @@ on:
       sha:
         description: The full 40-character commit that tag points at (typed, not looked up, so it is checked)
         required: true
+      verify_published:
+        description: Only re-check the feed of a release this workflow already promoted (no rebuild, no changes)
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -32,6 +39,7 @@ jobs:
     env:
       TAG: ${{ inputs.tag }}
       SHA: ${{ inputs.sha }}
+      VERIFY_ONLY: ${{ inputs.verify_published }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - name: Check the inputs
@@ -56,7 +64,12 @@ jobs:
           git merge-base --is-ancestor $env:SHA FETCH_HEAD
           if ($LASTEXITCODE -ne 0) { throw "$env:SHA is not on master." }
           $release = gh release view $env:TAG --repo $env:GITHUB_REPOSITORY --json isPrerelease,isDraft | ConvertFrom-Json
-          if ($release.isDraft -or -not $release.isPrerelease) { throw "$env:TAG is not a published preview (prerelease)." }
+          if ($env:VERIFY_ONLY -eq 'true') {
+            # Read-only resume: the release must already be the stable one this workflow published.
+            if ($release.isDraft -or $release.isPrerelease) { throw "$env:TAG is not a promoted stable release; promote it first." }
+            $latest = gh api "repos/$env:GITHUB_REPOSITORY/releases/latest" --jq .tag_name
+            if ($latest -ne $env:TAG) { throw "The latest release is $latest, not $env:TAG." }
+          } elseif ($release.isDraft -or -not $release.isPrerelease) { throw "$env:TAG is not a published preview (prerelease)." }
           New-Item -ItemType Directory -Force preview | Out-Null
           gh release download $env:TAG --repo $env:GITHUB_REPOSITORY --dir preview --pattern build-info.json --pattern acceptance-matrix.json
           if (-not (Test-Path preview/build-info.json)) { throw 'The preview has no build-info.json.' }
@@ -65,6 +78,12 @@ jobs:
           # A throwaway-certificate preview is preview only, even if the real certificate exists by now: promote a
           # preview that was signed with it.
           if ($info.signer.throwaway -ne $false) { throw "$env:TAG was signed with a throwaway certificate and cannot become stable." }
+          if ($env:VERIFY_ONLY -eq 'true') {
+            # The stable build-info this workflow wrote names the signed Desktop package and its hash.
+            $package = @($info.packages | Where-Object channel -eq 'Desktop') | Select-Object -First 1
+            if (-not $package -or $info.channel -ne 'Desktop') { throw "$env:TAG has no stable Desktop build-info." }
+            "EXPECTED_HASH=$($package.sha256)" >> $env:GITHUB_ENV
+          }
 
       - name: CI is green on this exact SHA
         shell: pwsh
@@ -88,6 +107,7 @@ jobs:
           exit $code
 
       - name: The signing identity is the pinned stable one
+        if: ${{ !inputs.verify_published }}
         shell: pwsh
         env:
           PFX_BASE64: ${{ secrets.HELIOS_SIGNING_PFX }}
@@ -126,10 +146,12 @@ jobs:
           $global:LASTEXITCODE = 0
 
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        if: ${{ !inputs.verify_published }}
         with:
           dotnet-version: 10.0.x
 
       - name: Build the Desktop package from this SHA
+        if: ${{ !inputs.verify_published }}
         shell: pwsh
         run: |
           $path = 'src/Helios.Launcher/Package.appxmanifest'
@@ -141,6 +163,7 @@ jobs:
           ./scripts/Build-Package.ps1 -Channel Desktop -Output "artifacts/Helios-Desktop-$env:VERSION-x64.msix"
 
       - name: Sign and verify
+        if: ${{ !inputs.verify_published }}
         shell: pwsh
         env:
           PFX_BASE64: ${{ secrets.HELIOS_SIGNING_PFX }}
@@ -162,6 +185,7 @@ jobs:
           ./scripts/Test-PackageContents.ps1 -Package $msix -Channel Desktop
 
       - name: Write and verify the update feed
+        if: ${{ !inputs.verify_published }}
         shell: pwsh
         run: |
           $msix = "artifacts/Helios-Desktop-$env:VERSION-x64.msix"
@@ -191,6 +215,7 @@ jobs:
           Copy-Item scripts/Install-Helios.ps1 artifacts/Install-Helios.ps1
 
       - name: Promote the release
+        if: ${{ !inputs.verify_published }}
         shell: pwsh
         run: |
           $files = Get-ChildItem artifacts -File | ForEach-Object FullName
@@ -210,7 +235,7 @@ jobs:
         shell: pwsh
         run: |
           $feedUrl = "https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download/Helios-Desktop.appinstaller"
-          $hash = (Get-FileHash "artifacts/Helios-Desktop-$env:VERSION-x64.msix").Hash
+          $hash = if ($env:EXPECTED_HASH) { $env:EXPECTED_HASH } else { (Get-FileHash "artifacts/Helios-Desktop-$env:VERSION-x64.msix").Hash }
           for ($attempt = 1; $attempt -le 10; $attempt++) {
             try {
               [xml]$feed = (Invoke-WebRequest $feedUrl -UseBasicParsing).Content
@@ -223,4 +248,4 @@ jobs:
             } catch { if ($_.Exception.Message -like 'The feed serves*') { throw } }
             Start-Sleep -Seconds (6 * $attempt)
           }
-          throw "releases/latest does not serve $env:VERSION yet. Check the release; the files are published."
+          throw "releases/latest does not serve $env:VERSION yet. The release is already stable: re-run this workflow with verify_published on."

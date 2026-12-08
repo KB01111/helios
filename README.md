@@ -73,7 +73,13 @@ Helios needs Windows 11 24H2 or later. Build the current x64 preview using the c
 
 The script trusts the supplied preview certificate and temporarily enables Developer Mode if the gaming-home capability needs it for installation. Windows Settings is the main setup path. For preview automation, `-SetAsXboxHome` selects Helios and adding `-StartInXboxMode` also enables Xbox-mode startup. For an existing install, `-HomeOnly` selects Helios and preserves the current startup setting unless `-StartInXboxMode` is supplied.
 
-A copy installed from a `.msix` file does not update itself. To follow releases, install through a release's update feed instead: `-AppInstaller https://github.com/KB01111/helios/releases/latest/download/Helios-Desktop.appinstaller` in place of `-Package`. Only stable releases publish that feed, and it installs the Desktop package. Stable releases are promoted from a preview by `promote-stable.yml` and always signed with one pinned certificate, because Windows refuses an update signed with a different one. Previews, including the Xbox package, carry no feed; update them by installing the next preview. See [docs/release](docs/release/README.md).
+A copy installed from a `.msix` file does not update itself. To follow stable releases, install through the stable update feed instead. Stable is signed with a certificate Windows already trusts, so it needs no `-Certificate`, no elevated prompt and no Developer Mode; run it as yourself:
+
+~~~powershell
+.\scripts\Install-Helios.ps1 -AppInstaller https://github.com/KB01111/helios/releases/latest/download/Helios-Desktop.appinstaller
+~~~
+
+Only stable releases publish that feed, and it installs the Desktop package. Stable releases are promoted from a preview by `promote-stable.yml` and always signed by the one publisher the package names, because Windows refuses an update signed by anyone else. Previews, including the Xbox package, carry no feed; update them by installing the next preview. See [docs/release](docs/release/README.md).
 
 ## Helios Gaming Mode
 

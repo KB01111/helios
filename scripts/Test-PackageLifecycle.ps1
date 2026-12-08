@@ -4,8 +4,9 @@ Installs, upgrades, interrupts, rolls back and uninstalls the Helios Desktop pac
 acceptance gate. Run it only on a disposable machine or VM.
 
 .DESCRIPTION
-Give it two signed Desktop packages with the same identity and signer: -Previous (the last stable) and -Current
-(the candidate). With Helios not installed, it:
+Give it two signed Desktop packages with the same identity and signing subject: -Previous (the last stable, or for
+the first stable an earlier preview signed with the stable certificate) and -Current (the candidate). A renewed
+certificate (same subject, new thumbprint) is the transition Windows allows, so it qualifies too. With Helios not installed, it:
 
   clean-install          installs -Current, the candidate, on the clean machine and checks the installed version
                          (then removes it and installs -Previous for the update steps)
@@ -59,7 +60,9 @@ function Read-PackageIdentity([string] $path) {
         Publisher = $manifest.Package.Identity.Publisher
         Version = [version]$manifest.Package.Identity.Version
         Channel = if ($gaming) { 'Xbox' } else { 'Desktop' }
-        Signer = (Get-AuthenticodeSignature $path).SignerCertificate.Thumbprint
+        # Windows accepts an update signed by any certificate with the package's Publisher as its subject, so a
+        # renewed certificate (new thumbprint) is a valid upgrade; the subject is what must match.
+        Signer = (Get-AuthenticodeSignature $path).SignerCertificate.Subject
     }
 }
 
@@ -98,7 +101,7 @@ function Write-Report {
 
 $problems = @()
 if ($old.Name -ne $new.Name -or $old.Publisher -ne $new.Publisher) { $problems += 'the packages have different identities' }
-if ($old.Signer -ne $new.Signer) { $problems += 'the packages are signed by different certificates' }
+if ($old.Signer -ne $new.Signer) { $problems += 'the packages are signed by different subjects' }
 if ($old.Version -ge $new.Version) { $problems += "-Previous ($($old.Version)) is not older than -Current ($($new.Version))" }
 if ($new.Channel -ne 'Desktop' -or $old.Channel -ne 'Desktop') { $problems += 'both packages must be the Desktop channel' }
 if (Get-AppxPackage -Name $new.Name) { $problems += "$($new.Name) is already installed; start from a clean machine" }

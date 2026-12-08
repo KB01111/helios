@@ -38,8 +38,8 @@ A preview is never marked *latest* and carries **no update feed**, so installed 
 
 ## 3. Stable (`promote-stable.yml`, run by a maintainer)
 
-Run **Actions → Promote to stable → Run workflow** with the preview's tag (`v0.5.3`) and its full commit SHA. The
-workflow stops at the first check that fails, before anything is published:
+Run **Actions → Promote to stable → Run workflow** with the preview's tag (`v0.5.3`) and its full commit SHA. Every
+check up to step 7 stops the workflow before anything is published:
 
 1. The tag points at that SHA, the SHA is on master, the release is a published preview, and its `build-info.json`
    names the same SHA and version and a real (not throwaway) signer.
@@ -59,6 +59,18 @@ workflow stops at the first check that fails, before anything is published:
    - upload the stable files, removing the Xbox MSIX and any preview certificate from the release;
    - mark the release non-prerelease and **latest**;
    - fetch `releases/latest/download/Helios-Desktop.appinstaller` and confirm it serves the exact MSIX it signed.
+
+That last check is the one step that runs **after** publication. If it fails (it retries for about five minutes), the
+release is already stable and latest, so running the promotion again fails its preview check. To recover:
+
+1. Open the release and confirm it carries `Helios-Desktop-<v>-x64.msix`, `Helios-Desktop.appinstaller` and
+   `build-info.json`, and no Xbox MSIX or preview certificate.
+2. Run **Promote to stable** again with the same tag and SHA and **verify_published** checked. That mode changes
+   nothing: it checks that the release is the latest stable for that SHA, then repeats the feed check against the
+   hash in its `build-info.json`.
+3. If the feed still serves something else, mark the previous stable as latest again
+   (`gh release edit <previous tag> --latest`) so installed copies keep following a verified feed, and investigate
+   before promoting again.
 
 ### One-time setup (maintainer)
 
@@ -98,7 +110,11 @@ To prepare a promotion:
 1. Run the gates on disposable machines:
    - `Test-PackageLifecycle.ps1 -Disposable -Previous <last stable Desktop msix> -Current <this preview's Desktop
      msix>` on a **clean** machine without Helios. It installs and removes the packages itself, and stops (BLOCKED)
-     when Helios is already installed.
+     when Helios is already installed. Both packages must have the same identity and signing *subject*; a renewed
+     certificate with a new thumbprint is fine, because that is the update Windows accepts.
+   - **First stable:** there is no last stable yet. Use as `-Previous` the Desktop MSIX of an earlier preview signed
+     with the stable certificate (`build-info.json` shows `throwaway: false` and the pinned thumbprint). If there is
+     none, publish one preview, then the candidate as a later preview, and qualify the candidate against the first.
    - On a second machine with the preview installed: `Test-TakeoverRecovery.ps1 -Disposable` and the manual gates,
      following their titles.
 2. Merge the results into `acceptance-matrix.json` and run
