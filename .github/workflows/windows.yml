@@ -44,6 +44,7 @@ jobs:
         run: dotnet test tests/Helios.Plugin.Tests/Helios.Plugin.Tests.csproj -c Release
       - run: powershell -NoProfile -File tests/Install-Helios.Tests.ps1
       - run: powershell -NoProfile -File tests/New-AppInstaller.Tests.ps1
+      - run: powershell -NoProfile -File tests/Measure-ShellIdle.Tests.ps1
       - name: Build Game Bar widget package
         shell: pwsh
         run: |
@@ -70,6 +71,27 @@ jobs:
       - name: Release build
         working-directory: native/shell
         run: cargo build --release --locked
+      - name: Idle and start budgets
+        shell: pwsh
+        run: |
+          # Any failure to measure (the shell crashed, showed no window, did not minimize) fails the step, like a
+          # budget overrun. The runner has no GPU and draws in software (WARP) on 4 cores, so each frame costs several
+          # times what it does on a PC: the visible CPU budget is looser here. The frame-rate and hidden budgets are
+          # the same as on a PC.
+          ./scripts/Measure-ShellIdle.ps1 -Shell native/shell/target/release/helios-gpui-shell.exe -MaxStartMilliseconds 10000 `
+            -MaxVisibleCpuPercent 3 -Report shell-budgets.json
+          $code = if ($null -eq $LASTEXITCODE) { 1 } else { $LASTEXITCODE }
+          if (Test-Path shell-budgets.json) {
+            "### Shell budgets`n``````json`n$(Get-Content shell-budgets.json -Raw)`n``````" >> $env:GITHUB_STEP_SUMMARY
+          }
+          exit $code
+      - name: Upload the budget report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: shell-budgets
+          path: shell-budgets.json
+          if-no-files-found: ignore
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           dotnet-version: 10.0.x

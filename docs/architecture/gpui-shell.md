@@ -167,6 +167,16 @@ GPUI is the way in to what you do every day; only deep settings start the WinUI 
 - **Measuring:**
   - Ctrl+Shift+F shows the telemetry pill: fps, slowest frame and display rate from GPUI's own draw histograms. It leaves out its own repaints.
   - Set `HELIOS_SHELL_FRAME_LOG=1` to also print per-250 ms frame percentiles to stderr.
+  - `scripts/Measure-ShellIdle.ps1 -Shell <release exe>` turns that log into budgets, and CI runs it on every pull
+    request. It measures time to the first window, then a quiet visible stretch (live widgets tick about once a
+    second: at most 3 fps and 0.5 % of the machine) and a stretch minimized without focus (no frames beyond the one
+    for the minimize itself, and at most 0.2 % of the machine, the release target). CI allows 3 % for the visible
+    stretch, since its runner draws in software (WARP) on 4 cores; the other budgets are the same. It writes a JSON
+    report (CI uploads it as `shell-budgets` and shows it in the job summary) and exits 1 over budget or when the
+    numbers cannot be trusted (the shell exited or showed no window, logged no frames or did not minimize, another
+    shell was running, or the pointer moved over the window). `-Evaluate <report.json>` judges a saved report against the budgets its run
+    recorded (one passed on the command line wins) and fails a report missing a measured value;
+    `tests/Measure-ShellIdle.Tests.ps1` uses it to check the verdict.
   - `HELIOS_SHELL_TIME=HH:MM` pins the clock for repeatable screenshots.
   - `HELIOS_SHELL_OPEN=control-center` opens the Control Center at start, for screenshots.
 
