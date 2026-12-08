@@ -1,0 +1,220 @@
+name: Promote to stable
+
+# The only way a build becomes stable. A maintainer runs this for one preview release (see docs/release/README.md):
+# it checks that the exact SHA is on master, CI is green on it and its acceptance matrix passes; rebuilds that SHA's
+# Desktop package; signs it with the pinned stable identity; verifies the signature and the update feed; and only
+# then flips the preview to the latest stable release. Any failed check stops it before anything is published.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Preview release tag to promote (vMajor.Minor.Patch)
+        required: true
+      sha:
+        description: The full 40-character commit that tag points at (typed, not looked up, so it is checked)
+        required: true
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: promote-stable
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    name: Check, sign and promote
+    runs-on: windows-latest
+    timeout-minutes: 90
+    # Add required reviewers to the "stable" environment to make promotion a two-person step.
+    environment: stable
+    env:
+      TAG: ${{ inputs.tag }}
+      SHA: ${{ inputs.sha }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Check the inputs
+        shell: pwsh
+        run: |
+          if ($env:TAG -notmatch '^v\d+\.\d+\.\d+$') { throw "Tag '$env:TAG' is not vMajor.Minor.Patch." }
+          if ($env:SHA -notmatch '^[0-9a-f]{40}$') { throw 'sha must be the full 40-character lowercase commit.' }
+          "VERSION=$($env:TAG.Substring(1))" >> $env:GITHUB_ENV
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ inputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: The tag, master and the preview all name this exact SHA
+        shell: pwsh
+        run: |
+          $tagged = git rev-list -n 1 "refs/tags/$env:TAG" 2>$null
+          if ($tagged -ne $env:SHA) { throw "$env:TAG points at '$tagged', not $env:SHA." }
+          git fetch --no-tags origin master
+          git merge-base --is-ancestor $env:SHA FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { throw "$env:SHA is not on master." }
+          $release = gh release view $env:TAG --repo $env:GITHUB_REPOSITORY --json isPrerelease,isDraft | ConvertFrom-Json
+          if ($release.isDraft -or -not $release.isPrerelease) { throw "$env:TAG is not a published preview (prerelease)." }
+          New-Item -ItemType Directory -Force preview | Out-Null
+          gh release download $env:TAG --repo $env:GITHUB_REPOSITORY --dir preview --pattern build-info.json --pattern acceptance-matrix.json
+          if (-not (Test-Path preview/build-info.json)) { throw 'The preview has no build-info.json.' }
+          $info = Get-Content preview/build-info.json -Raw | ConvertFrom-Json
+          if ($info.sha -ne $env:SHA -or $info.version -ne $env:VERSION) { throw "The preview was built from $($info.sha) as $($info.version)." }
+
+      - name: CI is green on this exact SHA
+        shell: pwsh
+        run: |
+          $runs = gh api "repos/$env:GITHUB_REPOSITORY/actions/workflows/windows.yml/runs?head_sha=$env:SHA&per_page=50" | ConvertFrom-Json
+          $latest = $runs.workflow_runs | Where-Object { $_.status -eq 'completed' } | Sort-Object created_at -Descending | Select-Object -First 1
+          if (-not $latest) { throw "No completed Windows build and tests run for $env:SHA." }
+          if ($latest.conclusion -ne 'success') { throw "The latest Windows build and tests run for $env:SHA is $($latest.conclusion): $($latest.html_url)" }
+          Write-Output "CI: $($latest.html_url)"
+          "CI_RUN=$($latest.html_url)" >> $env:GITHUB_ENV
+
+      - name: The acceptance matrix passes for this exact SHA
+        shell: pwsh
+        run: |
+          if (-not (Test-Path preview/acceptance-matrix.json)) {
+            throw "Upload acceptance-matrix.json to the $env:TAG preview first (docs/release/README.md)."
+          }
+          ./scripts/Test-AcceptanceMatrix.ps1 -Matrix preview/acceptance-matrix.json -Sha $env:SHA -ForPromotion -Markdown acceptance-matrix.md
+          $code = $LASTEXITCODE
+          Get-Content acceptance-matrix.md | Add-Content $env:GITHUB_STEP_SUMMARY
+          exit $code
+
+      - name: The signing identity is the pinned stable one
+        shell: pwsh
+        env:
+          PFX_BASE64: ${{ secrets.HELIOS_SIGNING_PFX }}
+          PFX_PASSWORD: ${{ secrets.HELIOS_SIGNING_PASSWORD }}
+          PINNED: ${{ vars.HELIOS_SIGNING_THUMBPRINTS }}
+        run: |
+          # Never a throwaway certificate: without the secret there is nothing to promote with.
+          if (-not $env:PFX_BASE64) { throw 'HELIOS_SIGNING_PFX is not set. Stable needs the real signing certificate.' }
+          if (-not $env:PINNED) { throw 'Set the HELIOS_SIGNING_THUMBPRINTS variable to the comma-separated thumbprints stable may be signed with.' }
+          $pinned = @($env:PINNED -split '[,\s]+' | Where-Object { $_ } | ForEach-Object { $_.ToUpperInvariant() })
+          $pfx = Join-Path $env:RUNNER_TEMP 'helios-signing.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:PFX_BASE64))
+          try {
+            $cert = Get-PfxCertificate -FilePath $pfx -Password (ConvertTo-SecureString $env:PFX_PASSWORD -AsPlainText -Force)
+          } finally { Remove-Item $pfx -Force }
+          if ($cert.Thumbprint -notin $pinned) { throw "The signing certificate ($($cert.Thumbprint)) is not one of the pinned stable thumbprints." }
+          if ($cert.NotAfter -lt (Get-Date).AddDays(7)) { throw "The signing certificate expires on $($cert.NotAfter)." }
+          [xml]$manifest = Get-Content src/Helios.Launcher/Package.appxmanifest -Raw
+          if ($manifest.Package.Identity.Publisher -ne $cert.Subject) {
+            throw "The manifest Publisher '$($manifest.Package.Identity.Publisher)' is not the certificate subject '$($cert.Subject)'."
+          }
+          # The previous stable must share the publisher, or installed copies would refuse this update.
+          $previous = gh api "repos/$env:GITHUB_REPOSITORY/releases/latest" 2>$null | ConvertFrom-Json
+          if ($previous -and $previous.tag_name) {
+            $asset = $previous.assets | Where-Object { $_.name -like 'Helios-Desktop-*-x64.msix' } | Select-Object -First 1
+            if ($asset) {
+              New-Item -ItemType Directory -Force previous | Out-Null
+              gh release download $previous.tag_name --repo $env:GITHUB_REPOSITORY --dir previous --pattern $asset.name
+              $signer = (Get-AuthenticodeSignature "previous/$($asset.name)").SignerCertificate
+              if (-not $signer -or $signer.Subject -ne $cert.Subject) { throw "The previous stable $($previous.tag_name) is signed by '$($signer.Subject)', not '$($cert.Subject)'." }
+              if ($signer.Thumbprint -notin $pinned) { throw "The previous stable was signed with $($signer.Thumbprint), which is no longer pinned. Keep it in HELIOS_SIGNING_THUMBPRINTS while it is the latest stable." }
+            }
+          }
+          Write-Output "Signing as $($cert.Subject) ($($cert.Thumbprint)), valid until $($cert.NotAfter)."
+          # A first stable has no releases/latest; that lookup's exit code is not this step's result.
+          $global:LASTEXITCODE = 0
+
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Build the Desktop package from this SHA
+        shell: pwsh
+        run: |
+          $path = 'src/Helios.Launcher/Package.appxmanifest'
+          $text = Get-Content $path -Raw
+          $text = [regex]::Replace($text, '(<Identity[^>]*?\sVersion=")[^"]+(")', "`${1}$env:VERSION.0`${2}")
+          Set-Content $path $text -NoNewline -Encoding utf8BOM
+          ./scripts/Build-Native.ps1 -Desktop
+          New-Item -ItemType Directory -Force artifacts | Out-Null
+          ./scripts/Build-Package.ps1 -Channel Desktop -Output "artifacts/Helios-Desktop-$env:VERSION-x64.msix"
+
+      - name: Sign and verify
+        shell: pwsh
+        env:
+          PFX_BASE64: ${{ secrets.HELIOS_SIGNING_PFX }}
+          PFX_PASSWORD: ${{ secrets.HELIOS_SIGNING_PASSWORD }}
+        run: |
+          $msix = "artifacts/Helios-Desktop-$env:VERSION-x64.msix"
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}/Windows Kits/10/bin" -Recurse -Filter signtool.exe |
+            Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName -Descending | Select-Object -First 1
+          $pfx = Join-Path $env:RUNNER_TEMP 'helios-signing.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:PFX_BASE64))
+          try {
+            & $signtool.FullName sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f $pfx /p $env:PFX_PASSWORD $msix
+            if ($LASTEXITCODE -ne 0) { throw 'signtool sign failed.' }
+          } finally { Remove-Item $pfx -Force }
+          # /pa checks the chain against this machine's trust without importing anything: a certificate a standard
+          # user's PC would not trust fails here, so stable never needs an administrator to trust it first.
+          & $signtool.FullName verify /pa /v $msix
+          if ($LASTEXITCODE -ne 0) { throw 'The signature does not verify against default Windows trust; a standard user could not install this.' }
+          ./scripts/Test-PackageContents.ps1 -Package $msix -Channel Desktop
+
+      - name: Write and verify the update feed
+        shell: pwsh
+        run: |
+          $msix = "artifacts/Helios-Desktop-$env:VERSION-x64.msix"
+          ./scripts/Set-PackageChannel.ps1 -Manifest src/Helios.Launcher/Package.appxmanifest -Channel Desktop -Output "$env:RUNNER_TEMP/desktop.appxmanifest"
+          ./scripts/New-AppInstaller.ps1 -Manifest "$env:RUNNER_TEMP/desktop.appxmanifest" -Version $env:VERSION `
+            -Repository $env:GITHUB_REPOSITORY -Output artifacts/Helios.appinstaller
+          [xml]$feed = Get-Content artifacts/Helios.appinstaller -Raw
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $msix))
+          try {
+            $reader = [IO.StreamReader]::new($archive.GetEntry('AppxManifest.xml').Open())
+            try { [xml]$signed = $reader.ReadToEnd() } finally { $reader.Dispose() }
+          } finally { $archive.Dispose() }
+          $main = $feed.AppInstaller.MainPackage
+          $expected = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:TAG/$(Split-Path $msix -Leaf)"
+          if ($main.Uri -ne $expected) { throw "The feed points at $($main.Uri), not $expected." }
+          if ($main.Version -ne $signed.Package.Identity.Version -or $feed.AppInstaller.Version -ne "$env:VERSION.0") { throw 'The feed version is not the package version.' }
+          if ($main.Name -ne $signed.Package.Identity.Name -or $main.Publisher -ne $signed.Package.Identity.Publisher) { throw 'The feed identity is not the package identity.' }
+          $cert = (Get-AuthenticodeSignature $msix).SignerCertificate
+          [ordered]@{
+            version = $env:VERSION; sha = $env:SHA; channel = 'Desktop'; ci = $env:CI_RUN
+            run = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+            signer = [ordered]@{ subject = $cert.Subject; thumbprint = $cert.Thumbprint; throwaway = $false }
+            packages = @([ordered]@{ file = Split-Path $msix -Leaf; channel = 'Desktop'; sha256 = (Get-FileHash $msix).Hash })
+          } | ConvertTo-Json -Depth 4 | Set-Content artifacts/build-info.json -Encoding utf8
+          Copy-Item acceptance-matrix.md artifacts/acceptance-matrix.md
+          Copy-Item scripts/Install-Helios.ps1 artifacts/Install-Helios.ps1
+
+      - name: Promote the release
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem artifacts -File | ForEach-Object FullName
+          gh release upload $env:TAG @files --clobber --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -ne 0) { throw 'Could not upload the stable files.' }
+          # Stable carries the Desktop package only: the Xbox channel and a preview certificate stay with previews.
+          foreach ($name in "Helios-Launcher-$env:VERSION-x64.msix", 'Helios-Preview.cer') {
+            gh release delete-asset $env:TAG $name --repo $env:GITHUB_REPOSITORY --yes 2>$null
+          }
+          gh release edit $env:TAG --repo $env:GITHUB_REPOSITORY --title "Helios $env:VERSION" --prerelease=false --latest
+          if ($LASTEXITCODE -ne 0) { throw 'Could not mark the release stable.' }
+
+      - name: The published feed serves this build
+        shell: pwsh
+        run: |
+          $feedUrl = "https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download/Helios.appinstaller"
+          $hash = (Get-FileHash "artifacts/Helios-Desktop-$env:VERSION-x64.msix").Hash
+          for ($attempt = 1; $attempt -le 10; $attempt++) {
+            try {
+              [xml]$feed = (Invoke-WebRequest $feedUrl -UseBasicParsing).Content
+              if ($feed.AppInstaller.Version -eq "$env:VERSION.0") {
+                Invoke-WebRequest $feed.AppInstaller.MainPackage.Uri -OutFile "$env:RUNNER_TEMP/served.msix" -UseBasicParsing
+                if ((Get-FileHash "$env:RUNNER_TEMP/served.msix").Hash -ne $hash) { throw 'The feed serves a different MSIX than the one signed here.' }
+                Write-Output "Stable $env:VERSION is live: $feedUrl"
+                exit 0
+              }
+            } catch { if ($_.Exception.Message -like 'The feed serves*') { throw } }
+            Start-Sleep -Seconds (6 * $attempt)
+          }
+          throw "releases/latest does not serve $env:VERSION yet. Check the release; the files are published."

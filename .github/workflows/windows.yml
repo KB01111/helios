@@ -47,6 +47,8 @@ jobs:
       - run: powershell -NoProfile -File tests/Measure-ShellIdle.Tests.ps1
       - run: powershell -NoProfile -File tests/Test-TakeoverRecovery.Tests.ps1
       - run: powershell -NoProfile -File tests/Set-PackageChannel.Tests.ps1
+      - run: powershell -NoProfile -File tests/Test-AcceptanceMatrix.Tests.ps1
+      - run: powershell -NoProfile -File tests/Test-PackageLifecycle.Tests.ps1
       - name: Build Game Bar widget package
         shell: pwsh
         run: |
