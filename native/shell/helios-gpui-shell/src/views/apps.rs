@@ -19,6 +19,8 @@ const TILE_GAP: f32 = 14.;
 const DRAWER_WIDTH: f32 = 1040.;
 const DRAWER_PADDING: f32 = 24.;
 const DRAWER_BORDER: f32 = 1.;
+/// What the search field says while it is empty; the visible text and the accessible placeholder both use it.
+const SEARCH_PLACEHOLDER: &str = "Type to search apps";
 
 /// One tile. `selected` is keyboard focus (a crisp accent border and halo); hover lifts it 2px. `place` is the tile's
 /// index and the number of tiles, which a screen reader reads as "3 of 40".
@@ -467,7 +469,7 @@ impl Render for Drawer {
             })
         });
         let close_store = self.store.clone();
-        let search: SharedString = if query.is_empty() { "Type to search apps".into() } else { query.clone().into() };
+        let search: SharedString = if query.is_empty() { SEARCH_PLACEHOLDER.into() } else { query.clone().into() };
         let _ = now_minute;
         let header = div()
             .flex()
@@ -550,7 +552,7 @@ impl Render for Drawer {
                             .role(Role::ComboBox)
                             .aria_label("Search apps")
                             .aria_value(SharedString::from(query.clone()))
-                            .aria_placeholder("Type to search apps")
+                            .aria_placeholder(SEARCH_PLACEHOLDER)
                             .aria_expanded(true)
                             .track_focus(&self.focus)
                             .on_key_down(cx.listener(Self::on_key))

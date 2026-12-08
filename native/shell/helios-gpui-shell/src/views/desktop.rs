@@ -633,7 +633,12 @@ impl Render for WorkspaceWidget {
         let pills = MODES.iter().enumerate().map(|(index, (segment, text))| {
             let segment = *segment;
             let store = self.store.clone();
-            let base = if segment == mode { active_pill(&t) } else { div().rounded(px(t.metrics.control_radius)) };
+            // The active pill already has a 1px border; the others reserve a transparent one so focus only recolours it.
+            let base = if segment == mode {
+                active_pill(&t)
+            } else {
+                div().rounded(px(t.metrics.control_radius)).border_1().border_color(gpui::transparent_black())
+            };
             base.id(ElementId::NamedInteger("mode-pill".into(), index as u64))
                 .role(Role::Tab)
                 .aria_label(format!("{text} mode"))
@@ -641,7 +646,7 @@ impl Render for WorkspaceWidget {
                 .track_focus(&self.focus[index])
                 .tab_index(0)
                 .tab_stop(segment == mode)
-                .focus_visible(move |s| s.border_1().border_color(focus_ring))
+                .focus_visible(move |s| s.border_color(focus_ring))
                 .flex_1()
                 .h(px(24.))
                 .flex()

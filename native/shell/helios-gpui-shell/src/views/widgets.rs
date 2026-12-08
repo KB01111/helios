@@ -241,9 +241,12 @@ pub fn icon_button(
         .role(Role::Button)
         .aria_label(label.clone())
         .tab_index(0)
+        // The 1px border is always there (transparent) so the focus ring only recolours it and nothing shifts.
+        .border_1()
+        .border_color(gpui::transparent_black())
         .focus_visible({
             let ring = hsla(t.color.accent_bright);
-            move |s| s.border_1().border_color(ring)
+            move |s| s.border_color(ring)
         })
         .size(px(28.))
         .flex_none()

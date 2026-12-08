@@ -613,6 +613,7 @@ impl Render for Palette {
                     .aria_position_in_set(index + 1)
                     .aria_size_of_set(count)
                     // Typing stays on the field; the highlighted result is what a screen reader announces.
+                    // gpui-fast marks this row as the active descendant of its focused ancestor (the field), not of itself.
                     .when(selected, |row| row.aria_active_descendant())
                     .h(px(ROW_HEIGHT))
                     .flex_none()
