@@ -95,6 +95,11 @@ struct Guard {
     verifying_since: Option<Instant>,
     appbar_failures: u32,
     peeking_since: Option<Instant>,
+    /// The primary taskbar window the takeover state was last applied to. Another window there means Explorer
+    /// restarted, and a state that differs is Explorer's reset rather than a user choice.
+    applied_to: Option<isize>,
+    /// When a new Explorer taskbar was first seen (see `plan::EXPLORER_SETTLE_MS`).
+    explorer_restarted_at: Option<Instant>,
     ack: Option<HANDLE>,
     /// Set by a message handler: the loop restores and exits with this.
     finish: Option<(Exit, String)>,
@@ -223,6 +228,8 @@ pub fn run(args: Args) -> i32 {
             verifying_since: None,
             appbar_failures: 0,
             peeking_since: None,
+            applied_to: None,
+            explorer_restarted_at: None,
             ack,
             finish: None,
         });
@@ -378,10 +385,19 @@ impl Guard {
             return;
         }
         let current = taskbar_state();
-        if plan::user_changed_state(self.record.applied_state, current) {
+        let primary = tray_windows().first().map(|bar| bar.0 as isize);
+        if self.applied_to.is_some() && primary != self.applied_to {
+            self.explorer_restarted_at = Some(Instant::now());
+        }
+        let restarted =
+            self.explorer_restarted_at.is_some_and(|at| at.elapsed() < Duration::from_millis(plan::EXPLORER_SETTLE_MS));
+        if plan::user_changed_state(self.record.applied_state, current, restarted) {
             self.log(&format!("the taskbar state changed to {current:#x} outside Helios; keeping the user's choice"));
             self.fail(Exit::UserChanged, "the taskbar setting was changed in Windows");
             return;
+        }
+        if restarted && self.record.applied_state.is_some_and(|applied| applied != current) {
+            self.log(&format!("Explorer restarted with taskbar state {current:#x}; applying the takeover state again"));
         }
         if self.record.applied_state.is_none()
             && let Some(target) = self.record.taskbar_state.and_then(plan::takeover_state)
@@ -403,6 +419,9 @@ impl Guard {
         {
             set_taskbar_state(target);
             self.log(&format!("taskbar state {target:#x}"));
+        }
+        if self.record.applied_state.is_some() {
+            self.applied_to = primary;
         }
         self.hide_primary();
         self.place_bars();

@@ -238,6 +238,9 @@ Work areas are never written directly: Explorer recomputes them from the registe
   a display change (`WM_DISPLAYCHANGE`, which also covers a new primary monitor), resume from sleep
   (`PBT_APMRESUMEAUTOMATIC`) and whenever Explorer shows the tray window (an out-of-context `EVENT_OBJECT_SHOW` hook);
   waits up to 30 s for a missing Explorer before giving up on the session;
+- tells Explorer's own reset apart from a user's choice: a restarted Explorer comes back with its saved auto-hide
+  setting, so for 10 s after a new taskbar window appears a different state is applied again. Outside that window a
+  changed state is the user's, and the guard keeps it and releases (exit 9);
 - restores as soon as the owner's process handle is signaled (pid and start time identify the owner, so a reused pid
   is not mistaken for it), with a 1 s budget while the session is ending;
 - runs once per session (`Local\HeliosTaskbarGuard`) and logs each phase, with its timing, to `taskbar-guard.log`.

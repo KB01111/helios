@@ -102,6 +102,10 @@ pub const RESTORE_DEADLINE_MS: u64 = 5_000;
 pub const EXPLORER_WAIT_MS: u64 = 30_000;
 /// How long a takeover waits for Explorer's taskbar before refusing to start.
 pub const START_EXPLORER_WAIT_MS: u64 = 5_000;
+/// After a new Explorer taskbar appears, Explorer loads its saved settings for a while (about a second on a CI
+/// runner): a taskbar state that changes in this window is Explorer's, and the guard applies its own again. A user
+/// who changes auto-hide in these seconds is the one case the guard cannot tell apart.
+pub const EXPLORER_SETTLE_MS: u64 = 10_000;
 /// App bar registrations Windows may refuse before the takeover is abandoned.
 pub const APPBAR_ATTEMPTS: u32 = 3;
 
@@ -202,8 +206,11 @@ pub fn restore_state(original: Option<u32>, applied: Option<u32>, current: u32) 
 }
 
 /// The user changed the taskbar's state while the takeover was live (the guard never fights that: it releases).
-pub fn user_changed_state(applied: Option<u32>, current: u32) -> bool {
-    applied.is_some_and(|applied| applied != current)
+/// A new Explorer (its taskbar is another window than the one the state was applied to) starts from its own saved
+/// settings, which need not be the state the guard set: that is Explorer's reset, not a user choice, and the guard
+/// applies its state again.
+pub fn user_changed_state(applied: Option<u32>, current: u32, explorer_restarted: bool) -> bool {
+    !explorer_restarted && applied.is_some_and(|applied| applied != current)
 }
 
 /// What the guard sees of Windows when it checks a takeover or a restore.
@@ -510,9 +517,11 @@ mod tests {
         assert_eq!(restore_state(Some(0), None, AUTOHIDE), Some(0));
         // No record of the original: never guess.
         assert_eq!(restore_state(None, Some(AUTOHIDE), AUTOHIDE), None);
-        assert!(user_changed_state(Some(AUTOHIDE), 0));
-        assert!(!user_changed_state(Some(AUTOHIDE), AUTOHIDE));
-        assert!(!user_changed_state(None, 0));
+        assert!(user_changed_state(Some(AUTOHIDE), 0, false));
+        assert!(!user_changed_state(Some(AUTOHIDE), AUTOHIDE, false));
+        assert!(!user_changed_state(None, 0, false));
+        // A restarted Explorer that came back without auto-hide is not the user turning it off.
+        assert!(!user_changed_state(Some(AUTOHIDE), 0, true));
     }
 
     #[test]
