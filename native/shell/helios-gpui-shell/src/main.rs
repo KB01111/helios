@@ -15,6 +15,7 @@ mod fonts;
 mod hotkey;
 mod icons;
 mod ipc;
+mod keyboard;
 mod media;
 mod mixer;
 mod notifications;
@@ -255,6 +256,23 @@ fn start_return_to_windows(store: &gpui::Entity<store::Store>, cx: &mut App) {
 
 /// The notification area while Explorer's taskbar is hidden (`tray.rs`): a thread that engages and lets go on its
 /// own and sends the icons to the bar.
+/// Input language changes reach the shell window as shell hook messages (`keyboard.rs`).
+fn start_keyboard(store: &gpui::Entity<store::Store>, cx: &mut App) {
+    let Some(mut layouts) = keyboard::subscribe() else { return };
+    let Some(hwnd) = store.read(cx).hwnd else { return };
+    keyboard::register(hwnd);
+    store.update(cx, |store, cx| store.layout_changed(keyboard::current(), false, cx));
+    let weak = store.downgrade();
+    cx.spawn(async move |cx| {
+        while let Some(layout) = layouts.next().await {
+            if weak.update(cx, |store, cx| store.layout_changed(layout, true, cx)).is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
 fn start_tray(store: &gpui::Entity<store::Store>, cx: &mut App) {
     let (snapshots, mut changes) = unbounded::<tray::TraySnapshot>();
     let mode = store.read(cx).state.tray_icons;
@@ -468,6 +486,7 @@ fn main() {
         start_return_to_windows(&store, cx);
         start_power(&store, cx);
         start_tray(&store, cx);
+        start_keyboard(&store, cx);
         displays::start(&store, cx);
         // `HELIOS_SHELL_OPEN=quick-access` opens Quick Access at start, for screenshots and checks.
         if std::env::var("HELIOS_SHELL_OPEN").is_ok_and(|v| v == "quick-access") {

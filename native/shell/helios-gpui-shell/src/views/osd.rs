@@ -40,11 +40,12 @@ pub fn should_show_power(
     !taskbar_visible && !occluded && (warning || !control_center_open)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Pill {
     Volume(VolumeChange),
     Power(PowerNotice),
     Brightness(u8),
+    Keyboard(crate::keyboard::Layout),
 }
 
 pub struct VolumeOsd {
@@ -62,7 +63,10 @@ impl VolumeOsd {
         let subscriptions = vec![
             cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
             cx.subscribe_in(&store, window, |this, store, event, window, cx| {
-                if !matches!(event, StoreEvent::Volume | StoreEvent::Power | StoreEvent::Brightness) {
+                if !matches!(
+                    event,
+                    StoreEvent::Volume | StoreEvent::Power | StoreEvent::Brightness | StoreEvent::Keyboard
+                ) {
                     return;
                 }
                 let (volume, power, brightness, center_open) = {
@@ -78,6 +82,16 @@ impl VolumeOsd {
                             && should_show(&change, center_open, taskbar, occluded)
                         {
                             this.show(Pill::Volume(change), cx);
+                        }
+                    }
+                    StoreEvent::Keyboard => {
+                        // Windows' own switcher shows on Win+Space; the pill is for the other ways, and while it is
+                        // the only indicator (Explorer's taskbar hidden).
+                        if let Some((_, layout)) = store.read(cx).last_layout.clone()
+                            && !taskbar
+                            && !occluded
+                        {
+                            this.show(Pill::Keyboard(layout), cx);
                         }
                     }
                     StoreEvent::Brightness => {
@@ -137,7 +151,7 @@ impl VolumeOsd {
 
 impl Render for VolumeOsd {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(shown) = self.shown else { return div().into_any_element() };
+        let Some(shown) = self.shown.clone() else { return div().into_any_element() };
         let t = theme(cx);
         let base = div()
             .flex()
@@ -154,6 +168,7 @@ impl Render for VolumeOsd {
             Pill::Volume(change) => volume_pill(base, &t, change),
             Pill::Power(notice) => power_pill(base, &t, notice),
             Pill::Brightness(level) => brightness_pill(base, &t, level),
+            Pill::Keyboard(layout) => keyboard_pill(base, &t, layout),
         };
         let (enter, leave) =
             if self.animate { (ENTER, LEAVE) } else { (Duration::from_millis(1), Duration::from_millis(1)) };
@@ -195,6 +210,24 @@ fn volume_pill(base: gpui::Div, t: &helios_theme::Theme, change: VolumeChange) -
             .text_color(hsla(t.color.text_primary))
             .child(if change.muted { "mute".to_string() } else { format!("{:.0}", change.volume * 100.) }),
     )
+}
+
+fn keyboard_pill(base: gpui::Div, t: &helios_theme::Theme, layout: crate::keyboard::Layout) -> gpui::Div {
+    base.child(icon(glyph::KEYBOARD, 17., hsla(t.color.text_primary)))
+        .child(
+            mono(t)
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(hsla(t.color.accent_bright))
+                .child(layout.short),
+        )
+        .child(
+            div()
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(hsla(t.color.text_primary))
+                .child(layout.name),
+        )
 }
 
 fn brightness_pill(base: gpui::Div, t: &helios_theme::Theme, level: u8) -> gpui::Div {

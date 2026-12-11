@@ -152,6 +152,7 @@ unsafe extern "system" fn subclass(
         }
         // A contrast theme, Text size or system colors may have changed: the theme is adapted again.
         WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => crate::access::on_settings_change(),
+        _ if crate::keyboard::on_message(message, wparam.0, lparam.0) => {}
         WM_SETTLE => {
             if settle_applies(wparam.0, SUMMONS.load(Ordering::Relaxed)) {
                 settle(hwnd);

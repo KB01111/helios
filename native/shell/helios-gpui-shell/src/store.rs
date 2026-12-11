@@ -67,6 +67,8 @@ pub enum StoreEvent {
     Power,
     /// The built-in display's brightness changed (see [`Store::last_brightness`]).
     Brightness,
+    /// The input language changed (see [`Store::last_layout`]).
+    Keyboard,
     /// The notification-area icons changed, or the Helios tray engaged or let go (see [`Store::tray`]).
     Tray,
 }
@@ -186,6 +188,8 @@ pub struct Store {
     pub battery: Option<crate::quick::Battery>,
     /// The built-in panel's brightness as Windows last reported it; the first report (at registration) is the baseline.
     pub last_brightness: Option<u8>,
+    /// The input language last reported (a layout handle's language) and how the pill names it.
+    pub last_layout: Option<(u16, crate::keyboard::Layout)>,
     /// What the last power change was worth saying, if anything.
     pub last_power: Option<crate::power::PowerNotice>,
     _audio_watcher: Option<AudioWatcher>,
@@ -410,6 +414,7 @@ impl Store {
             wallpaper_poke: None,
             _wallpaper_watcher: None,
             last_brightness: None,
+            last_layout: None,
             tray: Rc::from(Vec::new()),
             tray_engaged: false,
             tray_images: HashMap::new(),
@@ -1419,6 +1424,21 @@ impl Store {
         self.last_power = crate::power::notice(self.battery, battery);
         self.battery = battery;
         cx.emit(StoreEvent::Power);
+    }
+
+    /// The input language may have changed (Windows also reports a new layout being loaded, and switching to a window
+    /// with its own layout). Only a different language is announced; the first report is the baseline.
+    pub fn layout_changed(&mut self, layout: isize, announce: bool, cx: &mut Context<Self>) {
+        let language = crate::keyboard::language_of(layout);
+        if self.last_layout.as_ref().is_some_and(|(known, _)| *known == language) {
+            return;
+        }
+        let Some(described) = crate::keyboard::describe(layout) else { return };
+        let first = self.last_layout.is_none();
+        self.last_layout = Some((language, described));
+        if announce && !first {
+            cx.emit(StoreEvent::Keyboard);
+        }
     }
 
     /// Windows reported the panel's brightness. Only a change from the last level is announced.

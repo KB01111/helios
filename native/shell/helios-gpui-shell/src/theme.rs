@@ -84,6 +84,8 @@ pub mod glyph {
     pub const HEADPHONES: &str = "icons/headphones.svg";
     /// Per-app volume.
     pub const MIXER: &str = "icons/audio-lines.svg";
+    /// The keyboard-layout pill.
+    pub const KEYBOARD: &str = "icons/keyboard.svg";
     pub const BELL_OFF: &str = "icons/bell-off.svg";
     pub const CLEAR: &str = "icons/trash-2.svg";
     /// A secured Wi-Fi network.
