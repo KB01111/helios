@@ -77,6 +77,16 @@ pub mod glyph {
     pub const PAUSE: &str = "icons/pause.svg";
     /// The tray overflow (hidden notification icons).
     pub const TRAY: &str = "icons/chevron-up.svg";
+    pub const MIC: &str = "icons/mic.svg";
+    pub const MIC_OFF: &str = "icons/mic-off.svg";
+    pub const CHECK: &str = "icons/check.svg";
+    pub const TILING: &str = "icons/layout-panel-left.svg";
+    pub const HEADPHONES: &str = "icons/headphones.svg";
+    pub const BELL_OFF: &str = "icons/bell-off.svg";
+    pub const CLEAR: &str = "icons/trash-2.svg";
+    pub const KEYBOARD: &str = "icons/keyboard.svg";
+    /// A secured Wi-Fi network.
+    pub const SECURE: &str = "icons/lock-keyhole.svg";
     pub const NEXT: &str = "icons/skip-forward.svg";
     pub const PREVIOUS: &str = "icons/skip-back.svg";
 }

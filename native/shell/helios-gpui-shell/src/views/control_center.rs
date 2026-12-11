@@ -36,36 +36,54 @@ enum Slot {
     Window,
     /// G-Helper, or the Power settings tile when there is no G-Helper.
     Power,
+    Microphone,
+    Tiling,
     Mute,
     Volume,
+    /// The output row, which opens the list of outputs.
+    Output,
+    /// One output in the open list.
+    Device(u8),
     Brightness,
     Link(u8),
 }
 
 const LINKS: u8 = 9;
+/// At most this many outputs are listed.
+const DEVICES: u8 = 8;
 
 impl Slot {
     fn index(self) -> usize {
+        let devices = usize::from(DEVICES);
         match self {
             Self::WiFi => 0,
             Self::Bluetooth => 1,
             Self::Window => 2,
             Self::Power => 3,
-            Self::Mute => 4,
-            Self::Volume => 5,
-            Self::Brightness => 6,
-            Self::Link(i) => 7 + usize::from(i),
+            Self::Microphone => 4,
+            Self::Tiling => 5,
+            Self::Mute => 6,
+            Self::Volume => 7,
+            Self::Output => 8,
+            Self::Device(i) => 9 + usize::from(i.min(DEVICES - 1)),
+            Self::Brightness => 9 + devices,
+            Self::Link(i) => 10 + devices + usize::from(i),
         }
     }
 }
 
-const SLOTS: usize = 7 + LINKS as usize;
+const SLOTS: usize = 10 + DEVICES as usize + LINKS as usize;
 
-/// The stops that are on screen for the current audio and brightness state, in Tab order.
-fn slots(has_audio: bool, has_brightness: bool) -> Vec<Slot> {
-    let mut order = vec![Slot::WiFi, Slot::Bluetooth, Slot::Window, Slot::Power];
+/// The stops that are on screen for the current audio and brightness state, in Tab order. `outputs`: the output row
+/// is shown (`Some`), with this many outputs listed under it.
+fn slots(has_audio: bool, has_brightness: bool, outputs: Option<usize>) -> Vec<Slot> {
+    let mut order = vec![Slot::WiFi, Slot::Bluetooth, Slot::Window, Slot::Power, Slot::Microphone, Slot::Tiling];
     if has_audio {
         order.extend([Slot::Mute, Slot::Volume]);
+        if let Some(listed) = outputs {
+            order.push(Slot::Output);
+            order.extend((0..listed.min(usize::from(DEVICES)) as u8).map(Slot::Device));
+        }
     }
     if has_brightness {
         order.push(Slot::Brightness);
@@ -88,7 +106,7 @@ fn prepare_audio_and_focus(
         *audio = Some(Audio { volume: change.volume, muted: change.muted });
     }
     let target = (*focus_target)?;
-    if slots(audio.is_some(), has_brightness).contains(&target) {
+    if slots(audio.is_some(), has_brightness, None).contains(&target) {
         *focus_target = None;
         Some(target)
     } else {
@@ -205,6 +223,13 @@ pub struct ControlCenter {
     brightness_generation: Generations,
     brightness_writes: Writes<u8>,
     g_helper: Option<PathBuf>,
+    /// The default microphone is muted; `None` when there is no microphone.
+    microphone: Option<bool>,
+    microphone_busy: bool,
+    /// The outputs Windows can play to, default first.
+    outputs: Vec<quick::OutputDevice>,
+    outputs_open: bool,
+    output_busy: bool,
     /// Counts openings, so each one plays the entrance once.
     opened: u64,
     /// One focus handle per [`Slot`].
@@ -276,6 +301,11 @@ impl ControlCenter {
             brightness_generation: Generations::default(),
             brightness_writes: Writes::default(),
             g_helper: None,
+            microphone: None,
+            microphone_busy: false,
+            outputs: Vec::new(),
+            outputs_open: false,
+            output_busy: false,
             opened: 0,
             handles: (0..SLOTS).map(|_| cx.focus_handle()).collect(),
             previous_focus: None,
@@ -312,7 +342,8 @@ impl ControlCenter {
 
     /// The stops that are on screen, in Tab order.
     fn order(&self) -> Vec<Slot> {
-        slots(self.audio.is_some(), self.brightness.is_some())
+        let outputs = (!self.outputs.is_empty()).then_some(if self.outputs_open { self.outputs.len() } else { 0 });
+        slots(self.audio.is_some(), self.brightness.is_some(), outputs)
     }
 
     /// Closes the panel and, when focus was inside it, returns focus to where it was before it opened.
@@ -438,6 +469,8 @@ impl ControlCenter {
             })
             .detach();
         }
+        self.refresh_microphone(cx);
+        self.refresh_outputs(cx);
         let targets: Vec<String> = self.store.read(cx).apps.iter().filter_map(|app| app.target.clone()).collect();
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
@@ -447,6 +480,92 @@ impl ControlCenter {
                     this.g_helper = found;
                     cx.notify();
                 }
+            });
+        })
+        .detach();
+    }
+
+    fn refresh_microphone(&mut self, cx: &mut Context<Self>) {
+        if self.microphone_busy {
+            return;
+        }
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let muted = executor.spawn(async { quick::microphone_muted() }).await;
+            let _ = this.update(cx, |this, cx| {
+                if !this.microphone_busy && this.microphone != muted {
+                    this.microphone = muted;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn refresh_outputs(&mut self, cx: &mut Context<Self>) {
+        if self.output_busy {
+            return;
+        }
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let outputs = executor.spawn(async { quick::output_devices() }).await;
+            let _ = this.update(cx, |this, cx| {
+                if !this.output_busy && this.outputs != outputs {
+                    this.outputs = outputs;
+                    if this.outputs.len() < 2 {
+                        this.outputs_open = false;
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn toggle_microphone(&mut self, cx: &mut Context<Self>) {
+        let Some(muted) = self.microphone else {
+            let _ = win32::shell_open("ms-settings:sound", None, None, None);
+            return;
+        };
+        if self.microphone_busy {
+            return;
+        }
+        self.microphone_busy = true;
+        self.microphone = Some(!muted);
+        cx.notify();
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let confirmed = executor.spawn(async move { quick::set_microphone_muted(!muted) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.microphone_busy = false;
+                this.microphone = confirmed.or(Some(muted));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Makes `id` the default output. The volume watcher follows the new device on its own; the list is read again.
+    fn choose_output(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.output_busy || self.outputs.iter().any(|d| d.default && d.id == id) {
+            return;
+        }
+        self.output_busy = true;
+        for device in &mut self.outputs {
+            device.default = device.id == id;
+        }
+        cx.notify();
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let done = executor.spawn(async move { quick::set_default_output(&id) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.output_busy = false;
+                if !done {
+                    // Windows would not switch from here: its own Sound settings can.
+                    let _ = win32::shell_open("ms-settings:sound", None, None, None);
+                }
+                this.refresh_outputs(cx);
+                this.refresh_audio(cx);
             });
         })
         .detach();
@@ -909,6 +1028,52 @@ impl Render for ControlCenter {
             ),
         }
 
+        let (mic_glyph, mic_state, mic_on) = match (self.microphone, self.microphone_busy) {
+            (Some(true), _) => (glyph::MIC_OFF, "Muted", false),
+            (Some(false), true) => (glyph::MIC, "Switching…", true),
+            (Some(false), false) => (glyph::MIC, "On", true),
+            (None, _) => (glyph::MIC_OFF, "No microphone", false),
+        };
+        let toggle_mic = entity.clone();
+        tiles.push(
+            tile(&t, "cc-microphone", self.handle(Slot::Microphone), mic_glyph, "Microphone", mic_state, mic_on)
+                .when_some(self.microphone, |tile, muted| {
+                    tile.role(Role::Switch).aria_toggled(if muted { Toggled::False } else { Toggled::True })
+                })
+                .tooltip(tooltip(if self.microphone == Some(true) {
+                    "Unmute the microphone"
+                } else {
+                    "Mute the microphone"
+                }))
+                .on_click(move |_, _, cx| toggle_mic.update(cx, |this, cx| this.toggle_microphone(cx)))
+                .into_any_element(),
+        );
+        let tiling = self.store.read(cx).state.tiling;
+        let waiting = self.store.read(cx).tiling_waiting;
+        let toggle_tiling = self.store.clone();
+        tiles.push(
+            tile(
+                &t,
+                "cc-tiling",
+                self.handle(Slot::Tiling),
+                glyph::TILING,
+                "Tiling",
+                if waiting {
+                    "Waiting for the hub"
+                } else if tiling {
+                    "On (Ctrl+Alt+Win)"
+                } else {
+                    "Off"
+                },
+                tiling,
+            )
+            .role(Role::Switch)
+            .aria_toggled(if tiling { Toggled::True } else { Toggled::False })
+            .tooltip(tooltip("Tile app windows: a main window and a stack"))
+            .on_click(move |_, _, cx| toggle_tiling.update(cx, |store, cx| store.toggle_tiling(cx)))
+            .into_any_element(),
+        );
+
         let mut sliders = section(&t);
         if self.audio_unconfirmed {
             sliders = sliders.child(
@@ -980,6 +1145,110 @@ impl Render for ControlCenter {
                             }),
                     ),
             );
+        }
+        if self.audio.is_some() && !self.outputs.is_empty() {
+            let current = self.outputs.iter().find(|d| d.default).map(|d| d.name.clone());
+            let several = self.outputs.len() > 1;
+            let open = self.outputs_open && several;
+            let toggle = entity.clone();
+            sliders = sliders.child(
+                div()
+                    .id("cc-output")
+                    .role(Role::Button)
+                    .aria_label("Output")
+                    .aria_description(current.clone().unwrap_or_default())
+                    .aria_expanded(open)
+                    .track_focus(self.handle(Slot::Output))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .focus_visible(move |s| s.border_color(ring))
+                    .h(px(28.))
+                    .px(px(4.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .rounded(px(t.metrics.control_radius))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(gpui::white().opacity(0.06)))
+                    .tooltip(tooltip(if several { "Choose where sound plays" } else { "Sound settings" }))
+                    .on_click(move |_, _, cx| {
+                        toggle.update(cx, |this, cx| {
+                            if this.outputs.len() > 1 {
+                                this.outputs_open = !this.outputs_open;
+                                cx.notify();
+                            } else {
+                                let _ = win32::shell_open("ms-settings:sound", None, None, None);
+                            }
+                        })
+                    })
+                    .child(div().flex_none().w(px(18.)).flex().justify_center().child(icon(
+                        glyph::HEADPHONES,
+                        14.,
+                        hsla(t.color.text_body),
+                    )))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(t.type_scale.label))
+                            .text_color(hsla(t.color.text_body))
+                            .child(current.unwrap_or_else(|| "Choose an output".into())),
+                    )
+                    .when(several, |row| {
+                        row.child(div().flex_none().child(icon(
+                            if open { glyph::TRAY } else { glyph::CHEVRON },
+                            13.,
+                            hsla(t.color.text_secondary),
+                        )))
+                    }),
+            );
+            if open {
+                for (index, device) in self.outputs.iter().take(usize::from(DEVICES)).enumerate() {
+                    let choose = entity.clone();
+                    let id = device.id.clone();
+                    sliders = sliders.child(
+                        div()
+                            .id(ElementId::NamedInteger("cc-device".into(), index as u64))
+                            .role(Role::RadioButton)
+                            .aria_label(device.name.clone())
+                            .aria_toggled(if device.default { Toggled::True } else { Toggled::False })
+                            .track_focus(self.handle(Slot::Device(index as u8)))
+                            .border_1()
+                            .border_color(gpui::transparent_black())
+                            .focus_visible(move |s| s.border_color(ring))
+                            .h(px(28.))
+                            .pl(px(32.))
+                            .pr(px(6.))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .rounded(px(t.metrics.control_radius))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(gpui::white().opacity(0.06)))
+                            .on_click(move |_, _, cx| {
+                                let id = id.clone();
+                                choose.update(cx, |this, cx| this.choose_output(id, cx))
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(t.type_scale.label))
+                                    .text_color(hsla(if device.default {
+                                        t.color.text_primary
+                                    } else {
+                                        t.color.text_secondary
+                                    }))
+                                    .child(device.name.clone()),
+                            )
+                            .when(device.default, |row| {
+                                row.child(icon(glyph::CHECK, 13., hsla(t.color.accent_bright)))
+                            }),
+                    );
+                }
+            }
         }
         if let Some(percent) = self.brightness {
             let set = entity.clone();
