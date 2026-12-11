@@ -40,8 +40,13 @@ pub struct NotificationBell {
     /// Windows says when toasts change (otherwise the bell polls).
     watching: bool,
     changes: UnboundedSender<()>,
-    /// Windows Focus is on (banners silenced); `None` when this Windows has no Focus.
+    /// Windows Focus is on; `None` when this Windows has no Focus. (Focus usually silences banners, but people can
+    /// keep them, so the bell does not claim they are silenced.)
     dnd: Option<bool>,
+    /// Windows says when Focus changes (otherwise the slow poll reads it).
+    focus_watching: bool,
+    /// Counts dismissals, so a history read that started before one cannot bring the toast back.
+    mutations: u64,
     /// Move focus into the center at its next paint (opened from the keyboard or Quick Access).
     focus_on_open: bool,
     _subscriptions: Vec<Subscription>,
@@ -87,6 +92,9 @@ impl NotificationBell {
                     if !this.watching {
                         this.refresh(cx);
                     }
+                    if !this.focus_watching && this.dnd.is_some() {
+                        this.follow_focus(cx);
+                    }
                 }) else {
                     break;
                 };
@@ -106,6 +114,8 @@ impl NotificationBell {
             changes,
             focus_on_open: false,
             dnd: None,
+            focus_watching: false,
+            mutations: 0,
             _subscriptions: subscriptions,
         };
         if std::env::var("HELIOS_SHELL_OPEN").is_ok_and(|v| v == "notifications") {
@@ -116,21 +126,26 @@ impl NotificationBell {
         bell
     }
 
-    /// Reads Windows Focus and follows it from then on.
+    /// Reads Windows Focus and follows it from then on. When Windows will not say when it changes, the slow poll calls
+    /// this again (reading it, and trying to follow it once more).
     fn follow_focus(&mut self, cx: &mut Context<Self>) {
         let (changes, mut changed) = unbounded::<bool>();
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
-            let dnd = executor
+            let (dnd, watching) = executor
                 .spawn(async move {
-                    let dnd = crate::focus::active();
-                    if dnd.is_some() {
-                        crate::focus::watch(changes);
-                    }
-                    dnd
+                    // Follow first, then read: a change in between is not lost.
+                    let watching = crate::focus::watch(changes);
+                    (crate::focus::active(), watching)
                 })
                 .await;
-            if this.update(cx, |this, cx| this.set_dnd(dnd, cx)).is_err() {
+            if this
+                .update(cx, |this, cx| {
+                    this.focus_watching = watching;
+                    this.set_dnd(dnd, cx);
+                })
+                .is_err()
+            {
                 return;
             }
             while let Some(on) = changed.next().await {
@@ -156,24 +171,29 @@ impl NotificationBell {
             return;
         }
         self.reading = true;
+        let mutations = self.mutations;
         let watch = (!self.watching).then(|| self.changes.clone());
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
             let (access, toasts, watching) = executor
                 .spawn(async move {
                     let access = notifications::access();
-                    let toasts = if access == Access::Allowed { notifications::toasts() } else { Vec::new() };
+                    // Watch before reading, so a toast that arrives in between still says so.
                     let watching = match watch {
                         Some(changes) if access == Access::Allowed => notifications::watch(changes),
                         _ => false,
                     };
+                    let toasts = if access == Access::Allowed { notifications::toasts() } else { Vec::new() };
                     (access, toasts, watching)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.reading = false;
                 this.watching |= watching;
-                if this.access != Some(access) || this.toasts != toasts {
+                if this.mutations != mutations {
+                    // A dismissal ran meanwhile: this read may still hold its toast. Read again.
+                    this.again = true;
+                } else if this.access != Some(access) || this.toasts != toasts {
                     if this.access != Some(access) {
                         eprintln!("helios-gpui-shell: notification access {access:?}");
                     }
@@ -209,22 +229,37 @@ impl NotificationBell {
 
     fn dismiss(&mut self, id: u32, cx: &mut Context<Self>) {
         self.toasts.retain(|toast| toast.id != id);
-        cx.background_executor().spawn(async move { notifications::dismiss(id) }).detach();
-        cx.notify();
+        self.remove(vec![id], cx);
     }
 
+    /// Clears the toasts the center shows (not the rest of Windows' history, which may hold toasts it leaves out).
     fn clear(&mut self, cx: &mut Context<Self>) {
-        self.toasts.clear();
-        cx.background_executor().spawn(async { notifications::clear() }).detach();
+        let ids = self.toasts.drain(..).map(|toast| toast.id).collect();
+        self.remove(ids, cx);
+    }
+
+    /// Removes toasts from Windows' history on a worker, then reads the history again: a toast Windows kept comes back.
+    fn remove(&mut self, ids: Vec<u32>, cx: &mut Context<Self>) {
+        self.mutations += 1;
         cx.notify();
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            if !executor.spawn(async move { notifications::dismiss(&ids) }).await {
+                eprintln!("helios-gpui-shell: Windows kept a notification Helios removed");
+            }
+            let _ = this.update(cx, |this, cx| this.refresh(cx));
+        })
+        .detach();
     }
 
     /// Asks Windows for access; when it does not grant it (refused before, or no prompt for this kind of app), opens
     /// the privacy page where it can be turned on.
     fn allow(&mut self, cx: &mut Context<Self>) {
+        // Windows wants the request made here, on the UI thread; the wait for the answer runs on a worker.
+        let answer = notifications::request_access();
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
-            let access = executor.spawn(async { notifications::request_access() }).await;
+            let access = executor.spawn(async move { answer() }).await;
             if access != Access::Allowed {
                 let _ = win32::shell_open("ms-settings:privacy-notifications", None, None, None);
             }
@@ -351,7 +386,7 @@ fn dnd_row(t: &helios_theme::Theme, on: bool) -> impl IntoElement {
         .id("notifications-dnd")
         .role(Role::Link)
         .aria_label(if on {
-            "Focus is on, notifications are silenced. Change it in Windows settings."
+            "Focus is on. Change it in Windows settings."
         } else {
             "Focus is off. Start it in Windows settings."
         })
@@ -374,7 +409,7 @@ fn dnd_row(t: &helios_theme::Theme, on: bool) -> impl IntoElement {
         })
         .child(icon(if on { glyph::BELL_OFF } else { glyph::BELL }, 13., hsla(t.color.text_body)))
         .child(div().flex_1().text_size(px(12.)).text_color(hsla(t.color.text_body)).child(if on {
-            "Focus is on: banners are silenced"
+            "Focus is on"
         } else {
             "Focus is off"
         }))
@@ -426,7 +461,8 @@ impl Render for NotificationBell {
         let access = self.access;
         let is_open = self.open.is_some();
         let silenced = self.dnd == Some(true);
-        let quiet = silenced || matches!(access, Some(Access::Denied | Access::Unavailable));
+        // The crossed-out bell means Helios cannot show notifications; Focus may still let banners through.
+        let quiet = matches!(access, Some(Access::Denied | Access::Unavailable));
 
         let toggle = entity.clone();
         let keyboard = entity.clone();
@@ -554,6 +590,7 @@ impl Render for NotificationBell {
                     .into_any_element(),
                 Some(Access::Unspecified | Access::Denied) => {
                     let allow = entity.clone();
+                    let open = entity.clone();
                     note(
                         &t,
                         glyph::BELL_OFF,
@@ -582,6 +619,11 @@ impl Render for NotificationBell {
                             .on_click(move |_, _, cx| allow.update(cx, |this, cx| this.allow(cx)))
                             .child("Allow access"),
                     )
+                    // Without access, Windows' own notification center still has them.
+                    .child(link(&t, "notifications-windows", "Open Windows' notifications", move |_, cx| {
+                        let _ = win32::shell_open("ms-actioncenter:", None, None, None);
+                        open.update(cx, |this, cx| this.close(cx));
+                    }))
                     .into_any_element()
                 }
                 Some(Access::Unavailable) => {

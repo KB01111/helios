@@ -15,6 +15,8 @@ pub struct Network {
     pub connected: bool,
     /// The saved profile to connect with; `None` for a network Windows has not joined before.
     pub profile: Option<String>,
+    /// The adapter that sees it (its interface GUID): a profile name belongs to one adapter.
+    pub adapter: u128,
 }
 
 /// What a read of the network list found.
@@ -83,6 +85,7 @@ mod imp {
     use super::{Network, Scan, merge, ssid_text};
 
     const ERROR_ACCESS_DENIED: u32 = 5;
+    const ERROR_NOT_FOUND: u32 = 1168;
 
     struct Client(HANDLE);
 
@@ -137,6 +140,8 @@ mod imp {
         };
         let mut raw = Vec::new();
         let mut denied = false;
+        let mut read = false;
+        let mut failure = 0;
         for guid in &interfaces {
             // SAFETY: the list is allocated by wlanapi and freed below; entries are read inside its count.
             unsafe {
@@ -150,8 +155,10 @@ mod imp {
                     continue;
                 }
                 if error != 0 || list.is_null() {
+                    failure = if error != 0 { error } else { failure };
                     continue;
                 }
+                read = true;
                 let count = (*list).dwNumberOfItems as usize;
                 let first = std::ptr::addr_of!((*list).Network) as *const WLAN_AVAILABLE_NETWORK;
                 for index in 0..count {
@@ -165,17 +172,25 @@ mod imp {
                         connected: entry.dwFlags & WLAN_AVAILABLE_NETWORK_CONNECTED != 0,
                         profile: (entry.dwFlags & WLAN_AVAILABLE_NETWORK_HAS_PROFILE != 0 && !profile.is_empty())
                             .then_some(profile),
+                        adapter: guid.to_u128(),
                     });
                 }
                 WlanFreeMemory(list as *const _);
             }
         }
-        if raw.is_empty() && denied { Scan::Denied } else { Scan::Networks(merge(raw)) }
+        // An empty list is an answer only when some adapter gave one.
+        if raw.is_empty() && denied {
+            Scan::Denied
+        } else if !read && failure != 0 {
+            Scan::Failed(failure)
+        } else {
+            Scan::Networks(merge(raw))
+        }
     }
 
-    /// Connects with the saved profile `profile`. Windows reports the result through its own notifications; the
-    /// Control Center reads the list again.
-    pub fn connect(profile: &str) -> Result<(), u32> {
+    /// Connects `adapter` with its saved profile `profile`. Windows reports the result through its own
+    /// notifications; the Control Center reads the list again.
+    pub fn connect(profile: &str, adapter: u128) -> Result<(), u32> {
         let client = open()?;
         let profile = HSTRING::from(profile);
         let parameters = WLAN_CONNECTION_PARAMETERS {
@@ -186,16 +201,15 @@ mod imp {
             dot11BssType: dot11_BSS_type_any,
             dwFlags: 0,
         };
-        let mut last = 0;
-        for guid in interfaces(&client)? {
-            // SAFETY: parameters and the profile name outlive the call.
-            let error = unsafe { WlanConnect(client.0, &guid, &parameters, None) };
-            if error == 0 {
-                return Ok(());
-            }
-            last = error;
+        // Only the adapter that listed the network: another adapter's profile of the same name may be another network.
+        let Some(guid) = interfaces(&client)?.into_iter().find(|guid| guid.to_u128() == adapter) else {
+            return Err(ERROR_NOT_FOUND);
+        };
+        // SAFETY: parameters and the profile name outlive the call.
+        match unsafe { WlanConnect(client.0, &guid, &parameters, None) } {
+            0 => Ok(()),
+            error => Err(error),
         }
-        Err(last)
     }
 
     fn radio() -> Option<Radio> {
@@ -241,7 +255,7 @@ mod tests {
     use super::*;
 
     fn network(ssid: &str, signal: u8, connected: bool, known: bool) -> Network {
-        Network { ssid: ssid.into(), signal, secured: true, connected, profile: known.then(|| ssid.into()) }
+        Network { ssid: ssid.into(), signal, secured: true, connected, profile: known.then(|| ssid.into()), adapter: 1 }
     }
 
     #[test]

@@ -126,7 +126,9 @@ pub fn name_filter(query: &str) -> String {
 /// Whether a query should go to Windows Search: long enough to be specific, and not a path, a command word or a sum.
 pub fn searchable(query: &str) -> bool {
     let query = query.trim();
-    query.chars().count() >= 3 && !query.contains(['\\', '/', ':']) && !crate::calc::looks_like_math(query)
+    query.chars().count() >= 3
+        && !query.contains(['\\', '/', ':'])
+        && !(crate::calc::looks_like_math(query) && crate::calc::evaluate(query).is_some())
 }
 
 #[cfg(windows)]

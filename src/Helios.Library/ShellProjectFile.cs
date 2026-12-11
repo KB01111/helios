@@ -162,8 +162,11 @@ public static class ShellProjectFile
                 return ("folder", item.Target, item.Target);
             case WorkspaceItemKind.Website:
                 return ("website", item.Target, item.Target);
+            // Terminal tools (`terminal:codex`) run inside a terminal, which only the hub knows how to start: the shell
+            // would hand the token to the shell as a file name. They stay in the hub.
             case WorkspaceItemKind.App when library.GetValueOrDefault(item.Target) is { IsAvailable: true } game
-                && GameEntry.IsValidTarget(game.Source, game.Target):
+                && GameEntry.IsValidTarget(game.Source, game.Target)
+                && ProductivityApps.TerminalCommand(game.Target) is null:
                 string launch = game.Source switch
                 {
                     GameSource.Steam => $"steam://rungameid/{game.Target}",

@@ -85,12 +85,14 @@ mod imp {
         }
     }
 
-    /// Asks the person (once; Windows remembers the answer).
-    pub fn request_access() -> Access {
-        let Some(listener) = listener() else { return Access::Unavailable };
-        match listener.RequestAccessAsync().and_then(|op| op.join()) {
-            Ok(status) => access_of(status),
-            Err(_) => access(),
+    /// Asks the person (once; Windows remembers the answer). Windows wants the request made on the UI thread, so call
+    /// this there; the answer it returns waits for the person, so run that on a worker.
+    pub fn request_access() -> impl FnOnce() -> Access + Send + 'static {
+        let request = listener().map(|listener| listener.RequestAccessAsync());
+        move || match request {
+            None => Access::Unavailable,
+            Some(Ok(op)) => op.join().map(access_of).unwrap_or_else(|_| access()),
+            Some(Err(_)) => access(),
         }
     }
 
@@ -130,17 +132,12 @@ mod imp {
         arrange(list.into_iter().filter_map(|toast| read(&toast)).collect())
     }
 
-    /// Removes one toast from Windows' history (it leaves Windows' notification center too).
-    pub fn dismiss(id: u32) {
-        if let Some(listener) = listener() {
-            let _ = listener.RemoveNotification(id);
-        }
-    }
-
-    pub fn clear() {
-        if let Some(listener) = listener() {
-            let _ = listener.ClearNotifications();
-        }
+    /// Removes these toasts from Windows' history (they leave Windows' notification center too). Only the toasts the
+    /// center shows, never the whole history, which can hold toasts it leaves out. `false` when any stays.
+    pub fn dismiss(ids: &[u32]) -> bool {
+        let Some(listener) = listener() else { return false };
+        // Every id is tried, even after one fails.
+        ids.iter().filter(|&&id| listener.RemoveNotification(id).is_err()).count() == 0
     }
 
     /// Asks Windows to say when a toast arrives or leaves. `false` when it will not (then the shell reads the history

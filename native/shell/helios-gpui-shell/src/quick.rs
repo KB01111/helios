@@ -529,36 +529,47 @@ mod imp {
         })
     }
 
-    /// Whether the default microphone is muted; `None` when there is none.
+    /// The default microphones' mute states: the console one (most apps) and the communications one (calls), each
+    /// once when they are the same device.
+    fn microphone_states(devices: &IMMDeviceEnumerator, set: Option<bool>) -> Vec<bool> {
+        let mut seen = Vec::new();
+        let mut states = Vec::new();
+        for role in [eConsole, eCommunications] {
+            // SAFETY: activation, a setter and a getter on the default capture endpoints.
+            unsafe {
+                let Ok(mic) = devices.GetDefaultAudioEndpoint(eCapture, role) else { continue };
+                let id = mic.GetId().ok().and_then(|id| id.to_string().ok());
+                if id.is_some() && seen.contains(&id) {
+                    continue;
+                }
+                seen.push(id);
+                let Ok(volume) = mic.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) else { continue };
+                if let Some(muted) = set {
+                    let _ = volume.SetMute(muted, &CONTEXT);
+                }
+                if let Ok(muted) = volume.GetMute() {
+                    states.push(muted.as_bool());
+                }
+            }
+        }
+        states
+    }
+
+    /// Whether the default microphone is muted: true only when every default microphone (console and
+    /// communications) is. `None` when there is none.
     pub fn microphone_muted() -> Option<bool> {
         with_mta(|| {
-            let devices = devices().ok()?;
-            // SAFETY: activation and a getter on the default capture endpoint.
-            unsafe {
-                let mic = devices.GetDefaultAudioEndpoint(eCapture, eConsole).ok()?;
-                let volume: IAudioEndpointVolume = mic.Activate(CLSCTX_ALL, None).ok()?;
-                Some(volume.GetMute().ok()?.as_bool())
-            }
+            let states = microphone_states(&devices().ok()?, None);
+            (!states.is_empty()).then(|| states.iter().all(|&muted| muted))
         })
     }
 
     /// Mutes or unmutes the default microphone (and the default communications one, which calls use). Returns the
-    /// confirmed state.
+    /// confirmed state, read back the way [`microphone_muted`] reads it: muted only when both are.
     pub fn set_microphone_muted(muted: bool) -> Option<bool> {
         with_mta(|| {
-            let devices = devices().ok()?;
-            let mut confirmed = None;
-            for role in [eCommunications, eConsole] {
-                // SAFETY: as above.
-                unsafe {
-                    let Ok(mic) = devices.GetDefaultAudioEndpoint(eCapture, role) else { continue };
-                    let Ok(volume) = mic.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) else { continue };
-                    if volume.SetMute(muted, &CONTEXT).is_ok() {
-                        confirmed = volume.GetMute().ok().map(|m| m.as_bool());
-                    }
-                }
-            }
-            confirmed
+            let states = microphone_states(&devices().ok()?, Some(muted));
+            (!states.is_empty()).then(|| states.iter().all(|&muted| muted))
         })
     }
 

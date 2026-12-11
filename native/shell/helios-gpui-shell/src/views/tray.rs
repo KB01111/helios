@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor as Corner, Animation, AnimationExt, Context, ElementId, Entity, ImageSource, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Pixels, Point, Render, RenderImage, Role, StatefulInteractiveElement,
-    Styled, Subscription, Window, anchored, deferred, div, ease_out_quint, img, px,
+    Anchor as Corner, Animation, AnimationExt, Context, ElementId, Entity, FocusHandle, ImageSource,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point, Render, RenderImage, Role,
+    StatefulInteractiveElement, Styled, Subscription, Window, anchored, deferred, div, ease_out_quint, img, px,
 };
 
 use super::widgets::tooltip;
@@ -31,6 +31,8 @@ pub struct TrayIsland {
     overflow: Option<Point<Pixels>>,
     closed_at: Option<Instant>,
     opened: u64,
+    /// The chevron, which Escape returns focus to.
+    chevron: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -49,7 +51,14 @@ impl TrayIsland {
                 _ => {}
             }),
         ];
-        Self { store, overflow: None, closed_at: None, opened: 0, _subscriptions: subscriptions }
+        Self {
+            store,
+            overflow: None,
+            closed_at: None,
+            opened: 0,
+            chevron: cx.focus_handle(),
+            _subscriptions: subscriptions,
+        }
     }
 
     fn toggle_overflow(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
@@ -68,6 +77,26 @@ impl TrayIsland {
             cx.notify();
         }
     }
+
+    /// After a click on a hidden icon: the app has its turn, then the overflow closes. A single left click waits out
+    /// the double-click time first, so a second click still reaches the icon.
+    fn after_click(&mut self, click: Click, cx: &mut Context<Self>) {
+        if click != Click::Left {
+            self.close_overflow(cx);
+            return;
+        }
+        let opened = self.opened;
+        let wait = Duration::from_millis(u64::from(crate::win32::double_click_ms()));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.opened == opened {
+                    this.close_overflow(cx);
+                }
+            });
+        })
+        .detach();
+    }
 }
 
 /// One icon as a button: click, double click and right click go to the app; hovering lets it refresh its tip.
@@ -75,7 +104,7 @@ fn icon_button(
     t: &helios_theme::Theme,
     item: &TrayItem,
     image: Option<Arc<RenderImage>>,
-    after: impl Fn(&mut Window, &mut gpui::App) + Clone + 'static,
+    after: impl Fn(Click, &mut Window, &mut gpui::App) + Clone + 'static,
 ) -> impl IntoElement {
     let label = item.label();
     let tip = if item.tip.trim().is_empty() { label.clone() } else { item.tip.trim().to_string() };
@@ -102,28 +131,30 @@ fn icon_button(
         .tooltip(tooltip(tip))
         .on_hover(move |hovered, _, _| {
             if *hovered {
-                tray::activate(&hover, Click::Hover);
+                tray::activate(&hover, Click::Hover, None);
             }
         })
         .on_click(move |event, window, cx| {
-            let click = match event {
+            let (click, at) = match event {
                 gpui::ClickEvent::Mouse(_) if !event.standard_click() => return,
-                gpui::ClickEvent::Mouse(_) if event.click_count() >= 2 => Click::Double,
-                _ => Click::Left,
+                gpui::ClickEvent::Mouse(_) if event.click_count() >= 2 => (Click::Double, None),
+                gpui::ClickEvent::Mouse(_) | gpui::ClickEvent::Touch(_) => (Click::Left, None),
+                // Enter or Space: the app hears the keyboard, anchored at the icon (not wherever the pointer is).
+                gpui::ClickEvent::Keyboard(key) => (Click::Key, crate::win32::to_screen(window, key.bounds.origin)),
             };
-            tray::activate(&left, click);
-            after(window, cx);
+            tray::activate(&left, click, at);
+            after(click, window, cx);
         })
         .on_mouse_up(MouseButton::Right, move |_, window, cx| {
-            tray::activate(&right, Click::Right);
-            after_right(window, cx);
+            tray::activate(&right, Click::Right, None);
+            after_right(Click::Right, window, cx);
         })
         .on_key_down({
             let item = item.clone();
             move |event, _, cx| {
                 let keys = &event.keystroke;
                 if keys.key == "f10" && keys.modifiers.shift || keys.key == "menu" {
-                    tray::activate(&item, Click::Right);
+                    tray::activate(&item, Click::Right, None);
                     cx.stop_propagation();
                 }
             }
@@ -148,7 +179,7 @@ impl Render for TrayIsland {
         }
         let image = |item: &TrayItem| store.tray_image(&item.key);
         let entity = cx.entity();
-        let none = |_: &mut Window, _: &mut gpui::App| {};
+        let none = |_: Click, _: &mut Window, _: &mut gpui::App| {};
         let bar_icons: Vec<_> = bar.iter().map(|item| icon_button(&t, item, image(item), none)).collect();
         let open = self.overflow.is_some();
 
@@ -157,6 +188,7 @@ impl Render for TrayIsland {
             let keyboard = entity.clone();
             div()
                 .id("tray-overflow")
+                .track_focus(&self.chevron)
                 .role(Role::Button)
                 .aria_label(format!("Show hidden icons ({})", overflow.len()))
                 .aria_expanded(open)
@@ -190,8 +222,9 @@ impl Render for TrayIsland {
         let popover = self.overflow.map(|at| {
             let close = entity.clone();
             let close_after = entity.clone();
-            let after =
-                move |_: &mut Window, cx: &mut gpui::App| close_after.update(cx, |this, cx| this.close_overflow(cx));
+            let after = move |click: Click, _: &mut Window, cx: &mut gpui::App| {
+                close_after.update(cx, |this, cx| this.after_click(click, cx))
+            };
             let cells: Vec<_> = overflow.iter().map(|item| icon_button(&t, item, image(item), after.clone())).collect();
             let width = COLUMNS as f32 * (BUTTON + 4.) + 20.;
             let viewport = window.viewport_size();
@@ -243,10 +276,20 @@ impl Render for TrayIsland {
             .with_priority(2)
         });
 
+        let escape = entity.clone();
         div()
             .id("tray")
             .role(Role::Group)
             .aria_label("Notification icons")
+            .on_key_down(move |event, window, cx| {
+                if event.keystroke.key == "escape" && escape.read(cx).overflow.is_some() {
+                    cx.stop_propagation();
+                    escape.update(cx, |this, cx| {
+                        this.close_overflow(cx);
+                        window.focus(&this.chevron, cx);
+                    });
+                }
+            })
             .flex()
             .items_center()
             .gap(px(2.))

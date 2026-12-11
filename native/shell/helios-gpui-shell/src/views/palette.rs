@@ -478,6 +478,8 @@ pub struct Palette {
     opened: u64,
     /// The enabled plugins' commands, read from Helios Core when Quick Access opens (none without Core).
     plugin_commands: Vec<crate::plugins::PluginCommand>,
+    /// Counts reads of the plugin commands, so an older answer never replaces a newer one.
+    plugin_reads: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -530,6 +532,7 @@ impl Palette {
             generation: 0,
             opened: 0,
             plugin_commands: Vec::new(),
+            plugin_reads: 0,
             _subscriptions: subscriptions,
         }
     }
@@ -602,11 +605,13 @@ impl Palette {
 
     /// Reads the plugins' commands in the background; Quick Access re-ranks when they arrive.
     fn read_plugin_commands(&mut self, cx: &mut Context<Self>) {
+        self.plugin_reads += 1;
+        let generation = self.plugin_reads;
         let read = cx.background_spawn(async { crate::plugins::commands() });
         cx.spawn(async move |this, cx| {
             let commands = read.await;
             let _ = this.update(cx, |this, cx| {
-                if this.plugin_commands != commands {
+                if this.plugin_reads == generation && this.plugin_commands != commands {
                     this.plugin_commands = commands;
                     this.refresh(cx);
                 }
@@ -687,6 +692,8 @@ impl Palette {
                     store.set_palette(false, cx);
                     store.notice = Some(format!("Copied {text}"));
                     cx.emit(StoreEvent::Hub);
+                    // Back to the app Quick Access was summoned from, so the paste lands there.
+                    store.return_to_summoner();
                 });
             }
             Target::Found(path, _) => store.update(cx, |store, cx| {

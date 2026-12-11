@@ -273,6 +273,16 @@ impl AppEdit {
             Self::Mute(pids, system, muted) => crate::mixer::set_muted(&pids, system, muted),
         }
     }
+
+    /// Whether this edit makes `other` pointless: the same kind of edit to the same app.
+    fn supersedes(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Volume(a, s, _), Self::Volume(b, t, _)) | (Self::Mute(a, s, _), Self::Mute(b, t, _)) => {
+                a == b && s == t
+            }
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -317,22 +327,27 @@ pub struct ControlCenter {
     /// The default microphone is muted; `None` when there is no microphone.
     microphone: Option<bool>,
     microphone_busy: bool,
+    microphone_generation: Generations,
     /// HDR on the displays; `None` until read.
     hdr: Option<crate::hdr::State>,
     hdr_busy: bool,
+    hdr_generation: Generations,
     /// The power mode; `None` until read, or when this Windows has none.
     power_mode: Option<crate::power_mode::Mode>,
     power_mode_busy: bool,
+    power_mode_generation: Generations,
     /// The outputs Windows can play to, default first.
     outputs: Vec<quick::OutputDevice>,
     outputs_open: bool,
     output_busy: bool,
+    output_generation: Generations,
     /// The apps playing (or able to play) on the default speaker.
     apps: Vec<crate::mixer::AppVolume>,
     apps_open: bool,
-    /// An app volume write is running; the latest edit made meanwhile waits here.
+    apps_generation: Generations,
+    /// An app volume write is running; edits made meanwhile wait here, one per app and kind (a drag sends many).
     app_writing: bool,
-    app_pending: Option<AppEdit>,
+    app_pending: VecDeque<AppEdit>,
     /// The Bluetooth panel is open.
     bt_open: bool,
     /// The paired devices; `None` until read.
@@ -391,6 +406,14 @@ impl ControlCenter {
                     // The charger or the battery level changed: show the same reading as the top bar.
                     this.battery = this.store.read(cx).battery;
                     cx.notify();
+                } else if *event == StoreEvent::Brightness && this.open && !this.brightness_writes.active {
+                    // Windows (keys, a sensor, another app) changed the brightness: move the slider with it.
+                    let level = store.read(cx).last_brightness;
+                    if level.is_some() && this.brightness != level {
+                        this.brightness_generation.edit += 1;
+                        this.brightness = level;
+                        cx.notify();
+                    }
                 } else if *event == StoreEvent::Volume && this.open {
                     // Volume keys or another app moved the volume: follow it live, or reconcile once queued writes finish.
                     if let Some(change) = this.store.read(cx).last_volume {
@@ -430,17 +453,22 @@ impl ControlCenter {
             g_helper: None,
             microphone: None,
             microphone_busy: false,
+            microphone_generation: Generations::default(),
             hdr: None,
             hdr_busy: false,
+            hdr_generation: Generations::default(),
             power_mode: None,
             power_mode_busy: false,
+            power_mode_generation: Generations::default(),
             outputs: Vec::new(),
             outputs_open: false,
             output_busy: false,
+            output_generation: Generations::default(),
             apps: Vec::new(),
             apps_open: false,
+            apps_generation: Generations::default(),
             app_writing: false,
-            app_pending: None,
+            app_pending: VecDeque::new(),
             bt_open: false,
             bt_devices: None,
             bt_switching: None,
@@ -683,14 +711,12 @@ impl ControlCenter {
     }
 
     fn refresh_microphone(&mut self, cx: &mut Context<Self>) {
-        if self.microphone_busy {
-            return;
-        }
+        let Some(generation) = self.microphone_generation.begin_refresh(self.microphone_busy) else { return };
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
             let muted = executor.spawn(async { quick::microphone_muted() }).await;
             let _ = this.update(cx, |this, cx| {
-                if !this.microphone_busy && this.microphone != muted {
+                if this.microphone_generation == generation && this.microphone != muted {
                     this.microphone = muted;
                     cx.notify();
                 }
@@ -700,14 +726,12 @@ impl ControlCenter {
     }
 
     fn refresh_outputs(&mut self, cx: &mut Context<Self>) {
-        if self.output_busy {
-            return;
-        }
+        let Some(generation) = self.output_generation.begin_refresh(self.output_busy) else { return };
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
             let outputs = executor.spawn(async { quick::output_devices() }).await;
             let _ = this.update(cx, |this, cx| {
-                if !this.output_busy && this.outputs != outputs {
+                if this.output_generation == generation && this.outputs != outputs {
                     this.outputs = outputs;
                     if this.outputs.len() < 2 {
                         this.outputs_open = false;
@@ -720,14 +744,12 @@ impl ControlCenter {
     }
 
     fn refresh_apps(&mut self, cx: &mut Context<Self>) {
-        if self.app_writing {
-            return;
-        }
+        let Some(generation) = self.apps_generation.begin_refresh(self.app_writing) else { return };
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
             let apps = executor.spawn(async { crate::mixer::apps() }).await;
             let _ = this.update(cx, |this, cx| {
-                if !this.app_writing && this.apps != apps {
+                if this.apps_generation == generation && this.apps != apps {
                     this.apps = apps;
                     if this.apps.is_empty() {
                         this.apps_open = false;
@@ -756,11 +778,14 @@ impl ControlCenter {
         self.write_app(edit, cx);
     }
 
-    /// Writes on a worker, one at a time; while one runs only the latest further edit is kept (a drag sends many).
+    /// Writes on a worker, one at a time. While one runs, further edits queue; a newer edit of the same kind to the
+    /// same app replaces the queued one (a drag sends many).
     fn write_app(&mut self, edit: AppEdit, cx: &mut Context<Self>) {
+        self.apps_generation.edit += 1;
         cx.notify();
         if self.app_writing {
-            self.app_pending = Some(edit);
+            self.app_pending.retain(|queued| !edit.supersedes(queued));
+            self.app_pending.push_back(edit);
             return;
         }
         self.app_writing = true;
@@ -769,7 +794,7 @@ impl ControlCenter {
             let mut next = Some(edit);
             while let Some(edit) = next.take() {
                 executor.spawn(async move { edit.apply() }).await;
-                next = this.update(cx, |this, _| this.app_pending.take()).ok().flatten();
+                next = this.update(cx, |this, _| this.app_pending.pop_front()).ok().flatten();
             }
             let _ = this.update(cx, |this, cx| {
                 this.app_writing = false;
@@ -944,10 +969,11 @@ impl ControlCenter {
             return;
         };
         self.joining = Some(network.ssid.clone());
+        let adapter = network.adapter;
         cx.notify();
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
-            let result = executor.spawn(async move { crate::wifi::connect(&profile) }).await;
+            let result = executor.spawn(async move { crate::wifi::connect(&profile, adapter) }).await;
             let _ = this.update(cx, |this, cx| {
                 if result.is_err() {
                     this.joining = None;
@@ -967,14 +993,17 @@ impl ControlCenter {
 
     /// Reads HDR and the power mode (quick DisplayConfig and powrprof calls) unless a switch is running.
     fn refresh_display_and_power(&mut self, cx: &mut Context<Self>) {
+        let hdr_generation = self.hdr_generation.begin_refresh(self.hdr_busy);
+        let power_generation = self.power_mode_generation.begin_refresh(self.power_mode_busy);
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
             let (hdr, mode) = executor.spawn(async { (crate::hdr::read(), crate::power_mode::read()) }).await;
             let _ = this.update(cx, |this, cx| {
-                if !this.hdr_busy {
+                // A read that started before a switch (or another read) is out of date.
+                if hdr_generation == Some(this.hdr_generation) {
                     this.hdr = Some(hdr);
                 }
-                if !this.power_mode_busy {
+                if power_generation == Some(this.power_mode_generation) {
                     this.power_mode = mode;
                 }
                 cx.notify();
@@ -990,6 +1019,7 @@ impl ControlCenter {
             return;
         }
         let enable = !state.all_on();
+        self.hdr_generation.edit += 1;
         self.hdr_busy = true;
         cx.notify();
         let executor = cx.background_executor().clone();
@@ -1018,20 +1048,18 @@ impl ControlCenter {
             return;
         }
         let next = mode.next();
+        self.power_mode_generation.edit += 1;
         self.power_mode_busy = true;
         self.power_mode = Some(next);
         cx.notify();
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
-            let confirmed = executor
-                .spawn(async move {
-                    crate::power_mode::set(next);
-                    crate::power_mode::read()
-                })
-                .await;
+            let (written, confirmed) =
+                executor.spawn(async move { (crate::power_mode::set(next), crate::power_mode::read()) }).await;
             let _ = this.update(cx, |this, cx| {
                 this.power_mode_busy = false;
-                this.power_mode = confirmed.or(Some(mode));
+                // Without a read back, trust the write: Windows took the new mode, or kept the old one.
+                this.power_mode = confirmed.or(Some(if written { next } else { mode }));
                 cx.notify();
             });
         })
@@ -1046,6 +1074,7 @@ impl ControlCenter {
         if self.microphone_busy {
             return;
         }
+        self.microphone_generation.edit += 1;
         self.microphone_busy = true;
         self.microphone = Some(!muted);
         cx.notify();
@@ -1061,11 +1090,14 @@ impl ControlCenter {
         .detach();
     }
 
-    /// Makes `id` the default output. The volume watcher follows the new device on its own; the list is read again.
+    /// Makes `id` the default output for every role (choosing the device already shown as default sets the roles that
+    /// may differ). The volume watcher follows the new device on its own; the outputs and the apps, which belong to
+    /// the default output, are read again.
     fn choose_output(&mut self, id: String, cx: &mut Context<Self>) {
-        if self.output_busy || self.outputs.iter().any(|d| d.default && d.id == id) {
+        if self.output_busy {
             return;
         }
+        self.output_generation.edit += 1;
         self.output_busy = true;
         for device in &mut self.outputs {
             device.default = device.id == id;
@@ -1082,6 +1114,7 @@ impl ControlCenter {
                 }
                 this.refresh_outputs(cx);
                 this.refresh_audio(cx);
+                this.refresh_apps(cx);
             });
         })
         .detach();
@@ -1793,7 +1826,16 @@ impl ControlCenter {
                             .child("This PC has no Wi-Fi adapter."),
                     )
                 }
-                Some(_) => {}
+                Some(crate::wifi::Scan::Failed(error)) => {
+                    panel = panel.child(
+                        div()
+                            .px(px(6.))
+                            .text_size(px(11.))
+                            .text_color(hsla(t.color.text_secondary))
+                            .child(format!("Windows could not list networks (error {error}). Choose below.")),
+                    )
+                }
+                Some(crate::wifi::Scan::Networks(_)) => {}
             }
             for (index, network) in self.listed_networks().iter().enumerate() {
                 let join = entity.clone();
@@ -2400,6 +2442,9 @@ impl Render for ControlCenter {
                         .tab_group()
                         .occlude()
                         .w(px(WIDTH))
+                        // Open lists can make it taller than a small screen: it scrolls instead.
+                        .max_h(viewport.height - px(m.top_bar_height + 6. + 8.))
+                        .overflow_y_scroll()
                         .p(px(12.))
                         .flex()
                         .flex_col()
@@ -2454,6 +2499,26 @@ fn parse_slider_percent(data: &gpui::accesskit::ActionData) -> Option<f32> {
 mod tests {
     use super::*;
     use gpui::accesskit::ActionData;
+
+    #[test]
+    fn an_app_edit_replaces_only_the_same_kind_for_the_same_app() {
+        let volume = |pids: Vec<u32>, level| AppEdit::Volume(pids, false, level);
+        assert!(volume(vec![1], 0.5).supersedes(&volume(vec![1], 0.2)), "a drag keeps its latest value");
+        assert!(!volume(vec![2], 0.5).supersedes(&volume(vec![1], 0.2)), "another app's volume stays queued");
+        assert!(!volume(vec![1], 0.5).supersedes(&AppEdit::Mute(vec![1], false, true)), "a mute stays queued");
+        assert!(!AppEdit::Volume(vec![1], true, 0.5).supersedes(&volume(vec![1], 0.2)), "System sounds is its own row");
+    }
+
+    #[test]
+    fn a_read_started_before_an_edit_is_out_of_date() {
+        let mut generation = Generations::default();
+        let read = generation.begin_refresh(false).unwrap();
+        generation.edit += 1;
+        assert_ne!(generation, read);
+        assert_eq!(generation.begin_refresh(true), None, "no read while a write runs");
+        let newer = generation.begin_refresh(false).unwrap();
+        assert_eq!(generation, newer);
+    }
 
     #[test]
     fn every_stop_has_its_own_focus_handle() {

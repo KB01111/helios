@@ -25,7 +25,8 @@ mod imp {
         manager()?.IsFocusActive().ok()
     }
 
-    /// Says when Focus turns on or off (from anywhere). `false` when Windows will not.
+    /// Says when Focus turns on or off (from anywhere). `false` when Windows will not. Read [`active`] after this, so a
+    /// change while registering is not missed.
     pub fn watch(changes: UnboundedSender<bool>) -> bool {
         let Some(manager) = manager() else { return false };
         let handler = TypedEventHandler::new(move |sender: windows::core::Ref<FocusSessionManager>, _| {
@@ -35,8 +36,10 @@ mod imp {
             Ok(())
         });
         let watching = manager.IsFocusActiveChanged(&handler).is_ok();
-        // The registration lives as long as the process, and so does the manager it was made on.
-        std::mem::forget(manager);
+        if watching {
+            // The registration lives as long as the process, and so does the manager it was made on.
+            std::mem::forget(manager);
+        }
         watching
     }
 }

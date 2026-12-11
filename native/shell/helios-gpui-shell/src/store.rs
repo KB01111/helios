@@ -1804,6 +1804,9 @@ pub fn create(
     (store, events)
 }
 
+/// The id prefix of a workspace tile that is not a Start menu app.
+pub const WORKSPACE_ENTRY: &str = "workspace:";
+
 /// A workspace's items as desktop tiles. Apps the Start menu lists are its entries (with their icons and menus);
 /// other apps, folders and sites open what the hub resolved them to.
 pub fn workspace_entries(items: &[SharedItem], apps: &[AppEntry]) -> Vec<AppEntry> {
@@ -1819,7 +1822,7 @@ pub fn workspace_entries(items: &[SharedItem], apps: &[AppEntry]) -> Vec<AppEntr
             match installed.flatten() {
                 Some(app) => app.clone(),
                 None => AppEntry {
-                    id: format!("workspace:{}", item.launch),
+                    id: format!("{WORKSPACE_ENTRY}{}", item.launch),
                     name: item.title.clone(),
                     target: None,
                     launch: Some(item.launch.clone()),

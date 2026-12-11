@@ -208,6 +208,24 @@ fn package_family_name() -> Option<String> {
     }
 }
 
+/// The double-click time the person set, in milliseconds.
+pub fn double_click_ms() -> u32 {
+    // SAFETY: reads a system setting.
+    unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() }
+}
+
+/// A point in the window (logical pixels, as GPUI lays out) in screen pixels.
+pub fn to_screen(window: &gpui::Window, at: gpui::Point<gpui::Pixels>) -> Option<(i32, i32)> {
+    let hwnd = hwnd_of(window)?;
+    let scale = window.scale_factor();
+    let mut point = windows::Win32::Foundation::POINT {
+        x: (at.x.as_f32() * scale).round() as i32,
+        y: (at.y.as_f32() * scale).round() as i32,
+    };
+    // SAFETY: converts a client point of the shell's own window.
+    unsafe { windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut point) }.as_bool().then_some((point.x, point.y))
+}
+
 pub fn hwnd_of(window: &gpui::Window) -> Option<HWND> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     match HasWindowHandle::window_handle(window).ok()?.as_raw() {

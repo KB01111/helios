@@ -44,7 +44,8 @@ pub struct PluginWidget {
 
 /// Runs `calls` in order on one connection and returns their results. Blocks: call from a background task.
 #[cfg(windows)]
-fn ask(calls: Vec<Call>) -> Result<Vec<Value>, CoreError> {
+/// Each call's answer, in order: a call Core refuses fails alone; losing Core fails them all.
+fn ask(calls: Vec<Call>) -> Result<Vec<Result<Value, CoreError>>, CoreError> {
     let sid = crate::win32::current_user_sid().map_err(|_| CoreError::Unavailable)?;
     let name = format!(r"\\.\pipe\helios-core-{sid}");
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -69,15 +70,19 @@ fn ask(calls: Vec<Call>) -> Result<Vec<Value>, CoreError> {
                     .map_err(|error| CoreError::Refused(error.to_string()))?;
                 match frame {
                     Frame::Response(response) if response.id == id => match response.outcome {
-                        Outcome::Ok(value) => break value,
-                        Outcome::Error(error) => return Err(CoreError::Refused(error.message)),
+                        Outcome::Ok(value) => break Ok(value),
+                        Outcome::Error(error) => break Err(CoreError::Refused(error.message)),
                     },
                     // Events and stray responses are not for this call.
                     _ => {}
                 }
             };
-            if index > 0 {
-                answers.push(value);
+            match index {
+                // The hello: Core refusing it refuses everything.
+                0 => {
+                    value?;
+                }
+                _ => answers.push(value),
             }
         }
         Ok(answers)
@@ -85,12 +90,12 @@ fn ask(calls: Vec<Call>) -> Result<Vec<Value>, CoreError> {
 }
 
 #[cfg(not(windows))]
-fn ask(_calls: Vec<Call>) -> Result<Vec<Value>, CoreError> {
+fn ask(_calls: Vec<Call>) -> Result<Vec<Result<Value, CoreError>>, CoreError> {
     Err(CoreError::Unavailable)
 }
 
 fn one(call: Call) -> Result<Value, CoreError> {
-    ask(vec![call])?.pop().ok_or(CoreError::Unavailable)
+    ask(vec![call])?.pop().unwrap_or(Err(CoreError::Unavailable))
 }
 
 /// The commands of the enabled plugins. Empty when Core is not running.
@@ -133,10 +138,11 @@ pub fn widgets(surface: &str, only: Option<&[String]>) -> Vec<PluginWidget> {
     }
     let calls = ids.iter().map(|id| Call::Render { plugin: id.clone(), surface: surface.into() }).collect();
     let Ok(answers) = ask(calls) else { return Vec::new() };
+    // A plugin that fails to render (or renders something invalid) is left out; the others still show.
     ids.into_iter()
         .zip(answers)
         .filter_map(|(plugin, value)| {
-            let widget: Widget = serde_json::from_value(value).ok()?;
+            let widget: Widget = serde_json::from_value(value.ok()?).ok()?;
             Some(PluginWidget { plugin, widget: widget.validate(false).ok()? })
         })
         .collect()
