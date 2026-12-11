@@ -163,8 +163,9 @@ One matte Layer 1 slab, 56 px tall with a 20 px radius, holding three things:
   14 px accent bar. Magnification is restrained (at most 1.18× and a 3 px lift, on the artwork only), so click targets
   never move. An app without an icon gets a neutral plate with its initial. With nothing pinned or open, **Pin apps**
   opens All apps.
-- **Desktops:** Desktop and each workspace as a row of 6 px dots; the selected one stretches into an accent capsule and
-  its name sits beside the row. Each dot has a 22 × 32 px target, a tooltip and a radio-button role.
+- **Desktops:** Desktop and each workspace as a row of 6 px dots in fixed 24 × 32 px targets with a radio-button role.
+  The selected one is an accent capsule that glides to the next dot on a switch; its name sits beside the row in a
+  fixed-width label, which names any dot under the pointer or keyboard focus instead of a tooltip.
 
 Terminal, Notifications, Control Center and Sound are no longer in the dock: the bar's bell and status cluster already
 hold them, so the dock carries nothing that repeats the bar.
