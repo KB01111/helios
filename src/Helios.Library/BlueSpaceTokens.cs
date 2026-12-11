@@ -1,10 +1,10 @@
 namespace Helios.Library;
 
 /// <summary>
-/// The Blue Space design tokens as the WinUI hub uses them. The canonical definition is
-/// <c>sdk/schemas/helios-theme.schema.json</c> together with <c>native/crates/helios-theme</c> (whose tests check
-/// <c>Theme::default()</c> against the schema); <c>BlueSpaceTokensTests</c> checks these values and App.xaml's brushes
-/// against the same schema, so the hub and the GPUI shell cannot drift apart. Colors are <c>#RRGGBB</c> or
+/// The Blue Space preset's tokens, and the metrics and type every desktop preset shares, as the WinUI hub uses them.
+/// The canonical definition is <c>sdk/schemas/helios-theme.schema.json</c> (Blue Space under <c>x-presets</c>) together
+/// with <c>native/crates/helios-theme</c>; <c>BlueSpaceTokensTests</c> checks these values against the same schema, so
+/// the hub and the GPUI shell cannot drift apart. <see cref="DesktopPalette"/> holds the surfaces of every preset. Colors are <c>#RRGGBB</c> or
 /// <c>#RRGGBBAA</c>, as in theme.json; <see cref="ToXaml"/> converts them for XAML's <c>#AARRGGBB</c>.
 /// </summary>
 public static class BlueSpaceTokens
@@ -62,8 +62,8 @@ public static class BlueSpaceTokens
     public static (byte R, byte G, byte B) Canvas { get; } = Rgb(WallpaperTop);
 
     /// <summary>
-    /// The Work desktop's ambient palette: the accent, the nebula blue and the sleep indigo. The aurora and particles
-    /// on the Work desktop stay inside Blue Space whatever art or wallpaper is showing.
+    /// Blue Space's Work desktop ambient palette: the accent, the nebula blue and the sleep indigo. The aurora and
+    /// particles on the Work desktop stay inside the preset whatever art or wallpaper is showing.
     /// </summary>
     public static IReadOnlyList<(byte R, byte G, byte B)> AmbientPalette { get; } = [Rgb(Accent), Rgb(Nebula), Rgb(Sleep)];
 
@@ -75,20 +75,5 @@ public static class BlueSpaceTokens
         if (!ConsoleTheme.TryParseColor(color.Length == 9 ? color[..7] : color, out var rgb))
             throw new ArgumentException($"{color} is not a #RRGGBB or #RRGGBBAA color.", nameof(color));
         return rgb;
-    }
-
-    /// <summary>
-    /// The colors the ambient light and particles take. Artwork color extraction stays local to media and game
-    /// widgets: on the Work desktop (<paramref name="workDesktop"/>) the screen-wide aurora never takes the art's hues,
-    /// only the Blue Space palette. In Play and the console Home the art leads, falling back to the accent.
-    /// </summary>
-    public static IReadOnlyList<(byte R, byte G, byte B)> AmbientColors(bool workDesktop,
-        IReadOnlyList<(byte R, byte G, byte B)> artColors, string accent)
-    {
-        if (workDesktop)
-            return AmbientPalette;
-        if (artColors.Count > 0)
-            return artColors;
-        return ConsoleTheme.TryParseColor(accent, out var rgb) ? [rgb] : [Rgb(Accent)];
     }
 }

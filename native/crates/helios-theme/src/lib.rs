@@ -1,9 +1,10 @@
 //! `theme.json`: the one design token file the Helios desktop shell (GPUI) and the hub (WinUI 3) both read.
 //!
-//! Every field has a default, so a file that sets only `color.accent` is complete. Colors are `#RRGGBB` or
-//! `#RRGGBBAA` strings. A file that does not parse leaves the previous theme in place and reports why; the shell
-//! never paints with half a theme. `sdk/schemas/helios-theme.schema.json` documents the same shape for editors, and
-//! `Helios.Library/ShellThemeFile.cs` reads and writes the accent from C#.
+//! Every field has a default, so a file that sets only `color.accent` is complete. The defaults come from the preset
+//! the file's `name` picks (Ink, or Blue Space), so `{ "name": "Blue Space" }` is the whole Blue Space theme. Colors
+//! are `#RRGGBB` or `#RRGGBBAA` strings. A file that does not parse leaves the previous theme in place and reports
+//! why; the shell never paints with half a theme. `sdk/schemas/helios-theme.schema.json` documents the same shape for
+//! editors, and `Helios.Library/ShellThemeFile.cs` reads and writes the accent and the preset from C#.
 
 use std::fmt;
 use std::io::{self, Write};
@@ -11,6 +12,7 @@ use std::path::Path;
 
 use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize, Serializer};
+use serde_json::Value;
 
 /// Bumped only for a change old readers would misread. Readers accept any file at or below their version.
 pub const THEME_VERSION: u32 = 1;
@@ -18,8 +20,14 @@ pub const THEME_VERSION: u32 = 1;
 pub const FILE_NAME: &str = "theme.json";
 /// Larger files are refused before parsing; a theme is a few kilobytes.
 pub const MAX_FILE_BYTES: u64 = 64 * 1024;
-/// The default theme's name: the Blue Space palette both shells paint with.
-pub const DEFAULT_NAME: &str = "Blue Space";
+/// The default theme: matte ink surfaces, warm bone type and the Helios blue kept for state.
+pub const DEFAULT_NAME: &str = "Ink";
+/// The original theme: obsidian-navy glass with an ice-blue hairline and a starfield sky.
+pub const BLUE_SPACE: &str = "Blue Space";
+/// Every preset, in the order a picker lists them.
+pub const PRESETS: [&str; 2] = [DEFAULT_NAME, BLUE_SPACE];
+/// The color tokens a preset switch keeps: the accent someone picked survives a change of surfaces.
+pub const ACCENT_TOKENS: [&str; 3] = ["accent", "accentBright", "accentGlow"];
 
 #[derive(Debug, thiserror::Error)]
 pub enum ThemeError {
@@ -190,10 +198,53 @@ pub struct Colors {
     pub wallpaper_bottom: Color,
     /// The one restrained nebula luminance falloff along the upper horizon.
     pub nebula: Color,
+    /// The wallpaper's sparse stars, at their brightest. Fully transparent draws no stars.
+    pub star: Color,
 }
 
 impl Default for Colors {
     fn default() -> Self {
+        Self::ink()
+    }
+}
+
+impl Colors {
+    /// Ink: one continuous matte surface on near-black, warm bone type, and nothing tinted that is not state. The
+    /// glass is nearly opaque so it reads as material rather than effect; hairlines are bone at a whisper; the sky
+    /// is a plain ink gradient with no stars and the faintest warm falloff along the top.
+    pub fn ink() -> Self {
+        Self {
+            accent: Color::rgb(0x3B82F6),
+            accent_bright: Color::rgb(0x60A5FA),
+            accent_glow: Color::rgba(0x3B82F647),
+            glass_base: Color::rgba(0x111111DB),
+            glass_elevated: Color::rgba(0x161616F5),
+            tile_rest: Color::rgba(0x1C1C1C80),
+            hairline: Color::rgba(0xEDE6D814),
+            hairline_hover: Color::rgba(0xEDE6D82E),
+            divider: Color::rgba(0xEDE6D812),
+            catchlight: Color::rgba(0xFFFFFF0A),
+            shadow: Color::rgba(0x00000099),
+            text_primary: Color::rgb(0xEDE6D8),
+            text_secondary: Color::rgb(0x8E887D),
+            text_body: Color::rgb(0xCEC7BA),
+            text_date: Color::rgb(0xDDD6C9),
+            eyebrow: Color::rgb(0x8E887D),
+            good: Color::rgb(0x22D3EE),
+            warn: Color::rgb(0xF59E0B),
+            bad: Color::rgb(0xEF4444),
+            button_from: Color::rgb(0x2563EB),
+            button_to: Color::rgb(0x3B82F6),
+            sleep: Color::rgb(0x6366F1),
+            wallpaper_top: Color::rgb(0x0C0C0D),
+            wallpaper_bottom: Color::rgb(0x060606),
+            nebula: Color::rgba(0xEDE6D809),
+            star: Color::rgba(0xEDE6D800),
+        }
+    }
+
+    /// Blue Space: an obsidian-navy canvas, two glass layers with an ice-blue hairline and a dim starfield.
+    pub fn blue_space() -> Self {
         Self {
             accent: Color::rgb(0x3B82F6),
             accent_bright: Color::rgb(0x60A5FA),
@@ -220,6 +271,7 @@ impl Default for Colors {
             wallpaper_top: Color::rgb(0x070D1C),
             wallpaper_bottom: Color::rgb(0x03050C),
             nebula: Color::rgb(0x2B4C9B).with_alpha(0.22),
+            star: Color::rgb(0xF1F5F9),
         }
     }
 }
@@ -335,19 +387,37 @@ impl Default for TypeScale {
 }
 
 impl Theme {
+    /// The preset called `name` (case and surrounding space ignored), or `None` for any other name.
+    pub fn preset(name: &str) -> Option<Self> {
+        let name = name.trim();
+        let (name, color) = if name.eq_ignore_ascii_case(DEFAULT_NAME) {
+            (DEFAULT_NAME, Colors::ink())
+        } else if name.eq_ignore_ascii_case(BLUE_SPACE) {
+            (BLUE_SPACE, Colors::blue_space())
+        } else {
+            return None;
+        };
+        Some(Self { name: name.into(), color, ..Self::default() })
+    }
+
+    /// The preset this theme is named after, if any: the one a picker shows as chosen.
+    pub fn preset_name(&self) -> Option<&'static str> {
+        PRESETS.into_iter().find(|preset| self.name.trim().eq_ignore_ascii_case(preset))
+    }
+
     pub fn from_json(text: &str) -> Result<Self, ThemeError> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct ThemeDocument {
-            #[serde(rename = "$schema", default, deserialize_with = "read_schema_metadata")]
-            _schema: (),
-            #[serde(flatten)]
-            theme: Theme,
+        let mut document: Value = serde_json::from_str(text)?;
+        if let Value::Object(fields) = &mut document {
+            if fields.remove("$schema").is_some_and(|schema| !schema.is_string()) {
+                return Err(ThemeError::Json(<serde_json::Error as de::Error>::custom("$schema must be a string")));
+            }
+            // Every token the file leaves out comes from the preset its name picks (Ink for any other name).
+            let base = fields.get("name").and_then(Value::as_str).and_then(Theme::preset).unwrap_or_default();
+            let mut merged = serde_json::to_value(&base)?;
+            overlay(&mut merged, document);
+            document = merged;
         }
-        fn read_schema_metadata<'de, D: Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
-            String::deserialize(deserializer).map(drop)
-        }
-        let ThemeDocument { theme, .. } = serde_json::from_str(text)?;
+        let theme: Theme = serde_json::from_value(document)?;
         if theme.version > THEME_VERSION {
             return Err(ThemeError::NewerVersion(theme.version));
         }
@@ -379,6 +449,62 @@ impl Theme {
 
     pub fn to_json(&self) -> String {
         serde_json::to_string_pretty(self).expect("a theme always serializes")
+    }
+
+    /// Switches theme.json to the preset called `name`: the name changes and every color token except the accent
+    /// ([`ACCENT_TOKENS`]) is dropped, so the preset's surfaces show through. Fonts, sizes and the accent stay. A
+    /// file that does not parse is refused rather than replaced; a missing one is created. Returns the new theme.
+    pub fn write_preset(path: &Path, name: &str) -> Result<Self, ThemeError> {
+        let preset = Theme::preset(name)
+            .ok_or_else(|| ThemeError::Json(<serde_json::Error as de::Error>::custom(format!("no preset {name:?}"))))?;
+        let mut document = match std::fs::metadata(path) {
+            Ok(metadata) if metadata.len() > MAX_FILE_BYTES => return Err(ThemeError::TooLarge(metadata.len())),
+            Ok(_) => serde_json::from_str::<Value>(&std::fs::read_to_string(path)?)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => serde_json::json!({ "version": THEME_VERSION }),
+            Err(error) => return Err(error.into()),
+        };
+        let Value::Object(fields) = &mut document else {
+            return Err(ThemeError::Json(<serde_json::Error as de::Error>::custom("theme.json is not an object")));
+        };
+        fields.insert("name".into(), Value::String(preset.name.clone()));
+        if let Some(Value::Object(color)) = fields.get_mut("color") {
+            color.retain(|token, _| ACCENT_TOKENS.contains(&token.as_str()));
+        }
+        let text = serde_json::to_string_pretty(&document)?;
+        let theme = Theme::from_json(&text)?;
+        write_atomically(path, &text)?;
+        Ok(theme)
+    }
+
+    /// theme.json files written before Ink became the default hold a full copy of the Blue Space tokens that nobody
+    /// picked. Such a file, with no token changed but the accent, moves to Ink (keeping the accent). A file that
+    /// chose Blue Space by name alone, or that changed any other token, is left alone. Returns whether it moved.
+    pub fn adopt_ink_default(path: &Path) -> Result<bool, ThemeError> {
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error.into()),
+        };
+        let Ok(theme) = Theme::from_json(&text) else { return Ok(false) };
+        let written_in_full = serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|document| document.get("color")?.get("glassBase").cloned())
+            .is_some();
+        let defaults = Theme::preset(BLUE_SPACE).expect("Blue Space is a preset");
+        let mut surfaces = theme.color.clone();
+        (surfaces.accent, surfaces.accent_bright, surfaces.accent_glow) =
+            (defaults.color.accent, defaults.color.accent_bright, defaults.color.accent_glow);
+        let untouched = theme.name == BLUE_SPACE
+            && written_in_full
+            && surfaces == defaults.color
+            && theme.font == defaults.font
+            && theme.metrics == defaults.metrics
+            && theme.type_scale == defaults.type_scale;
+        if !untouched {
+            return Ok(false);
+        }
+        Theme::write_preset(path, DEFAULT_NAME)?;
+        Ok(true)
     }
 
     /// Clamps sizes into ranges that keep the layout intact, so a typo cannot collapse a card or hide the dock.
@@ -428,6 +554,33 @@ impl Theme {
         }
         self
     }
+}
+
+/// Lays `overlay` over `base`: objects merge key by key, anything else replaces.
+fn overlay(base: &mut Value, overlay_value: Value) {
+    match (base, overlay_value) {
+        (Value::Object(base), Value::Object(fields)) => {
+            for (key, value) in fields {
+                match base.get_mut(&key) {
+                    Some(slot) => overlay(slot, value),
+                    None => {
+                        base.insert(key, value);
+                    }
+                }
+            }
+        }
+        (slot, value) => *slot = value,
+    }
+}
+
+/// Writes beside the file and renames over it, so the shell's watcher never reads half a theme.
+fn write_atomically(path: &Path, text: &str) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let temporary = path.with_extension("json.tmp");
+    std::fs::write(&temporary, text)?;
+    std::fs::rename(&temporary, path)
 }
 
 /// Frame-time classes for the telemetry pill, against the frame budget of the display's refresh rate.
@@ -480,28 +633,142 @@ mod tests {
     }
 
     #[test]
-    fn the_default_theme_carries_the_blue_space_tokens() {
+    fn the_default_theme_is_ink() {
         let theme = Theme::default();
+        assert_eq!(theme.name, "Ink");
+        assert_eq!(theme.color, Colors::ink());
+        assert_eq!(theme.color.glass_base, Color::rgba(0x111111DB));
+        assert_eq!(theme.color.text_primary, Color::rgb(0xEDE6D8));
+        // No stars: the ink sky is a plain gradient.
+        assert_eq!(theme.color.star.a, 0);
+        // The Helios blue stays the accent, for state only.
+        assert_eq!(theme.color.accent, Color::rgb(0x3B82F6));
+        assert_eq!(theme.metrics.dock_reserve(), 56.0 + 12.0 + 16.0);
+        assert_eq!(theme.type_scale.clock, 34.0);
+    }
+
+    #[test]
+    fn blue_space_is_still_a_preset() {
+        let theme = Theme::preset(" blue space ").unwrap();
         assert_eq!(theme.name, "Blue Space");
         assert_eq!(theme.color.glass_base, Color::rgba(0x0A1224A8)); // 66 %
         assert_eq!(theme.color.glass_elevated, Color::rgba(0x0E172BEB)); // 92 %
         assert_eq!(theme.color.hairline, Color::rgba(0xC8DCFF1A));
         assert_eq!(theme.color.catchlight, Color::rgba(0xDCE8FF1A));
         assert_eq!(theme.color.accent_glow, Color::rgba(0x3B82F647));
-        assert_eq!(theme.metrics.dock_reserve(), 56.0 + 12.0 + 16.0);
-        assert_eq!(theme.type_scale.clock, 34.0);
+        assert_eq!(theme.color.star, Color::rgb(0xF1F5F9));
+        assert_eq!(theme.metrics, Metrics::default());
+        assert_eq!(theme.preset_name(), Some(BLUE_SPACE));
+        assert!(Theme::preset("Nebula").is_none());
+    }
+
+    #[test]
+    fn a_name_picks_the_defaults_and_tokens_still_override_them() {
+        let blue = Theme::from_json(r#"{ "name": "Blue Space" }"#).unwrap();
+        assert_eq!(blue, Theme::preset(BLUE_SPACE).unwrap());
+        let tuned = Theme::from_json(r##"{ "name": "Blue Space", "color": { "accent": "#22C55E" } }"##).unwrap();
+        assert_eq!(tuned.color.accent, Color::rgb(0x22C55E));
+        assert_eq!(tuned.color.glass_base, Colors::blue_space().glass_base);
+        // Any other name keeps Ink's defaults, and is kept as written.
+        let custom = Theme::from_json(r#"{ "name": "Mine" }"#).unwrap();
+        assert_eq!((custom.name.as_str(), custom.color.clone()), ("Mine", Colors::ink()));
+        assert_eq!(custom.preset_name(), None);
     }
 
     #[test]
     fn layer_two_glass_is_denser_than_layer_one() {
-        let c = Colors::default();
-        assert!(c.glass_elevated.alpha() > c.glass_base.alpha());
-        assert!(c.hairline_hover.alpha() > c.hairline.alpha());
-        // The hover hairline is the same ice blue, only brighter.
-        assert_eq!(
-            (c.hairline.r, c.hairline.g, c.hairline.b),
-            (c.hairline_hover.r, c.hairline_hover.g, c.hairline_hover.b)
-        );
+        for c in [Colors::ink(), Colors::blue_space()] {
+            assert!(c.glass_elevated.alpha() > c.glass_base.alpha());
+            assert!(c.hairline_hover.alpha() > c.hairline.alpha());
+            // The hover hairline is the same tint, only brighter.
+            assert_eq!(
+                (c.hairline.r, c.hairline.g, c.hairline.b),
+                (c.hairline_hover.r, c.hairline_hover.g, c.hairline_hover.b)
+            );
+        }
+    }
+
+    /// WCAG relative luminance of an opaque color.
+    fn luminance(c: Color) -> f64 {
+        let channel = |v: u8| {
+            let v = f64::from(v) / 255.0;
+            if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * channel(c.r) + 0.7152 * channel(c.g) + 0.0722 * channel(c.b)
+    }
+
+    #[test]
+    fn ink_text_reads_on_ink_glass() {
+        let c = Colors::ink();
+        // The glass over the darkest sky, flattened.
+        let a = c.glass_base.alpha();
+        let mixed = |g: u8, w: u8| (f32::from(g) * a + f32::from(w) * (1.0 - a)).round() as u8;
+        let glass = Color {
+            r: mixed(c.glass_base.r, c.wallpaper_top.r),
+            g: mixed(c.glass_base.g, c.wallpaper_top.g),
+            b: mixed(c.glass_base.b, c.wallpaper_top.b),
+            a: 0xFF,
+        };
+        for (text, minimum) in [(c.text_primary, 7.0), (c.text_body, 7.0), (c.text_secondary, 4.5)] {
+            let ratio = (luminance(text) + 0.05) / (luminance(glass) + 0.05);
+            assert!(ratio >= minimum, "{text} on {glass} is {ratio:.2}:1");
+        }
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("helios-theme-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join(FILE_NAME)
+    }
+
+    #[test]
+    fn switching_presets_keeps_the_accent_sizes_and_fonts() {
+        let path = scratch("switch");
+        let mut written = Theme::default();
+        written.color.accent = Color::rgb(0x22C55E);
+        written.color.glass_base = Color::rgba(0x123456AA);
+        written.metrics.dock_height = 64.0;
+        std::fs::write(&path, written.to_json()).unwrap();
+
+        let blue = Theme::write_preset(&path, "blue space").unwrap();
+        assert_eq!(blue, Theme::load(&path).unwrap());
+        assert_eq!(blue.name, BLUE_SPACE);
+        assert_eq!(blue.color.accent, Color::rgb(0x22C55E));
+        assert_eq!(blue.color.glass_base, Colors::blue_space().glass_base);
+        assert_eq!(blue.metrics.dock_height, 64.0);
+        // Choosing Blue Space by name is a choice: the Ink upgrade leaves it alone.
+        assert!(!Theme::adopt_ink_default(&path).unwrap());
+
+        let ink = Theme::write_preset(&path, DEFAULT_NAME).unwrap();
+        assert_eq!((ink.name.as_str(), ink.color.glass_base), ("Ink", Colors::ink().glass_base));
+        assert!(Theme::write_preset(&path, "Nebula").is_err());
+        std::fs::write(&path, "{ not json").unwrap();
+        assert!(Theme::write_preset(&path, BLUE_SPACE).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not json");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn an_untouched_blue_space_file_moves_to_ink() {
+        let path = scratch("adopt");
+        // What ensure_file wrote before Ink: every Blue Space token (no star yet), and the hub's accent.
+        let mut legacy: Value = serde_json::from_str(&Theme::preset(BLUE_SPACE).unwrap().to_json()).unwrap();
+        legacy["color"].as_object_mut().unwrap().remove("star");
+        legacy["color"]["accent"] = "#FF7A9C".into();
+        std::fs::write(&path, legacy.to_string()).unwrap();
+        assert!(Theme::adopt_ink_default(&path).unwrap());
+        let theme = Theme::load(&path).unwrap();
+        assert_eq!((theme.name.as_str(), theme.color.glass_base), ("Ink", Colors::ink().glass_base));
+        assert_eq!(theme.color.accent, Color::rgb(0xFF7A9C));
+        assert!(!Theme::adopt_ink_default(&path).unwrap());
+
+        // A hand-tuned Blue Space stays Blue Space.
+        legacy["color"]["glassBase"] = "#000000AA".into();
+        std::fs::write(&path, legacy.to_string()).unwrap();
+        assert!(!Theme::adopt_ink_default(&path).unwrap());
+        assert_eq!(Theme::load(&path).unwrap().name, BLUE_SPACE);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]
@@ -540,6 +807,13 @@ mod tests {
                     _ => assert_eq!(value, default, "{group}.{key}"),
                 }
             }
+        }
+        // The other presets are documented under x-presets, every color token with its value.
+        let presets = schema["x-presets"].as_object().unwrap();
+        assert_eq!(presets.keys().collect::<Vec<_>>(), [BLUE_SPACE]);
+        for (name, documented) in presets {
+            let preset: Value = serde_json::from_str(&Theme::preset(name).unwrap().to_json()).unwrap();
+            assert_eq!(documented["color"], preset["color"], "x-presets.{name}.color");
         }
     }
 

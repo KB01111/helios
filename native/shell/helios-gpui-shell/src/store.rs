@@ -1127,6 +1127,19 @@ impl Store {
         cx.emit(StoreEvent::OpenNotifications);
     }
 
+    /// Switches theme.json to the preset `name` (Ink or Blue Space), keeping the accent, and repaints at once
+    /// rather than waiting for the file watcher. A theme.json that does not parse is left alone and says so.
+    pub fn set_theme_preset(&mut self, name: &str, cx: &mut Context<Self>) {
+        let path = cx.global::<crate::theme::ThemeGlobal>().path.clone();
+        match helios_theme::Theme::write_preset(&path, name) {
+            Ok(_) => crate::views::reload_theme(cx),
+            Err(error) => {
+                self.notice = Some(format!("Could not switch to {name}: {error}"));
+                cx.emit(StoreEvent::Hub);
+            }
+        }
+    }
+
     pub fn set_wallpaper_source(&mut self, source: WallpaperSource, cx: &mut Context<Self>) {
         if self.state.wallpaper == source {
             return;
@@ -1172,7 +1185,7 @@ impl Store {
                         LoadOutcome::NoneConfigured => {
                             store.wallpaper = None;
                             store.notice =
-                                Some("Windows has no wallpaper picture to show; keeping the Blue Space sky.".into());
+                                Some("Windows has no wallpaper picture to show; keeping the Helios sky.".into());
                             cx.emit(StoreEvent::Hub);
                             cx.emit(StoreEvent::Wallpaper);
                             false
@@ -1184,7 +1197,7 @@ impl Store {
                             }
                             if store.wallpaper.is_none() {
                                 store.notice =
-                                    Some("Could not load the Windows wallpaper; keeping the Blue Space sky.".into());
+                                    Some("Could not load the Windows wallpaper; keeping the Helios sky.".into());
                                 cx.emit(StoreEvent::Hub);
                             } else {
                                 eprintln!("helios-gpui-shell: wallpaper refresh failed; keeping previous wallpaper");

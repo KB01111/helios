@@ -99,6 +99,10 @@ fn load_theme(path: &std::path::Path) -> (Theme, Option<String>) {
     if let Err(error) = Theme::ensure_file(path) {
         return (Theme::default(), Some(error.to_string()));
     }
+    // A Blue Space file nobody edited was only ever the old default: it moves to Ink, keeping its accent.
+    if let Err(error) = Theme::adopt_ink_default(path) {
+        eprintln!("helios-gpui-shell: theme.json stays as it is: {error}");
+    }
     match Theme::load(path) {
         Ok(theme) => (theme, None),
         Err(error) => (Theme::default(), Some(error.to_string())),

@@ -100,8 +100,8 @@ pub fn reload_theme(cx: &mut App) {
     }
 }
 
-/// The Blue Space wallpaper: an obsidian-navy sky, one restrained nebula falloff along the upper horizon and a
-/// sparse, dim scatter of stars. Its own entity, cached, so it is painted once and reused until the theme or the
+/// The theme's sky: a gradient from `wallpaperTop` to `wallpaperBottom`, one restrained falloff along the upper
+/// horizon and, when the theme has a visible `star` color, a sparse, dim scatter of stars (Blue Space; Ink has none). Its own entity, cached, so it is painted once and reused until the theme or the
 /// window size changes. Nothing on it moves, so it costs nothing while windows cover it.
 pub struct Wallpaper {
     store: Entity<Store>,
@@ -123,7 +123,7 @@ impl Wallpaper {
         }
     }
 
-    /// The Windows wallpaper under a Blue Space scrim: an even veil whose strength follows the picture's
+    /// The Windows wallpaper under a scrim of the theme's sky: an even veil whose strength follows the picture's
     /// brightness, deepened behind the menu bar and the dock so their text reads on any picture.
     fn picture(t: &Theme, picture: &crate::wallpaper::Picture) -> gpui::Div {
         use gpui::StyledImage as _;
@@ -177,7 +177,7 @@ impl Render for Wallpaper {
         if let Some(picture) = self.store.read(cx).wallpaper.as_ref() {
             return Self::picture(&t, picture).into_any_element();
         }
-        let star = hsla(t.color.text_primary);
+        let star = hsla(t.color.star);
         let nebula = hsla(t.color.nebula);
         div()
             .size_full()
@@ -197,7 +197,7 @@ impl Render for Wallpaper {
                             linear_color_stop(nebula, 0.),
                             linear_color_stop(nebula.opacity(0.), 1.),
                         )));
-                        for (x, y, brightness) in stars() {
+                        for (x, y, brightness) in stars().take(if star.a > 0. { STAR_COUNT as usize } else { 0 }) {
                             let side = if brightness > 0.66 { 1.6 } else { 1.0 };
                             let origin = point(
                                 bounds.origin.x + bounds.size.width * x,
