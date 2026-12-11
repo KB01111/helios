@@ -4,7 +4,11 @@
 
 /// Whether a query reads as arithmetic (and not as a name with a digit in it).
 pub fn looks_like_math(query: &str) -> bool {
-    let text = query.strip_prefix('=').unwrap_or(query);
+    // A leading `=` asks for a result outright: `=2` and `=pi` count, though bare `pi` or `e` stay name searches.
+    if let Some(text) = query.strip_prefix('=') {
+        return text.len() <= 200 && !text.trim().is_empty();
+    }
+    let text = query;
     text.len() <= 200
         && text.chars().any(|c| c.is_ascii_digit())
         && (text.chars().any(|c| matches!(c, '+' | '-' | '*' | '/' | '%' | '^' | '(' | '×' | '÷'))
@@ -218,6 +222,8 @@ mod tests {
         assert!(looks_like_math("12*7"));
         assert!(looks_like_math("sqrt(2)"));
         assert!(looks_like_math("=1-1"));
+        assert!(looks_like_math("=2") && looks_like_math("=pi") && looks_like_math("= e"));
+        assert!(!looks_like_math("pi") && !looks_like_math("e") && !looks_like_math("=") && !looks_like_math("= "));
         assert!(!looks_like_math("Windows 11"));
         assert!(!looks_like_math("photoshop"));
         assert!(!looks_like_math("+-"));

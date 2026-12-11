@@ -480,17 +480,24 @@ impl Theme {
     /// picked. Such a file, with no token changed but the accent, moves to Ink (keeping the accent). A file that
     /// chose Blue Space by name alone, or that changed any other token, is left alone. Returns whether it moved.
     pub fn adopt_ink_default(path: &Path) -> Result<bool, ThemeError> {
-        let text = match std::fs::read_to_string(path) {
-            Ok(text) => text,
+        match std::fs::metadata(path) {
+            Ok(metadata) if metadata.len() > MAX_FILE_BYTES => return Err(ThemeError::TooLarge(metadata.len())),
+            Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(error) => return Err(error.into()),
-        };
+        }
+        let text = std::fs::read_to_string(path)?;
         let Ok(theme) = Theme::from_json(&text) else { return Ok(false) };
-        let written_in_full = serde_json::from_str::<Value>(&text)
-            .ok()
-            .and_then(|document| document.get("color")?.get("glassBase").cloned())
-            .is_some();
         let defaults = Theme::preset(BLUE_SPACE).expect("Blue Space is a preset");
+        // The old file spelled out every token (all but `star`, which is newer). A partial file is a choice.
+        let written_in_full = serde_json::from_str::<Value>(&text).is_ok_and(|document| {
+            let full: Value = serde_json::to_value(&defaults).expect("a theme always serializes");
+            ["font", "color", "metrics", "type"].into_iter().all(|group| {
+                full[group].as_object().is_some_and(|tokens| {
+                    tokens.keys().filter(|token| *token != "star").all(|token| document[group].get(token).is_some())
+                })
+            })
+        });
         let mut surfaces = theme.color.clone();
         (surfaces.accent, surfaces.accent_bright, surfaces.accent_glow) =
             (defaults.color.accent, defaults.color.accent_bright, defaults.color.accent_glow);
@@ -768,6 +775,14 @@ mod tests {
         std::fs::write(&path, legacy.to_string()).unwrap();
         assert!(!Theme::adopt_ink_default(&path).unwrap());
         assert_eq!(Theme::load(&path).unwrap().name, BLUE_SPACE);
+
+        // So does a partial file that happens to repeat a default: it chose Blue Space by name.
+        std::fs::write(&path, r##"{ "name": "Blue Space", "color": { "glassBase": "#0A1224A8" } }"##).unwrap();
+        assert!(!Theme::adopt_ink_default(&path).unwrap());
+
+        // An oversized file is refused before it is read.
+        std::fs::write(&path, " ".repeat(MAX_FILE_BYTES as usize + 1)).unwrap();
+        assert!(matches!(Theme::adopt_ink_default(&path), Err(ThemeError::TooLarge(_))));
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
