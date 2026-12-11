@@ -59,6 +59,10 @@ enum Slot {
     BtRadio,
     BtDevice(u8),
     BtMore,
+    /// HDR on the displays (shown when one can show HDR).
+    Hdr,
+    /// Windows 11's power mode (shown when this Windows has power modes).
+    PowerMode,
 }
 
 const LINKS: u8 = 9;
@@ -106,18 +110,24 @@ impl Slot {
             Self::BtMore => {
                 14 + networks + devices + usize::from(LINKS) + 2 * usize::from(APPS) + usize::from(BT_DEVICES)
             }
+            Self::Hdr => 15 + networks + devices + usize::from(LINKS) + 2 * usize::from(APPS) + usize::from(BT_DEVICES),
+            Self::PowerMode => {
+                16 + networks + devices + usize::from(LINKS) + 2 * usize::from(APPS) + usize::from(BT_DEVICES)
+            }
         }
     }
 }
 
 const SLOTS: usize =
-    15 + NETWORKS as usize + DEVICES as usize + LINKS as usize + 2 * APPS as usize + BT_DEVICES as usize;
+    17 + NETWORKS as usize + DEVICES as usize + LINKS as usize + 2 * APPS as usize + BT_DEVICES as usize;
 
 /// The stops that are on screen for the current audio and brightness state, in Tab order. `outputs`: the output row
 /// is shown (`Some`), with this many outputs listed under it.
 /// `wifi`: the Wi-Fi panel is open (`Some`), listing this many networks. `apps`: the App volume row is shown, with
-/// this many apps listed under it. `bluetooth`: the Bluetooth panel is open, listing this many devices.
+/// this many apps listed under it. `bluetooth`: the Bluetooth panel is open, listing this many devices. `extra`: the
+/// optional tiles shown after Tiling (HDR, power mode).
 fn slots(
+    extra: &[Slot],
     has_audio: bool,
     has_brightness: bool,
     outputs: Option<usize>,
@@ -126,6 +136,7 @@ fn slots(
     bluetooth: Option<usize>,
 ) -> Vec<Slot> {
     let mut order = vec![Slot::WiFi, Slot::Bluetooth, Slot::Window, Slot::Power, Slot::Microphone, Slot::Tiling];
+    order.extend_from_slice(extra);
     if let Some(listed) = wifi {
         order.push(Slot::WifiRadio);
         order.extend((0..listed.min(usize::from(NETWORKS)) as u8).map(Slot::Network));
@@ -170,7 +181,7 @@ fn prepare_audio_and_focus(
         *audio = Some(Audio { volume: change.volume, muted: change.muted });
     }
     let target = (*focus_target)?;
-    if slots(audio.is_some(), has_brightness, None, None, None, None).contains(&target) {
+    if slots(&[], audio.is_some(), has_brightness, None, None, None, None).contains(&target) {
         *focus_target = None;
         Some(target)
     } else {
@@ -306,6 +317,12 @@ pub struct ControlCenter {
     /// The default microphone is muted; `None` when there is no microphone.
     microphone: Option<bool>,
     microphone_busy: bool,
+    /// HDR on the displays; `None` until read.
+    hdr: Option<crate::hdr::State>,
+    hdr_busy: bool,
+    /// The power mode; `None` until read, or when this Windows has none.
+    power_mode: Option<crate::power_mode::Mode>,
+    power_mode_busy: bool,
     /// The outputs Windows can play to, default first.
     outputs: Vec<quick::OutputDevice>,
     outputs_open: bool,
@@ -413,6 +430,10 @@ impl ControlCenter {
             g_helper: None,
             microphone: None,
             microphone_busy: false,
+            hdr: None,
+            hdr_busy: false,
+            power_mode: None,
+            power_mode_busy: false,
             outputs: Vec::new(),
             outputs_open: false,
             output_busy: false,
@@ -467,13 +488,25 @@ impl ControlCenter {
         &self.handles[slot.index()]
     }
 
+    /// The optional tiles on screen, in order.
+    fn extra_tiles(&self) -> Vec<Slot> {
+        let mut extra = Vec::new();
+        if self.hdr.is_some_and(crate::hdr::State::supported) {
+            extra.push(Slot::Hdr);
+        }
+        if self.power_mode.is_some() {
+            extra.push(Slot::PowerMode);
+        }
+        extra
+    }
+
     /// The stops that are on screen, in Tab order.
     fn order(&self) -> Vec<Slot> {
         let outputs = (!self.outputs.is_empty()).then_some(if self.outputs_open { self.outputs.len() } else { 0 });
         let wifi = self.wifi_open.then(|| self.listed_networks().len());
         let apps = (!self.apps.is_empty()).then_some(if self.apps_open { self.apps.len() } else { 0 });
         let bluetooth = self.bt_open.then(|| self.listed_bt_devices().len());
-        slots(self.audio.is_some(), self.brightness.is_some(), outputs, wifi, apps, bluetooth)
+        slots(&self.extra_tiles(), self.audio.is_some(), self.brightness.is_some(), outputs, wifi, apps, bluetooth)
     }
 
     /// The paired devices the Bluetooth panel lists (none while the radio is off).
@@ -630,6 +663,7 @@ impl ControlCenter {
             .detach();
         }
         self.refresh_microphone(cx);
+        self.refresh_display_and_power(cx);
         self.refresh_outputs(cx);
         self.refresh_apps(cx);
         self.refresh_wifi(false, cx);
@@ -926,6 +960,79 @@ impl ControlCenter {
             let _ = this.update(cx, |this, cx| {
                 this.joining = None;
                 this.refresh_wifi(false, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Reads HDR and the power mode (quick DisplayConfig and powrprof calls) unless a switch is running.
+    fn refresh_display_and_power(&mut self, cx: &mut Context<Self>) {
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let (hdr, mode) = executor.spawn(async { (crate::hdr::read(), crate::power_mode::read()) }).await;
+            let _ = this.update(cx, |this, cx| {
+                if !this.hdr_busy {
+                    this.hdr = Some(hdr);
+                }
+                if !this.power_mode_busy {
+                    this.power_mode = mode;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Turns HDR on (or off when every capable display is in HDR) on all HDR-capable displays.
+    fn toggle_hdr(&mut self, cx: &mut Context<Self>) {
+        let Some(state) = self.hdr.filter(|s| s.supported()) else { return };
+        if self.hdr_busy {
+            return;
+        }
+        let enable = !state.all_on();
+        self.hdr_busy = true;
+        cx.notify();
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            // Displays take a moment to switch modes; read back after the switch settles.
+            let after = executor
+                .spawn(async move {
+                    crate::hdr::set(enable);
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                    crate::hdr::read()
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.hdr_busy = false;
+                this.hdr = Some(after);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Steps the power mode: Balanced, Performance, Efficiency.
+    fn cycle_power_mode(&mut self, cx: &mut Context<Self>) {
+        let Some(mode) = self.power_mode else { return };
+        if self.power_mode_busy {
+            return;
+        }
+        let next = mode.next();
+        self.power_mode_busy = true;
+        self.power_mode = Some(next);
+        cx.notify();
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let confirmed = executor
+                .spawn(async move {
+                    crate::power_mode::set(next);
+                    crate::power_mode::read()
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.power_mode_busy = false;
+                this.power_mode = confirmed.or(Some(mode));
+                cx.notify();
             });
         })
         .detach();
@@ -1959,6 +2066,42 @@ impl Render for ControlCenter {
             .on_click(move |_, _, cx| toggle_tiling.update(cx, |store, cx| store.toggle_tiling(cx)))
             .into_any_element(),
         );
+        if let Some(hdr) = self.hdr.filter(|s| s.supported()) {
+            let toggle_hdr = entity.clone();
+            tiles.push(
+                tile(
+                    &t,
+                    "cc-hdr",
+                    self.handle(Slot::Hdr),
+                    glyph::MONITOR,
+                    "HDR",
+                    if self.hdr_busy { "Switching…" } else { hdr.describe() },
+                    hdr.on > 0,
+                )
+                .role(Role::Switch)
+                .aria_toggled(if hdr.all_on() { Toggled::True } else { Toggled::False })
+                .tooltip(tooltip("High dynamic range on HDR displays, for games and video"))
+                .on_click(move |_, _, cx| toggle_hdr.update(cx, |this, cx| this.toggle_hdr(cx)))
+                .into_any_element(),
+            );
+        }
+        if let Some(mode) = self.power_mode {
+            let cycle_mode = entity.clone();
+            tiles.push(
+                tile(
+                    &t,
+                    "cc-power-mode",
+                    self.handle(Slot::PowerMode),
+                    glyph::BOLT,
+                    "Power mode",
+                    mode.label(),
+                    mode == crate::power_mode::Mode::Performance,
+                )
+                .tooltip(tooltip("Balanced, best performance or best power efficiency"))
+                .on_click(move |_, _, cx| cycle_mode.update(cx, |this, cx| this.cycle_power_mode(cx)))
+                .into_any_element(),
+            );
+        }
 
         let wifi_panel = self.wifi_open.then(|| self.wifi_panel(&t, cx));
         let bt_panel = self.bt_open.then(|| self.bt_panel(&t, cx));
@@ -2315,6 +2458,7 @@ mod tests {
     #[test]
     fn every_stop_has_its_own_focus_handle() {
         let all = slots(
+            &[Slot::Hdr, Slot::PowerMode],
             true,
             true,
             Some(usize::from(DEVICES)),
@@ -2328,7 +2472,7 @@ mod tests {
         indices.dedup();
         assert_eq!(indices.len(), SLOTS);
         assert!(indices.iter().all(|&index| index < SLOTS));
-        let apps = slots(true, false, None, None, Some(2), None);
+        let apps = slots(&[], true, false, None, None, Some(2), None);
         let position = apps.iter().position(|slot| *slot == Slot::Apps).unwrap();
         assert_eq!(
             apps[position..position + 5],
