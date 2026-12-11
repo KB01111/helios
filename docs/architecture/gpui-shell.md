@@ -59,7 +59,7 @@ Both sides skip frames with an unknown `type`, so either side can be updated fir
 One design-token file in the Helios data folder, read by both processes.
 
 - **Format:** documented for editors by `sdk/schemas/helios-theme.schema.json`. `native/crates/helios-theme` is the authority.
-- **Defaults:** every field has one, documented in the schema. The defaults are the Blue Space theme (accent `#3B82F6`, obsidian-navy canvas, two glass layers with an ice-blue hairline, Inter and JetBrains Mono); see [blue-space.md](blue-space.md) for the layer rules and how the schema, the Rust crate and the hub are kept identical.
+- **Defaults:** every field has one, documented in the schema. The defaults come from the preset the file's `name` picks: Ink (the default: matte near-black surfaces, warm bone type and hairlines, accent `#3B82F6` for state, no stars) or Blue Space (obsidian-navy glass with an ice-blue hairline and a starfield). Both use Inter and JetBrains Mono and the same metrics. `{ "name": "Blue Space" }` is the whole Blue Space theme; tokens in the file override the preset. See [blue-space.md](blue-space.md) for the layer rules and how the schema, the Rust crate and the hub are kept identical.
 - **Unknown fields** are rejected.
 - **Bad files:** a file that does not parse leaves the current theme on screen. The telemetry pill then says "theme.json not applied". Out-of-range metrics are clamped.
 - **Shell:** watches the file and debounces changes by 120 ms. A change re-renders every view once.
@@ -122,8 +122,8 @@ GPUI is the way in to what you do every day; only deep settings start the WinUI 
 - **Workspaces as desktops.** The hub writes its workspaces into `shell-projects.json` next to the projects
   (`ShellProjectFile.Write`): each item's kind, title, `target` (what the shell matches against its own apps) and
   `launch` (what it opens: the Start entry, `steam://rungameid/N`, `shell:AppsFolder\<AUMID>`, a folder or a URL).
-  Command items stay in the hub, but their plugins are listed in `plugins`. The dock shows a pill per workspace after
-  All apps; choosing one swaps the desktop's tiles for the workspace's items (installed apps keep their Start entry)
+  Command items stay in the hub, but their plugins are listed in `plugins`. The dock shows a dot per workspace after
+  its apps; choosing one swaps the desktop's tiles for the workspace's items (installed apps keep their Start entry)
   and is remembered as `workspace` in `shell-state.json`. Desktop goes back to the pins.
 - **Plugin widgets** (`plugins.rs`, `views/plugin_surface.rs`). The shell is a Helios Core client
   (`helios-desktop`, the per-user pipe, a 4 s timeout per call). It draws the declarative node trees plugins return
@@ -213,7 +213,7 @@ Besides Wi-Fi, Bluetooth, sound and brightness, two tiles change system state:
     (`shell:AppsFolder\<AUMID>`), the cross or Delete dismisses it, **Clear all** empties the history. Windows still
     draws the toasts. The bell refreshes on Windows' `NotificationChanged` event, or every minute when that is not
     available. Without consent the center asks for it (then Settings > Privacy > Notifications); a build without the
-    package's `userNotificationListener` capability links to Windows' own notification center. The dock's bell and
+    package's `userNotificationListener` capability links to Windows' own notification center. The bar's bell and
     Quick Access's **Notifications** open it. `HELIOS_SHELL_OPEN=notifications` opens it at start.
   - *Control Center*: Wi-Fi (the connected network, nearby networks through Native Wifi with a saved profile joined in
     place and others handed to Windows' list, and the radio switch), Bluetooth, the microphone (mute on both the
@@ -221,8 +221,8 @@ Besides Wi-Fi, Bluetooth, sound and brightness, two tiles change system state:
     (`IPolicyConfig::SetDefaultEndpoint` for every role) and the brightness slider. Since Windows 11 24H2 the
     network list needs location access for desktop apps; without it the panel says so and still shows the connected
     network. `HELIOS_SHELL_OPEN=wifi` opens it with the Wi-Fi panel showing.
-  - The dock's quick settings button opens the Helios Control Center (which drops in with a 180 ms fade and slide),
-    not Explorer's, which does not exist in Xbox mode.
+  - The bar's status cluster opens the Helios Control Center (which drops in with a 180 ms fade and slide), not
+    Explorer's, which does not exist in Xbox mode.
 - **Window:**
   - As the desktop it is fullscreen, frameless, `WS_EX_TOOLWINDOW` (not in Alt+Tab or the taskbar), with no DWM border and square corners.
   - F11 or the **Desktop view** tile toggles a windowed view: 1600×960, rounded corners, in the taskbar.
@@ -416,7 +416,7 @@ tree only if it has an id and a role, so every interactive surface sets both and
   report value, range and step and accept Increment, Decrement and SetValue, and the Settings shortcuts are links;
 - cards and widgets label their buttons and list items.
 
-Keyboard: Tab and Shift+Tab move through the bar's buttons, the mode tabs, the dock's orb, All apps and app slots, and
+Keyboard: Tab and Shift+Tab move through the bar's buttons, the mode tabs, the dock's Helios mark (All apps), app slots and desktops, and
 every icon button; Enter or Space presses the focused one. In a tab list (the bar's modes, the Mode widget) only the
 selected tab is a Tab stop, and the arrow keys, Home and End select and focus the others.
 

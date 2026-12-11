@@ -5,14 +5,15 @@ using System.Xml.Linq;
 namespace Helios.Library.Tests;
 
 /// <summary>
-/// The hub's tokens and App.xaml must match the canonical schema (which the Rust theme crate's tests also check), so
-/// the WinUI hub and the GPUI shell paint with identical colors, radii and type.
+/// The hub's Blue Space tokens, radii and type must match the canonical schema (which the Rust theme crate's tests also
+/// check), so the WinUI hub and the GPUI shell paint with identical colors, radii and type. Blue Space is documented under
+/// the schema's <c>x-presets</c>; <see cref="DesktopPaletteTests"/> covers Ink, the default, and App.xaml's surfaces.
 /// </summary>
 public sealed class BlueSpaceTokensTests
 {
     private static readonly XNamespace X = "http://schemas.microsoft.com/winfx/2006/xaml";
 
-    private static string RepoRoot()
+    internal static string RepoRoot()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
         while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Helios.slnx")))
@@ -20,11 +21,11 @@ public sealed class BlueSpaceTokensTests
         return directory?.FullName ?? throw new InvalidOperationException("Helios.slnx not found above the test output.");
     }
 
-    private static JsonNode Schema() =>
+    internal static JsonNode Schema() =>
         JsonNode.Parse(File.ReadAllText(Path.Combine(RepoRoot(), "sdk", "schemas", "helios-theme.schema.json")))!;
 
-    private static string ColorDefault(string token) =>
-        (string)Schema()["properties"]!["color"]!["properties"]![token]!["default"]!;
+    private static string BlueSpaceColor(string token) =>
+        (string)Schema()["x-presets"]!["Blue Space"]!["color"]![token]!;
 
     private static double MetricDefault(string group, string token) =>
         (double)Schema()["properties"]![group]!["properties"]![token]!["default"]!;
@@ -51,7 +52,7 @@ public sealed class BlueSpaceTokensTests
     [InlineData("wallpaperBottom", BlueSpaceTokens.WallpaperBottom)]
     [InlineData("nebula", BlueSpaceTokens.Nebula)]
     public void Colors_MatchTheSchema(string token, string value) =>
-        Assert.Equal(value, ColorDefault(token));
+        Assert.Equal(value, BlueSpaceColor(token));
 
     [Fact]
     public void Metrics_AndType_MatchTheSchema()
@@ -71,7 +72,7 @@ public sealed class BlueSpaceTokensTests
         var fonts = Schema()["properties"]!["font"]!["properties"]!;
         Assert.Equal(BlueSpaceTokens.FontUi, (string)fonts["ui"]!["default"]!);
         Assert.Equal(BlueSpaceTokens.FontMono, (string)fonts["mono"]!["default"]!);
-        Assert.Equal(BlueSpaceTokens.ThemeName, (string)Schema()["properties"]!["name"]!["default"]!);
+        Assert.NotNull(Schema()["x-presets"]![BlueSpaceTokens.ThemeName]);
     }
 
     [Fact]
@@ -84,29 +85,14 @@ public sealed class BlueSpaceTokensTests
         Assert.InRange(BlueSpaceTokens.TopBarHeight, 28, 32);
     }
 
-    private static XElement AppXaml() => XDocument.Load(Path.Combine(RepoRoot(), "src", "Helios.Launcher", "App.xaml")).Root!;
+    internal static XElement AppXaml() => XDocument.Load(Path.Combine(RepoRoot(), "src", "Helios.Launcher", "App.xaml")).Root!;
 
-    private static XElement DarkDictionary(XElement root) => root.Descendants()
+    internal static XElement DarkDictionary(XElement root) => root.Descendants()
         .Where(element => element.Name.LocalName == "ResourceDictionary" && (string?)element.Attribute(X + "Key") == "Dark")
         .Last(); // The app's own dark dictionary; the first is the WinUI accent overrides.
 
-    private static string Brush(XElement dictionary, string key) =>
+    internal static string Brush(XElement dictionary, string key) =>
         (string)dictionary.Elements().Single(element => (string?)element.Attribute(X + "Key") == key).Attribute("Color")!;
-
-    [Theory]
-    [InlineData("HeliosBase", BlueSpaceTokens.WallpaperTop)]
-    [InlineData("HeliosAccent", BlueSpaceTokens.Accent)]
-    [InlineData("HeliosIslandFill", BlueSpaceTokens.GlassBase)]
-    [InlineData("HeliosWidgetFill", BlueSpaceTokens.GlassBase)]
-    [InlineData("HeliosCard", BlueSpaceTokens.GlassBase)]
-    [InlineData("HeliosPanel", BlueSpaceTokens.GlassElevated)]
-    [InlineData("HeliosWidgetEdge", BlueSpaceTokens.Hairline)]
-    [InlineData("HeliosShellEdge", BlueSpaceTokens.Hairline)]
-    [InlineData("HeliosWidgetEdgeHover", BlueSpaceTokens.HairlineHover)]
-    [InlineData("HeliosShellOutline", BlueSpaceTokens.HairlineHover)]
-    [InlineData("HeliosMuted", BlueSpaceTokens.TextSecondary)]
-    public void AppXamlDarkBrushes_UseTheTokens(string key, string token) =>
-        Assert.Equal(BlueSpaceTokens.ToXaml(token), Brush(DarkDictionary(AppXaml()), key), ignoreCase: true);
 
     [Fact]
     public void AppXamlAccentBrushes_AreDerivedFromTheDefaultAccent()
@@ -163,15 +149,5 @@ public sealed class BlueSpaceTokensTests
         Assert.Equal("#A80A1224", BlueSpaceTokens.ToXaml("#0A1224A8"));
         Assert.Equal("#3B82F6", BlueSpaceTokens.ToXaml("#3B82F6"));
         Assert.Equal((10, 18, 36), BlueSpaceTokens.Rgb("#0A1224A8"));
-    }
-
-    [Fact]
-    public void AmbientColors_StayBlueSpaceOnTheWorkDesktop()
-    {
-        IReadOnlyList<(byte R, byte G, byte B)> art = [(220, 40, 40), (250, 200, 30)];
-        Assert.Same(BlueSpaceTokens.AmbientPalette, BlueSpaceTokens.AmbientColors(workDesktop: true, art, "#FF7A9C"));
-        Assert.Same(art, BlueSpaceTokens.AmbientColors(workDesktop: false, art, "#FF7A9C"));
-        Assert.Equal([(255, 122, 156)], BlueSpaceTokens.AmbientColors(workDesktop: false, [], "#FF7A9C"));
-        Assert.All(BlueSpaceTokens.AmbientPalette, color => Assert.True(color.B > color.R, "Blue Space hues are blue-led"));
     }
 }

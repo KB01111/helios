@@ -67,6 +67,35 @@ public sealed class ShellThemeFileTests : IDisposable
     }
 
     [Fact]
+    public void WritePreset_KeepsTheAccentAndDropsTheOtherColors()
+    {
+        File.WriteAllText(ThemePath, """
+            { "version": 1, "name": "Ink", "color": { "accent": "#22C55E", "glassBase": "#090F1EB8" }, "metrics": { "dockHeight": 64 } }
+            """);
+        Assert.Equal(DesktopPalette.Ink, DesktopPalette.For(ShellThemeFile.ReadPresetName(ThemePath)));
+        Assert.True(ShellThemeFile.WritePreset(ThemePath, DesktopPalette.BlueSpace));
+        var root = JsonNode.Parse(File.ReadAllText(ThemePath))!;
+        Assert.Equal("Blue Space", (string)root["name"]!);
+        Assert.Equal("#22C55E", (string)root["color"]!["accent"]!);
+        Assert.Null(root["color"]!["glassBase"]);
+        Assert.Equal(64, (int)root["metrics"]!["dockHeight"]!);
+        Assert.Same(DesktopPalette.BlueSpace, DesktopPalette.For(ShellThemeFile.ReadPresetName(ThemePath)));
+        // Already that preset: nothing to write.
+        Assert.False(ShellThemeFile.WritePreset(ThemePath, DesktopPalette.BlueSpace));
+    }
+
+    [Fact]
+    public void WritePreset_CreatesAFileAndLeavesABrokenOneAlone()
+    {
+        Assert.True(ShellThemeFile.WritePreset(ThemePath, DesktopPalette.BlueSpace));
+        Assert.Equal("Blue Space", ShellThemeFile.ReadPresetName(ThemePath));
+        File.WriteAllText(ThemePath, "{ not json");
+        Assert.False(ShellThemeFile.WritePreset(ThemePath, DesktopPalette.Ink));
+        Assert.Equal("{ not json", File.ReadAllText(ThemePath));
+        Assert.Null(ShellThemeFile.ReadPresetName(ThemePath));
+    }
+
+    [Fact]
     public void Lighten_MatchesTheShellDefaultPair()
     {
         // The shell's default accentBright (#60A5FA) is close to #3B82F6 lightened by about a third.

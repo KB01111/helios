@@ -1113,18 +1113,16 @@
             <!-- Dock (desktop Home only): search, workspaces as desktops, and the apps that have windows open. The same
                  glass as the bar's islands, floating over the wallpaper; icons magnify around the pointer or focus. -->
             <Border x:Name="Dock" Grid.Row="2" Visibility="Collapsed" HorizontalAlignment="Center" Margin="16,0,16,6"
-                    Padding="8,6" CornerRadius="28" Background="{ThemeResource HeliosIslandFill}" BorderBrush="{ThemeResource HeliosChip}"
+                    Padding="8,4" CornerRadius="20" Background="{ThemeResource HeliosIslandFill}" BorderBrush="{ThemeResource HeliosChip}"
                     BorderThickness="1" XYFocusKeyboardNavigation="Enabled">
                 <!-- Search and the trailing buttons stay put; workspaces and open apps scroll between them. -->
                 <Grid ColumnSpacing="6">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                     <StackPanel Orientation="Horizontal" Spacing="6">
-                        <Button x:Name="DockStart" Style="{StaticResource HeliosDockButton}" Padding="0" Click="DockStartClicked"
+                        <!-- A drawn search glyph on the glass, like the shell dock's mark: the accent is kept for state. -->
+                        <Button x:Name="DockStart" Style="{StaticResource HeliosDockButton}" Click="DockStartClicked"
                                 AutomationProperties.Name="Search everything" ToolTipService.ToolTip="Search everything (Ctrl+Space)">
-                            <Border Width="34" Height="34" CornerRadius="17" Background="{ThemeResource HeliosAccent}">
-                                <TextBlock Text="✦" FontSize="18" FontWeight="Bold" Foreground="{ThemeResource HeliosOnAccent}"
-                                           HorizontalAlignment="Center" VerticalAlignment="Center" />
-                            </Border>
+                            <FontIcon Glyph="&#xE721;" FontSize="18" />
                         </Button>
                         <Button x:Name="CompactProjectsButton" Style="{StaticResource HeliosDockButton}" Visibility="Collapsed"
                                 AutomationProperties.Name="Projects" ToolTipService.ToolTip="Projects">

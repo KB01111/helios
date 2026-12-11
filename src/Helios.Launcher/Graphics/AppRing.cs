@@ -120,9 +120,9 @@ internal sealed class AppRing : ISwitcherView
         wheelOpacity.SetReferenceParameter("ring", _ring);
         _wheelDecor.StartAnimation("Opacity", wheelOpacity);
 
-        // Layer 0: Translucent Blue Space dark-glass radial disc + directional ambient shadow + 1px specular rim.
+        // Layer 0: a translucent dark-glass radial disc in the desktop palette + directional ambient shadow + 1px specular rim.
         _plateShadow = compositor.CreateDropShadow();
-        _plateShadow.Color = TokenColor(BlueSpaceTokens.Shadow, 0xC4);
+        _plateShadow.Color = TokenColor(DesktopPalette.Current.Shadow, 0xC4);
         _plateShadow.BlurRadius = 22f;
         _plateShadow.Offset = new Vector3(0, 8, 0);
 
@@ -131,9 +131,9 @@ internal sealed class AppRing : ISwitcherView
         plateFillBrush.MappingMode = CompositionMappingMode.Relative;
         plateFillBrush.EllipseCenter = new Vector2(.5f, .36f);
         plateFillBrush.EllipseRadius = new Vector2(.68f, .68f);
-        _plateStopTop = compositor.CreateColorGradientStop(0f, TokenColor(BlueSpaceTokens.GlassElevated, 0xEA));
-        _plateStopMid = compositor.CreateColorGradientStop(.68f, TokenColor(BlueSpaceTokens.GlassBase, 0xE2));
-        _plateStopEdge = compositor.CreateColorGradientStop(1f, TokenColor(BlueSpaceTokens.WallpaperTop, 0xDC));
+        _plateStopTop = compositor.CreateColorGradientStop(0f, TokenColor(DesktopPalette.Current.GlassElevated, 0xEA));
+        _plateStopMid = compositor.CreateColorGradientStop(.68f, TokenColor(DesktopPalette.Current.GlassBase, 0xE2));
+        _plateStopEdge = compositor.CreateColorGradientStop(1f, TokenColor(DesktopPalette.Current.WallpaperTop, 0xDC));
         plateFillBrush.ColorStops.Add(_plateStopTop);
         plateFillBrush.ColorStops.Add(_plateStopMid);
         plateFillBrush.ColorStops.Add(_plateStopEdge);
@@ -145,16 +145,16 @@ internal sealed class AppRing : ISwitcherView
         rimBrush.MappingMode = CompositionMappingMode.Relative;
         rimBrush.StartPoint = new Vector2(.5f, 0f);
         rimBrush.EndPoint = new Vector2(.5f, 1f);
-        rimBrush.ColorStops.Add(compositor.CreateColorGradientStop(0f, TokenColor(BlueSpaceTokens.Catchlight, 0x38)));
-        rimBrush.ColorStops.Add(compositor.CreateColorGradientStop(.45f, TokenColor(BlueSpaceTokens.Hairline, 0x1E)));
-        rimBrush.ColorStops.Add(compositor.CreateColorGradientStop(1f, TokenColor(BlueSpaceTokens.Hairline, 0x0C)));
+        rimBrush.ColorStops.Add(compositor.CreateColorGradientStop(0f, TokenColor(DesktopPalette.Current.Catchlight, 0x38)));
+        rimBrush.ColorStops.Add(compositor.CreateColorGradientStop(.45f, TokenColor(DesktopPalette.Current.Hairline, 0x1E)));
+        rimBrush.ColorStops.Add(compositor.CreateColorGradientStop(1f, TokenColor(DesktopPalette.Current.Hairline, 0x0C)));
         var plateRimShape = compositor.CreateSpriteShape(_plateRimGeometry);
         plateRimShape.StrokeBrush = rimBrush;
         plateRimShape.StrokeThickness = 1f;
 
         _hubRingGeometry = compositor.CreateEllipseGeometry();
         var hubRingShape = compositor.CreateSpriteShape(_hubRingGeometry);
-        hubRingShape.StrokeBrush = compositor.CreateColorBrush(TokenColor(BlueSpaceTokens.Divider, 0x1E));
+        hubRingShape.StrokeBrush = compositor.CreateColorBrush(TokenColor(DesktopPalette.Current.Divider, 0x1E));
         hubRingShape.StrokeThickness = 1f;
 
         _plateVisual = compositor.CreateShapeVisual();
@@ -224,12 +224,12 @@ internal sealed class AppRing : ISwitcherView
         _wheelDecor.Children.InsertAtTop(_halo);
 
         // Cached Blue Space chip brushes (eliminates per-step brush allocations in UpdateChips).
-        _chipBgRest = new SolidColorBrush(TokenColor(BlueSpaceTokens.GlassBase, 0xCC));
-        _chipBgFocused = new SolidColorBrush(TokenColor(BlueSpaceTokens.GlassElevated, 0xF0));
-        _chipBorderRest = new SolidColorBrush(TokenColor(BlueSpaceTokens.Hairline, 0x26));
-        _chipBorderHover = new SolidColorBrush(TokenColor(BlueSpaceTokens.HairlineHover, 0x60));
+        _chipBgRest = new SolidColorBrush(TokenColor(DesktopPalette.Current.GlassBase, 0xCC));
+        _chipBgFocused = new SolidColorBrush(TokenColor(DesktopPalette.Current.GlassElevated, 0xF0));
+        _chipBorderRest = new SolidColorBrush(TokenColor(DesktopPalette.Current.Hairline, 0x26));
+        _chipBorderHover = new SolidColorBrush(TokenColor(DesktopPalette.Current.HairlineHover, 0x60));
         _chipBorderAccent = new SolidColorBrush(TokenColor(BlueSpaceTokens.AccentBright, 0xFF));
-        _fallbackForeground = new SolidColorBrush(TokenColor(BlueSpaceTokens.TextPrimary, 0xEC));
+        _fallbackForeground = new SolidColorBrush(TokenColor(DesktopPalette.Current.TextPrimary, 0xEC));
 
         ElementCompositionPreview.SetElementChildVisual(decorHost, _decor);
     }
@@ -669,16 +669,16 @@ internal sealed class AppRing : ISwitcherView
         _plateLayer.Shadow = profile.Shadows != ShadowMode.Off ? _plateShadow : null;
         if (profile.Glass)
         {
-            _plateStopTop.Color = TokenColor(BlueSpaceTokens.GlassElevated, 0xEA);
-            _plateStopMid.Color = TokenColor(BlueSpaceTokens.GlassBase, 0xE2);
-            _plateStopEdge.Color = TokenColor(BlueSpaceTokens.WallpaperTop, 0xDC);
+            _plateStopTop.Color = TokenColor(DesktopPalette.Current.GlassElevated, 0xEA);
+            _plateStopMid.Color = TokenColor(DesktopPalette.Current.GlassBase, 0xE2);
+            _plateStopEdge.Color = TokenColor(DesktopPalette.Current.WallpaperTop, 0xDC);
         }
         else
         {
-            // Transparency effects off / Performance mode: keep crisp high-contrast dark Blue Space surface.
-            _plateStopTop.Color = TokenColor(BlueSpaceTokens.GlassElevated, 0xF8);
-            _plateStopMid.Color = TokenColor(BlueSpaceTokens.GlassBase, 0xF6);
-            _plateStopEdge.Color = TokenColor(BlueSpaceTokens.WallpaperTop, 0xF4);
+            // Transparency effects off / Performance mode: keep a crisp, high-contrast dark surface.
+            _plateStopTop.Color = TokenColor(DesktopPalette.Current.GlassElevated, 0xF8);
+            _plateStopMid.Color = TokenColor(DesktopPalette.Current.GlassBase, 0xF6);
+            _plateStopEdge.Color = TokenColor(DesktopPalette.Current.WallpaperTop, 0xF4);
         }
     }
 
@@ -862,7 +862,7 @@ internal sealed class AppRing : ISwitcherView
 
     private static WinColor BlendHairlineWithAccent(WinColor accent)
     {
-        var (hr, hg, hb) = BlueSpaceTokens.Rgb(BlueSpaceTokens.Hairline);
+        var (hr, hg, hb) = BlueSpaceTokens.Rgb(DesktopPalette.Current.Hairline);
         byte r = (byte)((hr * 7 + accent.R * 3) / 10);
         byte g = (byte)((hg * 7 + accent.G * 3) / 10);
         byte b = (byte)((hb * 7 + accent.B * 3) / 10);

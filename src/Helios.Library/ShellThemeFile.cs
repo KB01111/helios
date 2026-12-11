@@ -6,8 +6,8 @@ namespace Helios.Library;
 
 /// <summary>
 /// The hub's side of <c>theme.json</c>, the design-token file the GPUI desktop shell watches (native/crates/helios-theme
-/// owns the full schema). The hub reads and writes only the accent tokens and leaves everything else in the file, so
-/// hand edits and tokens this version does not know survive a round trip. Uses <see cref="JsonNode"/>, which needs no
+/// owns the full schema). The hub reads and writes only the preset <c>name</c> and the accent tokens and leaves
+/// everything else in the file, so hand edits and tokens this version does not know survive a round trip. Uses <see cref="JsonNode"/>, which needs no
 /// reflection, so it stays Native AOT safe.
 /// </summary>
 public static class ShellThemeFile
@@ -62,6 +62,11 @@ public static class ShellThemeFile
         color["accent"] = accent;
         color["accentBright"] = Lighten(rgb, 0.35);
         color["accentGlow"] = accent + "47"; // 28 % alpha.
+        return Save(path, root);
+    }
+
+    private static bool Save(string path, JsonObject root)
+    {
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -75,6 +80,43 @@ public static class ShellThemeFile
             return false;
         }
     }
+
+    /// <summary>The preset theme.json names (<see cref="DesktopPalette.For"/> resolves it), or null without a file or name.</summary>
+    public static string? ReadPresetName(string path) =>
+        Load(path) is JsonObject root && root["name"] is JsonValue value && value.TryGetValue(out string? name) ? name : null;
+
+    /// <summary>
+    /// Switches theme.json to <paramref name="palette"/>, as the shell's <c>Theme::write_preset</c> does: the name
+    /// changes and every color token except the accent ones is dropped, so the preset's surfaces show through. Fonts,
+    /// sizes and the accent stay. Returns false when it is already that preset or the file could not be updated; a
+    /// file that does not parse is left alone.
+    /// </summary>
+    public static bool WritePreset(string path, DesktopPalette palette)
+    {
+        JsonObject root;
+        if (File.Exists(path))
+        {
+            if (Load(path) is not JsonObject existing)
+                return false;
+            root = existing;
+        }
+        else
+        {
+            root = new JsonObject { ["version"] = 1 };
+        }
+        bool keptColors = root["color"] is not JsonObject color || color.All(token => AccentTokens.Contains(token.Key));
+        if (Same(root["name"], palette.Name) && keptColors)
+            return false;
+        root["name"] = palette.Name;
+        if (root["color"] is JsonObject colors)
+        {
+            foreach (string token in colors.Select(pair => pair.Key).Where(key => !AccentTokens.Contains(key)).ToList())
+                colors.Remove(token);
+        }
+        return Save(path, root);
+    }
+
+    private static readonly string[] AccentTokens = ["accent", "accentBright", "accentGlow"];
 
     /// <summary>Mixes the color toward white by <paramref name="amount"/> (0–1).</summary>
     public static string Lighten((byte R, byte G, byte B) color, double amount)

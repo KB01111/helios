@@ -105,6 +105,8 @@ pub fn adapt(mut theme: Theme, system: &System) -> Theme {
         c.wallpaper_top = window;
         c.wallpaper_bottom = window;
         c.nebula = clear;
+        // Stars are decoration: a contrast theme's canvas is plain.
+        c.star = clear;
     }
     theme
 }

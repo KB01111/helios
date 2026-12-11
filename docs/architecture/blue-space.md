@@ -1,4 +1,7 @@
-# Blue Space: the desktop look, and who draws what
+# Blue Space and Ink: the desktop look, and who draws what
+
+> **Ink is now the default (December 2026).** Blue Space stays as a preset. Both share every rule below (layers,
+> accent discipline, radii, type); Ink changes only the colors. See [Ink](#ink-the-default-preset) at the end.
 
 This note is the audit that preceded the Blue Space overhaul (December 2026). It maps the rendering owner of
 every surface, records where the two shells' tokens disagreed, and states the rules both shells follow now.
@@ -123,3 +126,45 @@ The hero banner and the scrolling card rail are gone. The right-hand side of the
 - **Dock:** a floating glass pill with the 16 px radius, running-app dots, restrained magnification and DWM live
   previews. The orb is a flat accent disc with no idle glow.
 - **Desktop icons:** hover brightens the hairline and lifts the glass a shade; the accent ring marks selection only.
+
+## Ink, the default preset
+
+Ink is Blue Space refined toward a calmer, Ryoku-like desk: one continuous matte surface, warm bone type on near-black,
+and nothing tinted that is not state.
+
+| Token | Ink | Blue Space |
+| --- | --- | --- |
+| Canvas (`wallpaperTop` → `wallpaperBottom`) | `#0C0C0D` → `#060606` | `#070D1C` → `#03050C` |
+| Layer 1 / Layer 2 glass | `#111111` at 86 % / `#161616` at 96 % | `#0A1224` at 66 % / `#0E172B` at 92 % |
+| Hairline / hover | bone `#EDE6D8` at 8 % / 18 % | ice `#C8DCFF` at 10 % / 22 % |
+| Text primary / body / secondary | `#EDE6D8` / `#CEC7BA` / `#8E887D` | `#F1F5F9` / `#CBD5E1` / `#94A3B8` |
+| Sky | a faint warm falloff, no stars (`star` fully transparent) | nebula blue and a dim starfield |
+| Accent | `#3B82F6`, state only | `#3B82F6` |
+
+- **Presets by name.** theme.json's `name` picks the preset every missing token comes from, so `{ "name": "Blue Space" }`
+  is the whole Blue Space theme. Any other name keeps Ink's defaults. The schema documents Ink as the defaults and Blue
+  Space under `x-presets`; both crates' tests and `DesktopPaletteTests` check them.
+- **Switching** (Settings → Appearance → Desktop theme in the hub, or the desktop's right-click menu in the shell) writes
+  the name and drops every color token except `accent`, `accentBright` and `accentGlow`, so the preset's surfaces show
+  through and the accent, fonts and sizes stay (`Theme::write_preset`, `ShellThemeFile.WritePreset`).
+- **Upgrade.** A theme.json that is still the full Blue Space file the shell wrote before Ink, with nothing changed but
+  the accent, moves to Ink once at startup (`Theme::adopt_ink_default`). A file that names Blue Space on its own, or
+  that changed any other token, stays Blue Space.
+- **The hub** paints App.xaml's dark brushes as Ink and retints its surface brushes, the app switcher ring and the Work
+  desktop's ambient light for Blue Space when theme.json names it (`Dashboard.DesktopPalette`, `DesktopPalette.Current`).
+
+## The dock
+
+One matte Layer 1 slab, 56 px tall with a 20 px radius, holding three things:
+
+- **The Helios mark** opens All apps, whose field searches every installed app (Ctrl+Space too). It is a bone glyph on
+  the glass, not an accent disc; while the drawer is open it takes the same accent wash as any selected pill.
+- **Apps:** pinned and running apps in 48 px slots. Running apps carry a 4 px dot; the app in front stretches it into a
+  14 px accent bar. Magnification is restrained (at most 1.18× and a 3 px lift, on the artwork only), so click targets
+  never move. An app without an icon gets a neutral plate with its initial. With nothing pinned or open, **Pin apps**
+  opens All apps.
+- **Desktops:** Desktop and each workspace as a row of 6 px dots; the selected one stretches into an accent capsule and
+  its name sits beside the row. Each dot has a 22 × 32 px target, a tooltip and a radio-button role.
+
+Terminal, Notifications, Control Center and Sound are no longer in the dock: the bar's bell and status cluster already
+hold them, so the dock carries nothing that repeats the bar.
