@@ -115,7 +115,10 @@ fn one(call: Call) -> Result<Value, CoreError> {
 /// The commands of the enabled plugins. Empty when Core is not running.
 pub fn commands() -> Vec<PluginCommand> {
     let Ok(value) = one(Call::ListCommands) else { return Vec::new() };
-    let commands: Vec<CommandInfo> = serde_json::from_value(value).unwrap_or_default();
+    let commands: Vec<CommandInfo> = serde_json::from_value(value).unwrap_or_else(|error| {
+        eprintln!("helios-gpui-shell: Core's plugin command list could not be read: {error}");
+        Vec::new()
+    });
     commands
         .into_iter()
         .filter(|command| helios_ipc::is_valid_id(&command.plugin) && !command.title.trim().is_empty())
@@ -139,7 +142,10 @@ pub fn invoke(plugin: &str, command: &str) -> Result<String, CoreError> {
 /// when Core is not running.
 pub fn widgets(surface: &str, only: Option<&[String]>) -> Vec<PluginWidget> {
     let Ok(value) = one(Call::ListPlugins) else { return Vec::new() };
-    let plugins: Vec<PluginInfo> = serde_json::from_value(value).unwrap_or_default();
+    let plugins: Vec<PluginInfo> = serde_json::from_value(value).unwrap_or_else(|error| {
+        eprintln!("helios-gpui-shell: Core's plugin list could not be read: {error}");
+        Vec::new()
+    });
     let ids: Vec<_> = plugins
         .into_iter()
         .enumerate()
