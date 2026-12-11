@@ -63,6 +63,8 @@ pub enum StoreEvent {
     RecentFiles,
     /// The power source or battery level changed (see [`Store::battery`] and [`Store::last_power`]).
     Power,
+    /// The notification-area icons changed, or the Helios tray engaged or let go (see [`Store::tray`]).
+    Tray,
 }
 
 /// Where the Control Center puts keyboard focus when something else opens it.
@@ -189,6 +191,13 @@ pub struct Store {
     wallpaper_watched: Vec<PathBuf>,
     wallpaper_poke: Option<UnboundedSender<()>>,
     _wallpaper_watcher: Option<notify::RecommendedWatcher>,
+    /// The apps' notification-area icons, while the Helios tray is engaged (`tray.rs`); empty otherwise.
+    pub tray: Rc<[crate::tray::TrayItem]>,
+    /// Helios is the tray: Explorer's taskbar is hidden and the bar shows the icons.
+    pub tray_engaged: bool,
+    /// Decoded tray icons, kept while the same pixels are in use.
+    tray_images: HashMap<crate::tray::TrayKey, (Arc<crate::tray::TrayIcon>, Arc<RenderImage>)>,
+    pub tray_thread: Option<crate::tray::TrayThread>,
 }
 
 impl EventEmitter<StoreEvent> for Store {}
@@ -394,6 +403,10 @@ impl Store {
             wallpaper_watched: Vec::new(),
             wallpaper_poke: None,
             _wallpaper_watcher: None,
+            tray: Rc::from(Vec::new()),
+            tray_engaged: false,
+            tray_images: HashMap::new(),
+            tray_thread: None,
         };
         store.read_projects(cx);
         store.load_apps(cx);
@@ -810,6 +823,20 @@ impl Store {
             tiler.send(crate::tiler_win32::Request::Gaps(self.state.tiling_gaps.clone()));
         }
         self.notice = Some(format!("Tile gaps: {}", self.state.tiling_gaps));
+        cx.emit(StoreEvent::Hub);
+    }
+
+    /// Turns the Helios tray on or off (`trayIcons` in `shell-state.json`).
+    pub fn toggle_tray_icons(&mut self, cx: &mut Context<Self>) {
+        use crate::tray::TrayMode;
+        self.state.tray_icons =
+            if self.state.tray_icons == TrayMode::Off { TrayMode::WhenTaskbarHidden } else { TrayMode::Off };
+        self.save();
+        crate::tray::set_mode(self.state.tray_icons);
+        self.notice = Some(match self.state.tray_icons {
+            TrayMode::Off => "Tray icons stay with the Windows taskbar.".into(),
+            TrayMode::WhenTaskbarHidden => "Tray icons show in the Helios bar while the taskbar is hidden.".into(),
+        });
         cx.emit(StoreEvent::Hub);
     }
 
@@ -1381,6 +1408,30 @@ impl Store {
         self.last_power = crate::power::notice(self.battery, battery);
         self.battery = battery;
         cx.emit(StoreEvent::Power);
+    }
+
+    /// The tray thread sent the current icons. Pixels that did not change keep their decoded image.
+    pub fn tray_changed(&mut self, snapshot: crate::tray::TraySnapshot, cx: &mut Context<Self>) {
+        let mut images = HashMap::with_capacity(snapshot.items.len());
+        for item in &snapshot.items {
+            let Some(icon) = &item.icon else { continue };
+            let image = match self.tray_images.remove(&item.key) {
+                Some((pixels, image)) if Arc::ptr_eq(&pixels, icon) => image,
+                _ => match image::RgbaImage::from_raw(icon.width, icon.height, icon.bgra.clone()) {
+                    Some(buffer) => Arc::new(RenderImage::new(smallvec![image::Frame::new(buffer)])),
+                    None => continue,
+                },
+            };
+            images.insert(item.key, (icon.clone(), image));
+        }
+        self.tray_images = images;
+        self.tray_engaged = snapshot.engaged;
+        self.tray = Rc::from(snapshot.items);
+        cx.emit(StoreEvent::Tray);
+    }
+
+    pub fn tray_image(&self, key: &crate::tray::TrayKey) -> Option<Arc<RenderImage>> {
+        self.tray_images.get(key).map(|(_, image)| image.clone())
     }
 
     /// Reads `shell:Recent` off the UI thread; Quick Access re-ranks when it arrives. Only the newest read lands, so a

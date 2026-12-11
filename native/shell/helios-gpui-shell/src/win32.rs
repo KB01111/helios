@@ -43,8 +43,8 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND,
-    EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, EnumWindows, FindWindowW,
-    GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindow,
+    EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, EnumWindows, GA_ROOTOWNER,
+    GW_OWNER, GWL_EXSTYLE, GetAncestor, GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindow,
     GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
     IsZoomed, MSG, OBJID_WINDOW, PostMessageW, PostThreadMessageW, SC_MONITORPOWER, SM_CXSCREEN, SM_CYSCREEN,
     SPI_GETCLIENTAREAANIMATION, SPI_GETDESKWALLPAPER, SW_RESTORE, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
@@ -765,7 +765,7 @@ pub fn explorer_taskbar_visible(shell: Option<HWND>) -> bool {
     let rect = |r: RECT| (r.left, r.top, r.right, r.bottom);
     // SAFETY: plain read-only Win32 and DWM queries on system/own window handles.
     unsafe {
-        let Ok(tray) = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) else {
+        let Some(tray) = crate::tray::explorer_tray() else {
             return false;
         };
         let visible = IsWindowVisible(tray).as_bool();

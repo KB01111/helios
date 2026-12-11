@@ -39,7 +39,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EVENT_OBJECT_SHOW, FindWindowExW,
-    GetForegroundWindow, GetWindowThreadProcessId, IsWindow, IsWindowVisible, KillTimer, MB_ICONINFORMATION,
+    GetForegroundWindow, GetPropW, GetWindowThreadProcessId, IsWindow, IsWindowVisible, KillTimer, MB_ICONINFORMATION,
     MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MSG, MessageBoxW, MsgWaitForMultipleObjects, OBJID_WINDOW,
     PBT_APMRESUMEAUTOMATIC, PM_REMOVE, PeekMessageW, PostMessageW, QS_ALLINPUT, RegisterClassW, RegisterWindowMessageW,
     SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, SetTimer, SetWindowPos, ShowWindowAsync,
@@ -543,6 +543,11 @@ impl Guard {
         self.peeking_since = None;
         self.log("peek over");
         self.apply();
+    }
+
+    /// Whether Explorer's primary taskbar is not the one this guard applied the takeover to (Explorer restarted).
+    fn explorer_replaced(&self) -> bool {
+        self.applied_to.is_none() || tray_windows().first().map(|bar| bar.0 as isize) != self.applied_to
     }
 
     /// Registers, moves or removes the Helios app bars to match the reserve on the primary monitor.
@@ -1239,8 +1244,14 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         WM_TIMER if wparam.0 == TIMER_PEEK => with_guard(Guard::peek_tick),
         WM_ENDSESSION if wparam.0 != 0 => SESSION_ENDING.store(true, Ordering::Relaxed),
         _ if main && message != 0 && message == taskbar_created => {
-            REREGISTER.store(true, Ordering::Relaxed);
-            schedule(TIMER_REAPPLY, REAPPLY_AFTER_RESTART_MS);
+            // Helios Desktop's tray broadcasts TaskbarCreated too, to collect the apps' icons; only a new Explorer
+            // taskbar (a restart) needs the app bars registered again.
+            let mut replaced = true;
+            with_guard(|guard| replaced = guard.explorer_replaced());
+            if replaced {
+                REREGISTER.store(true, Ordering::Relaxed);
+                schedule(TIMER_REAPPLY, REAPPLY_AFTER_RESTART_MS);
+            }
         }
         // SAFETY: default handling for everything else.
         _ => return unsafe { DefWindowProcW(window, message, wparam, lparam) },
@@ -1319,8 +1330,18 @@ fn tray_windows() -> Vec<HWND> {
     let mut bars = Vec::new();
     // SAFETY: window lookups by class name.
     unsafe {
-        if let Ok(primary) = FindWindowExW(None, None, w!("Shell_TrayWnd"), PCWSTR::null()) {
-            bars.push(primary);
+        // Helios Desktop's tray window has the same class while it collects the apps' icons; it is not Explorer's.
+        let mut after: Option<HWND> = None;
+        for _ in 0..16 {
+            let Ok(next) = FindWindowExW(None, after, w!("Shell_TrayWnd"), PCWSTR::null()) else { break };
+            if next.is_invalid() {
+                break;
+            }
+            if GetPropW(next, w!("HeliosTrayHost")).is_invalid() {
+                bars.push(next);
+                break;
+            }
+            after = Some(next);
         }
         let mut after: Option<HWND> = None;
         while let Ok(next) = FindWindowExW(None, after, w!("Shell_SecondaryTrayWnd"), PCWSTR::null()) {

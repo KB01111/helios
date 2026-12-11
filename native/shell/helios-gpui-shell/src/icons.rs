@@ -34,6 +34,7 @@ icons!(
     "music",
     "plus",
     "chevron-right",
+    "chevron-up",
     "square-terminal",
     "lock",
     "monitor-off",
@@ -108,6 +109,7 @@ mod tests {
             BRANCH,
             FULL_SCREEN,
             WINDOWED,
+            TRAY,
         ] {
             let svg = Assets.load(path).unwrap().unwrap_or_else(|| panic!("{path} is not bundled"));
             // Lucide files carry their license header; the Helios mark is our own artwork.

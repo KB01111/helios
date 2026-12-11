@@ -51,6 +51,7 @@ enum Command {
     CodeWorkspace,
     Retile,
     TilingGaps,
+    TrayIcons,
     /// Windows' own flyouts and dialogs, opened as they are: nothing here imitates them.
     Networks,
     Notifications,
@@ -186,6 +187,21 @@ fn commands(store: &Store) -> Vec<Entry<Row>> {
             "tray notification area system icons overflow clock calendar taskbar hidden icons",
             glyph::WINDOWED,
             Command::TaskbarPeek,
+        ),
+        command(
+            if state.tray_icons == crate::tray::TrayMode::Off {
+                "Show tray icons in the bar"
+            } else {
+                "Leave tray icons to Windows"
+            },
+            if state.tray_icons == crate::tray::TrayMode::Off {
+                "While the Windows taskbar is hidden, the apps' notification icons sit in the Helios bar"
+            } else {
+                "The Helios bar stops showing the apps' notification icons"
+            },
+            "tray notification area system icons overflow hidden icons bar",
+            glyph::TRAY,
+            Command::TrayIcons,
         ),
         command(
             if state.tiling { "Stop tiling windows" } else { "Tile windows" },
@@ -566,6 +582,7 @@ impl Palette {
                 }
                 Command::Retile => store.tiling_command(crate::tiler::Command::Retile, cx),
                 Command::TilingGaps => store.cycle_tiling_gaps(cx),
+                Command::TrayIcons => store.toggle_tray_icons(cx),
                 Command::HeliosSettings => store.open_settings(None, cx),
                 Command::Networks | Command::Notifications | Command::PowerOptions => {
                     let (target, what) = match command {

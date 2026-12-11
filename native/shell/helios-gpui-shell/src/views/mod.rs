@@ -14,6 +14,7 @@ mod osd;
 mod palette;
 mod telemetry;
 mod top_bar;
+mod tray;
 mod widgets;
 
 use std::rc::Rc;

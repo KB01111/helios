@@ -439,12 +439,31 @@ internal static class ExplorerTaskbar
     private static List<nint> TaskbarWindows()
     {
         var bars = new List<nint>();
-        if (FindWindowEx(0, 0, "Shell_TrayWnd", null) is var primary and not 0)
+        if (ExplorerTray() is var primary and not 0)
             bars.Add(primary);
         nint secondary = 0;
         while ((secondary = FindWindowEx(0, secondary, "Shell_SecondaryTrayWnd", null)) != 0)
             bars.Add(secondary);
         return bars;
+    }
+
+    /// <summary>
+    /// Explorer's primary taskbar. Helios Desktop's tray window has the same class while it collects the apps'
+    /// notification icons, and carries the <c>HeliosTrayHost</c> property so it is skipped here.
+    /// </summary>
+    private static nint ExplorerTray()
+    {
+        nint after = 0;
+        for (var i = 0; i < 16; i++)
+        {
+            var next = FindWindowEx(0, after, "Shell_TrayWnd", null);
+            if (next == 0)
+                return 0;
+            if (GetProp(next, "HeliosTrayHost") == 0)
+                return next;
+            after = next;
+        }
+        return 0;
     }
 
     private static uint TaskbarState()
@@ -458,7 +477,7 @@ internal static class ExplorerTaskbar
         var data = new AppBarData
         {
             Size = Marshal.SizeOf<AppBarData>(),
-            Window = FindWindowEx(0, 0, "Shell_TrayWnd", null),
+            Window = ExplorerTray(),
             Param = (nint)state,
         };
         SHAppBarMessage(AbmSetState, ref data);
@@ -480,6 +499,9 @@ internal static class ExplorerTaskbar
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern nint FindWindowEx(nint parent, nint after, string className, string? title);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "GetPropW")]
+    private static extern nint GetProp(nint window, string name);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

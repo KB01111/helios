@@ -75,6 +75,8 @@ pub mod glyph {
     pub const PALETTE: &str = "icons/palette.svg";
     pub const PLAY: &str = "icons/play.svg";
     pub const PAUSE: &str = "icons/pause.svg";
+    /// The tray overflow (hidden notification icons).
+    pub const TRAY: &str = "icons/chevron-up.svg";
     pub const NEXT: &str = "icons/skip-forward.svg";
     pub const PREVIOUS: &str = "icons/skip-back.svg";
 }

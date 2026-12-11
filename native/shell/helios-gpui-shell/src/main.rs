@@ -26,6 +26,7 @@ mod takeover;
 mod theme;
 mod tiler;
 mod tiler_win32;
+mod tray;
 mod views;
 mod wallpaper;
 mod widget_grid;
@@ -232,6 +233,29 @@ fn start_return_to_windows(store: &gpui::Entity<store::Store>, cx: &mut App) {
     }
 }
 
+/// The notification area while Explorer's taskbar is hidden (`tray.rs`): a thread that engages and lets go on its
+/// own and sends the icons to the bar.
+fn start_tray(store: &gpui::Entity<store::Store>, cx: &mut App) {
+    let (snapshots, mut changes) = unbounded::<tray::TraySnapshot>();
+    let mode = store.read(cx).state.tray_icons;
+    match tray::start(mode, snapshots) {
+        Ok(thread) => store.update(cx, |store, _| store.tray_thread = Some(thread)),
+        Err(error) => {
+            eprintln!("helios-gpui-shell: the tray could not start ({error})");
+            return;
+        }
+    }
+    let weak = store.downgrade();
+    cx.spawn(async move |cx| {
+        while let Some(snapshot) = changes.next().await {
+            if weak.update(cx, |store, cx| store.tray_changed(snapshot, cx)).is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
 fn start_win_key(store: &gpui::Entity<store::Store>, cx: &mut App) {
     let (taps, mut tapped) = unbounded::<isize>();
     let mode = store.read(cx).state.win_key;
@@ -423,6 +447,7 @@ fn main() {
         start_win_key(&store, cx);
         start_return_to_windows(&store, cx);
         start_power(&store, cx);
+        start_tray(&store, cx);
         displays::start(&store, cx);
         // `HELIOS_SHELL_OPEN=quick-access` opens Quick Access at start, for screenshots and checks.
         if std::env::var("HELIOS_SHELL_OPEN").is_ok_and(|v| v == "quick-access") {
