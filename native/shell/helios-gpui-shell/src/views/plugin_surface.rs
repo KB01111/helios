@@ -7,18 +7,19 @@
 //! - **The desktop** (`workspace`): cards above the app grid for the plugins the active workspace includes (its
 //!   plugin commands, as the hub draws them).
 //!
-//! A button runs its action and the widget is asked again. Core is asked no more often than a widget's
-//! `refresh_after_ms` (at most once a second), or every [`SHOWN`] when a shown widget asks for nothing; with nothing to
-//! show the surface looks again every [`IDLE`], which costs
-//! one failed pipe open while the hub is closed. The desktop surface asks nothing while the workspace has no plugins.
+//! Buttons and sliders run their actions. Each workspace card is read after its own `refresh_after_ms` delay
+//! (at most once a second), or after [`SHOWN`] if a widget asks for no refresh. Missing cards are retried after [`IDLE`].
+//! The desktop surface asks nothing while the workspace has no plugins.
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor as Corner, Animation, AnimationExt, AnyElement, AppContext as _, Context, ElementId, Entity, FocusHandle,
-    FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Point, Render, Role, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, anchored, deferred, div, ease_out_quint, px,
+    AccessibleAction, Anchor as Corner, Animation, AnimationExt, AnyElement, AppContext as _, Context, ElementId,
+    Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point,
+    Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, anchored, deferred, div,
+    ease_out_quint, px,
 };
 use helios_ipc::{Emphasis, NodeKind, Widget};
 
@@ -41,8 +42,10 @@ pub struct PluginSurface {
     /// Bar pills rather than desktop cards.
     compact: bool,
     widgets: Vec<PluginWidget>,
-    /// Bumped on every read, so a timer from an older read does not start a second loop.
+    /// Bumped on every refresh decision, so an older timer does not start a second loop.
     generation: u64,
+    workspace_due: HashMap<String, Instant>,
+    workspace_reading: bool,
     /// The bar's open island: the plugin, where it opens, and its activity once read.
     island: Option<Island>,
     /// When the island last closed: the click on the pill that closed it (as a click outside) must not reopen it.
@@ -103,6 +106,8 @@ impl PluginSurface {
             compact,
             widgets: Vec::new(),
             generation: 0,
+            workspace_due: HashMap::new(),
+            workspace_reading: false,
             island: None,
             island_closed: None,
             island_reads: 0,
@@ -123,21 +128,15 @@ impl PluginSurface {
         Some(self.store.read(cx).active_workspace().map(|w| w.plugins.clone()).unwrap_or_default())
     }
 
-    /// Asks Core for the widgets now, then again when the soonest one wants (or after [`IDLE`]).
     fn read(&mut self, cx: &mut Context<Self>) {
         self.generation += 1;
         let generation = self.generation;
-        let wanted = self.wanted(cx);
-        if wanted.as_ref().is_some_and(Vec::is_empty) {
-            // A workspace without plugins: nothing to ask, until the workspace changes.
-            if !self.widgets.is_empty() {
-                self.widgets.clear();
-                cx.notify();
-            }
+        if let Some(wanted) = self.wanted(cx) {
+            self.read_workspace(wanted, cx);
             return;
         }
         let surface = self.surface;
-        let read = cx.background_spawn(async move { plugins::widgets(surface, wanted.as_deref()) });
+        let read = cx.background_spawn(async move { plugins::widgets(surface, None) });
         cx.spawn(async move |this, cx| {
             let widgets = read.await;
             let wait = widgets
@@ -178,6 +177,87 @@ impl PluginSurface {
             });
         })
         .detach();
+    }
+
+    fn read_workspace(&mut self, wanted: Vec<String>, cx: &mut Context<Self>) {
+        let previous_len = self.widgets.len();
+        self.widgets.retain(|widget| wanted.contains(&widget.plugin));
+        if self.widgets.len() != previous_len {
+            cx.notify();
+        }
+        if self.workspace_reading || wanted.is_empty() {
+            return;
+        }
+
+        let now = Instant::now();
+        self.workspace_due.retain(|plugin, due| *due > now || wanted.contains(plugin));
+        let (wanted, next) = workspace_reads(wanted, &self.workspace_due, now);
+        if wanted.is_empty() {
+            let Some(next) = next else { return };
+            let generation = self.generation;
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(next.saturating_duration_since(Instant::now())).await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.generation == generation {
+                        this.read(cx);
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
+
+        // Keep one batch in flight across workspace switches. Its results can still update shared cards,
+        // but only if the latest workspace allows them when it returns.
+        self.workspace_reading = true;
+        let surface = self.surface;
+        let read = cx.background_spawn(async move {
+            let widgets = plugins::widgets(surface, Some(&wanted));
+            (wanted, widgets, Instant::now())
+        });
+        cx.spawn(async move |this, cx| {
+            let (requested, mut widgets, finished) = read.await;
+            let _ = this.update(cx, |this, cx| {
+                this.workspace_reading = false;
+                let wanted = this.wanted(cx).unwrap_or_default();
+                for plugin in &requested {
+                    let wait = widgets.iter().find(|widget| &widget.plugin == plugin).map_or(IDLE, |widget| {
+                        widget
+                            .widget
+                            .refresh_after_ms
+                            .map_or(SHOWN, |ms| Duration::from_millis(u64::from(ms)).max(FASTEST))
+                    });
+                    this.workspace_due.insert(plugin.clone(), finished + wait);
+                }
+                let mut next = this.widgets.clone();
+                next.retain(|widget| !requested.contains(&widget.plugin));
+                widgets.retain(|widget| wanted.contains(&widget.plugin));
+                next.extend(widgets);
+                next.sort_by_key(|widget| widget.order);
+                if this.widgets != next {
+                    this.widgets = next;
+                    cx.notify();
+                }
+                this.read(cx);
+            });
+        })
+        .detach();
+    }
+
+    fn slide(&mut self, plugin: &str, compact: bool, index: usize, value: f32, cx: &mut Context<Self>) {
+        let widget = if self.compact && !compact {
+            self.island.as_mut().and_then(|island| island.widget.as_mut()).filter(|widget| widget.plugin == plugin)
+        } else {
+            self.widgets.iter_mut().find(|widget| widget.plugin == plugin)
+        };
+        let Some(node) = widget.and_then(|widget| widget.widget.nodes.get_mut(index)) else { return };
+        if node.kind != NodeKind::Slider || (node.value.unwrap_or_default() as f32 - value).abs() < f32::EPSILON {
+            return;
+        }
+        let Some(action) = node.action.clone() else { return };
+        node.value = Some(f64::from(value));
+        cx.notify();
+        self.run(plugin.to_owned(), action, cx);
     }
 
     fn run(&mut self, plugin: String, action: String, cx: &mut Context<Self>) {
@@ -341,6 +421,23 @@ impl PluginSurface {
     }
 }
 
+/// Select only eligible plugins for this batch, and remember the earliest future deadline.
+fn workspace_reads(
+    mut wanted: Vec<String>,
+    due: &HashMap<String, Instant>,
+    now: Instant,
+) -> (Vec<String>, Option<Instant>) {
+    let mut next = None;
+    wanted.retain(|plugin| match due.get(plugin).copied() {
+        Some(deadline) if deadline > now => {
+            next = Some(next.map_or(deadline, |next: Instant| next.min(deadline)));
+            false
+        }
+        _ => true,
+    });
+    (wanted, next)
+}
+
 /// Our glyph for a plugin's icon name (the SDK's names), if we have one.
 fn plugin_glyph(name: &str) -> Option<&'static str> {
     Some(match name {
@@ -364,10 +461,10 @@ impl Render for PluginSurface {
         let compact = self.compact;
         let island = self.island_view(&t, window, cx);
         let open = self.island.as_ref().map(|island| island.plugin.clone());
-        let views = self.widgets.iter().enumerate().map(|(index, plugin)| {
+        let views = self.widgets.iter().map(|plugin| {
             let children = children_of(&plugin.widget);
             let tree = node(&t, &plugin.widget, 0, &children, &plugin.plugin, &entity, compact);
-            let id = SharedString::from(format!("plugin-{}-{index}", self.surface));
+            let id = SharedString::from(format!("plugin-{}-{}", self.surface, plugin.plugin));
             if compact {
                 let toggle = entity.clone();
                 let name = plugin.plugin.clone();
@@ -481,7 +578,7 @@ fn node(
             Some(glyph) => icon(glyph, if compact { 13. } else { 16. }, color).into_any_element(),
             None => div().into_any_element(),
         },
-        NodeKind::Progress | NodeKind::Slider => {
+        NodeKind::Progress => {
             let value = item.value.unwrap_or(0.).clamp(0., 1.) as f32;
             div()
                 // Fixed in the bar; elsewhere it takes the room its row leaves (an island's row also holds buttons).
@@ -491,6 +588,78 @@ fn node(
                 .rounded_full()
                 .bg(gpui::white().opacity(0.12))
                 .child(div().h_full().w(gpui::relative(value)).rounded_full().bg(hsla(t.color.accent_bright)))
+                .into_any_element()
+        }
+        NodeKind::Slider => {
+            let value = item.value.unwrap_or_default() as f32;
+            let lit = crate::quick::lit_segments(value);
+            let id = SharedString::from(format!("plugin-slider-{plugin}-{index}"));
+            let label = if text.is_empty() { item.action.as_ref().unwrap_or(&item.key).clone() } else { text };
+            let (entity, plugin) = (entity.clone(), plugin.to_owned());
+            let set = move |value, cx: &mut gpui::App| {
+                entity.update(cx, |this, cx| this.slide(&plugin, compact, index, value, cx));
+            };
+            let set_key = set.clone();
+            let set_accessible = set.clone();
+            let enabled = item.action.is_some();
+            div()
+                .id(id.clone())
+                .role(Role::Slider)
+                .aria_label(label)
+                .aria_min_numeric_value(0.)
+                .aria_max_numeric_value(1.)
+                .aria_numeric_value(f64::from(value))
+                .when(enabled, |slider| {
+                    slider
+                        .tab_index(0)
+                        .focus_visible(|style| style.bg(gpui::white().opacity(0.09)))
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .on_key_down(move |event, _, cx| {
+                            if let Some(value) = super::control_center::nudge(value, &event.keystroke.key) {
+                                cx.stop_propagation();
+                                set_key(value, cx);
+                            }
+                        })
+                        .on_a11y_action(AccessibleAction::SetValue, move |data, _, cx| {
+                            if let Some(gpui::accesskit::ActionData::NumericValue(value)) = data
+                                && value.is_finite()
+                            {
+                                set_accessible(value.clamp(0., 1.) as f32, cx);
+                            }
+                        })
+                })
+                .when(compact, |slider| slider.w(px(96.)))
+                .when(!compact, |slider| slider.w_full().min_w(px(60.)).max_w(px(220.)))
+                .h(px(if compact { 20. } else { 24. }))
+                .flex()
+                .items_center()
+                .children((0..=crate::quick::SEGMENTS).map(move |segment| {
+                    let down = set.clone();
+                    let drag = set.clone();
+                    let value = segment as f32 / crate::quick::SEGMENTS as f32;
+                    div()
+                        .id(ElementId::NamedInteger(id.clone(), segment as u64))
+                        .flex_1()
+                        .h_full()
+                        .px(px(1.))
+                        .flex()
+                        .items_center()
+                        .when(enabled, |segment| {
+                            segment
+                                .cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, move |_, _, cx| down(value, cx))
+                                .on_mouse_move(move |event, _, cx| {
+                                    if event.pressed_button == Some(MouseButton::Left) {
+                                        drag(value, cx);
+                                    }
+                                })
+                        })
+                        .child(div().w_full().h(px(4.)).rounded_full().bg(if segment > 0 && segment <= lit {
+                            hsla(t.color.accent_bright)
+                        } else {
+                            gpui::white().opacity(0.12)
+                        }))
+                }))
                 .into_any_element()
         }
         NodeKind::Button => {
@@ -540,5 +709,22 @@ fn node(
                 })
                 .into_any_element()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_reads_only_plugins_whose_own_deadline_has_arrived() {
+        let now = Instant::now();
+        let fast = now + FASTEST;
+        let slow = now + Duration::from_secs(10);
+        let due = HashMap::from([("fast".into(), fast), ("slow".into(), slow), ("old".into(), now)]);
+        let wanted = vec!["slow".into(), "fast".into(), "new".into()];
+        assert_eq!(workspace_reads(wanted.clone(), &due, now), (vec!["new".into()], Some(fast)));
+        assert_eq!(workspace_reads(vec!["slow".into(), "fast".into()], &due, now), (vec![], Some(fast)));
+        assert_eq!(workspace_reads(wanted, &due, fast), (vec!["fast".into(), "new".into()], Some(slow)));
     }
 }

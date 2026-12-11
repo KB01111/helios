@@ -31,10 +31,11 @@ pub enum Scan {
 }
 
 /// One entry per name: the connected one, else the one with a profile, else the strongest. Hidden networks (no
-/// name) are left out. Sorted connected first, then known, then by signal.
+/// name, or a name of only NUL bytes) are left out; a name of spaces is a real name and stays. Sorted connected
+/// first, then known, then by signal.
 pub fn merge(raw: impl IntoIterator<Item = Network>) -> Vec<Network> {
     let mut networks: Vec<Network> = Vec::new();
-    for network in raw.into_iter().filter(|n| !n.ssid.trim().is_empty()) {
+    for network in raw.into_iter().filter(|n| !n.ssid.chars().all(|c| c == '\0')) {
         match networks.iter_mut().find(|n| n.ssid == network.ssid) {
             Some(existing) => {
                 let rank = |n: &Network| (n.connected, n.profile.is_some(), n.signal);
@@ -266,10 +267,12 @@ mod tests {
             network("Home", 80, false, true),
             network("Office", 60, false, true),
             network("", 99, false, false),
+            network("\0\0\0", 98, false, false),
             network("cafe", 10, false, false),
+            network("  ", 5, false, false),
         ]);
         let names: Vec<(&str, u8)> = merged.iter().map(|n| (n.ssid.as_str(), n.signal)).collect();
-        assert_eq!(names, [("Home", 40), ("Office", 60), ("Cafe", 90), ("cafe", 10)]);
+        assert_eq!(names, [("Home", 40), ("Office", 60), ("Cafe", 90), ("cafe", 10), ("  ", 5)]);
     }
 
     #[test]

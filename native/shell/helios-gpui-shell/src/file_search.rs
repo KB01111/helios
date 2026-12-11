@@ -163,7 +163,11 @@ mod imp {
                 .map(|path| Found { path: PathBuf::from(path.to_string()), folder: false })
                 .collect())
         };
-        read().unwrap_or_default()
+        read().unwrap_or_else(|error| {
+            // Indexer off, no access or a broken index: the search shows nothing, and the log says why.
+            eprintln!("helios-gpui-shell: Windows Search for files failed: {error}");
+            Vec::new()
+        })
     }
 }
 

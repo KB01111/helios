@@ -97,7 +97,8 @@ GPUI is the way in to what you do every day; only deep settings start the WinUI 
 - **More than names:** arithmetic answers in place (`calc.rs`: `12*7`, `sqrt(16)`, `2^10`; Enter copies the result).
   A query that looks like a path (`C:\`, `~\Doc`, `%APPDATA%\`) lists that folder's entries (`file_search.rs`;
   dotfiles only when the filter starts with `.`), and Tab completes. Files from the Windows Search index
-  (`SystemIndex`) come last, three at most, so they never push apps or commands down. Plugin commands come from
+  (`SystemIndex`) come last. Quick Access requests up to eight indexed files and reserves up to three result
+  slots for them; more can appear when other results leave room. Plugin commands come from
   Helios Core when the palette opens ("Plugin · id"); running one shows the plugin's reply as a notice.
 - **Keys:** type to search, Up/Down (also Tab, Ctrl+N/P, Page Up/Down) to move, Enter to run. On a folder Enter opens
   the coding app, Ctrl+Enter File Explorer and Shift+Enter Terminal; on an app Ctrl+Shift+Enter runs it as

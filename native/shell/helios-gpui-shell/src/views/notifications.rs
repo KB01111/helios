@@ -91,6 +91,10 @@ impl NotificationBell {
                 let Ok(()) = this.update(cx, |this, cx| {
                     if !this.watching {
                         this.refresh(cx);
+                    } else {
+                        // Windows sends no change event when access is taken away: check it, so toasts read
+                        // while it was allowed do not stay on screen.
+                        this.recheck_access(cx);
                     }
                     if !this.focus_watching && this.dnd.is_some() {
                         this.follow_focus(cx);
@@ -165,6 +169,29 @@ impl NotificationBell {
     }
 
     /// Reads the access and the history in the background (and starts watching once allowed).
+    /// While watching, reads only the access status (cheap). Taken away: the toasts read while it was allowed go.
+    /// Given back: read again (the change registration stays for the life of the process, so it is not made twice).
+    fn recheck_access(&mut self, cx: &mut Context<Self>) {
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let access = executor.spawn(async move { notifications::access() }).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.access == Some(access) {
+                    return;
+                }
+                if access == Access::Allowed {
+                    this.refresh(cx);
+                } else {
+                    eprintln!("helios-gpui-shell: notification access {access:?}");
+                    this.access = Some(access);
+                    this.toasts.clear();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.reading {
             self.again = true;
