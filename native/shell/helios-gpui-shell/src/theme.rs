@@ -82,6 +82,8 @@ pub mod glyph {
     pub const CHECK: &str = "icons/check.svg";
     pub const TILING: &str = "icons/layout-panel-left.svg";
     pub const HEADPHONES: &str = "icons/headphones.svg";
+    /// Per-app volume.
+    pub const MIXER: &str = "icons/audio-lines.svg";
     pub const BELL_OFF: &str = "icons/bell-off.svg";
     pub const CLEAR: &str = "icons/trash-2.svg";
     /// A secured Wi-Fi network.

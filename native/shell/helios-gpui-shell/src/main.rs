@@ -14,6 +14,7 @@ mod hotkey;
 mod icons;
 mod ipc;
 mod media;
+mod mixer;
 mod notifications;
 mod occlusion;
 mod palette;

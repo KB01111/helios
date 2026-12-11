@@ -17,9 +17,9 @@ use std::time::{Duration, Instant};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AccessibleAction, Anchor as Corner, Animation, AnimationExt, Context, ElementId, Entity, FocusHandle, FontWeight,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, Orientation, ParentElement, Render, Role, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Toggled, Window, anchored, deferred, div, ease_out_quint, point,
-    px,
+    ImageSource, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, Orientation, ParentElement, Render, Role,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Toggled, Window, anchored, deferred, div,
+    ease_out_quint, img, point, px,
 };
 
 use super::widgets::tooltip;
@@ -50,6 +50,11 @@ enum Slot {
     Device(u8),
     Brightness,
     Link(u8),
+    /// The app volume row, which opens the per-app list.
+    Apps,
+    /// One app's mute button and slider in the open list.
+    AppMute(u8),
+    AppLevel(u8),
 }
 
 const LINKS: u8 = 9;
@@ -57,6 +62,8 @@ const LINKS: u8 = 9;
 const DEVICES: u8 = 8;
 /// At most this many networks are listed.
 const NETWORKS: u8 = 8;
+/// At most this many apps are listed under App volume.
+const APPS: u8 = 6;
 
 impl Slot {
     fn index(self) -> usize {
@@ -77,16 +84,28 @@ impl Slot {
             Self::Device(i) => 11 + networks + usize::from(i.min(DEVICES - 1)),
             Self::Brightness => 11 + networks + devices,
             Self::Link(i) => 12 + networks + devices + usize::from(i),
+            Self::Apps => 12 + networks + devices + usize::from(LINKS),
+            Self::AppMute(i) => 13 + networks + devices + usize::from(LINKS) + usize::from(i.min(APPS - 1)),
+            Self::AppLevel(i) => {
+                13 + networks + devices + usize::from(LINKS) + usize::from(APPS) + usize::from(i.min(APPS - 1))
+            }
         }
     }
 }
 
-const SLOTS: usize = 12 + NETWORKS as usize + DEVICES as usize + LINKS as usize;
+const SLOTS: usize = 13 + NETWORKS as usize + DEVICES as usize + LINKS as usize + 2 * APPS as usize;
 
 /// The stops that are on screen for the current audio and brightness state, in Tab order. `outputs`: the output row
 /// is shown (`Some`), with this many outputs listed under it.
-/// `wifi`: the Wi-Fi panel is open (`Some`), listing this many networks.
-fn slots(has_audio: bool, has_brightness: bool, outputs: Option<usize>, wifi: Option<usize>) -> Vec<Slot> {
+/// `wifi`: the Wi-Fi panel is open (`Some`), listing this many networks. `apps`: the App volume row is shown, with
+/// this many apps listed under it.
+fn slots(
+    has_audio: bool,
+    has_brightness: bool,
+    outputs: Option<usize>,
+    wifi: Option<usize>,
+    apps: Option<usize>,
+) -> Vec<Slot> {
     let mut order = vec![Slot::WiFi, Slot::Bluetooth, Slot::Window, Slot::Power, Slot::Microphone, Slot::Tiling];
     if let Some(listed) = wifi {
         order.push(Slot::WifiRadio);
@@ -98,6 +117,12 @@ fn slots(has_audio: bool, has_brightness: bool, outputs: Option<usize>, wifi: Op
         if let Some(listed) = outputs {
             order.push(Slot::Output);
             order.extend((0..listed.min(usize::from(DEVICES)) as u8).map(Slot::Device));
+        }
+        if let Some(listed) = apps {
+            order.push(Slot::Apps);
+            for index in 0..listed.min(usize::from(APPS)) as u8 {
+                order.extend([Slot::AppMute(index), Slot::AppLevel(index)]);
+            }
         }
     }
     if has_brightness {
@@ -121,7 +146,7 @@ fn prepare_audio_and_focus(
         *audio = Some(Audio { volume: change.volume, muted: change.muted });
     }
     let target = (*focus_target)?;
-    if slots(audio.is_some(), has_brightness, None, None).contains(&target) {
+    if slots(audio.is_some(), has_brightness, None, None, None).contains(&target) {
         *focus_target = None;
         Some(target)
     } else {
@@ -199,6 +224,22 @@ impl AudioEdit {
     }
 }
 
+/// A per-app volume write: the app's process, whether it is System sounds, and the value.
+#[derive(Debug, Clone)]
+enum AppEdit {
+    Volume(Vec<u32>, bool, f32),
+    Mute(Vec<u32>, bool, bool),
+}
+
+impl AppEdit {
+    fn apply(self) {
+        match self {
+            Self::Volume(pids, system, level) => crate::mixer::set_volume(&pids, system, level),
+            Self::Mute(pids, system, muted) => crate::mixer::set_muted(&pids, system, muted),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VolumeEventAction {
     Apply,
@@ -245,6 +286,12 @@ pub struct ControlCenter {
     outputs: Vec<quick::OutputDevice>,
     outputs_open: bool,
     output_busy: bool,
+    /// The apps playing (or able to play) on the default speaker.
+    apps: Vec<crate::mixer::AppVolume>,
+    apps_open: bool,
+    /// An app volume write is running; the latest edit made meanwhile waits here.
+    app_writing: bool,
+    app_pending: Option<AppEdit>,
     /// The Wi-Fi panel is open.
     wifi_open: bool,
     wifi_scan: Option<crate::wifi::Scan>,
@@ -288,6 +335,9 @@ impl ControlCenter {
                     }
                     this.focus_target = Some(target);
                     cx.notify();
+                } else if *event == StoreEvent::Icons && this.open && this.apps_open {
+                    // An app's icon for the App volume list arrived.
+                    cx.notify();
                 } else if *event == StoreEvent::Power && this.open {
                     // The charger or the battery level changed: show the same reading as the top bar.
                     this.battery = this.store.read(cx).battery;
@@ -305,9 +355,9 @@ impl ControlCenter {
             }),
         ];
         // `HELIOS_SHELL_OPEN=control-center` opens it at start, for screenshots and checks.
-        // `wifi` opens it with the Wi-Fi panel showing.
+        // `wifi` opens it with the Wi-Fi panel showing, `apps` with the App volume list.
         let open_with = std::env::var("HELIOS_SHELL_OPEN").unwrap_or_default();
-        let open_at_start = open_with == "control-center" || open_with == "wifi";
+        let open_at_start = matches!(open_with.as_str(), "control-center" | "wifi" | "apps");
         let mut center = Self {
             store,
             focus: cx.focus_handle(),
@@ -333,6 +383,10 @@ impl ControlCenter {
             outputs: Vec::new(),
             outputs_open: false,
             output_busy: false,
+            apps: Vec::new(),
+            apps_open: false,
+            app_writing: false,
+            app_pending: None,
             wifi_open: false,
             wifi_scan: None,
             wifi_radio: None,
@@ -347,6 +401,7 @@ impl ControlCenter {
         };
         if open_at_start {
             center.wifi_open = open_with == "wifi";
+            center.apps_open = open_with == "apps";
             center.set_open(true, cx);
             center.refresh(cx);
         }
@@ -378,7 +433,8 @@ impl ControlCenter {
     fn order(&self) -> Vec<Slot> {
         let outputs = (!self.outputs.is_empty()).then_some(if self.outputs_open { self.outputs.len() } else { 0 });
         let wifi = self.wifi_open.then(|| self.listed_networks().len());
-        slots(self.audio.is_some(), self.brightness.is_some(), outputs, wifi)
+        let apps = (!self.apps.is_empty()).then_some(if self.apps_open { self.apps.len() } else { 0 });
+        slots(self.audio.is_some(), self.brightness.is_some(), outputs, wifi, apps)
     }
 
     /// The networks the panel lists (none while the radio is off).
@@ -417,15 +473,18 @@ impl ControlCenter {
         let slider = match focused {
             Some(Slot::Volume) => self.audio.map(|audio| (Slot::Volume, audio.volume)),
             Some(Slot::Brightness) => self.brightness.map(|percent| (Slot::Brightness, f32::from(percent) / 100.)),
+            Some(Slot::AppLevel(index)) => {
+                self.apps.get(usize::from(index)).map(|app| (Slot::AppLevel(index), app.volume))
+            }
             _ => None,
         };
         if let Some((slot, value)) = slider
             && let Some(next) = nudge(value, key)
         {
-            if slot == Slot::Volume {
-                self.set_volume(next, cx);
-            } else {
-                self.set_brightness(next, cx);
+            match slot {
+                Slot::Volume => self.set_volume(next, cx),
+                Slot::AppLevel(index) => self.set_app_volume(usize::from(index), next, cx),
+                _ => self.set_brightness(next, cx),
             }
             cx.stop_propagation();
             return;
@@ -525,6 +584,7 @@ impl ControlCenter {
         }
         self.refresh_microphone(cx);
         self.refresh_outputs(cx);
+        self.refresh_apps(cx);
         self.refresh_wifi(false, cx);
         let targets: Vec<String> = self.store.read(cx).apps.iter().filter_map(|app| app.target.clone()).collect();
         let executor = cx.background_executor().clone();
@@ -572,6 +632,66 @@ impl ControlCenter {
                     }
                     cx.notify();
                 }
+            });
+        })
+        .detach();
+    }
+
+    fn refresh_apps(&mut self, cx: &mut Context<Self>) {
+        if self.app_writing {
+            return;
+        }
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let apps = executor.spawn(async { crate::mixer::apps() }).await;
+            let _ = this.update(cx, |this, cx| {
+                if !this.app_writing && this.apps != apps {
+                    this.apps = apps;
+                    if this.apps.is_empty() {
+                        this.apps_open = false;
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn set_app_volume(&mut self, index: usize, level: f32, cx: &mut Context<Self>) {
+        let Some(app) = self.apps.get_mut(index) else { return };
+        app.volume = level;
+        if level > 0. {
+            app.muted = false;
+        }
+        let edit = AppEdit::Volume(app.pids.clone(), app.system, level);
+        self.write_app(edit, cx);
+    }
+
+    fn toggle_app_mute(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(app) = self.apps.get_mut(index) else { return };
+        app.muted = !app.muted;
+        let edit = AppEdit::Mute(app.pids.clone(), app.system, app.muted);
+        self.write_app(edit, cx);
+    }
+
+    /// Writes on a worker, one at a time; while one runs only the latest further edit is kept (a drag sends many).
+    fn write_app(&mut self, edit: AppEdit, cx: &mut Context<Self>) {
+        cx.notify();
+        if self.app_writing {
+            self.app_pending = Some(edit);
+            return;
+        }
+        self.app_writing = true;
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let mut next = Some(edit);
+            while let Some(edit) = next.take() {
+                executor.spawn(async move { edit.apply() }).await;
+                next = this.update(cx, |this, _| this.app_pending.take()).ok().flatten();
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.app_writing = false;
+                this.refresh_apps(cx);
             });
         })
         .detach();
@@ -954,9 +1074,9 @@ fn tile(
 #[allow(clippy::too_many_arguments)]
 fn slider(
     t: &helios_theme::Theme,
-    id: &'static str,
+    id: impl Into<SharedString>,
     focus: &FocusHandle,
-    label: &'static str,
+    label: impl Into<SharedString>,
     value: f32,
     value_text: impl Into<SharedString>,
     dimmed: bool,
@@ -968,8 +1088,9 @@ fn slider(
     let set_inc = on_set.clone();
     let set_dec = on_set.clone();
     let set_val = on_set.clone();
+    let id: SharedString = id.into();
     div()
-        .id(id)
+        .id(id.clone())
         .track_focus(focus)
         .role(Role::Slider)
         .aria_label(label)
@@ -1004,7 +1125,7 @@ fn slider(
             let set_drag = on_set.clone();
             let value = quick::segment_value(index);
             div()
-                .id(ElementId::NamedInteger(id.into(), index as u64))
+                .id(ElementId::NamedInteger(id.clone(), index as u64))
                 .flex_1()
                 .h_full()
                 .px(px(1.))
@@ -1074,6 +1195,170 @@ fn section(t: &helios_theme::Theme) -> gpui::Div {
 }
 
 impl ControlCenter {
+    /// The App volume row and, when open, a mute button (with the app's icon) and a slider per app.
+    fn app_rows(&self, mut section: gpui::Div, t: &helios_theme::Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let entity = cx.entity();
+        let ring = hsla(t.color.accent_bright);
+        let open = self.apps_open;
+        let playing = self.apps.iter().filter(|app| app.active && !app.system).count();
+        let toggle = entity.clone();
+        section = section.child(
+            div()
+                .id("cc-apps")
+                .role(Role::Button)
+                .aria_label("App volume")
+                .aria_expanded(open)
+                .track_focus(self.handle(Slot::Apps))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .focus_visible(move |s| s.border_color(ring))
+                .h(px(28.))
+                .px(px(4.))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .rounded(px(t.metrics.control_radius))
+                .cursor_pointer()
+                .hover(|s| s.bg(gpui::white().opacity(0.06)))
+                .tooltip(tooltip("Set each app's volume"))
+                .on_click(move |_, _, cx| {
+                    toggle.update(cx, |this, cx| {
+                        this.apps_open = !this.apps_open;
+                        if this.apps_open {
+                            this.refresh_apps(cx);
+                        }
+                        cx.notify();
+                    })
+                })
+                .child(div().flex_none().w(px(18.)).flex().justify_center().child(icon(
+                    glyph::MIXER,
+                    14.,
+                    hsla(t.color.text_body),
+                )))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(t.type_scale.label))
+                        .text_color(hsla(t.color.text_body))
+                        .child(match playing {
+                            0 => "App volume".to_string(),
+                            1 => "App volume · 1 playing".to_string(),
+                            n => format!("App volume · {n} playing"),
+                        }),
+                )
+                .child(div().flex_none().child(icon(
+                    if open { glyph::TRAY } else { glyph::CHEVRON },
+                    13.,
+                    hsla(t.color.text_secondary),
+                ))),
+        );
+        if !open {
+            return section;
+        }
+        for (index, app) in self.apps.iter().take(usize::from(APPS)).enumerate() {
+            let image = (!app.icon.is_empty())
+                .then(|| self.store.update(cx, |store, _| store.icon(&app.icon, &app.icon)))
+                .flatten();
+            let mute = entity.clone();
+            let set = entity.clone();
+            let name = app.name.clone();
+            section = section.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .pl(px(14.))
+                    .child(
+                        div()
+                            .id(ElementId::NamedInteger("cc-app-mute".into(), index as u64))
+                            .role(Role::Switch)
+                            .aria_label(format!("Mute {name}"))
+                            .aria_toggled(if app.muted { Toggled::True } else { Toggled::False })
+                            .track_focus(self.handle(Slot::AppMute(index as u8)))
+                            .border_1()
+                            .border_color(gpui::transparent_black())
+                            .focus_visible(move |s| s.border_color(ring))
+                            .relative()
+                            .flex_none()
+                            .size(px(26.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(t.metrics.control_radius))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(gpui::white().opacity(0.08)))
+                            .tooltip(tooltip(if app.muted { format!("Unmute {name}") } else { format!("Mute {name}") }))
+                            .on_click(move |_, _, cx| mute.update(cx, |this, cx| this.toggle_app_mute(index, cx)))
+                            .child(match image {
+                                Some(image) => img(ImageSource::Render(image))
+                                    .size(px(16.))
+                                    .flex_none()
+                                    .when(app.muted, |image| image.opacity(0.35))
+                                    .into_any_element(),
+                                None => icon(
+                                    if app.system { glyph::BELL } else { glyph::MUSIC },
+                                    14.,
+                                    hsla(if app.muted { t.color.text_secondary } else { t.color.text_body }),
+                                )
+                                .into_any_element(),
+                            })
+                            .when(app.muted, |button| {
+                                button.child(div().absolute().right(px(1.)).bottom(px(1.)).child(icon(
+                                    glyph::MUTED,
+                                    10.,
+                                    hsla(t.color.text_primary),
+                                )))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .px(px(4.))
+                                    .truncate()
+                                    .text_size(px(11.))
+                                    .text_color(hsla(if app.active {
+                                        t.color.text_body
+                                    } else {
+                                        t.color.text_secondary
+                                    }))
+                                    .child(name.clone()),
+                            )
+                            .child(slider(
+                                t,
+                                format!("cc-app-{index}"),
+                                self.handle(Slot::AppLevel(index as u8)),
+                                format!("{name} volume"),
+                                app.volume,
+                                if app.muted {
+                                    format!("{:.0}%, muted", app.volume * 100.)
+                                } else {
+                                    format!("{:.0}%", app.volume * 100.)
+                                },
+                                app.muted,
+                                move |value, _, cx| set.update(cx, |this, cx| this.set_app_volume(index, value, cx)),
+                            )),
+                    )
+                    .child(
+                        mono(t)
+                            .w(px(34.))
+                            .flex_none()
+                            .text_right()
+                            .text_size(px(11.))
+                            .text_color(hsla(t.color.text_secondary))
+                            .child(if app.muted { "mute".to_string() } else { format!("{:.0}", app.volume * 100.) }),
+                    ),
+            );
+        }
+        section
+    }
+
     fn wifi_panel(&self, t: &helios_theme::Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
         let entity = cx.entity();
         let ring = hsla(t.color.accent_bright);
@@ -1579,6 +1864,9 @@ impl Render for ControlCenter {
                 }
             }
         }
+        if self.audio.is_some() && !self.apps.is_empty() {
+            sliders = self.app_rows(sliders, &t, cx);
+        }
         if let Some(percent) = self.brightness {
             let set = entity.clone();
             sliders = sliders.child(
@@ -1747,6 +2035,23 @@ fn parse_slider_percent(data: &gpui::accesskit::ActionData) -> Option<f32> {
 mod tests {
     use super::*;
     use gpui::accesskit::ActionData;
+
+    #[test]
+    fn every_stop_has_its_own_focus_handle() {
+        let all = slots(true, true, Some(usize::from(DEVICES)), Some(usize::from(NETWORKS)), Some(usize::from(APPS)));
+        let mut indices: Vec<usize> = all.iter().map(|slot| slot.index()).collect();
+        assert_eq!(all.len(), SLOTS, "with everything open, every handle is a stop");
+        indices.sort_unstable();
+        indices.dedup();
+        assert_eq!(indices.len(), SLOTS);
+        assert!(indices.iter().all(|&index| index < SLOTS));
+        let apps = slots(true, false, None, None, Some(2));
+        let position = apps.iter().position(|slot| *slot == Slot::Apps).unwrap();
+        assert_eq!(
+            apps[position..position + 5],
+            [Slot::Apps, Slot::AppMute(0), Slot::AppLevel(0), Slot::AppMute(1), Slot::AppLevel(1)]
+        );
+    }
 
     #[test]
     fn tab_cycles_and_wraps() {
