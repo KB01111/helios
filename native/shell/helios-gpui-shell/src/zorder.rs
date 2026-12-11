@@ -136,9 +136,23 @@ unsafe extern "system" fn subclass(
             }
         }
         WM_WTSSESSION_CHANGE => crate::session::on_session_change(wparam.0 as u32),
-        WM_POWERBROADCAST => crate::power::on_power_broadcast(wparam.0 as u32),
+        WM_POWERBROADCAST => {
+            let event = wparam.0 as u32;
+            // PBT_POWERSETTINGCHANGE points at a POWERBROADCAST_SETTING: a GUID, a length and that many bytes.
+            let setting = if event == 0x8013 && lparam.0 != 0 {
+                // SAFETY: Windows passes a valid setting block for the duration of the message.
+                unsafe {
+                    let length = *((lparam.0 as *const u8).add(16) as *const u32);
+                    std::slice::from_raw_parts(lparam.0 as *const u8, 20 + (length as usize).min(64))
+                }
+            } else {
+                &[][..]
+            };
+            crate::power::on_power_broadcast(event, setting);
+        }
         // A contrast theme, Text size or system colors may have changed: the theme is adapted again.
         WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => crate::access::on_settings_change(),
+        _ if crate::keyboard::on_message(message, wparam.0, lparam.0) => {}
         WM_SETTLE => {
             if settle_applies(wparam.0, SUMMONS.load(Ordering::Relaxed)) {
                 settle(hwnd);

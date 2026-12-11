@@ -23,7 +23,7 @@ const NO_RETRY_EXIT_CODES: [i32; 4] = [0, 9, 10, 12];
 use crate::ipc::ShellIpc;
 use crate::media::{MediaCommand, MediaHandle, NowPlaying};
 use crate::quick::{AudioWatcher, VolumeChange};
-use crate::state::{self, CodingApp, Project, SafeStart, SharedProjects, ShellState};
+use crate::state::{self, CodingApp, Project, SafeStart, SharedItem, SharedProjects, SharedWorkspace, ShellState};
 use crate::wallpaper::{LoadOutcome, Picture, WallpaperSource};
 use crate::win32::{self, AppEntry, TaskWindow};
 
@@ -57,12 +57,20 @@ pub enum StoreEvent {
     /// Something asked for the Control Center (the dock's quick settings button, Quick Access); see
     /// [`Store::control_center_focus`].
     OpenControlCenter,
+    /// Something asked for the notification center (the dock's bell, Quick Access).
+    OpenNotifications,
     /// Quick Access opened or closed.
     Palette,
     /// `Store::recent_files` was read again.
     RecentFiles,
     /// The power source or battery level changed (see [`Store::battery`] and [`Store::last_power`]).
     Power,
+    /// The built-in display's brightness changed (see [`Store::last_brightness`]).
+    Brightness,
+    /// The input language changed (see [`Store::last_layout`]).
+    Keyboard,
+    /// The notification-area icons changed, or the Helios tray engaged or let go (see [`Store::tray`]).
+    Tray,
 }
 
 /// Where the Control Center puts keyboard focus when something else opens it.
@@ -138,6 +146,8 @@ pub struct Store {
     pub icons: HashMap<String, Option<Arc<RenderImage>>>,
     icon_requests: UnboundedSender<(String, String)>,
     pub projects: Vec<Project>,
+    /// The hub's workspaces, the desktops in the dock (empty without the hub's snapshot).
+    pub workspaces: Vec<SharedWorkspace>,
     project_read: u64,
     shared_projects_loaded: bool,
     pub coding_app: Option<CodingApp>,
@@ -165,6 +175,8 @@ pub struct Store {
     hub_sessions: BTreeMap<u64, String>,
     pub ipc: Option<ShellIpc>,
     pub hwnd: Option<HWND>,
+    /// The shell raised the touch keyboard for a search field (and puts it away when the field closes).
+    touch_keyboard: crate::touch::Keyboard,
     pending_present: Option<Option<bool>>,
     pub notice: Option<String>,
     /// Edit widgets mode: widgets can be dragged, and hidden ones added.
@@ -178,6 +190,10 @@ pub struct Store {
     pub last_volume: Option<VolumeChange>,
     /// The battery as last read, `None` on a PC without one.
     pub battery: Option<crate::quick::Battery>,
+    /// The built-in panel's brightness as Windows last reported it; the first report (at registration) is the baseline.
+    pub last_brightness: Option<u8>,
+    /// The input language last reported (a layout handle's language) and how the pill names it.
+    pub last_layout: Option<(u16, crate::keyboard::Layout)>,
     /// What the last power change was worth saying, if anything.
     pub last_power: Option<crate::power::PowerNotice>,
     _audio_watcher: Option<AudioWatcher>,
@@ -189,6 +205,13 @@ pub struct Store {
     wallpaper_watched: Vec<PathBuf>,
     wallpaper_poke: Option<UnboundedSender<()>>,
     _wallpaper_watcher: Option<notify::RecommendedWatcher>,
+    /// The apps' notification-area icons, while the Helios tray is engaged (`tray.rs`); empty otherwise.
+    pub tray: Rc<[crate::tray::TrayItem]>,
+    /// Helios is the tray: Explorer's taskbar is hidden and the bar shows the icons.
+    pub tray_engaged: bool,
+    /// Decoded tray icons, kept while the same pixels are in use.
+    tray_images: HashMap<crate::tray::TrayKey, (Arc<crate::tray::TrayIcon>, Arc<RenderImage>)>,
+    pub tray_thread: Option<crate::tray::TrayThread>,
 }
 
 impl EventEmitter<StoreEvent> for Store {}
@@ -344,6 +367,7 @@ impl Store {
             leaving_windows: false,
             tiling_revision: 0,
             projects: Vec::new(),
+            workspaces: Vec::new(),
             project_read: 0,
             shared_projects_loaded: false,
             coding_app: None,
@@ -378,6 +402,7 @@ impl Store {
             hub_sessions: BTreeMap::new(),
             ipc,
             hwnd: None,
+            touch_keyboard: crate::touch::Keyboard::default(),
             pending_present: None,
             notice,
             editing_widgets: false,
@@ -394,6 +419,12 @@ impl Store {
             wallpaper_watched: Vec::new(),
             wallpaper_poke: None,
             _wallpaper_watcher: None,
+            last_brightness: None,
+            last_layout: None,
+            tray: Rc::from(Vec::new()),
+            tray_engaged: false,
+            tray_images: HashMap::new(),
+            tray_thread: None,
         };
         store.read_projects(cx);
         store.load_apps(cx);
@@ -461,8 +492,27 @@ impl Store {
         self.apps.iter().find(|a| a.id == id)
     }
 
+    /// The desktop's tiles: the active workspace's items, or the apps pinned to the desktop.
     pub fn desktop_apps(&self) -> Vec<AppEntry> {
+        if let Some(workspace) = self.active_workspace() {
+            return workspace_entries(&workspace.items, &self.apps);
+        }
         self.state.pinned_apps.as_deref().unwrap_or_default().iter().filter_map(|id| self.app(id)).cloned().collect()
+    }
+
+    /// The workspace the desktop shows, while the hub still has it.
+    pub fn active_workspace(&self) -> Option<&SharedWorkspace> {
+        let id = self.state.workspace.as_deref()?;
+        self.workspaces.iter().find(|workspace| workspace.id == id)
+    }
+
+    /// Shows a workspace's items on the desktop (`None`: the apps pinned to the desktop).
+    pub fn set_workspace(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        if self.state.workspace != id {
+            self.state.workspace = id;
+            self.save();
+            cx.emit(StoreEvent::Apps);
+        }
     }
 
     /// Apps for the Quick launch widget: the dock's pins first, then the desktop's, without repeats.
@@ -813,6 +863,20 @@ impl Store {
         cx.emit(StoreEvent::Hub);
     }
 
+    /// Turns the Helios tray on or off (`trayIcons` in `shell-state.json`).
+    pub fn toggle_tray_icons(&mut self, cx: &mut Context<Self>) {
+        use crate::tray::TrayMode;
+        self.state.tray_icons =
+            if self.state.tray_icons == TrayMode::Off { TrayMode::WhenTaskbarHidden } else { TrayMode::Off };
+        self.save();
+        crate::tray::set_mode(self.state.tray_icons);
+        self.notice = Some(match self.state.tray_icons {
+            TrayMode::Off => "Tray icons stay with the Windows taskbar.".into(),
+            TrayMode::WhenTaskbarHidden => "Tray icons show in the Helios bar while the taskbar is hidden.".into(),
+        });
+        cx.emit(StoreEvent::Hub);
+    }
+
     /// Runs a tiling command. The Code workspace first gets its apps resolved here, where the app list lives.
     pub fn tiling_command(&mut self, command: crate::tiler::Command, cx: &mut Context<Self>) {
         if self.tiler.is_none() {
@@ -1059,6 +1123,10 @@ impl Store {
         cx.emit(StoreEvent::OpenControlCenter);
     }
 
+    pub fn open_notifications(&mut self, cx: &mut Context<Self>) {
+        cx.emit(StoreEvent::OpenNotifications);
+    }
+
     pub fn set_wallpaper_source(&mut self, source: WallpaperSource, cx: &mut Context<Self>) {
         if self.state.wallpaper == source {
             return;
@@ -1187,14 +1255,14 @@ impl Store {
                         project
                     })
                     .collect();
-                (true, projects, snapshot.coding_app)
+                (true, projects, snapshot.coding_app, snapshot.workspaces)
             } else {
                 let projects = folders.iter().map(|f| Project::read(f, home.as_deref())).collect();
-                (false, projects, None)
+                (false, projects, None, Vec::new())
             }
         });
         cx.spawn(async move |this, cx| {
-            let (shared, projects, coding_app) = read.await;
+            let (shared, projects, coding_app, workspaces) = read.await;
             let _ = this.update(cx, |store, cx| {
                 if store.project_read != generation || (store.shared_projects_loaded && !shared) {
                     return;
@@ -1204,6 +1272,11 @@ impl Store {
                     store.projects = projects;
                     store.coding_app = coding_app;
                     cx.emit(StoreEvent::Projects);
+                }
+                if store.workspaces != workspaces {
+                    store.workspaces = workspaces;
+                    // The desktop shows the active workspace's items, and the dock its desktops.
+                    cx.emit(StoreEvent::Apps);
                 }
             });
         })
@@ -1346,8 +1419,20 @@ impl Store {
             self.set_palette(false, cx);
         }
         if self.drawer != drawer {
+            let opening = self.drawer.is_none();
             self.drawer = drawer;
+            self.follow_touch_keyboard(opening && self.drawer.is_some());
             cx.emit(StoreEvent::Drawer);
+        }
+    }
+
+    /// Raises the touch keyboard when a search field opens by touch or pen (or in tablet posture), and puts it away
+    /// when the last one closes, if the shell raised it. Called as the field opens, while the input is handled.
+    fn follow_touch_keyboard(&mut self, opening: bool) {
+        if opening {
+            self.touch_keyboard.set_desired(crate::touch::from_touch() || crate::touch::tablet_posture());
+        } else if !self.palette_open && self.drawer.is_none() {
+            self.touch_keyboard.set_desired(false);
         }
     }
 
@@ -1371,6 +1456,7 @@ impl Store {
             if open {
                 self.summon_generation = self.summon_generation.wrapping_add(1);
             }
+            self.follow_touch_keyboard(open);
             cx.emit(StoreEvent::Palette);
         }
     }
@@ -1381,6 +1467,56 @@ impl Store {
         self.last_power = crate::power::notice(self.battery, battery);
         self.battery = battery;
         cx.emit(StoreEvent::Power);
+    }
+
+    /// The input language may have changed (Windows also reports a new layout being loaded, and switching to a window
+    /// with its own layout). Only a different language is announced; the first report is the baseline.
+    pub fn layout_changed(&mut self, layout: isize, announce: bool, cx: &mut Context<Self>) {
+        let language = crate::keyboard::language_of(layout);
+        if self.last_layout.as_ref().is_some_and(|(known, _)| *known == language) {
+            return;
+        }
+        let Some(described) = crate::keyboard::describe(layout) else { return };
+        let first = self.last_layout.is_none();
+        self.last_layout = Some((language, described));
+        if announce && !first {
+            cx.emit(StoreEvent::Keyboard);
+        }
+    }
+
+    /// Windows reported the panel's brightness. Only a change from the last level is announced.
+    pub fn brightness_changed(&mut self, level: u8, cx: &mut Context<Self>) {
+        let previous = self.last_brightness.replace(level);
+        if previous.is_none() {
+            eprintln!("helios-gpui-shell: display brightness {level}%");
+        }
+        if previous.is_some_and(|previous| previous != level) {
+            cx.emit(StoreEvent::Brightness);
+        }
+    }
+
+    /// The tray thread sent the current icons. Pixels that did not change keep their decoded image.
+    pub fn tray_changed(&mut self, snapshot: crate::tray::TraySnapshot, cx: &mut Context<Self>) {
+        let mut images = HashMap::with_capacity(snapshot.items.len());
+        for item in &snapshot.items {
+            let Some(icon) = &item.icon else { continue };
+            let image = match self.tray_images.remove(&item.key) {
+                Some((pixels, image)) if Arc::ptr_eq(&pixels, icon) => image,
+                _ => match image::RgbaImage::from_raw(icon.width, icon.height, icon.bgra.clone()) {
+                    Some(buffer) => Arc::new(RenderImage::new(smallvec![image::Frame::new(buffer)])),
+                    None => continue,
+                },
+            };
+            images.insert(item.key, (icon.clone(), image));
+        }
+        self.tray_images = images;
+        self.tray_engaged = snapshot.engaged;
+        self.tray = Rc::from(snapshot.items);
+        cx.emit(StoreEvent::Tray);
+    }
+
+    pub fn tray_image(&self, key: &crate::tray::TrayKey) -> Option<Arc<RenderImage>> {
+        self.tray_images.get(key).map(|(_, image)| image.clone())
     }
 
     /// Reads `shell:Recent` off the UI thread; Quick Access re-ranks when it arrives. Only the newest read lands, so a
@@ -1662,12 +1798,74 @@ pub fn create(
     (store, events)
 }
 
+/// The id prefix of a workspace tile that is not a Start menu app.
+pub const WORKSPACE_ENTRY: &str = "workspace:";
+
+/// A workspace's items as desktop tiles. Apps the Start menu lists are its entries (with their icons and menus);
+/// other apps, folders and sites open what the hub resolved them to.
+pub fn workspace_entries(items: &[SharedItem], apps: &[AppEntry]) -> Vec<AppEntry> {
+    items
+        .iter()
+        .map(|item| {
+            let installed = (item.kind == "app").then(|| {
+                apps.iter().find(|app| {
+                    app.id.eq_ignore_ascii_case(&item.target)
+                        || app.target.as_deref().is_some_and(|target| target.eq_ignore_ascii_case(&item.target))
+                })
+            });
+            match installed.flatten() {
+                Some(app) => app.clone(),
+                None => AppEntry {
+                    id: format!("{WORKSPACE_ENTRY}{}", item.launch),
+                    name: item.title.clone(),
+                    target: None,
+                    launch: Some(item.launch.clone()),
+                },
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn app(id: &str, name: &str, target: Option<&str>) -> AppEntry {
-        AppEntry { id: id.into(), name: name.into(), target: target.map(Into::into) }
+        AppEntry { id: id.into(), name: name.into(), target: target.map(Into::into), launch: None }
+    }
+
+    #[test]
+    fn workspace_items_become_desktop_tiles() {
+        let snapshot: SharedProjects = serde_json::from_str(
+            r#"{"projects":[],"workspaces":[{"id":"work","name":"Work","items":[
+                {"kind":"app","title":"Editor","target":"C:\\Tools\\editor.exe","launch":"C:\\Tools\\editor.exe"},
+                {"kind":"app","title":"Store","target":"Store_co!App","launch":"shell:AppsFolder\\Store_co!App"},
+                {"kind":"app","title":"Game","target":"10","launch":"steam://rungameid/10"},
+                {"kind":"folder","title":"Docs","target":"C:\\docs","launch":"C:\\docs"},
+                {"kind":"website","title":"Mail","target":"https://mail.example.com","launch":"https://mail.example.com"}],
+                "plugins":["helios.focus"]}]}"#,
+        )
+        .unwrap();
+        let workspace = &snapshot.workspaces[0];
+        let apps = [
+            app("{6D809377}\\Tools\\editor.exe", "Editor (Start menu)", Some(r"c:\tools\EDITOR.exe")),
+            app("Store_co!App", "Store app", None),
+        ];
+        let tiles = workspace_entries(&workspace.items, &apps);
+        let names: Vec<&str> = tiles.iter().map(|tile| tile.name.as_str()).collect();
+        assert_eq!(names, ["Editor (Start menu)", "Store app", "Game", "Docs", "Mail"]);
+        // Installed apps keep their Start menu entry; the rest open what the hub resolved.
+        assert_eq!(tiles[0], apps[0]);
+        assert_eq!(tiles[1].launch_uri(), r"shell:AppsFolder\Store_co!App");
+        assert_eq!(tiles[2].launch_uri(), "steam://rungameid/10");
+        assert_eq!(tiles[3].launch_uri(), r"C:\docs");
+        assert_eq!(tiles[4].launch_uri(), "https://mail.example.com");
+        assert_eq!(workspace.plugins, ["helios.focus"]);
+        // An older snapshot without workspaces or plugins still reads.
+        let old: SharedProjects = serde_json::from_str(r#"{"projects":[]}"#).unwrap();
+        assert!(old.workspaces.is_empty());
+        let bare: SharedWorkspace = serde_json::from_str(r#"{"id":"a","name":"A","items":[]}"#).unwrap();
+        assert!(bare.plugins.is_empty());
     }
 
     #[test]

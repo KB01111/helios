@@ -28,28 +28,48 @@ raw-window-handle = "0.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 smallvec = "1"
-tokio = { version = "1.54", features = ["rt", "net", "io-util", "sync", "macros"] }
+tokio = { version = "1.54", features = ["rt", "net", "io-util", "sync", "macros", "time"] }
 
 [target.'cfg(windows)'.dependencies]
 # `#[implement]` (Core Audio callbacks) expands to paths in windows-core.
 windows-core = "0.62"
+# WinRT collections (a property list for device enumeration); the version `windows` 0.62 uses.
+windows-collections = "0.3"
 windows = { version = "0.62", features = [
+    "ApplicationModel",
+    "Devices_Enumeration",
     "Devices_Radios",
+    "Win32_Devices_Display",
+    "Win32_Devices_FunctionDiscovery",
     "Foundation",
     "Foundation_Collections",
     "Media_Control",
+    "Networking_Connectivity",
+    "Storage",
+    "Storage_Search",
     "Storage_Streams",
+    "UI_Notifications",
+    "UI_Notifications_Management",
+    "UI_Shell",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",
+    "Win32_Media_KernelStreaming",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_NetworkManagement_WiFi",
+    "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_EnhancedStorage",
     "Win32_Storage_Packaging_Appx",
     "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Power",
     "Win32_System_Recovery",
@@ -58,9 +78,11 @@ windows = { version = "0.62", features = [
     "Win32_System_Shutdown",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_System_Variant",
     "Win32_UI_Accessibility",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Input_XboxController",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
     "Win32_UI_Shell_PropertiesSystem",

@@ -82,5 +82,48 @@ public sealed class ShellProjectFileTests : IDisposable
         Assert.True(app.GetProperty("acceptsFolder").GetBoolean());
     }
 
+    [Fact]
+    public void WorkspacesBecomeShellDesktopsWithResolvedApps()
+    {
+        var project = ShellProjectFile.CreateProject([], @"C:\dev\Sample");
+        var work = new Workspace("work", "Work", Workspace.Icons[0],
+        [
+            new WorkspaceItem(WorkspaceItemKind.App, "Editor", "app:editor"),
+            new WorkspaceItem(WorkspaceItemKind.App, "Store app", "app:store"),
+            new WorkspaceItem(WorkspaceItemKind.App, "Gone", "app:gone"),
+            new WorkspaceItem(WorkspaceItemKind.App, "Codex CLI", "app:codex-cli"),
+            new WorkspaceItem(WorkspaceItemKind.Folder, "Docs", @"C:\docs"),
+            new WorkspaceItem(WorkspaceItemKind.Website, "Mail", "https://mail.example.com"),
+            new WorkspaceItem(WorkspaceItemKind.Command, "Focus", "plugin:helios.focus/focus.start"),
+        ]);
+        string editor = Path.Combine(_directory, "editor.exe");
+        GameEntry[] library =
+        [
+            new("app:editor", "Editor", GameSource.App, editor),
+            new("app:store", "Store app", GameSource.Windows, "Store_company!App"),
+            new("steam:10", "Game", GameSource.Steam, "10"),
+            // Runs in a terminal, which only the hub starts: left out of the shell's desktop.
+            new("app:codex-cli", "Codex CLI", GameSource.App, ProductivityApps.TerminalTarget("codex")),
+        ];
+
+        ShellProjectFile.Write(_directory, [project, work], null, library);
+
+        using var json = JsonDocument.Parse(File.ReadAllText(Path.Combine(_directory, ShellProjectFile.FileName)));
+        var desktop = Assert.Single(json.RootElement.GetProperty("workspaces").EnumerateArray());
+        Assert.Equal("work", desktop.GetProperty("id").GetString());
+        Assert.Equal("Work", desktop.GetProperty("name").GetString());
+        var items = desktop.GetProperty("items").EnumerateArray()
+            .Select(item => (item.GetProperty("kind").GetString(), item.GetProperty("target").GetString(), item.GetProperty("launch").GetString()))
+            .ToArray();
+        Assert.Equal(
+        [
+            ("app", editor, editor),
+            ("app", "Store_company!App", @"shell:AppsFolder\Store_company!App"),
+            ("folder", @"C:\docs", @"C:\docs"),
+            ("website", "https://mail.example.com", "https://mail.example.com"),
+        ], items);
+        Assert.Equal(["helios.focus"], desktop.GetProperty("plugins").EnumerateArray().Select(plugin => plugin.GetString()));
+    }
+
     public void Dispose() => Directory.Delete(_directory, recursive: true);
 }

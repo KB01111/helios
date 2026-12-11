@@ -100,6 +100,8 @@ fn app_menu(store: &Entity<Store>, app: &AppEntry, cx: &App) -> Vec<MenuItem> {
     let on_desktop = state.pinned_apps.as_ref().is_some_and(|pins| pins.contains(&app.id));
     let in_dock = state.dock_apps.contains(&app.id);
     let has_target = app.target.is_some();
+    // A workspace's own folder, site or launcher is not a Start menu app: pins could not find it again.
+    let pinnable = !app.id.starts_with(crate::store::WORKSPACE_ENTRY);
     let (s1, s2, s3, s4, s5) = (store.clone(), store.clone(), store.clone(), store.clone(), store.clone());
     let (a1, a2, a3, a4, a5) = (app.clone(), app.clone(), app.clone(), app.clone(), app.clone());
     vec![
@@ -109,10 +111,12 @@ fn app_menu(store: &Entity<Store>, app: &AppEntry, cx: &App) -> Vec<MenuItem> {
         MenuItem::new("Open file location", move |_, cx| s3.read(cx).open_location(&a3)).enabled(has_target),
         MenuItem::new(if on_desktop { "Unpin from desktop" } else { "Pin to desktop" }, move |_, cx| {
             s4.update(cx, |s, cx| s.toggle_desktop_app(&a4.id, cx))
-        }),
+        })
+        .enabled(pinnable),
         MenuItem::new(if in_dock { "Unpin from dock" } else { "Pin to dock" }, move |_, cx| {
             s5.update(cx, |s, cx| s.toggle_dock_app(&a5.id, cx))
-        }),
+        })
+        .enabled(pinnable),
     ]
 }
 

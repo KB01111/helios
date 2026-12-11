@@ -94,6 +94,12 @@ GPUI is the way in to what you do every day; only deep settings start the WinUI 
   the commands. Ranking: exact, prefix (shorter names first), word start, initials (`vsc`), substring, then loose
   subsequence; every word of the query has to match; ties go Window, App, Folder, Recent, Helios, Settings. The All
   apps drawer searches with the same rules.
+- **More than names:** arithmetic answers in place (`calc.rs`: `12*7`, `sqrt(16)`, `2^10`; Enter copies the result).
+  A query that looks like a path (`C:\`, `~\Doc`, `%APPDATA%\`) lists that folder's entries (`file_search.rs`;
+  dotfiles only when the filter starts with `.`), and Tab completes. Files from the Windows Search index
+  (`SystemIndex`) come last. Quick Access requests up to eight indexed files and reserves up to three result
+  slots for them; more can appear when other results leave room. Plugin commands come from
+  Helios Core when the palette opens ("Plugin · id"); running one shows the plugin's reply as a notice.
 - **Keys:** type to search, Up/Down (also Tab, Ctrl+N/P, Page Up/Down) to move, Enter to run. On a folder Enter opens
   the coding app, Ctrl+Enter File Explorer and Shift+Enter Terminal; on an app Ctrl+Shift+Enter runs it as
   administrator. Escape clears the query, then closes.
@@ -111,6 +117,50 @@ GPUI is the way in to what you do every day; only deep settings start the WinUI 
   foreground back to that window. Launching, switching, a mouse click in the shell or the shell losing activation
   forgets it; losing activation also closes the palette.
 - `HELIOS_SHELL_OPEN=quick-access` opens it at start, for screenshots.
+
+## Workspaces and plugins
+
+- **Workspaces as desktops.** The hub writes its workspaces into `shell-projects.json` next to the projects
+  (`ShellProjectFile.Write`): each item's kind, title, `target` (what the shell matches against its own apps) and
+  `launch` (what it opens: the Start entry, `steam://rungameid/N`, `shell:AppsFolder\<AUMID>`, a folder or a URL).
+  Command items stay in the hub, but their plugins are listed in `plugins`. The dock shows a pill per workspace after
+  All apps; choosing one swaps the desktop's tiles for the workspace's items (installed apps keep their Start entry)
+  and is remembered as `workspace` in `shell-state.json`. Desktop goes back to the pins.
+- **Plugin widgets** (`plugins.rs`, `views/plugin_surface.rs`). The shell is a Helios Core client
+  (`helios-desktop`, the per-user pipe, a 4 s timeout per call). It draws the declarative node trees plugins return
+  on three surfaces: `dynamic_bar` pills in the top bar before the tray; the `island`, which a click on a pill opens
+  under it (the plugin's live activity, larger and with its controls, closing on Escape, a click outside or when the
+  activity ends); and `workspace` cards above the desktop tiles, only for the plugins the active workspace lists. Buttons run the node's action and the widget is asked again.
+  Core is asked no more often than `refresh_after_ms` (at least a second apart), every 5 s for a shown widget that
+  asks for nothing (a paused timer), or every 20 s while nothing shows; with the hub closed that costs one failed
+  pipe open. Core serves one client per pipe instance, so a client that finds it busy waits up to a second.
+
+## Control Center tiles that change Windows
+
+Besides Wi-Fi, Bluetooth, sound and brightness, two tiles change system state:
+
+- **HDR** (`hdr.rs`): DisplayConfig advanced colour info (type 15) and set-HDR-state (type 16), the same calls as the
+  hub's `HdrDisplay`. It turns HDR on or off on every capable display and reads back after 400 ms.
+- **Power mode** (`power_mode.rs`): the powrprof overlay scheme (Best power efficiency, Balanced, Best
+  performance), resolved at run time like the hub does, cycled Balanced → Performance → Efficiency. The tile hides
+  where the overlay call is missing.
+- **Focus** is shown, not set: `FocusSessionManager` start and stop are a Limited Access Feature, so the bell mirrors
+  Focus and links to its settings.
+
+## Touch, edge swipes and the controller
+
+- **Touch keyboard** (`touch.rs`): opening Quick Access or All apps shows the touch keyboard through TabTip's
+  `ITipInvocation` (starting `TabTip.exe` when needed, polling `IFrameworkInputPane` until it shows) when the last
+  input was touch or pen (`GetCurrentInputMessageSource`) or the PC is in tablet posture; closing hides it.
+- **Edge swipes** (`edge.rs`): in full screen, a touch that starts within 24 px of an edge and travels 72 px inward
+  (more than 1.5 times sideways) opens Quick Access (left), the Control Center (right) or notifications (top). The
+  shell window turns off Windows' own edge gestures (`PKEY_EdgeGesture_DisableTouchWhenFullscreen`) only while it is
+  the full-screen desktop.
+- **Controller** (`controller.rs`): XInput, polled every 16 ms while the shell is in front, 500 ms behind and
+  1.5 s while no pad is connected. The D-pad and left stick move focus (repeat after 380 ms, then every 90 ms), A
+  is Enter, B is Escape, X the context menu (Shift+F10), the bumpers Shift+Tab and Tab, Start opens Quick Access
+  and Back the Control Center (XInput does not report the Guide button). Input waits for a neutral pad
+  after the shell comes to the front.
 
 ## Rendering and the frame budget
 
@@ -145,6 +195,33 @@ GPUI is the way in to what you do every day; only deep settings start the WinUI 
     scaled to cover the primary display and capped at 3840 px. A veil scaled by the picture's mean brightness and
     deeper bands under the menu bar and the dock keep text readable. The folder is watched, so a new wallpaper or a
     slideshow step appears without a restart. Stored as `wallpaper` (`blueSpace` / `windows`) in `shell-state.json`.
+  - *Brightness OSD* (`power.rs`, `views/osd.rs`): `RegisterPowerSettingNotification` for
+    `GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS` delivers each change of the built-in display's brightness as
+    `PBT_POWERSETTINGCHANGE`; the pill shows the level under the same conditions as the volume pill (the first report
+    is a baseline, not a change). An open Control Center's slider uses the same value instead of a WMI read.
+  - *Tray icons* (`tray.rs`, `views/tray.rs`): while Explorer's taskbar is hidden, the apps' notification-area icons
+    sit in the Helios bar. A topmost, invisible `Shell_TrayWnd` (marked with the `HeliosTrayHost` window property so
+    the guard, the hub and Helios itself skip it) receives `Shell_NotifyIcon`'s `WM_COPYDATA`, forwards every message
+    to Explorer's tray with Explorer's answer returned to the app, and broadcasts `TaskbarCreated` so running apps
+    add their icons again. Clicks follow each icon's protocol version (`NIN_SELECT`, `WM_CONTEXTMENU`, the anchor
+    point). The icons Windows is set to show on the taskbar (`HKCU\Control Panel\NotifyIconSettings`, `IsPromoted`)
+    sit in the bar (at most 8); the rest wait behind a chevron, with a link to the taskbar settings. It engages one
+    second after the taskbar hides and lets go 75 s after it comes back. `trayIcons` in `shell-state.json` is
+    `whenTaskbarHidden` (the default) or `off`; Quick Access has **Show tray icons in the bar** / **Leave tray icons
+    to Windows**. `HELIOS_SHELL_TRAY=always` engages it with the taskbar visible and logs each snapshot, for checks.
+  - *Notification center* (`notifications.rs`, `views/notifications.rs`): a bell in the bar, with a count, lists the
+    toasts Windows is holding (`UserNotificationListener`), newest first. Clicking one opens its app
+    (`shell:AppsFolder\<AUMID>`), the cross or Delete dismisses it, **Clear all** empties the history. Windows still
+    draws the toasts. The bell refreshes on Windows' `NotificationChanged` event, or every minute when that is not
+    available. Without consent the center asks for it (then Settings > Privacy > Notifications); a build without the
+    package's `userNotificationListener` capability links to Windows' own notification center. The dock's bell and
+    Quick Access's **Notifications** open it. `HELIOS_SHELL_OPEN=notifications` opens it at start.
+  - *Control Center*: Wi-Fi (the connected network, nearby networks through Native Wifi with a saved profile joined in
+    place and others handed to Windows' list, and the radio switch), Bluetooth, the microphone (mute on both the
+    console and the communications capture device), tiling, the speaker volume with the output device chooser
+    (`IPolicyConfig::SetDefaultEndpoint` for every role) and the brightness slider. Since Windows 11 24H2 the
+    network list needs location access for desktop apps; without it the panel says so and still shows the connected
+    network. `HELIOS_SHELL_OPEN=wifi` opens it with the Wi-Fi panel showing.
   - The dock's quick settings button opens the Helios Control Center (which drops in with a 180 ms fade and slide),
     not Explorer's, which does not exist in Xbox mode.
 - **Window:**

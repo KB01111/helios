@@ -24,6 +24,8 @@ use crate::win32::{self, AppEntry, TaskWindow};
 const WIDTH: f32 = 640.;
 const ROW_HEIGHT: f32 = 48.;
 const VISIBLE_ROWS: usize = 8;
+/// Windows Search files always shown when there are any, however many other results match.
+const FILES_KEPT: usize = 3;
 const LIMIT: usize = 60;
 const MAX_QUERY: usize = 96;
 const PLACEHOLDER: &str = "Search apps, windows, folders, files and settings";
@@ -51,6 +53,7 @@ enum Command {
     CodeWorkspace,
     Retile,
     TilingGaps,
+    TrayIcons,
     /// Windows' own flyouts and dialogs, opened as they are: nothing here imitates them.
     Networks,
     Notifications,
@@ -71,6 +74,12 @@ enum Target {
     Command(Command),
     /// An `ms-settings:` URI.
     Setting(&'static str),
+    /// A calculator result; Enter copies it.
+    Calculation(String),
+    /// A file or folder from a typed path or from Windows Search (`true`: a folder).
+    Found(PathBuf, bool),
+    /// A plugin's command, run by Helios Core: plugin id, command id and title.
+    Plugin(String, String, String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -188,6 +197,21 @@ fn commands(store: &Store) -> Vec<Entry<Row>> {
             Command::TaskbarPeek,
         ),
         command(
+            if state.tray_icons == crate::tray::TrayMode::Off {
+                "Show tray icons in the bar"
+            } else {
+                "Leave tray icons to Windows"
+            },
+            if state.tray_icons == crate::tray::TrayMode::Off {
+                "While the Windows taskbar is hidden, the apps' notification icons sit in the Helios bar"
+            } else {
+                "The Helios bar stops showing the apps' notification icons"
+            },
+            "tray notification area system icons overflow hidden icons bar",
+            glyph::TRAY,
+            Command::TrayIcons,
+        ),
+        command(
             if state.tiling { "Stop tiling windows" } else { "Tile windows" },
             if store.tiling_waiting {
                 "Waiting for the hub's Helios mode tiling to stop"
@@ -244,7 +268,7 @@ fn commands(store: &Store) -> Vec<Entry<Row>> {
         ),
         command(
             "Notifications",
-            "Windows' notification center and calendar",
+            "The notifications Windows is holding: open, dismiss, clear",
             "notification center toast alerts calendar action center messages",
             glyph::BELL,
             Command::Notifications,
@@ -373,8 +397,63 @@ fn candidates(store: &Store, query: &str) -> Vec<Entry<Row>> {
     entries
 }
 
-fn kind_label(kind: Kind) -> &'static str {
-    match kind {
+/// A file or folder found for the query (a typed path's folder, or Windows Search).
+fn found_entry(found: &crate::file_search::Found, query: &str) -> Entry<Row> {
+    let parent = found.path.parent().map(|p| p.display().to_string()).unwrap_or_default();
+    let home = std::env::var("USERPROFILE").unwrap_or_default();
+    let detail = match parent.strip_prefix(&home) {
+        Some(rest) if !home.is_empty() => format!("~{rest}"),
+        _ => parent,
+    };
+    Entry {
+        kind: Kind::File,
+        title: found.name(),
+        detail,
+        // Windows Search matched it on the query; keep it matching when ranked with everything else.
+        keywords: format!("{query} file"),
+        target: Row {
+            target: Target::Found(found.path.clone(), found.folder),
+            glyph: Glyph::Static(if found.folder { glyph::FOLDER } else { glyph::FILE }),
+        },
+    }
+}
+
+fn plugin_entry(command: &crate::plugins::PluginCommand) -> Entry<Row> {
+    Entry {
+        kind: Kind::Command,
+        title: command.title.clone(),
+        detail: format!("Plugin · {}", command.plugin),
+        keywords: format!("{} plugin", command.keywords),
+        target: Row {
+            target: Target::Plugin(command.plugin.clone(), command.id.clone(), command.title.clone()),
+            glyph: Glyph::Static(glyph::BOLT),
+        },
+    }
+}
+
+fn calculation_entry(query: &str) -> Option<Entry<Row>> {
+    if !crate::calc::looks_like_math(query) {
+        return None;
+    }
+    let text = crate::calc::format(crate::calc::evaluate(query)?);
+    Some(Entry {
+        kind: Kind::Calculation,
+        title: text.clone(),
+        detail: format!("{} · Enter copies the result", query.trim().trim_start_matches('=')),
+        keywords: String::new(),
+        target: Row { target: Target::Calculation(text), glyph: Glyph::Static(glyph::CALCULATOR) },
+    })
+}
+
+fn kind_label(entry: &Entry<Row>) -> &'static str {
+    match &entry.target.target {
+        Target::Found(_, true) => return "Folder",
+        Target::Found(..) => return "File",
+        Target::Plugin(..) => return "Plugin",
+        _ => {}
+    }
+    match entry.kind {
+        Kind::Calculation => "Calculator",
         Kind::Window => "Window",
         Kind::App => "App",
         Kind::Project => "Folder",
@@ -391,8 +470,16 @@ pub struct Palette {
     query: String,
     selected: usize,
     results: Vec<Entry<Row>>,
+    /// Files found for a query in the background (a typed path's folder, or Windows Search), with that query.
+    found: Option<(String, Vec<crate::file_search::Found>)>,
+    /// Counts queries, so a late background answer for an older one is dropped.
+    generation: u64,
     /// Counts openings, so each plays the entrance once.
     opened: u64,
+    /// The enabled plugins' commands, read from Helios Core when Quick Access opens (none without Core).
+    plugin_commands: Vec<crate::plugins::PluginCommand>,
+    /// Counts reads of the plugin commands, so an older answer never replaces a newer one.
+    plugin_reads: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -409,6 +496,13 @@ impl Palette {
                         this.results.clear();
                         this.selected = 0;
                         this.refresh(cx);
+                        this.read_plugin_commands(cx);
+                        // `HELIOS_SHELL_QUERY` types a query into the first opening, for screenshots and checks.
+                        if this.opened == 1
+                            && let Ok(query) = std::env::var("HELIOS_SHELL_QUERY")
+                        {
+                            this.set_query(query, cx);
+                        }
                     }
                     StoreEvent::Apps
                     | StoreEvent::Running
@@ -434,16 +528,101 @@ impl Palette {
             query: String::new(),
             selected: 0,
             results: Vec::new(),
+            found: None,
+            generation: 0,
             opened: 0,
+            plugin_commands: Vec::new(),
+            plugin_reads: 0,
             _subscriptions: subscriptions,
         }
     }
 
     /// Re-ranks for the current query. Keeps the selected result when it is still there (a window opening in
     /// the background must not move the highlight under the user, even if its title changed).
+    /// The results for the current query: a typed path lists its folder (in that order); anything else is ranked
+    /// with the files Windows Search found, after a calculator result when the query is a sum.
+    fn compute(&self, store: &Store) -> Vec<Entry<Row>> {
+        let found = self.found.as_ref().filter(|(query, _)| *query == self.query).map(|(_, found)| found.as_slice());
+        if self.path_query().is_some() {
+            return found.unwrap_or_default().iter().take(LIMIT).map(|f| found_entry(f, "")).collect();
+        }
+        let mut entries = candidates(store, &self.query);
+        entries.extend(self.plugin_commands.iter().map(plugin_entry));
+        // Indexed files come after everything else (a file named like the query must not push an app or a
+        // command out of sight), with room kept for a few of them.
+        let files: Vec<_> = found.unwrap_or_default().iter().map(|f| found_entry(f, &self.query)).collect();
+        let files = palette::rank(files, &self.query, LIMIT);
+        let mut ranked = palette::rank(entries, &self.query, LIMIT - files.len().min(FILES_KEPT));
+        let room = LIMIT - ranked.len();
+        ranked.extend(files.into_iter().take(room));
+        if let Some(sum) = calculation_entry(&self.query) {
+            ranked.insert(0, sum);
+        }
+        ranked
+    }
+
+    fn path_query(&self) -> Option<String> {
+        let home = std::env::var("USERPROFILE").map(PathBuf::from).unwrap_or_default();
+        crate::file_search::expand(&self.query, &home, |name| std::env::var(name).ok())
+    }
+
+    /// Lists a typed path's folder, or asks Windows Search (after a short pause in typing), in the background.
+    fn look_up(&mut self, cx: &mut Context<Self>) {
+        self.generation += 1;
+        let generation = self.generation;
+        let query = self.query.clone();
+        let path = self.path_query();
+        if path.is_none() && !crate::file_search::searchable(&query) {
+            return;
+        }
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let found = match path {
+                Some(path) => executor.spawn(async move { crate::file_search::list(&path) }).await,
+                None => {
+                    executor.timer(std::time::Duration::from_millis(200)).await;
+                    if this.update(cx, |this, _| this.generation != generation).unwrap_or(true) {
+                        return;
+                    }
+                    let query = query.clone();
+                    executor
+                        .spawn(async move {
+                            let home = std::env::var("USERPROFILE").map(PathBuf::from).unwrap_or_default();
+                            crate::file_search::indexed(&home, &query, 8)
+                        })
+                        .await
+                }
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.generation == generation {
+                    this.found = Some((query, found));
+                    this.refresh(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Reads the plugins' commands in the background; Quick Access re-ranks when they arrive.
+    fn read_plugin_commands(&mut self, cx: &mut Context<Self>) {
+        self.plugin_reads += 1;
+        let generation = self.plugin_reads;
+        let read = cx.background_spawn(async { crate::plugins::commands() });
+        cx.spawn(async move |this, cx| {
+            let commands = read.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.plugin_reads == generation && this.plugin_commands != commands {
+                    this.plugin_commands = commands;
+                    this.refresh(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let previous = self.results.get(self.selected).map(|e| e.target.target.clone());
-        self.results = palette::rank(candidates(self.store.read(cx), &self.query), &self.query, LIMIT);
+        self.results = self.compute(self.store.read(cx));
         self.selected = reselect(previous.as_ref(), self.results.iter().map(|e| &e.target.target));
         self.scroll.scroll_to_item(self.selected);
         cx.notify();
@@ -453,7 +632,8 @@ impl Palette {
         self.query = query;
         self.selected = 0;
         self.scroll.set_offset(point(px(0.), px(0.)));
-        self.results = palette::rank(candidates(self.store.read(cx), &self.query), &self.query, LIMIT);
+        self.results = self.compute(self.store.read(cx));
+        self.look_up(cx);
         cx.notify();
     }
 
@@ -506,6 +686,37 @@ impl Palette {
                 open_or_report(store, uri, "Windows Settings", cx);
             }),
             Target::Command(command) => self.run_command(command, window, cx),
+            Target::Calculation(text) => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+                store.update(cx, |store, cx| {
+                    store.set_palette(false, cx);
+                    store.notice = Some(format!("Copied {text}"));
+                    cx.emit(StoreEvent::Hub);
+                    // Back to the app Quick Access was summoned from, so the paste lands there.
+                    store.return_to_summoner();
+                });
+            }
+            Target::Found(path, _) => store.update(cx, |store, cx| {
+                store.set_palette(false, cx);
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+                open_or_report(store, &path, name.as_deref().unwrap_or("the file"), cx);
+            }),
+            Target::Plugin(plugin, command, title) => store.update(cx, |store, cx| {
+                store.set_palette(false, cx);
+                let run = cx.background_spawn(async move { crate::plugins::invoke(&plugin, &command) });
+                cx.spawn(async move |this, cx| {
+                    let result = run.await;
+                    let _ = this.update(cx, |store, cx| {
+                        store.notice = Some(match result {
+                            Ok(message) if !message.is_empty() => message,
+                            Ok(_) => format!("{title}: done"),
+                            Err(error) => format!("Could not run {title}: {error}"),
+                        });
+                        cx.emit(StoreEvent::Hub);
+                    });
+                })
+                .detach();
+            }),
         }
     }
 
@@ -566,11 +777,15 @@ impl Palette {
                 }
                 Command::Retile => store.tiling_command(crate::tiler::Command::Retile, cx),
                 Command::TilingGaps => store.cycle_tiling_gaps(cx),
+                Command::TrayIcons => store.toggle_tray_icons(cx),
                 Command::HeliosSettings => store.open_settings(None, cx),
-                Command::Networks | Command::Notifications | Command::PowerOptions => {
+                Command::Notifications => {
+                    store.clear_summoner();
+                    store.open_notifications(cx);
+                }
+                Command::Networks | Command::PowerOptions => {
                     let (target, what) = match command {
                         Command::Networks => ("ms-availablenetworks:", "the network list"),
-                        Command::Notifications => ("ms-actioncenter:", "notifications"),
                         _ => ("", "the shut-down dialog"),
                     };
                     let opened = if target.is_empty() {
@@ -629,6 +844,16 @@ impl Palette {
             key @ ("up" | "down" | "pageup" | "pagedown") => {
                 let next = palette::step(self.selected, self.results.len(), key, VISIBLE_ROWS - 1);
                 self.select(next, cx);
+            }
+            // In a typed path, Tab goes into the selected folder.
+            "tab"
+                if !modifiers.shift
+                    && self.path_query().is_some()
+                    && let Some(Target::Found(folder, true)) =
+                        self.results.get(self.selected).map(|e| &e.target.target) =>
+            {
+                let query = format!("{}{}", folder.display(), std::path::MAIN_SEPARATOR);
+                self.set_query(query, cx);
             }
             "tab" => {
                 let key = if modifiers.shift { "up" } else { "down" };
@@ -732,7 +957,7 @@ impl Render for Palette {
                     .id(ElementId::NamedInteger("palette-row".into(), index as u64))
                     .role(Role::ListBoxOption)
                     .aria_label(entry.title.clone())
-                    .aria_description(format!("{}, {}", kind_label(entry.kind), entry.detail))
+                    .aria_description(format!("{}, {}", kind_label(entry), entry.detail))
                     .aria_selected(selected)
                     .aria_position_in_set(index + 1)
                     .aria_size_of_set(count)
@@ -783,7 +1008,7 @@ impl Render for Palette {
                             .text_size(px(10.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(if selected { hsla(t.color.text_body) } else { hsla(t.color.text_secondary) })
-                            .child(kind_label(entry.kind)),
+                            .child(kind_label(entry)),
                     )
             })
             .collect::<Vec<_>>();
@@ -793,6 +1018,7 @@ impl Render for Palette {
             Some(Kind::Window) => "Switch",
             Some(Kind::Project) => "Open",
             Some(Kind::Command) => "Run",
+            Some(Kind::Calculation) => "Copy",
             _ => "Open",
         };
         let close_store = self.store.clone();

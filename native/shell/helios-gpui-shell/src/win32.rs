@@ -43,8 +43,8 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND,
-    EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, EnumWindows, FindWindowW,
-    GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindow,
+    EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, EnumWindows, GA_ROOTOWNER,
+    GW_OWNER, GWL_EXSTYLE, GetAncestor, GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindow,
     GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
     IsZoomed, MSG, OBJID_WINDOW, PostMessageW, PostThreadMessageW, SC_MONITORPOWER, SM_CXSCREEN, SM_CYSCREEN,
     SPI_GETCLIENTAREAANIMATION, SPI_GETDESKWALLPAPER, SW_RESTORE, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
@@ -208,6 +208,24 @@ fn package_family_name() -> Option<String> {
     }
 }
 
+/// The double-click time the person set, in milliseconds.
+pub fn double_click_ms() -> u32 {
+    // SAFETY: reads a system setting.
+    unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() }
+}
+
+/// A point in the window (logical pixels, as GPUI lays out) in screen pixels.
+pub fn to_screen(window: &gpui::Window, at: gpui::Point<gpui::Pixels>) -> Option<(i32, i32)> {
+    let hwnd = hwnd_of(window)?;
+    let scale = window.scale_factor();
+    let mut point = windows::Win32::Foundation::POINT {
+        x: (at.x.as_f32() * scale).round() as i32,
+        y: (at.y.as_f32() * scale).round() as i32,
+    };
+    // SAFETY: converts a client point of the shell's own window.
+    unsafe { windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut point) }.as_bool().then_some((point.x, point.y))
+}
+
 pub fn hwnd_of(window: &gpui::Window) -> Option<HWND> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     match HasWindowHandle::window_handle(window).ok()?.as_raw() {
@@ -221,7 +239,37 @@ pub fn hwnd_of(window: &gpui::Window) -> Option<HWND> {
 /// accent border, which otherwise draws a light line around the glass.
 pub fn style_shell_window(hwnd: HWND, desktop: bool) {
     style_shell_window_only(hwnd, desktop);
+    set_edge_swipes(hwnd, !desktop);
     crate::zorder::set_desktop(hwnd, desktop);
+}
+
+/// Whether Windows' own edge swipes act over the window while it fills the screen. The full-screen shell turns them
+/// off and answers edge swipes itself (`edge.rs`); other apps keep them.
+pub fn set_edge_swipes(hwnd: HWND, system: bool) {
+    use windows::Win32::Foundation::{VARIANT_FALSE, VARIANT_TRUE};
+    use windows::Win32::Storage::EnhancedStorage::PKEY_EdgeGesture_DisableTouchWhenFullscreen;
+    use windows::Win32::System::Com::StructuredStorage::{
+        PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
+    };
+    use windows::Win32::System::Variant::VT_BOOL;
+    use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
+    let value = PROPVARIANT {
+        Anonymous: PROPVARIANT_0 {
+            Anonymous: std::mem::ManuallyDrop::new(PROPVARIANT_0_0 {
+                vt: VT_BOOL,
+                wReserved1: 0,
+                wReserved2: 0,
+                wReserved3: 0,
+                Anonymous: PROPVARIANT_0_0_0 { boolVal: if system { VARIANT_FALSE } else { VARIANT_TRUE } },
+            }),
+        },
+    };
+    // SAFETY: our own window's property store; a VT_BOOL value owns nothing to free.
+    unsafe {
+        if let Ok(store) = SHGetPropertyStoreForWindow::<IPropertyStore>(hwnd) {
+            let _ = store.SetValue(&PKEY_EdgeGesture_DisableTouchWhenFullscreen, &value);
+        }
+    }
 }
 
 /// The styles alone, for windows whose z-order is managed elsewhere (the secondary displays' desktops).
@@ -515,6 +563,12 @@ pub fn focus_task_window(window: &TaskWindow) -> bool {
     }
 }
 
+/// The window is the foreground window (it gets the keyboard and the controller).
+pub fn is_foreground(hwnd: HWND) -> bool {
+    // SAFETY: no arguments; returns a handle or null.
+    unsafe { GetForegroundWindow() == hwnd }
+}
+
 /// Brings the shell's own window to the front (restoring it if minimized), for the Quick Access shortcut.
 /// Windows lets the process that received the hotkey take the foreground.
 pub fn bring_forward(hwnd: HWND) {
@@ -765,7 +819,7 @@ pub fn explorer_taskbar_visible(shell: Option<HWND>) -> bool {
     let rect = |r: RECT| (r.left, r.top, r.right, r.bottom);
     // SAFETY: plain read-only Win32 and DWM queries on system/own window handles.
     unsafe {
-        let Ok(tray) = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) else {
+        let Some(tray) = crate::tray::explorer_tray() else {
             return false;
         };
         let visible = IsWindowVisible(tray).as_bool();
@@ -897,11 +951,16 @@ pub struct AppEntry {
     pub name: String,
     /// The file a shortcut points at, when there is one (for Run as administrator and Open file location).
     pub target: Option<String>,
+    /// What to open instead of the AppsFolder entry: a workspace's folder or site, or an app the Start menu lacks.
+    pub launch: Option<String>,
 }
 
 impl AppEntry {
     pub fn launch_uri(&self) -> String {
-        format!(r"shell:AppsFolder\{}", self.id)
+        match &self.launch {
+            Some(launch) => launch.clone(),
+            None => format!(r"shell:AppsFolder\{}", self.id),
+        }
     }
 }
 
@@ -949,7 +1008,7 @@ pub fn list_apps() -> Vec<AppEntry> {
                     CoTaskMemFree(Some(text.0 as *const c_void));
                     (!value.is_empty()).then_some(value)
                 });
-                apps.push(AppEntry { id, name, target });
+                apps.push(AppEntry { id, name, target, launch: None });
             }
         }
     }

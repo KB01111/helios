@@ -10,10 +10,13 @@ mod desktop;
 mod dock;
 mod dock_preview;
 mod media;
+mod notifications;
 mod osd;
 mod palette;
+mod plugin_surface;
 mod telemetry;
 mod top_bar;
+mod tray;
 mod widgets;
 
 use std::rc::Rc;
@@ -217,11 +220,14 @@ pub struct HomeView {
     wallpaper: Entity<Wallpaper>,
     top_bar: Entity<top_bar::TopBar>,
     grid: Entity<apps::AppGrid>,
+    plugin_cards: Entity<plugin_surface::PluginSurface>,
     widgets: Entity<desktop::DesktopCanvas>,
     dock: Entity<dock::Dock>,
     drawer: Entity<apps::Drawer>,
     palette: Entity<palette::Palette>,
     osd: Entity<osd::VolumeOsd>,
+    /// A touch that started at a screen edge, and where (see `edge.rs`).
+    swipe: Option<(crate::edge::Edge, (f32, f32))>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -276,8 +282,9 @@ impl HomeView {
                 this.store.update(cx, |store, cx| store.apply_takeover(scale, cx));
             }),
             // Quick Access is a transient surface: switching away closes it and forgets where it was summoned from.
+            // A check started with `HELIOS_SHELL_QUERY` keeps it open, since a background launch loses the foreground.
             cx.observe_window_activation(window, |this, window, cx| {
-                if !window.is_window_active() {
+                if !window.is_window_active() && std::env::var_os("HELIOS_SHELL_QUERY").is_none() {
                     this.store.update(cx, |store, cx| {
                         store.clear_summoner();
                         store.set_palette(false, cx);
@@ -286,6 +293,7 @@ impl HomeView {
             }),
         ];
         Self {
+            swipe: None,
             wallpaper: cx.new(|cx| Wallpaper::new(store.clone(), cx)),
             osd: cx.new(|cx| osd::VolumeOsd::new(store.clone(), window, cx)),
             top_bar: cx.new(|cx| top_bar::TopBar::new(store.clone(), window, cx)),
@@ -293,6 +301,7 @@ impl HomeView {
             dock: cx.new(|cx| dock::Dock::new(store.clone(), window, cx)),
             drawer: cx.new(|cx| apps::Drawer::new(store.clone(), cx)),
             palette: cx.new(|cx| palette::Palette::new(store.clone(), cx)),
+            plugin_cards: cx.new(|cx| plugin_surface::PluginSurface::workspace(store.clone(), cx)),
             grid,
             store,
             focus,
@@ -324,9 +333,29 @@ impl Render for HomeView {
         let mut ui = div().font_family(SharedString::from(t.font.ui.clone())).font_features(crate::theme::tabular());
         ui.text_style().font_fallbacks = Some(crate::theme::ui_fallbacks());
 
+        let full_screen = !self.store.read(cx).state.windowed;
+        let (width, height) = (f32::from(viewport.width), f32::from(viewport.height));
         ui.id("home")
             .key_context("HeliosShell")
             .track_focus(&self.focus)
+            // Edge swipes, seen before the views under the finger take the touch.
+            .capture_any_mouse_down(cx.listener(move |this, event: &gpui::MouseDownEvent, _, _| {
+                let (x, y) = (f32::from(event.position.x), f32::from(event.position.y));
+                this.swipe = (full_screen && crate::touch::from_touch())
+                    .then(|| crate::edge::start(x, y, width, height).map(|edge| (edge, (x, y))))
+                    .flatten();
+            }))
+            .capture_any_mouse_up(cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
+                let Some((edge, from)) = this.swipe.take() else { return };
+                let to = (f32::from(event.position.x), f32::from(event.position.y));
+                if crate::edge::completes(edge, from, to) {
+                    this.store.update(cx, |store, cx| match edge {
+                        crate::edge::Edge::Left => store.set_palette(true, cx),
+                        crate::edge::Edge::Right => store.open_control_center(cx),
+                        crate::edge::Edge::Top => store.open_notifications(cx),
+                    });
+                }
+            }))
             .on_key_down(move |event, window, cx| {
                 let key = &event.keystroke;
                 if !drawer_open
@@ -401,7 +430,13 @@ impl Render for HomeView {
                                     .flex_1()
                                     .min_w_0()
                                     .min_h_0()
-                                    .child(AnyView::from(self.grid.clone()).cached(full())),
+                                    .flex()
+                                    .flex_col()
+                                    // The active workspace's plugin cards, above its apps.
+                                    .child(self.plugin_cards.clone())
+                                    .child(
+                                        div().flex_1().min_h_0().child(AnyView::from(self.grid.clone()).cached(full())),
+                                    ),
                             )
                             .child(
                                 div()

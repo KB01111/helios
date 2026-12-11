@@ -17,9 +17,9 @@ use std::time::{Duration, Instant};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AccessibleAction, Anchor as Corner, Animation, AnimationExt, Context, ElementId, Entity, FocusHandle, FontWeight,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, Orientation, ParentElement, Render, Role, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Toggled, Window, anchored, deferred, div, ease_out_quint, point,
-    px,
+    ImageSource, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, Orientation, ParentElement, Render, Role,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Toggled, Window, anchored, deferred, div,
+    ease_out_quint, img, point, px,
 };
 
 use super::widgets::tooltip;
@@ -36,36 +36,129 @@ enum Slot {
     Window,
     /// G-Helper, or the Power settings tile when there is no G-Helper.
     Power,
+    Microphone,
+    Tiling,
+    /// The Wi-Fi panel (open from the Wi-Fi tile): its on/off switch, the networks, and Windows' own list.
+    WifiRadio,
+    Network(u8),
+    WifiMore,
     Mute,
     Volume,
+    /// The output row, which opens the list of outputs.
+    Output,
+    /// One output in the open list.
+    Device(u8),
     Brightness,
     Link(u8),
+    /// The app volume row, which opens the per-app list.
+    Apps,
+    /// One app's mute button and slider in the open list.
+    AppMute(u8),
+    AppLevel(u8),
+    /// The Bluetooth panel (open from the Bluetooth tile): its on/off switch, the paired devices, and Settings.
+    BtRadio,
+    BtDevice(u8),
+    BtMore,
+    /// HDR on the displays (shown when one can show HDR).
+    Hdr,
+    /// Windows 11's power mode (shown when this Windows has power modes).
+    PowerMode,
 }
 
 const LINKS: u8 = 9;
+/// At most this many outputs are listed.
+const DEVICES: u8 = 8;
+/// At most this many networks are listed.
+const NETWORKS: u8 = 8;
+/// At most this many apps are listed under App volume.
+const APPS: u8 = 6;
+/// At most this many paired Bluetooth devices are listed.
+const BT_DEVICES: u8 = 8;
 
 impl Slot {
     fn index(self) -> usize {
+        let (devices, networks) = (usize::from(DEVICES), usize::from(NETWORKS));
         match self {
             Self::WiFi => 0,
             Self::Bluetooth => 1,
             Self::Window => 2,
             Self::Power => 3,
-            Self::Mute => 4,
-            Self::Volume => 5,
-            Self::Brightness => 6,
-            Self::Link(i) => 7 + usize::from(i),
+            Self::Microphone => 4,
+            Self::Tiling => 5,
+            Self::WifiRadio => 6,
+            Self::Network(i) => 7 + usize::from(i.min(NETWORKS - 1)),
+            Self::WifiMore => 7 + networks,
+            Self::Mute => 8 + networks,
+            Self::Volume => 9 + networks,
+            Self::Output => 10 + networks,
+            Self::Device(i) => 11 + networks + usize::from(i.min(DEVICES - 1)),
+            Self::Brightness => 11 + networks + devices,
+            Self::Link(i) => 12 + networks + devices + usize::from(i),
+            Self::Apps => 12 + networks + devices + usize::from(LINKS),
+            Self::AppMute(i) => 13 + networks + devices + usize::from(LINKS) + usize::from(i.min(APPS - 1)),
+            Self::AppLevel(i) => {
+                13 + networks + devices + usize::from(LINKS) + usize::from(APPS) + usize::from(i.min(APPS - 1))
+            }
+            Self::BtRadio => 13 + networks + devices + usize::from(LINKS) + 2 * usize::from(APPS),
+            Self::BtDevice(i) => {
+                14 + networks
+                    + devices
+                    + usize::from(LINKS)
+                    + 2 * usize::from(APPS)
+                    + usize::from(i.min(BT_DEVICES - 1))
+            }
+            Self::BtMore => {
+                14 + networks + devices + usize::from(LINKS) + 2 * usize::from(APPS) + usize::from(BT_DEVICES)
+            }
+            Self::Hdr => 15 + networks + devices + usize::from(LINKS) + 2 * usize::from(APPS) + usize::from(BT_DEVICES),
+            Self::PowerMode => {
+                16 + networks + devices + usize::from(LINKS) + 2 * usize::from(APPS) + usize::from(BT_DEVICES)
+            }
         }
     }
 }
 
-const SLOTS: usize = 7 + LINKS as usize;
+const SLOTS: usize =
+    17 + NETWORKS as usize + DEVICES as usize + LINKS as usize + 2 * APPS as usize + BT_DEVICES as usize;
 
-/// The stops that are on screen for the current audio and brightness state, in Tab order.
-fn slots(has_audio: bool, has_brightness: bool) -> Vec<Slot> {
-    let mut order = vec![Slot::WiFi, Slot::Bluetooth, Slot::Window, Slot::Power];
+/// The stops that are on screen for the current audio and brightness state, in Tab order. `outputs`: the output row
+/// is shown (`Some`), with this many outputs listed under it.
+/// `wifi`: the Wi-Fi panel is open (`Some`), listing this many networks. `apps`: the App volume row is shown, with
+/// this many apps listed under it. `bluetooth`: the Bluetooth panel is open, listing this many devices. `extra`: the
+/// optional tiles shown after Tiling (HDR, power mode).
+fn slots(
+    extra: &[Slot],
+    has_audio: bool,
+    has_brightness: bool,
+    outputs: Option<usize>,
+    wifi: Option<usize>,
+    apps: Option<usize>,
+    bluetooth: Option<usize>,
+) -> Vec<Slot> {
+    let mut order = vec![Slot::WiFi, Slot::Bluetooth, Slot::Window, Slot::Power, Slot::Microphone, Slot::Tiling];
+    order.extend_from_slice(extra);
+    if let Some(listed) = wifi {
+        order.push(Slot::WifiRadio);
+        order.extend((0..listed.min(usize::from(NETWORKS)) as u8).map(Slot::Network));
+        order.push(Slot::WifiMore);
+    }
+    if let Some(listed) = bluetooth {
+        order.push(Slot::BtRadio);
+        order.extend((0..listed.min(usize::from(BT_DEVICES)) as u8).map(Slot::BtDevice));
+        order.push(Slot::BtMore);
+    }
     if has_audio {
         order.extend([Slot::Mute, Slot::Volume]);
+        if let Some(listed) = outputs {
+            order.push(Slot::Output);
+            order.extend((0..listed.min(usize::from(DEVICES)) as u8).map(Slot::Device));
+        }
+        if let Some(listed) = apps {
+            order.push(Slot::Apps);
+            for index in 0..listed.min(usize::from(APPS)) as u8 {
+                order.extend([Slot::AppMute(index), Slot::AppLevel(index)]);
+            }
+        }
     }
     if has_brightness {
         order.push(Slot::Brightness);
@@ -88,7 +181,7 @@ fn prepare_audio_and_focus(
         *audio = Some(Audio { volume: change.volume, muted: change.muted });
     }
     let target = (*focus_target)?;
-    if slots(audio.is_some(), has_brightness).contains(&target) {
+    if slots(&[], audio.is_some(), has_brightness, None, None, None, None).contains(&target) {
         *focus_target = None;
         Some(target)
     } else {
@@ -108,7 +201,7 @@ fn cycle(count: usize, current: Option<usize>, forward: bool) -> usize {
 }
 
 /// A slider's new value (0–1) for `key`, snapped to the segment grid, or `None` for keys that are not slider keys.
-fn nudge(value: f32, key: &str) -> Option<f32> {
+pub(super) fn nudge(value: f32, key: &str) -> Option<f32> {
     let step = 1. / SEGMENTS as f32;
     let snapped = (value.clamp(0., 1.) * SEGMENTS as f32).round() / SEGMENTS as f32;
     let next = match key {
@@ -166,6 +259,32 @@ impl AudioEdit {
     }
 }
 
+/// A per-app volume write: the app's process, whether it is System sounds, and the value.
+#[derive(Debug, Clone)]
+enum AppEdit {
+    Volume(Vec<u32>, bool, f32),
+    Mute(Vec<u32>, bool, bool),
+}
+
+impl AppEdit {
+    fn apply(self) {
+        match self {
+            Self::Volume(pids, system, level) => crate::mixer::set_volume(&pids, system, level),
+            Self::Mute(pids, system, muted) => crate::mixer::set_muted(&pids, system, muted),
+        }
+    }
+
+    /// Whether this edit makes `other` pointless: the same kind of edit to the same app.
+    fn supersedes(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Volume(a, s, _), Self::Volume(b, t, _)) | (Self::Mute(a, s, _), Self::Mute(b, t, _)) => {
+                a == b && s == t
+            }
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum VolumeEventAction {
     Apply,
@@ -205,6 +324,48 @@ pub struct ControlCenter {
     brightness_generation: Generations,
     brightness_writes: Writes<u8>,
     g_helper: Option<PathBuf>,
+    /// The default microphone is muted; `None` when there is no microphone.
+    microphone: Option<bool>,
+    microphone_busy: bool,
+    microphone_generation: Generations,
+    /// HDR on the displays; `None` until read.
+    hdr: Option<crate::hdr::State>,
+    hdr_busy: bool,
+    hdr_generation: Generations,
+    /// The power mode; `None` until read, or when this Windows has none.
+    power_mode: Option<crate::power_mode::Mode>,
+    power_mode_busy: bool,
+    power_mode_generation: Generations,
+    /// The outputs Windows can play to, default first.
+    outputs: Vec<quick::OutputDevice>,
+    outputs_open: bool,
+    output_busy: bool,
+    output_generation: Generations,
+    /// The apps playing (or able to play) on the default speaker.
+    apps: Vec<crate::mixer::AppVolume>,
+    apps_open: bool,
+    apps_generation: Generations,
+    /// An app volume write is running; edits made meanwhile wait here, one per app and kind (a drag sends many).
+    app_writing: bool,
+    app_pending: VecDeque<AppEdit>,
+    /// The Bluetooth panel is open.
+    bt_open: bool,
+    /// The paired devices; `None` until read.
+    bt_devices: Option<Vec<crate::bluetooth::Device>>,
+    /// The device (its container) being connected or disconnected, until the list shows the change.
+    bt_switching: Option<String>,
+    /// The Wi-Fi panel is open.
+    wifi_open: bool,
+    wifi_scan: Option<crate::wifi::Scan>,
+    /// The Wi-Fi radio; `None` without one.
+    wifi_radio: Option<bool>,
+    wifi_busy: bool,
+    /// The connection Windows uses for the internet, for the tile.
+    wifi_name: Option<String>,
+    /// The VPN connections that are up.
+    vpns: Vec<String>,
+    /// The network being joined, until the list says it is connected.
+    joining: Option<String>,
     /// Counts openings, so each one plays the entrance once.
     opened: u64,
     /// One focus handle per [`Slot`].
@@ -238,10 +399,21 @@ impl ControlCenter {
                     }
                     this.focus_target = Some(target);
                     cx.notify();
+                } else if *event == StoreEvent::Icons && this.open && this.apps_open {
+                    // An app's icon for the App volume list arrived.
+                    cx.notify();
                 } else if *event == StoreEvent::Power && this.open {
                     // The charger or the battery level changed: show the same reading as the top bar.
                     this.battery = this.store.read(cx).battery;
                     cx.notify();
+                } else if *event == StoreEvent::Brightness && this.open && !this.brightness_writes.active {
+                    // Windows (keys, a sensor, another app) changed the brightness: move the slider with it.
+                    let level = store.read(cx).last_brightness;
+                    if level.is_some() && this.brightness != level {
+                        this.brightness_generation.edit += 1;
+                        this.brightness = level;
+                        cx.notify();
+                    }
                 } else if *event == StoreEvent::Volume && this.open {
                     // Volume keys or another app moved the volume: follow it live, or reconcile once queued writes finish.
                     if let Some(change) = this.store.read(cx).last_volume {
@@ -255,7 +427,10 @@ impl ControlCenter {
             }),
         ];
         // `HELIOS_SHELL_OPEN=control-center` opens it at start, for screenshots and checks.
-        let open_at_start = std::env::var("HELIOS_SHELL_OPEN").is_ok_and(|v| v == "control-center");
+        // `wifi` opens it with the Wi-Fi panel showing, `apps` with the App volume list, `bluetooth` with the
+        // Bluetooth panel.
+        let open_with = std::env::var("HELIOS_SHELL_OPEN").unwrap_or_default();
+        let open_at_start = matches!(open_with.as_str(), "control-center" | "wifi" | "apps" | "bluetooth");
         let mut center = Self {
             store,
             focus: cx.focus_handle(),
@@ -276,6 +451,34 @@ impl ControlCenter {
             brightness_generation: Generations::default(),
             brightness_writes: Writes::default(),
             g_helper: None,
+            microphone: None,
+            microphone_busy: false,
+            microphone_generation: Generations::default(),
+            hdr: None,
+            hdr_busy: false,
+            hdr_generation: Generations::default(),
+            power_mode: None,
+            power_mode_busy: false,
+            power_mode_generation: Generations::default(),
+            outputs: Vec::new(),
+            outputs_open: false,
+            output_busy: false,
+            output_generation: Generations::default(),
+            apps: Vec::new(),
+            apps_open: false,
+            apps_generation: Generations::default(),
+            app_writing: false,
+            app_pending: VecDeque::new(),
+            bt_open: false,
+            bt_devices: None,
+            bt_switching: None,
+            wifi_open: false,
+            wifi_scan: None,
+            wifi_radio: None,
+            wifi_busy: false,
+            wifi_name: None,
+            vpns: Vec::new(),
+            joining: None,
             opened: 0,
             handles: (0..SLOTS).map(|_| cx.focus_handle()).collect(),
             previous_focus: None,
@@ -283,6 +486,9 @@ impl ControlCenter {
             _subscriptions: subscriptions,
         };
         if open_at_start {
+            center.wifi_open = open_with == "wifi";
+            center.apps_open = open_with == "apps";
+            center.bt_open = open_with == "bluetooth";
             center.set_open(true, cx);
             center.refresh(cx);
         }
@@ -310,9 +516,43 @@ impl ControlCenter {
         &self.handles[slot.index()]
     }
 
+    /// The optional tiles on screen, in order.
+    fn extra_tiles(&self) -> Vec<Slot> {
+        let mut extra = Vec::new();
+        if self.hdr.is_some_and(crate::hdr::State::supported) {
+            extra.push(Slot::Hdr);
+        }
+        if self.power_mode.is_some() {
+            extra.push(Slot::PowerMode);
+        }
+        extra
+    }
+
     /// The stops that are on screen, in Tab order.
     fn order(&self) -> Vec<Slot> {
-        slots(self.audio.is_some(), self.brightness.is_some())
+        let outputs = (!self.outputs.is_empty()).then_some(if self.outputs_open { self.outputs.len() } else { 0 });
+        let wifi = self.wifi_open.then(|| self.listed_networks().len());
+        let apps = (!self.apps.is_empty()).then_some(if self.apps_open { self.apps.len() } else { 0 });
+        let bluetooth = self.bt_open.then(|| self.listed_bt_devices().len());
+        slots(&self.extra_tiles(), self.audio.is_some(), self.brightness.is_some(), outputs, wifi, apps, bluetooth)
+    }
+
+    /// The paired devices the Bluetooth panel lists (none while the radio is off).
+    fn listed_bt_devices(&self) -> &[crate::bluetooth::Device] {
+        match &self.bt_devices {
+            Some(list) if self.bluetooth != Some(false) => &list[..list.len().min(usize::from(BT_DEVICES))],
+            _ => &[],
+        }
+    }
+
+    /// The networks the panel lists (none while the radio is off).
+    fn listed_networks(&self) -> &[crate::wifi::Network] {
+        match &self.wifi_scan {
+            Some(crate::wifi::Scan::Networks(list)) if self.wifi_radio != Some(false) => {
+                &list[..list.len().min(usize::from(NETWORKS))]
+            }
+            _ => &[],
+        }
     }
 
     /// Closes the panel and, when focus was inside it, returns focus to where it was before it opened.
@@ -341,15 +581,18 @@ impl ControlCenter {
         let slider = match focused {
             Some(Slot::Volume) => self.audio.map(|audio| (Slot::Volume, audio.volume)),
             Some(Slot::Brightness) => self.brightness.map(|percent| (Slot::Brightness, f32::from(percent) / 100.)),
+            Some(Slot::AppLevel(index)) => {
+                self.apps.get(usize::from(index)).map(|app| (Slot::AppLevel(index), app.volume))
+            }
             _ => None,
         };
         if let Some((slot, value)) = slider
             && let Some(next) = nudge(value, key)
         {
-            if slot == Slot::Volume {
-                self.set_volume(next, cx);
-            } else {
-                self.set_brightness(next, cx);
+            match slot {
+                Slot::Volume => self.set_volume(next, cx),
+                Slot::AppLevel(index) => self.set_app_volume(usize::from(index), next, cx),
+                _ => self.set_brightness(next, cx),
             }
             cx.stop_propagation();
             return;
@@ -425,7 +668,16 @@ impl ControlCenter {
             })
             .detach();
         }
-        if let Some(generation) = self.brightness_generation.begin_refresh(self.brightness_writes.active) {
+        // Windows reports the panel's brightness to the shell (`power.rs`); the WMI read is only for PCs that do not.
+        let reported = self.store.read(cx).last_brightness;
+        if let Some(level) = reported
+            && !self.brightness_writes.active
+        {
+            self.brightness = Some(level);
+        }
+        if reported.is_none()
+            && let Some(generation) = self.brightness_generation.begin_refresh(self.brightness_writes.active)
+        {
             let executor = cx.background_executor().clone();
             cx.spawn(async move |this, cx| {
                 let brightness = executor.spawn(async { quick::brightness() }).await;
@@ -438,6 +690,12 @@ impl ControlCenter {
             })
             .detach();
         }
+        self.refresh_microphone(cx);
+        self.refresh_display_and_power(cx);
+        self.refresh_outputs(cx);
+        self.refresh_apps(cx);
+        self.refresh_wifi(false, cx);
+        self.refresh_bt_devices(cx);
         let targets: Vec<String> = self.store.read(cx).apps.iter().filter_map(|app| app.target.clone()).collect();
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
@@ -447,6 +705,416 @@ impl ControlCenter {
                     this.g_helper = found;
                     cx.notify();
                 }
+            });
+        })
+        .detach();
+    }
+
+    fn refresh_microphone(&mut self, cx: &mut Context<Self>) {
+        let Some(generation) = self.microphone_generation.begin_refresh(self.microphone_busy) else { return };
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let muted = executor.spawn(async { quick::microphone_muted() }).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.microphone_generation == generation && this.microphone != muted {
+                    this.microphone = muted;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn refresh_outputs(&mut self, cx: &mut Context<Self>) {
+        let Some(generation) = self.output_generation.begin_refresh(self.output_busy) else { return };
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let outputs = executor.spawn(async { quick::output_devices() }).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.output_generation == generation && this.outputs != outputs {
+                    this.outputs = outputs;
+                    if this.outputs.len() < 2 {
+                        this.outputs_open = false;
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn refresh_apps(&mut self, cx: &mut Context<Self>) {
+        let Some(generation) = self.apps_generation.begin_refresh(self.app_writing) else { return };
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let apps = executor.spawn(async { crate::mixer::apps() }).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.apps_generation == generation && this.apps != apps {
+                    this.apps = apps;
+                    if this.apps.is_empty() {
+                        this.apps_open = false;
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn set_app_volume(&mut self, index: usize, level: f32, cx: &mut Context<Self>) {
+        let Some(app) = self.apps.get_mut(index) else { return };
+        app.volume = level;
+        if level > 0. {
+            app.muted = false;
+        }
+        let edit = AppEdit::Volume(app.pids.clone(), app.system, level);
+        self.write_app(edit, cx);
+    }
+
+    fn toggle_app_mute(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(app) = self.apps.get_mut(index) else { return };
+        app.muted = !app.muted;
+        let edit = AppEdit::Mute(app.pids.clone(), app.system, app.muted);
+        self.write_app(edit, cx);
+    }
+
+    /// Writes on a worker, one at a time. While one runs, further edits queue; a newer edit of the same kind to the
+    /// same app replaces the queued one (a drag sends many).
+    fn write_app(&mut self, edit: AppEdit, cx: &mut Context<Self>) {
+        self.apps_generation.edit += 1;
+        cx.notify();
+        if self.app_writing {
+            self.app_pending.retain(|queued| !edit.supersedes(queued));
+            self.app_pending.push_back(edit);
+            return;
+        }
+        self.app_writing = true;
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let mut next = Some(edit);
+            while let Some(edit) = next.take() {
+                executor.spawn(async move { edit.apply() }).await;
+                next = this.update(cx, |this, _| this.app_pending.pop_front()).ok().flatten();
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.app_writing = false;
+                this.refresh_apps(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Reads the radio, the connection name and (with the panel open) the networks. `rescan` asks the adapter for a
+    /// fresh scan and reads the list again once it has had time to finish.
+    fn refresh_wifi(&mut self, rescan: bool, cx: &mut Context<Self>) {
+        let list = self.wifi_open;
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let read = |rescan: bool| async move {
+                let radio = crate::wifi::radio_on();
+                let name = crate::wifi::connection_name();
+                let scan = (list && radio != Some(false)).then(|| crate::wifi::networks(rescan));
+                (radio, (name, crate::vpn::connected()), scan)
+            };
+            let (radio, name, scan) = executor.spawn(read(rescan)).await;
+            let apply = |this: &mut Self,
+                         radio,
+                         (name, vpns): (Option<String>, Vec<String>),
+                         scan: Option<crate::wifi::Scan>,
+                         cx: &mut Context<Self>| {
+                this.vpns = vpns;
+                if !this.wifi_busy {
+                    this.wifi_radio = radio;
+                }
+                this.wifi_name = name;
+                if let Some(scan) = scan {
+                    if let crate::wifi::Scan::Networks(list) = &scan
+                        && list.iter().any(|n| n.connected && Some(&n.ssid) == this.joining.as_ref())
+                    {
+                        this.joining = None;
+                    }
+                    this.wifi_scan = Some(scan);
+                }
+                cx.notify();
+            };
+            if this.update(cx, |this, cx| apply(this, radio, name, scan, cx)).is_err() || !rescan {
+                return;
+            }
+            // A scan takes a few seconds; read what it found.
+            cx.background_executor().timer(std::time::Duration::from_secs(4)).await;
+            let open = this.update(cx, |this, _| this.open && this.wifi_open).unwrap_or(false);
+            if open {
+                let (radio, name, scan) = executor.spawn(read(false)).await;
+                let _ = this.update(cx, |this, cx| apply(this, radio, name, scan, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn toggle_wifi_panel(&mut self, cx: &mut Context<Self>) {
+        self.wifi_open = !self.wifi_open;
+        if self.wifi_open {
+            self.bt_open = false;
+            self.refresh_wifi(true, cx);
+        }
+        cx.notify();
+    }
+
+    fn toggle_bt_panel(&mut self, cx: &mut Context<Self>) {
+        self.bt_open = !self.bt_open;
+        if self.bt_open {
+            self.wifi_open = false;
+            self.refresh_bt_devices(cx);
+        }
+        cx.notify();
+    }
+
+    fn refresh_bt_devices(&mut self, cx: &mut Context<Self>) {
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let devices = executor.spawn(async { crate::bluetooth::devices() }).await;
+            let _ = this.update(cx, |this, cx| this.bt_devices_read(devices, cx));
+        })
+        .detach();
+    }
+
+    fn bt_devices_read(&mut self, devices: Vec<crate::bluetooth::Device>, cx: &mut Context<Self>) {
+        if self.bt_devices.as_ref() != Some(&devices) {
+            self.bt_devices = Some(devices);
+            cx.notify();
+        }
+    }
+
+    /// An audio device connects or disconnects in place; any other device (Windows connects those itself) opens
+    /// Bluetooth settings.
+    fn bt_device_clicked(&mut self, device: crate::bluetooth::Device, cx: &mut Context<Self>) {
+        if !device.audio {
+            let _ = win32::shell_open("ms-settings:bluetooth", None, None, None);
+            return;
+        }
+        if self.bt_switching.is_some() {
+            return;
+        }
+        let connect = !device.connected;
+        let container = device.container.clone();
+        self.bt_switching = Some(container.clone());
+        cx.notify();
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let asked = {
+                let container = container.clone();
+                executor.spawn(async move { crate::bluetooth::set_connected(&container, connect) }).await
+            };
+            // A connection takes a few seconds; look again until it shows (or give up after about 12 s).
+            for wait in [1_500, 2_500, 3_000, 5_000] {
+                if !asked {
+                    break;
+                }
+                executor.timer(Duration::from_millis(wait)).await;
+                let devices = executor.spawn(async { crate::bluetooth::devices() }).await;
+                let done = devices.iter().any(|d| d.container == container && d.connected == connect);
+                let Ok(()) = this.update(cx, |this, cx| this.bt_devices_read(devices, cx)) else { return };
+                if done {
+                    break;
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.bt_switching = None;
+                if !asked {
+                    this.store.update(cx, |store, cx| {
+                        store.notice = Some(format!(
+                            "Windows did not {} the device. Try Bluetooth settings.",
+                            if connect { "connect" } else { "disconnect" }
+                        ));
+                        cx.emit(crate::store::StoreEvent::Hub);
+                    });
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn toggle_wifi_radio(&mut self, cx: &mut Context<Self>) {
+        let Some(on) = self.wifi_radio else {
+            let _ = win32::shell_open("ms-settings:network-wifi", None, None, None);
+            return;
+        };
+        if self.wifi_busy {
+            return;
+        }
+        self.wifi_busy = true;
+        self.wifi_radio = Some(!on);
+        cx.notify();
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let state = executor.spawn(async move { crate::wifi::set_radio(!on) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.wifi_busy = false;
+                this.wifi_radio = state.or(Some(on));
+                this.refresh_wifi(state == Some(true), cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Joins `network`: with its saved profile from here, or through Windows' own list for a new one (which asks for
+    /// the password).
+    fn join(&mut self, network: crate::wifi::Network, cx: &mut Context<Self>) {
+        if network.connected {
+            return;
+        }
+        let Some(profile) = network.profile.clone() else {
+            let _ = win32::shell_open("ms-availablenetworks:", None, None, None);
+            return;
+        };
+        self.joining = Some(network.ssid.clone());
+        let adapter = network.adapter;
+        cx.notify();
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let result = executor.spawn(async move { crate::wifi::connect(&profile, adapter) }).await;
+            let _ = this.update(cx, |this, cx| {
+                if result.is_err() {
+                    this.joining = None;
+                    let _ = win32::shell_open("ms-availablenetworks:", None, None, None);
+                }
+                this.refresh_wifi(false, cx);
+            });
+            // Joining takes a moment: read the list again.
+            cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.joining = None;
+                this.refresh_wifi(false, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Reads HDR and the power mode (quick DisplayConfig and powrprof calls) unless a switch is running.
+    fn refresh_display_and_power(&mut self, cx: &mut Context<Self>) {
+        let hdr_generation = self.hdr_generation.begin_refresh(self.hdr_busy);
+        let power_generation = self.power_mode_generation.begin_refresh(self.power_mode_busy);
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let (hdr, mode) = executor.spawn(async { (crate::hdr::read(), crate::power_mode::read()) }).await;
+            let _ = this.update(cx, |this, cx| {
+                // A read that started before a switch (or another read) is out of date.
+                if hdr_generation == Some(this.hdr_generation) {
+                    this.hdr = Some(hdr);
+                }
+                if power_generation == Some(this.power_mode_generation) {
+                    this.power_mode = mode;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Turns HDR on (or off when every capable display is in HDR) on all HDR-capable displays.
+    fn toggle_hdr(&mut self, cx: &mut Context<Self>) {
+        let Some(state) = self.hdr.filter(|s| s.supported()) else { return };
+        if self.hdr_busy {
+            return;
+        }
+        let enable = !state.all_on();
+        self.hdr_generation.edit += 1;
+        self.hdr_busy = true;
+        cx.notify();
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            // Displays take a moment to switch modes; read back after the switch settles.
+            let after = executor
+                .spawn(async move {
+                    crate::hdr::set(enable);
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                    crate::hdr::read()
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.hdr_busy = false;
+                this.hdr = Some(after);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Steps the power mode: Balanced, Performance, Efficiency.
+    fn cycle_power_mode(&mut self, cx: &mut Context<Self>) {
+        let Some(mode) = self.power_mode else { return };
+        if self.power_mode_busy {
+            return;
+        }
+        let next = mode.next();
+        self.power_mode_generation.edit += 1;
+        self.power_mode_busy = true;
+        self.power_mode = Some(next);
+        cx.notify();
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let (written, confirmed) =
+                executor.spawn(async move { (crate::power_mode::set(next), crate::power_mode::read()) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.power_mode_busy = false;
+                // Without a read back, trust the write: Windows took the new mode, or kept the old one.
+                this.power_mode = confirmed.or(Some(if written { next } else { mode }));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn toggle_microphone(&mut self, cx: &mut Context<Self>) {
+        let Some(muted) = self.microphone else {
+            let _ = win32::shell_open("ms-settings:sound", None, None, None);
+            return;
+        };
+        if self.microphone_busy {
+            return;
+        }
+        self.microphone_generation.edit += 1;
+        self.microphone_busy = true;
+        self.microphone = Some(!muted);
+        cx.notify();
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let confirmed = executor.spawn(async move { quick::set_microphone_muted(!muted) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.microphone_busy = false;
+                this.microphone = confirmed.or(Some(muted));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Makes `id` the default output for every role (choosing the device already shown as default sets the roles that
+    /// may differ). The volume watcher follows the new device on its own; the outputs and the apps, which belong to
+    /// the default output, are read again.
+    fn choose_output(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.output_busy {
+            return;
+        }
+        self.output_generation.edit += 1;
+        self.output_busy = true;
+        for device in &mut self.outputs {
+            device.default = device.id == id;
+        }
+        cx.notify();
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let done = executor.spawn(async move { quick::set_default_output(&id) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.output_busy = false;
+                if !done {
+                    // Windows would not switch from here: its own Sound settings can.
+                    let _ = win32::shell_open("ms-settings:sound", None, None, None);
+                }
+                this.refresh_outputs(cx);
+                this.refresh_audio(cx);
+                this.refresh_apps(cx);
             });
         })
         .detach();
@@ -675,9 +1343,9 @@ fn tile(
 #[allow(clippy::too_many_arguments)]
 fn slider(
     t: &helios_theme::Theme,
-    id: &'static str,
+    id: impl Into<SharedString>,
     focus: &FocusHandle,
-    label: &'static str,
+    label: impl Into<SharedString>,
     value: f32,
     value_text: impl Into<SharedString>,
     dimmed: bool,
@@ -689,8 +1357,9 @@ fn slider(
     let set_inc = on_set.clone();
     let set_dec = on_set.clone();
     let set_val = on_set.clone();
+    let id: SharedString = id.into();
     div()
-        .id(id)
+        .id(id.clone())
         .track_focus(focus)
         .role(Role::Slider)
         .aria_label(label)
@@ -725,7 +1394,7 @@ fn slider(
             let set_drag = on_set.clone();
             let value = quick::segment_value(index);
             div()
-                .id(ElementId::NamedInteger(id.into(), index as u64))
+                .id(ElementId::NamedInteger(id.clone(), index as u64))
                 .flex_1()
                 .h_full()
                 .px(px(1.))
@@ -794,6 +1463,474 @@ fn section(t: &helios_theme::Theme) -> gpui::Div {
         .border_color(hsla(t.color.hairline))
 }
 
+impl ControlCenter {
+    /// The App volume row and, when open, a mute button (with the app's icon) and a slider per app.
+    fn app_rows(&self, mut section: gpui::Div, t: &helios_theme::Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let entity = cx.entity();
+        let ring = hsla(t.color.accent_bright);
+        let open = self.apps_open;
+        let playing = self.apps.iter().filter(|app| app.active && !app.system).count();
+        let toggle = entity.clone();
+        section = section.child(
+            div()
+                .id("cc-apps")
+                .role(Role::Button)
+                .aria_label("App volume")
+                .aria_expanded(open)
+                .track_focus(self.handle(Slot::Apps))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .focus_visible(move |s| s.border_color(ring))
+                .h(px(28.))
+                .px(px(4.))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .rounded(px(t.metrics.control_radius))
+                .cursor_pointer()
+                .hover(|s| s.bg(gpui::white().opacity(0.06)))
+                .tooltip(tooltip("Set each app's volume"))
+                .on_click(move |_, _, cx| {
+                    toggle.update(cx, |this, cx| {
+                        this.apps_open = !this.apps_open;
+                        if this.apps_open {
+                            this.refresh_apps(cx);
+                        }
+                        cx.notify();
+                    })
+                })
+                .child(div().flex_none().w(px(18.)).flex().justify_center().child(icon(
+                    glyph::MIXER,
+                    14.,
+                    hsla(t.color.text_body),
+                )))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(t.type_scale.label))
+                        .text_color(hsla(t.color.text_body))
+                        .child(match playing {
+                            0 => "App volume".to_string(),
+                            1 => "App volume · 1 playing".to_string(),
+                            n => format!("App volume · {n} playing"),
+                        }),
+                )
+                .child(div().flex_none().child(icon(
+                    if open { glyph::TRAY } else { glyph::CHEVRON },
+                    13.,
+                    hsla(t.color.text_secondary),
+                ))),
+        );
+        if !open {
+            return section;
+        }
+        for (index, app) in self.apps.iter().take(usize::from(APPS)).enumerate() {
+            let image = (!app.icon.is_empty())
+                .then(|| self.store.update(cx, |store, _| store.icon(&app.icon, &app.icon)))
+                .flatten();
+            let mute = entity.clone();
+            let set = entity.clone();
+            let name = app.name.clone();
+            section = section.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .pl(px(14.))
+                    .child(
+                        div()
+                            .id(ElementId::NamedInteger("cc-app-mute".into(), index as u64))
+                            .role(Role::Switch)
+                            .aria_label(format!("Mute {name}"))
+                            .aria_toggled(if app.muted { Toggled::True } else { Toggled::False })
+                            .track_focus(self.handle(Slot::AppMute(index as u8)))
+                            .border_1()
+                            .border_color(gpui::transparent_black())
+                            .focus_visible(move |s| s.border_color(ring))
+                            .relative()
+                            .flex_none()
+                            .size(px(26.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(t.metrics.control_radius))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(gpui::white().opacity(0.08)))
+                            .tooltip(tooltip(if app.muted { format!("Unmute {name}") } else { format!("Mute {name}") }))
+                            .on_click(move |_, _, cx| mute.update(cx, |this, cx| this.toggle_app_mute(index, cx)))
+                            .child(match image {
+                                Some(image) => img(ImageSource::Render(image))
+                                    .size(px(16.))
+                                    .flex_none()
+                                    .when(app.muted, |image| image.opacity(0.35))
+                                    .into_any_element(),
+                                None => icon(
+                                    if app.system { glyph::BELL } else { glyph::MUSIC },
+                                    14.,
+                                    hsla(if app.muted { t.color.text_secondary } else { t.color.text_body }),
+                                )
+                                .into_any_element(),
+                            })
+                            .when(app.muted, |button| {
+                                button.child(div().absolute().right(px(1.)).bottom(px(1.)).child(icon(
+                                    glyph::MUTED,
+                                    10.,
+                                    hsla(t.color.text_primary),
+                                )))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .px(px(4.))
+                                    .truncate()
+                                    .text_size(px(11.))
+                                    .text_color(hsla(if app.active {
+                                        t.color.text_body
+                                    } else {
+                                        t.color.text_secondary
+                                    }))
+                                    .child(name.clone()),
+                            )
+                            .child(slider(
+                                t,
+                                format!("cc-app-{index}"),
+                                self.handle(Slot::AppLevel(index as u8)),
+                                format!("{name} volume"),
+                                app.volume,
+                                if app.muted {
+                                    format!("{:.0}%, muted", app.volume * 100.)
+                                } else {
+                                    format!("{:.0}%", app.volume * 100.)
+                                },
+                                app.muted,
+                                move |value, _, cx| set.update(cx, |this, cx| this.set_app_volume(index, value, cx)),
+                            )),
+                    )
+                    .child(
+                        mono(t)
+                            .w(px(34.))
+                            .flex_none()
+                            .text_right()
+                            .text_size(px(11.))
+                            .text_color(hsla(t.color.text_secondary))
+                            .child(if app.muted { "mute".to_string() } else { format!("{:.0}", app.volume * 100.) }),
+                    ),
+            );
+        }
+        section
+    }
+
+    fn bt_panel(&self, t: &helios_theme::Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let entity = cx.entity();
+        let ring = hsla(t.color.accent_bright);
+        let row = |id: ElementId, slot: Slot| {
+            div()
+                .id(id)
+                .track_focus(self.handle(slot))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .focus_visible(move |s| s.border_color(ring))
+                .h(px(30.))
+                .px(px(6.))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .rounded(px(t.metrics.control_radius))
+                .cursor_pointer()
+                .hover(|s| s.bg(gpui::white().opacity(0.06)))
+        };
+        let label = |text: String, strong: bool| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(t.type_scale.label))
+                .text_color(hsla(if strong { t.color.text_primary } else { t.color.text_body }))
+                .child(text)
+        };
+        let quiet = |text: &'static str| {
+            div().px(px(6.)).text_size(px(11.)).text_color(hsla(t.color.text_secondary)).child(text)
+        };
+        let on = self.bluetooth == Some(true);
+        let radio = entity.clone();
+        let mut panel = section(t).child(
+            row("cc-bt-radio".into(), Slot::BtRadio)
+                .role(Role::Switch)
+                .aria_label("Bluetooth")
+                .aria_toggled(match (self.bluetooth_busy, on) {
+                    (true, _) => Toggled::Mixed,
+                    (false, true) => Toggled::True,
+                    (false, false) => Toggled::False,
+                })
+                .on_click(move |_, _, cx| radio.update(cx, |this, cx| this.toggle_bluetooth(cx)))
+                .child(label(if self.bluetooth_busy { "Switching…".into() } else { "Bluetooth".into() }, true))
+                .child(
+                    div()
+                        .w(px(30.))
+                        .h(px(16.))
+                        .p(px(2.))
+                        .flex()
+                        .when(on, |track| track.justify_end())
+                        .rounded_full()
+                        .bg(if on { hsla(t.color.accent) } else { gpui::white().opacity(0.14) })
+                        .child(div().size(px(12.)).rounded_full().bg(hsla(t.color.text_primary))),
+                ),
+        );
+        if on {
+            match &self.bt_devices {
+                None => panel = panel.child(quiet("Looking…")),
+                Some(list) if list.is_empty() => panel = panel.child(quiet("No paired devices. Pair one in Settings.")),
+                Some(_) => {}
+            }
+            for (index, device) in self.listed_bt_devices().iter().enumerate() {
+                let click = entity.clone();
+                let chosen = device.clone();
+                let switching = self.bt_switching.as_deref() == Some(device.container.as_str());
+                let state = match (switching, device.connected) {
+                    (true, true) => "Disconnecting…",
+                    (true, false) => "Connecting…",
+                    (false, true) => "Connected",
+                    (false, false) => "Not connected",
+                };
+                panel = panel.child(
+                    row(ElementId::NamedInteger("cc-bt-device".into(), index as u64), Slot::BtDevice(index as u8))
+                        .role(Role::Button)
+                        .aria_label(device.name.clone())
+                        .aria_description(state)
+                        .tooltip(tooltip(match (device.audio, device.connected) {
+                            (true, true) => format!("Disconnect {}", device.name),
+                            (true, false) => format!("Connect {}", device.name),
+                            (false, _) => "Bluetooth settings".to_string(),
+                        }))
+                        .on_click(move |_, _, cx| {
+                            let chosen = chosen.clone();
+                            click.update(cx, |this, cx| this.bt_device_clicked(chosen, cx))
+                        })
+                        .child(icon(
+                            if device.audio { glyph::HEADPHONES } else { glyph::BLUETOOTH },
+                            14.,
+                            hsla(if device.connected { t.color.accent_bright } else { t.color.text_body }),
+                        ))
+                        .child(label(device.name.clone(), device.connected))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(11.))
+                                .text_color(hsla(if device.connected {
+                                    t.color.accent_bright
+                                } else {
+                                    t.color.text_secondary
+                                }))
+                                .child(state),
+                        ),
+                );
+            }
+        }
+        panel
+            .child(
+                row("cc-bt-more".into(), Slot::BtMore)
+                    .role(Role::Link)
+                    .aria_label("Bluetooth settings")
+                    .on_click(|_, _, _| {
+                        let _ = win32::shell_open("ms-settings:bluetooth", None, None, None);
+                    })
+                    .child(div().flex_none().w(px(14.)).flex().justify_center().child(icon(
+                        glyph::CHEVRON,
+                        12.,
+                        hsla(t.color.text_secondary),
+                    )))
+                    .child(label("Pair a device and more…".into(), false)),
+            )
+            .into_any_element()
+    }
+
+    fn wifi_panel(&self, t: &helios_theme::Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let entity = cx.entity();
+        let ring = hsla(t.color.accent_bright);
+        let row = |id: ElementId, slot: Slot| {
+            div()
+                .id(id)
+                .track_focus(self.handle(slot))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .focus_visible(move |s| s.border_color(ring))
+                .h(px(30.))
+                .px(px(6.))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .rounded(px(t.metrics.control_radius))
+                .cursor_pointer()
+                .hover(|s| s.bg(gpui::white().opacity(0.06)))
+        };
+        let label = |text: String, strong: bool| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(t.type_scale.label))
+                .text_color(hsla(if strong { t.color.text_primary } else { t.color.text_body }))
+                .child(text)
+        };
+        let on = self.wifi_radio != Some(false);
+        let radio = entity.clone();
+        let mut panel = section(t).child(
+            row("cc-wifi-radio".into(), Slot::WifiRadio)
+                .role(Role::Switch)
+                .aria_label("Wi-Fi")
+                .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                .on_click(move |_, _, cx| radio.update(cx, |this, cx| this.toggle_wifi_radio(cx)))
+                .child(label(if self.wifi_busy { "Switching…".into() } else { "Wi-Fi".into() }, true))
+                .child(
+                    div()
+                        .w(px(30.))
+                        .h(px(16.))
+                        .p(px(2.))
+                        .flex()
+                        .when(on, |track| track.justify_end())
+                        .rounded_full()
+                        .bg(if on { hsla(t.color.accent) } else { gpui::white().opacity(0.14) })
+                        .child(div().size(px(12.)).rounded_full().bg(hsla(t.color.text_primary))),
+                ),
+        );
+        if on {
+            match &self.wifi_scan {
+                None => {
+                    panel = panel.child(
+                        div().px(px(6.)).text_size(px(11.)).text_color(hsla(t.color.text_secondary)).child("Looking…"),
+                    )
+                }
+                Some(crate::wifi::Scan::Denied) => {
+                    panel = panel.child(
+                        div()
+                            .px(px(6.))
+                            .text_size(px(11.))
+                            .text_color(hsla(t.color.text_secondary))
+                            .child("Windows lists networks only to apps with location access. Turn on \"Let desktop apps access your location\" in Location settings, or choose below."),
+                    )
+                }
+                Some(crate::wifi::Scan::NoAdapter) => {
+                    panel = panel.child(
+                        div()
+                            .px(px(6.))
+                            .text_size(px(11.))
+                            .text_color(hsla(t.color.text_secondary))
+                            .child("This PC has no Wi-Fi adapter."),
+                    )
+                }
+                Some(crate::wifi::Scan::Failed(error)) => {
+                    panel = panel.child(
+                        div()
+                            .px(px(6.))
+                            .text_size(px(11.))
+                            .text_color(hsla(t.color.text_secondary))
+                            .child(format!("Windows could not list networks (error {error}). Choose below.")),
+                    )
+                }
+                Some(crate::wifi::Scan::Networks(_)) => {}
+            }
+            for (index, network) in self.listed_networks().iter().enumerate() {
+                let join = entity.clone();
+                let chosen = network.clone();
+                let joining = self.joining.as_deref() == Some(network.ssid.as_str());
+                let state = if network.connected {
+                    "Connected"
+                } else if joining {
+                    "Connecting…"
+                } else if network.profile.is_some() {
+                    "Saved"
+                } else if network.secured {
+                    "Secured"
+                } else {
+                    "Open"
+                };
+                let signal = match crate::wifi::bars(network.signal) {
+                    3 => glyph::WIFI,
+                    2 => glyph::WIFI_HIGH,
+                    _ => glyph::WIFI_LOW,
+                };
+                panel = panel.child(
+                    row(ElementId::NamedInteger("cc-network".into(), index as u64), Slot::Network(index as u8))
+                        .role(Role::Button)
+                        .aria_label(network.ssid.clone())
+                        .aria_description(format!("{state}, signal {}%", network.signal))
+                        .tooltip(tooltip(if network.connected {
+                            "Connected".to_string()
+                        } else if network.profile.is_some() {
+                            format!("Connect to {}", network.ssid)
+                        } else {
+                            format!("Join {} in Windows' network list", network.ssid)
+                        }))
+                        .on_click(move |_, _, cx| {
+                            let chosen = chosen.clone();
+                            join.update(cx, |this, cx| this.join(chosen, cx))
+                        })
+                        .child(icon(
+                            signal,
+                            14.,
+                            hsla(if network.connected { t.color.accent_bright } else { t.color.text_body }),
+                        ))
+                        .child(label(network.ssid.clone(), network.connected))
+                        .when(network.secured, |row| row.child(icon(glyph::SECURE, 11., hsla(t.color.text_secondary))))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(11.))
+                                .text_color(hsla(if network.connected {
+                                    t.color.accent_bright
+                                } else {
+                                    t.color.text_secondary
+                                }))
+                                .child(state),
+                        ),
+                );
+            }
+        }
+        for (index, name) in self.vpns.iter().enumerate() {
+            panel = panel.child(
+                div()
+                    .id(ElementId::NamedInteger("cc-vpn".into(), index as u64))
+                    .role(Role::Label)
+                    .aria_label(format!("VPN {name}, connected"))
+                    .h(px(30.))
+                    .px(px(7.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(icon(glyph::SECURE, 14., hsla(t.color.accent_bright)))
+                    .child(label(format!("VPN · {name}"), true))
+                    .child(
+                        div().flex_none().text_size(px(11.)).text_color(hsla(t.color.accent_bright)).child("Connected"),
+                    ),
+            );
+        }
+        panel
+            .child(
+                row("cc-wifi-more".into(), Slot::WifiMore)
+                    .role(Role::Link)
+                    .aria_label("More networks in Windows")
+                    .on_click(|_, _, _| {
+                        let _ = win32::shell_open("ms-availablenetworks:", None, None, None);
+                    })
+                    .child(div().flex_none().w(px(14.)).flex().justify_center().child(icon(
+                        glyph::CHEVRON,
+                        12.,
+                        hsla(t.color.text_secondary),
+                    )))
+                    .child(label("More networks and VPN…".into(), false)),
+            )
+            .into_any_element()
+    }
+}
+
 impl Render for ControlCenter {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.open {
@@ -844,21 +1981,36 @@ impl Render for ControlCenter {
                     )
             }));
 
+        let connected_device = self.listed_bt_devices().iter().find(|d| d.connected).map(|d| d.name.clone());
         let bluetooth_state = match (self.bluetooth, self.bluetooth_busy) {
-            (_, true) => "Switching…",
-            (Some(true), _) => "On",
-            (Some(false), _) => "Off",
-            (None, _) => "Settings",
+            (_, true) => "Switching…".to_string(),
+            (Some(true), _) => connected_device.unwrap_or_else(|| "On".into()),
+            (Some(false), _) => "Off".into(),
+            (None, _) => "Settings".into(),
         };
         let toggle_bluetooth = entity.clone();
         let toggle_window = self.store.clone();
         let mut tiles = vec![
-            tile(&t, "cc-wifi", self.handle(Slot::WiFi), glyph::WIFI, "Wi-Fi", "Networks", false)
-                .tooltip(tooltip("Choose a network"))
-                .on_click(|_, _, _| {
-                    let _ = win32::shell_open("ms-availablenetworks:", None, None, None);
-                })
-                .into_any_element(),
+            tile(
+                &t,
+                "cc-wifi",
+                self.handle(Slot::WiFi),
+                if self.wifi_radio == Some(false) { glyph::WIFI_OFF } else { glyph::WIFI },
+                "Wi-Fi",
+                match (self.wifi_radio, &self.wifi_name) {
+                    (Some(false), _) => "Off".to_string(),
+                    (_, Some(name)) => name.clone(),
+                    (_, None) => "Not connected".to_string(),
+                },
+                self.wifi_radio != Some(false) && self.wifi_name.is_some(),
+            )
+            .aria_expanded(self.wifi_open)
+            .tooltip(tooltip("Networks"))
+            .on_click({
+                let panel = entity.clone();
+                move |_, _, cx| panel.update(cx, |this, cx| this.toggle_wifi_panel(cx))
+            })
+            .into_any_element(),
             tile(
                 &t,
                 "cc-bluetooth",
@@ -868,16 +2020,18 @@ impl Render for ControlCenter {
                 bluetooth_state,
                 self.bluetooth == Some(true),
             )
-            // A switch whenever the radio is known, mid-change too, so a screen reader keeps the same control under the
-            // user: switching reads as mixed (indeterminate) until the radio settles. No radio: a button to Settings.
-            .when_some(self.bluetooth, |tile, on| {
-                tile.role(Role::Switch).aria_toggled(match (self.bluetooth_busy, on) {
-                    (true, _) => Toggled::Mixed,
-                    (false, true) => Toggled::True,
-                    (false, false) => Toggled::False,
+            // The tile opens the Bluetooth panel (its switch, the paired devices); with no radio, Settings.
+            .aria_expanded(self.bt_open)
+            .tooltip(tooltip("Bluetooth devices"))
+            .on_click(move |_, _, cx| {
+                toggle_bluetooth.update(cx, |this, cx| {
+                    if this.bluetooth.is_some() {
+                        this.toggle_bt_panel(cx);
+                    } else {
+                        this.toggle_bluetooth(cx);
+                    }
                 })
             })
-            .on_click(move |_, _, cx| toggle_bluetooth.update(cx, |this, cx| this.toggle_bluetooth(cx)))
             .into_any_element(),
             tile(
                 &t,
@@ -908,6 +2062,91 @@ impl Render for ControlCenter {
                     .into_any_element(),
             ),
         }
+
+        let (mic_glyph, mic_state, mic_on) = match (self.microphone, self.microphone_busy) {
+            (Some(true), _) => (glyph::MIC_OFF, "Muted", false),
+            (Some(false), true) => (glyph::MIC, "Switching…", true),
+            (Some(false), false) => (glyph::MIC, "On", true),
+            (None, _) => (glyph::MIC_OFF, "No microphone", false),
+        };
+        let toggle_mic = entity.clone();
+        tiles.push(
+            tile(&t, "cc-microphone", self.handle(Slot::Microphone), mic_glyph, "Microphone", mic_state, mic_on)
+                .when_some(self.microphone, |tile, muted| {
+                    tile.role(Role::Switch).aria_toggled(if muted { Toggled::False } else { Toggled::True })
+                })
+                .tooltip(tooltip(if self.microphone == Some(true) {
+                    "Unmute the microphone"
+                } else {
+                    "Mute the microphone"
+                }))
+                .on_click(move |_, _, cx| toggle_mic.update(cx, |this, cx| this.toggle_microphone(cx)))
+                .into_any_element(),
+        );
+        let tiling = self.store.read(cx).state.tiling;
+        let waiting = self.store.read(cx).tiling_waiting;
+        let toggle_tiling = self.store.clone();
+        tiles.push(
+            tile(
+                &t,
+                "cc-tiling",
+                self.handle(Slot::Tiling),
+                glyph::TILING,
+                "Tiling",
+                if waiting {
+                    "Waiting for the hub"
+                } else if tiling {
+                    "On (Ctrl+Alt+Win)"
+                } else {
+                    "Off"
+                },
+                tiling,
+            )
+            .role(Role::Switch)
+            .aria_toggled(if tiling { Toggled::True } else { Toggled::False })
+            .tooltip(tooltip("Tile app windows: a main window and a stack"))
+            .on_click(move |_, _, cx| toggle_tiling.update(cx, |store, cx| store.toggle_tiling(cx)))
+            .into_any_element(),
+        );
+        if let Some(hdr) = self.hdr.filter(|s| s.supported()) {
+            let toggle_hdr = entity.clone();
+            tiles.push(
+                tile(
+                    &t,
+                    "cc-hdr",
+                    self.handle(Slot::Hdr),
+                    glyph::MONITOR,
+                    "HDR",
+                    if self.hdr_busy { "Switching…" } else { hdr.describe() },
+                    hdr.on > 0,
+                )
+                .role(Role::Switch)
+                .aria_toggled(if hdr.all_on() { Toggled::True } else { Toggled::False })
+                .tooltip(tooltip("High dynamic range on HDR displays, for games and video"))
+                .on_click(move |_, _, cx| toggle_hdr.update(cx, |this, cx| this.toggle_hdr(cx)))
+                .into_any_element(),
+            );
+        }
+        if let Some(mode) = self.power_mode {
+            let cycle_mode = entity.clone();
+            tiles.push(
+                tile(
+                    &t,
+                    "cc-power-mode",
+                    self.handle(Slot::PowerMode),
+                    glyph::BOLT,
+                    "Power mode",
+                    mode.label(),
+                    mode == crate::power_mode::Mode::Performance,
+                )
+                .tooltip(tooltip("Balanced, best performance or best power efficiency"))
+                .on_click(move |_, _, cx| cycle_mode.update(cx, |this, cx| this.cycle_power_mode(cx)))
+                .into_any_element(),
+            );
+        }
+
+        let wifi_panel = self.wifi_open.then(|| self.wifi_panel(&t, cx));
+        let bt_panel = self.bt_open.then(|| self.bt_panel(&t, cx));
 
         let mut sliders = section(&t);
         if self.audio_unconfirmed {
@@ -980,6 +2219,113 @@ impl Render for ControlCenter {
                             }),
                     ),
             );
+        }
+        if self.audio.is_some() && !self.outputs.is_empty() {
+            let current = self.outputs.iter().find(|d| d.default).map(|d| d.name.clone());
+            let several = self.outputs.len() > 1;
+            let open = self.outputs_open && several;
+            let toggle = entity.clone();
+            sliders = sliders.child(
+                div()
+                    .id("cc-output")
+                    .role(Role::Button)
+                    .aria_label("Output")
+                    .aria_description(current.clone().unwrap_or_default())
+                    .aria_expanded(open)
+                    .track_focus(self.handle(Slot::Output))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .focus_visible(move |s| s.border_color(ring))
+                    .h(px(28.))
+                    .px(px(4.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .rounded(px(t.metrics.control_radius))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(gpui::white().opacity(0.06)))
+                    .tooltip(tooltip(if several { "Choose where sound plays" } else { "Sound settings" }))
+                    .on_click(move |_, _, cx| {
+                        toggle.update(cx, |this, cx| {
+                            if this.outputs.len() > 1 {
+                                this.outputs_open = !this.outputs_open;
+                                cx.notify();
+                            } else {
+                                let _ = win32::shell_open("ms-settings:sound", None, None, None);
+                            }
+                        })
+                    })
+                    .child(div().flex_none().w(px(18.)).flex().justify_center().child(icon(
+                        glyph::HEADPHONES,
+                        14.,
+                        hsla(t.color.text_body),
+                    )))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(t.type_scale.label))
+                            .text_color(hsla(t.color.text_body))
+                            .child(current.unwrap_or_else(|| "Choose an output".into())),
+                    )
+                    .when(several, |row| {
+                        row.child(div().flex_none().child(icon(
+                            if open { glyph::TRAY } else { glyph::CHEVRON },
+                            13.,
+                            hsla(t.color.text_secondary),
+                        )))
+                    }),
+            );
+            if open {
+                for (index, device) in self.outputs.iter().take(usize::from(DEVICES)).enumerate() {
+                    let choose = entity.clone();
+                    let id = device.id.clone();
+                    sliders = sliders.child(
+                        div()
+                            .id(ElementId::NamedInteger("cc-device".into(), index as u64))
+                            .role(Role::RadioButton)
+                            .aria_label(device.name.clone())
+                            .aria_toggled(if device.default { Toggled::True } else { Toggled::False })
+                            .track_focus(self.handle(Slot::Device(index as u8)))
+                            .border_1()
+                            .border_color(gpui::transparent_black())
+                            .focus_visible(move |s| s.border_color(ring))
+                            .h(px(28.))
+                            .pl(px(32.))
+                            .pr(px(6.))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .rounded(px(t.metrics.control_radius))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(gpui::white().opacity(0.06)))
+                            .on_click(move |_, _, cx| {
+                                let id = id.clone();
+                                choose.update(cx, |this, cx| this.choose_output(id, cx))
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(t.type_scale.label))
+                                    .text_color(hsla(if device.default {
+                                        t.color.text_primary
+                                    } else {
+                                        t.color.text_secondary
+                                    }))
+                                    .child(device.name.clone()),
+                            )
+                            .when(device.default, |row| {
+                                row.child(icon(glyph::CHECK, 13., hsla(t.color.accent_bright)))
+                            }),
+                    );
+                }
+            }
+        }
+        if self.audio.is_some() && !self.apps.is_empty() {
+            sliders = self.app_rows(sliders, &t, cx);
         }
         if let Some(percent) = self.brightness {
             let set = entity.clone();
@@ -1096,6 +2442,9 @@ impl Render for ControlCenter {
                         .tab_group()
                         .occlude()
                         .w(px(WIDTH))
+                        // Open lists can make it taller than a small screen: it scrolls instead.
+                        .max_h(viewport.height - px(m.top_bar_height + 6. + 8.))
+                        .overflow_y_scroll()
                         .p(px(12.))
                         .flex()
                         .flex_col()
@@ -1115,6 +2464,8 @@ impl Render for ControlCenter {
                         })
                         .child(header)
                         .child(div().flex().flex_wrap().gap(px(8.)).children(tiles))
+                        .children(wifi_panel)
+                        .children(bt_panel)
                         .when(has_sliders, |this| this.child(sliders))
                         .child(div().h(px(1.)).bg(hsla(t.color.divider)))
                         .child(links)
@@ -1148,6 +2499,51 @@ fn parse_slider_percent(data: &gpui::accesskit::ActionData) -> Option<f32> {
 mod tests {
     use super::*;
     use gpui::accesskit::ActionData;
+
+    #[test]
+    fn an_app_edit_replaces_only_the_same_kind_for_the_same_app() {
+        let volume = |pids: Vec<u32>, level| AppEdit::Volume(pids, false, level);
+        assert!(volume(vec![1], 0.5).supersedes(&volume(vec![1], 0.2)), "a drag keeps its latest value");
+        assert!(!volume(vec![2], 0.5).supersedes(&volume(vec![1], 0.2)), "another app's volume stays queued");
+        assert!(!volume(vec![1], 0.5).supersedes(&AppEdit::Mute(vec![1], false, true)), "a mute stays queued");
+        assert!(!AppEdit::Volume(vec![1], true, 0.5).supersedes(&volume(vec![1], 0.2)), "System sounds is its own row");
+    }
+
+    #[test]
+    fn a_read_started_before_an_edit_is_out_of_date() {
+        let mut generation = Generations::default();
+        let read = generation.begin_refresh(false).unwrap();
+        generation.edit += 1;
+        assert_ne!(generation, read);
+        assert_eq!(generation.begin_refresh(true), None, "no read while a write runs");
+        let newer = generation.begin_refresh(false).unwrap();
+        assert_eq!(generation, newer);
+    }
+
+    #[test]
+    fn every_stop_has_its_own_focus_handle() {
+        let all = slots(
+            &[Slot::Hdr, Slot::PowerMode],
+            true,
+            true,
+            Some(usize::from(DEVICES)),
+            Some(usize::from(NETWORKS)),
+            Some(usize::from(APPS)),
+            Some(usize::from(BT_DEVICES)),
+        );
+        let mut indices: Vec<usize> = all.iter().map(|slot| slot.index()).collect();
+        assert_eq!(all.len(), SLOTS, "with everything open, every handle is a stop");
+        indices.sort_unstable();
+        indices.dedup();
+        assert_eq!(indices.len(), SLOTS);
+        assert!(indices.iter().all(|&index| index < SLOTS));
+        let apps = slots(&[], true, false, None, None, Some(2), None);
+        let position = apps.iter().position(|slot| *slot == Slot::Apps).unwrap();
+        assert_eq!(
+            apps[position..position + 5],
+            [Slot::Apps, Slot::AppMute(0), Slot::AppLevel(0), Slot::AppMute(1), Slot::AppLevel(1)]
+        );
+    }
 
     #[test]
     fn tab_cycles_and_wraps() {

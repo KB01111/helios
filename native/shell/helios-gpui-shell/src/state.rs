@@ -18,6 +18,32 @@ pub const MAX_PINNED_FOLDERS: usize = 12;
 pub struct SharedProjects {
     pub projects: Vec<SharedProject>,
     pub coding_app: Option<CodingApp>,
+    /// The hub's workspaces that are not projects: the desktops in the dock.
+    #[serde(default)]
+    pub workspaces: Vec<SharedWorkspace>,
+}
+
+/// A workspace from the hub: a named set of apps, folders and sites, shown as a desktop in the dock.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct SharedWorkspace {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub items: Vec<SharedItem>,
+    /// The plugins whose commands the workspace includes; their `workspace` widgets show on its desktop.
+    #[serde(default)]
+    pub plugins: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct SharedItem {
+    /// `app`, `folder` or `website`.
+    pub kind: String,
+    pub title: String,
+    /// What it matches among the installed apps: an AppUserModelID or a program's path.
+    pub target: String,
+    /// What opening it runs: a path, an address, or a `shell:AppsFolder` or `steam:` link.
+    pub launch: String,
 }
 
 #[derive(Deserialize)]
@@ -86,6 +112,8 @@ pub struct ShellState {
     pub quick_access_shortcut: String,
     /// What a lone tap of the Windows key does (see `winkey.rs`). Read at start.
     pub win_key: crate::winkey::WinKeyMode,
+    /// When the Helios tray shows the apps' notification-area icons in the bar (see `tray.rs`). Read at start.
+    pub tray_icons: crate::tray::TrayMode,
     /// Hide Explorer's taskbar and keep maximized apps between the Helios bar and dock while the shell is the
     /// full-screen desktop (see `takeover.rs`).
     pub replace_taskbar: bool,
@@ -103,6 +131,9 @@ pub struct ShellState {
     pub code_browser: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub code_ai: String,
+    /// The workspace whose items the desktop shows (a hub workspace id); none: the apps pinned to the desktop.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
 }
 
 impl Default for ShellState {
@@ -119,6 +150,7 @@ impl Default for ShellState {
             wallpaper: WallpaperSource::default(),
             quick_access_shortcut: crate::hotkey::DEFAULT.into(),
             win_key: crate::winkey::WinKeyMode::default(),
+            tray_icons: crate::tray::TrayMode::default(),
             replace_taskbar: false,
             takeover_failures: 0,
             tiling: false,
@@ -126,6 +158,7 @@ impl Default for ShellState {
             code_editor: String::new(),
             code_browser: String::new(),
             code_ai: String::new(),
+            workspace: None,
         }
     }
 }

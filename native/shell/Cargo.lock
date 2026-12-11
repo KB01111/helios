@@ -2176,6 +2176,7 @@ dependencies = [
  "smallvec",
  "tokio",
  "windows",
+ "windows-collections",
  "windows-core",
 ]
 

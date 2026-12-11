@@ -119,11 +119,10 @@ mod hook {
         VIRTUAL_KEY,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, FindWindowW, GetForegroundWindow, GetMessageW, HC_ACTION, IsWindowVisible, KBDLLHOOKSTRUCT,
-        LLKHF_INJECTED, MSG, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_APP,
-        WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+        CallNextHookEx, GetForegroundWindow, GetMessageW, HC_ACTION, IsWindowVisible, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
+        MSG, PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_APP, WM_KEYDOWN, WM_KEYUP,
+        WM_SYSKEYDOWN, WM_SYSKEYUP,
     };
-    use windows::core::{PCWSTR, w};
 
     const WM_TAP: u32 = WM_APP + 0x57;
 
@@ -219,7 +218,7 @@ mod hook {
 
     fn taskbar_visible() -> bool {
         // SAFETY: a window lookup and a visibility query.
-        unsafe { FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()).is_ok_and(|bar| IsWindowVisible(bar).as_bool()) }
+        crate::tray::explorer_tray().is_some_and(|bar| unsafe { IsWindowVisible(bar).as_bool() })
     }
 
     fn send(keys: &[(u16, bool)]) {

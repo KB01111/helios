@@ -6,17 +6,29 @@
 //! two talk over `\\.\pipe\helios-shell-ipc-<SID>` and share `theme.json`. See docs/architecture/gpui-shell.md.
 
 mod access;
+mod bluetooth;
+mod calc;
 mod clock;
+mod controller;
 mod crash;
 mod displays;
+mod edge;
+mod file_search;
+mod focus;
 mod fonts;
+mod hdr;
 mod hotkey;
 mod icons;
 mod ipc;
+mod keyboard;
 mod media;
+mod mixer;
+mod notifications;
 mod occlusion;
 mod palette;
+mod plugins;
 mod power;
+mod power_mode;
 mod quick;
 mod session;
 mod state;
@@ -26,9 +38,13 @@ mod takeover;
 mod theme;
 mod tiler;
 mod tiler_win32;
+mod touch;
+mod tray;
 mod views;
+mod vpn;
 mod wallpaper;
 mod widget_grid;
+mod wifi;
 mod win32;
 mod winkey;
 mod zorder;
@@ -194,6 +210,20 @@ fn start_quick_access(store: &gpui::Entity<store::Store>, cx: &mut App) {
 /// A lone Win tap opens Quick Access where Windows' Start would have nowhere to belong (see `winkey.rs`).
 /// Power status broadcasts reach the shell window's subclass (`zorder.rs`), which forwards them here.
 fn start_power(store: &gpui::Entity<store::Store>, cx: &mut App) {
+    if let Some(mut levels) = power::subscribe_brightness() {
+        if let Some(hwnd) = store.read(cx).hwnd {
+            power::register_brightness(hwnd);
+        }
+        let weak = store.downgrade();
+        cx.spawn(async move |cx| {
+            while let Some(level) = levels.next().await {
+                if weak.update(cx, |store, cx| store.brightness_changed(level, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
     let Some(mut changes) = power::subscribe() else { return };
     let weak = store.downgrade();
     cx.spawn(async move |cx| {
@@ -230,6 +260,87 @@ fn start_return_to_windows(store: &gpui::Entity<store::Store>, cx: &mut App) {
             hotkey::RETURN_TO_WINDOWS_LABEL
         ),
     }
+}
+
+/// The notification area while Explorer's taskbar is hidden (`tray.rs`): a thread that engages and lets go on its
+/// own and sends the icons to the bar.
+/// Input language changes reach the shell window as shell hook messages (`keyboard.rs`).
+fn start_keyboard(store: &gpui::Entity<store::Store>, cx: &mut App) {
+    let Some(mut layouts) = keyboard::subscribe() else { return };
+    let Some(hwnd) = store.read(cx).hwnd else { return };
+    keyboard::register(hwnd);
+    store.update(cx, |store, cx| store.layout_changed(keyboard::current(), false, cx));
+    let weak = store.downgrade();
+    cx.spawn(async move |cx| {
+        while let Some(layout) = layouts.next().await {
+            if weak.update(cx, |store, cx| store.layout_changed(layout, true, cx)).is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
+/// Reads the controller while the shell is in front and turns its presses into the keys the views answer to.
+fn start_controller(store: &gpui::Entity<store::Store>, window: gpui::AnyWindowHandle, cx: &mut App) {
+    let weak = store.downgrade();
+    cx.spawn(async move |cx| {
+        let mut pad = controller::Pad::default();
+        let mut in_front = false;
+        loop {
+            let Ok(hwnd) = weak.read_with(cx, |store, _| store.hwnd) else { break };
+            let front = hwnd.is_some_and(win32::is_foreground);
+            if front != in_front {
+                in_front = front;
+                pad.reset();
+            }
+            let state = if front { controller::read() } else { None };
+            let wait = match state {
+                Some(_) => controller::ACTIVE,
+                None if front => controller::DISCOVERY,
+                None => controller::BACKGROUND,
+            };
+            if let Some((buttons, x, y)) = state {
+                for input in pad.step(buttons, x, y, std::time::Instant::now()) {
+                    let _ = match input {
+                        controller::Input::Key(key) => cx.update_window(window, |_, window, cx| {
+                            if let Ok(keystroke) = gpui::Keystroke::parse(key) {
+                                window.dispatch_keystroke(keystroke, cx);
+                            }
+                        }),
+                        controller::Input::QuickAccess => weak.update(cx, |store, cx| {
+                            let open = !store.palette_open;
+                            store.set_palette(open, cx);
+                        }),
+                        controller::Input::ControlCenter => weak.update(cx, |store, cx| store.open_control_center(cx)),
+                    };
+                }
+            }
+            cx.background_executor().timer(wait).await;
+        }
+    })
+    .detach();
+}
+
+fn start_tray(store: &gpui::Entity<store::Store>, cx: &mut App) {
+    let (snapshots, mut changes) = unbounded::<tray::TraySnapshot>();
+    let mode = store.read(cx).state.tray_icons;
+    match tray::start(mode, snapshots) {
+        Ok(thread) => store.update(cx, |store, _| store.tray_thread = Some(thread)),
+        Err(error) => {
+            eprintln!("helios-gpui-shell: the tray could not start ({error})");
+            return;
+        }
+    }
+    let weak = store.downgrade();
+    cx.spawn(async move |cx| {
+        while let Some(snapshot) = changes.next().await {
+            if weak.update(cx, |store, cx| store.tray_changed(snapshot, cx)).is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
 }
 
 fn start_win_key(store: &gpui::Entity<store::Store>, cx: &mut App) {
@@ -412,17 +523,23 @@ fn main() {
             });
             cx.new(|cx| views::HomeView::new(store_for_window.clone(), window, cx))
         });
-        if let Err(error) = window {
-            eprintln!("helios-gpui-shell: cannot open the window: {error}");
-            cx.quit();
-            return;
-        }
+        let window = match window {
+            Ok(window) => window,
+            Err(error) => {
+                eprintln!("helios-gpui-shell: cannot open the window: {error}");
+                cx.quit();
+                return;
+            }
+        };
         // Keep the WinEvent hooks alive for the life of the app.
         std::mem::forget(window_events);
         start_quick_access(&store, cx);
         start_win_key(&store, cx);
         start_return_to_windows(&store, cx);
         start_power(&store, cx);
+        start_tray(&store, cx);
+        start_keyboard(&store, cx);
+        start_controller(&store, window.into(), cx);
         displays::start(&store, cx);
         // `HELIOS_SHELL_OPEN=quick-access` opens Quick Access at start, for screenshots and checks.
         if std::env::var("HELIOS_SHELL_OPEN").is_ok_and(|v| v == "quick-access") {

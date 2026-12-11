@@ -32,6 +32,21 @@ pub struct VolumeChange {
 /// The event context Helios passes with its own volume writes, so its watcher can tell them apart.
 pub const HELIOS_AUDIO_CONTEXT: u128 = 0x6b1f_0e52_8f0a_4d0c_9a51_4e8e_3c1d_2a77;
 
+/// A speaker, headset or other output Windows can play to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputDevice {
+    /// The endpoint id (`{0.0.0.00000000}.{…}`), stable across restarts.
+    pub id: String,
+    pub name: String,
+    /// The default device for apps (the console role).
+    pub default: bool,
+}
+
+/// The default device first, then the rest by name, so the list reads the same each time it opens.
+pub fn sort_outputs(devices: &mut [OutputDevice]) {
+    devices.sort_by(|a, b| b.default.cmp(&a.default).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Battery {
     pub percent: u8,
@@ -88,18 +103,21 @@ mod imp {
     use std::process::Command;
 
     use windows::Devices::Radios::{Radio, RadioAccessStatus, RadioKind, RadioState};
+    use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::Foundation::PROPERTYKEY;
     use windows::Win32::Media::Audio::Endpoints::{
         IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
     };
     use windows::Win32::Media::Audio::{
-        AUDIO_VOLUME_NOTIFICATION_DATA, DEVICE_STATE, EDataFlow, ERole, IMMDeviceEnumerator, IMMNotificationClient,
-        IMMNotificationClient_Impl, MMDeviceEnumerator, eConsole, eRender,
+        AUDIO_VOLUME_NOTIFICATION_DATA, DEVICE_STATE, DEVICE_STATE_ACTIVE, EDataFlow, ERole, IMMDevice,
+        IMMDeviceEnumerator, IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator, eCapture,
+        eCommunications, eConsole, eMultimedia, eRender,
     };
     use windows::Win32::System::Com::{
         CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
     };
+    use windows::Win32::System::Com::{CoTaskMemFree, STGM_READ};
     use windows::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
     };
@@ -107,9 +125,12 @@ mod imp {
     use windows::Win32::System::Threading::{
         OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
     };
-    use windows::core::{GUID, PCWSTR, PWSTR, implement};
+    use windows::core::{GUID, HSTRING, PCWSTR, PWSTR, implement};
 
-    use super::{Battery, HELIOS_AUDIO_CONTEXT, VolumeChange, battery_from, g_helper_candidates, is_g_helper};
+    use super::{
+        Battery, HELIOS_AUDIO_CONTEXT, OutputDevice, VolumeChange, battery_from, g_helper_candidates, is_g_helper,
+        sort_outputs,
+    };
 
     const CONTEXT: GUID = GUID::from_u128(HELIOS_AUDIO_CONTEXT);
     /// Serializes Core Audio mute/volume writes and read-modify-write mute toggles across background workers.
@@ -388,6 +409,170 @@ mod imp {
         }
     }
 
+    fn devices() -> windows::core::Result<IMMDeviceEnumerator> {
+        // SAFETY: plain COM activation.
+        unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
+    }
+
+    fn device_id(device: &IMMDevice) -> Option<String> {
+        // SAFETY: the id string is ours to free.
+        unsafe {
+            let id = device.GetId().ok()?;
+            let text = id.to_string().ok();
+            CoTaskMemFree(Some(id.0 as *const _));
+            text
+        }
+    }
+
+    fn device_name(device: &IMMDevice) -> Option<String> {
+        // SAFETY: reads one property from the device's store.
+        unsafe {
+            let store = device.OpenPropertyStore(STGM_READ).ok()?;
+            let value = store.GetValue(&PKEY_Device_FriendlyName).ok()?;
+            let name = value.to_string();
+            (!name.is_empty()).then_some(name)
+        }
+    }
+
+    /// The active outputs, default first.
+    pub fn output_devices() -> Vec<OutputDevice> {
+        with_mta(|| {
+            let Ok(devices) = devices() else { return Vec::new() };
+            // SAFETY: enumerates active render endpoints.
+            let default =
+                unsafe { devices.GetDefaultAudioEndpoint(eRender, eConsole) }.ok().and_then(|d| device_id(&d));
+            let Ok(collection) = (unsafe { devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) }) else {
+                return Vec::new();
+            };
+            let count = unsafe { collection.GetCount() }.unwrap_or(0);
+            let mut outputs: Vec<OutputDevice> = (0..count.min(32))
+                .filter_map(|index| {
+                    // SAFETY: an index inside the collection's count.
+                    let device = unsafe { collection.Item(index) }.ok()?;
+                    let id = device_id(&device)?;
+                    let name = device_name(&device).unwrap_or_else(|| "Audio device".into());
+                    Some(OutputDevice { default: default.as_deref() == Some(id.as_str()), id, name })
+                })
+                .collect();
+            sort_outputs(&mut outputs);
+            outputs
+        })
+    }
+
+    /// Windows' own (undocumented, stable since Windows 7) interface for choosing the default endpoint, as the sound
+    /// flyout and Settings use it. Only `SetDefaultEndpoint` is called; the slots before it keep the vtable in order.
+    mod policy_config {
+        #![allow(non_snake_case)]
+        use windows::Win32::Foundation::PROPERTYKEY;
+        use windows::Win32::Media::Audio::ERole;
+        use windows::core::{HRESULT, IUnknown, IUnknown_Vtbl, PCWSTR, interface};
+
+        #[interface("f8679f50-850a-41cf-9c72-430f290290c8")]
+        pub unsafe trait IPolicyConfig: IUnknown {
+            fn GetMixFormat(&self, device: PCWSTR, format: *mut *mut core::ffi::c_void) -> HRESULT;
+            fn GetDeviceFormat(&self, device: PCWSTR, default: i32, format: *mut *mut core::ffi::c_void) -> HRESULT;
+            fn ResetDeviceFormat(&self, device: PCWSTR) -> HRESULT;
+            fn SetDeviceFormat(
+                &self,
+                device: PCWSTR,
+                endpoint: *mut core::ffi::c_void,
+                mix: *mut core::ffi::c_void,
+            ) -> HRESULT;
+            fn GetProcessingPeriod(&self, device: PCWSTR, default: i32, period: *mut i64, minimum: *mut i64)
+            -> HRESULT;
+            fn SetProcessingPeriod(&self, device: PCWSTR, period: *mut i64) -> HRESULT;
+            fn GetShareMode(&self, device: PCWSTR, mode: *mut core::ffi::c_void) -> HRESULT;
+            fn SetShareMode(&self, device: PCWSTR, mode: *mut core::ffi::c_void) -> HRESULT;
+            fn GetPropertyValue(
+                &self,
+                device: PCWSTR,
+                fx_store: i32,
+                key: *const PROPERTYKEY,
+                value: *mut core::ffi::c_void,
+            ) -> HRESULT;
+            fn SetPropertyValue(
+                &self,
+                device: PCWSTR,
+                fx_store: i32,
+                key: *const PROPERTYKEY,
+                value: *mut core::ffi::c_void,
+            ) -> HRESULT;
+            fn SetDefaultEndpoint(&self, device: PCWSTR, role: ERole) -> HRESULT;
+            fn SetEndpointVisibility(&self, device: PCWSTR, visible: i32) -> HRESULT;
+        }
+
+        /// # Safety
+        /// `device` must be a NUL-terminated endpoint id.
+        pub unsafe fn set_default(policy: &IPolicyConfig, device: PCWSTR, role: ERole) -> HRESULT {
+            // SAFETY: the caller passes a valid id; the policy object is live.
+            unsafe { policy.SetDefaultEndpoint(device, role) }
+        }
+    }
+    use policy_config::IPolicyConfig;
+
+    const POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
+
+    /// Makes `id` the default output for every role, as choosing it in Windows' sound flyout does. `false` when
+    /// Windows refused or the interface is missing (the Control Center then sends you to Sound settings).
+    pub fn set_default_output(id: &str) -> bool {
+        with_mta(|| {
+            // SAFETY: COM activation of Windows' policy object, then calls with a live, NUL-terminated id.
+            unsafe {
+                let Ok(policy) = CoCreateInstance::<_, IPolicyConfig>(&POLICY_CONFIG_CLIENT, None, CLSCTX_ALL) else {
+                    return false;
+                };
+                let id = HSTRING::from(id);
+                [eConsole, eMultimedia, eCommunications]
+                    .into_iter()
+                    .all(|role| policy_config::set_default(&policy, PCWSTR(id.as_ptr()), role).is_ok())
+            }
+        })
+    }
+
+    /// The default microphones' mute states: the console one (most apps) and the communications one (calls), each
+    /// once when they are the same device.
+    fn microphone_states(devices: &IMMDeviceEnumerator, set: Option<bool>) -> Vec<bool> {
+        let mut seen = Vec::new();
+        let mut states = Vec::new();
+        for role in [eConsole, eCommunications] {
+            // SAFETY: activation, a setter and a getter on the default capture endpoints.
+            unsafe {
+                let Ok(mic) = devices.GetDefaultAudioEndpoint(eCapture, role) else { continue };
+                let id = mic.GetId().ok().and_then(|id| id.to_string().ok());
+                if id.is_some() && seen.contains(&id) {
+                    continue;
+                }
+                seen.push(id);
+                let Ok(volume) = mic.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) else { continue };
+                if let Some(muted) = set {
+                    let _ = volume.SetMute(muted, &CONTEXT);
+                }
+                if let Ok(muted) = volume.GetMute() {
+                    states.push(muted.as_bool());
+                }
+            }
+        }
+        states
+    }
+
+    /// Whether the default microphone is muted: true only when every default microphone (console and
+    /// communications) is. `None` when there is none.
+    pub fn microphone_muted() -> Option<bool> {
+        with_mta(|| {
+            let states = microphone_states(&devices().ok()?, None);
+            (!states.is_empty()).then(|| states.iter().all(|&muted| muted))
+        })
+    }
+
+    /// Mutes or unmutes the default microphone (and the default communications one, which calls use). Returns the
+    /// confirmed state, read back the way [`microphone_muted`] reads it: muted only when both are.
+    pub fn set_microphone_muted(muted: bool) -> Option<bool> {
+        with_mta(|| {
+            let states = microphone_states(&devices().ok()?, Some(muted));
+            (!states.is_empty()).then(|| states.iter().all(|&muted| muted))
+        })
+    }
+
     fn bluetooth_radio() -> Option<Radio> {
         if Radio::RequestAccessAsync().ok()?.join().ok()? != RadioAccessStatus::Allowed {
             return None;
@@ -517,6 +702,29 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn reading_outputs_and_the_microphone_never_fails() {
+        // Read-only: lists what this PC has (a CI runner may have nothing) without changing any device.
+        let outputs = output_devices();
+        assert!(outputs.iter().filter(|d| d.default).count() <= 1);
+        assert!(outputs.iter().all(|d| !d.id.is_empty() && !d.name.is_empty()));
+        eprintln!(
+            "outputs: {:?}; microphone muted: {:?}",
+            outputs.iter().map(|d| (&d.name, d.default)).collect::<Vec<_>>(),
+            microphone_muted()
+        );
+    }
+
+    #[test]
+    fn outputs_list_the_default_first_then_by_name() {
+        let device = |name: &str, default| OutputDevice { id: name.into(), name: name.into(), default };
+        let mut list = vec![device("speakers", false), device("Headset", true), device("Monitor", false)];
+        sort_outputs(&mut list);
+        let names: Vec<&str> = list.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, ["Headset", "Monitor", "speakers"]);
+    }
 
     #[test]
     fn segments_step_in_fives() {
