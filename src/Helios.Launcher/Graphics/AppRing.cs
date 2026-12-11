@@ -50,6 +50,10 @@ internal sealed class AppRing : ISwitcherView
     private readonly CompositionColorGradientStop _plateStopMid;
     private readonly CompositionColorGradientStop _plateStopEdge;
     private readonly CompositionEllipseGeometry _plateRimGeometry;
+    private readonly CompositionColorGradientStop _rimStopTop;
+    private readonly CompositionColorGradientStop _rimStopMid;
+    private readonly CompositionColorGradientStop _rimStopEdge;
+    private readonly CompositionColorBrush _hubRingBrush;
     private readonly CompositionEllipseGeometry _hubRingGeometry;
 
     // Precision orbital track + 12-o'clock focus detent arc (both on track and outer glass rim).
@@ -145,16 +149,20 @@ internal sealed class AppRing : ISwitcherView
         rimBrush.MappingMode = CompositionMappingMode.Relative;
         rimBrush.StartPoint = new Vector2(.5f, 0f);
         rimBrush.EndPoint = new Vector2(.5f, 1f);
-        rimBrush.ColorStops.Add(compositor.CreateColorGradientStop(0f, TokenColor(DesktopPalette.Current.Catchlight, 0x38)));
-        rimBrush.ColorStops.Add(compositor.CreateColorGradientStop(.45f, TokenColor(DesktopPalette.Current.Hairline, 0x1E)));
-        rimBrush.ColorStops.Add(compositor.CreateColorGradientStop(1f, TokenColor(DesktopPalette.Current.Hairline, 0x0C)));
+        _rimStopTop = compositor.CreateColorGradientStop(0f, TokenColor(DesktopPalette.Current.Catchlight, 0x38));
+        _rimStopMid = compositor.CreateColorGradientStop(.45f, TokenColor(DesktopPalette.Current.Hairline, 0x1E));
+        _rimStopEdge = compositor.CreateColorGradientStop(1f, TokenColor(DesktopPalette.Current.Hairline, 0x0C));
+        rimBrush.ColorStops.Add(_rimStopTop);
+        rimBrush.ColorStops.Add(_rimStopMid);
+        rimBrush.ColorStops.Add(_rimStopEdge);
         var plateRimShape = compositor.CreateSpriteShape(_plateRimGeometry);
         plateRimShape.StrokeBrush = rimBrush;
         plateRimShape.StrokeThickness = 1f;
 
         _hubRingGeometry = compositor.CreateEllipseGeometry();
         var hubRingShape = compositor.CreateSpriteShape(_hubRingGeometry);
-        hubRingShape.StrokeBrush = compositor.CreateColorBrush(TokenColor(DesktopPalette.Current.Divider, 0x1E));
+        _hubRingBrush = compositor.CreateColorBrush(TokenColor(DesktopPalette.Current.Divider, 0x1E));
+        hubRingShape.StrokeBrush = _hubRingBrush;
         hubRingShape.StrokeThickness = 1f;
 
         _plateVisual = compositor.CreateShapeVisual();
@@ -664,8 +672,24 @@ internal sealed class AppRing : ISwitcherView
         _halo.StopAnimation("Scale");
     }
 
+    /// <summary>
+    /// Applies the graphics profile and the current desktop palette. Runs at every open: the ring is built once and
+    /// reused, and the palette can change live (Ink and Blue Space), so its surface colors are read again here. The
+    /// accent comes through <see cref="SetAccent"/>.
+    /// </summary>
     private void ApplySurfaceProfile(GraphicsProfile profile)
     {
+        var palette = DesktopPalette.Current;
+        _plateShadow.Color = TokenColor(palette.Shadow, 0xC4);
+        _rimStopTop.Color = TokenColor(palette.Catchlight, 0x38);
+        _rimStopMid.Color = TokenColor(palette.Hairline, 0x1E);
+        _rimStopEdge.Color = TokenColor(palette.Hairline, 0x0C);
+        _hubRingBrush.Color = TokenColor(palette.Divider, 0x1E);
+        _chipBgRest.Color = TokenColor(palette.GlassBase, 0xCC);
+        _chipBgFocused.Color = TokenColor(palette.GlassElevated, 0xF0);
+        _chipBorderRest.Color = TokenColor(palette.Hairline, 0x26);
+        _chipBorderHover.Color = TokenColor(palette.HairlineHover, 0x60);
+        _fallbackForeground.Color = TokenColor(palette.TextPrimary, 0xEC);
         _plateLayer.Shadow = profile.Shadows != ShadowMode.Off ? _plateShadow : null;
         if (profile.Glass)
         {
