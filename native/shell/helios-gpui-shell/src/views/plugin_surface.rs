@@ -46,7 +46,8 @@ pub struct PluginSurface {
     /// The bar's open island: the plugin, where it opens, and its activity once read.
     island: Option<Island>,
     /// When the island last closed: the click on the pill that closed it (as a click outside) must not reopen it.
-    island_closed: Option<Instant>,
+    /// When the island last closed, and whose it was: the press on its own pill closes it as a click outside.
+    island_closed: Option<(Instant, String)>,
     /// Counts island openings and reads, for the same reason as `generation`.
     island_reads: u64,
     island_focus: FocusHandle,
@@ -203,8 +204,12 @@ impl PluginSurface {
             if same {
                 return;
             }
-        } else if self.island_closed.is_some_and(|at| at.elapsed() < Duration::from_millis(300)) {
-            // The press on the pill already closed it, as a click outside.
+        } else if self
+            .island_closed
+            .as_ref()
+            .is_some_and(|(at, closed)| *closed == plugin && at.elapsed() < Duration::from_millis(300))
+        {
+            // The press on this pill already closed its island, as a click outside. Another pill still opens.
             return;
         }
         self.island_reads += 1;
@@ -215,9 +220,9 @@ impl PluginSurface {
     }
 
     fn close_island(&mut self, cx: &mut Context<Self>) {
-        if self.island.take().is_some() {
+        if let Some(island) = self.island.take() {
             self.island_reads += 1;
-            self.island_closed = Some(Instant::now());
+            self.island_closed = Some((Instant::now(), island.plugin));
             cx.notify();
         }
     }
