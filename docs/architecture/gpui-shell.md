@@ -127,10 +127,12 @@ GPUI is the way in to what you do every day; only deep settings start the WinUI 
   and is remembered as `workspace` in `shell-state.json`. Desktop goes back to the pins.
 - **Plugin widgets** (`plugins.rs`, `views/plugin_surface.rs`). The shell is a Helios Core client
   (`helios-desktop`, the per-user pipe, a 4 s timeout per call). It draws the declarative node trees plugins return
-  on two surfaces: `dynamic_bar` pills in the top bar before the tray, and `workspace` cards above the desktop tiles,
-  only for the plugins the active workspace lists. Buttons run the node's action and the widget is asked again.
-  Core is asked no more often than `refresh_after_ms` (at least a second apart), or every 20 s while nothing shows;
-  with the hub closed that costs one failed pipe open. Plugin `island` activities are not drawn yet.
+  on three surfaces: `dynamic_bar` pills in the top bar before the tray; the `island`, which a click on a pill opens
+  under it (the plugin's live activity, larger and with its controls, closing on Escape, a click outside or when the
+  activity ends); and `workspace` cards above the desktop tiles, only for the plugins the active workspace lists. Buttons run the node's action and the widget is asked again.
+  Core is asked no more often than `refresh_after_ms` (at least a second apart), every 5 s for a shown widget that
+  asks for nothing (a paused timer), or every 20 s while nothing shows; with the hub closed that costs one failed
+  pipe open. Core serves one client per pipe instance, so a client that finds it busy waits up to a second.
 
 ## Control Center tiles that change Windows
 

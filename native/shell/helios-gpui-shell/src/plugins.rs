@@ -46,6 +46,7 @@ pub struct PluginWidget {
 #[cfg(windows)]
 /// Each call's answer, in order: a call Core refuses fails alone; losing Core fails them all.
 fn ask(calls: Vec<Call>) -> Result<Vec<Result<Value, CoreError>>, CoreError> {
+    const ERROR_PIPE_BUSY: i32 = 231;
     let sid = crate::win32::current_user_sid().map_err(|_| CoreError::Unavailable)?;
     let name = format!(r"\\.\pipe\helios-core-{sid}");
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -53,8 +54,19 @@ fn ask(calls: Vec<Call>) -> Result<Vec<Result<Value, CoreError>>, CoreError> {
         .build()
         .map_err(|error| CoreError::Refused(error.to_string()))?;
     runtime.block_on(async move {
-        let mut client =
-            tokio::net::windows::named_pipe::ClientOptions::new().open(&name).map_err(|_| CoreError::Unavailable)?;
+        // Core serves one client per pipe instance: while another client (the bar, the island, Quick Access, the hub)
+        // holds the free one, opening says busy. Wait for it briefly instead of reporting Core gone.
+        let mut tries = 0;
+        let mut client = loop {
+            match tokio::net::windows::named_pipe::ClientOptions::new().open(&name) {
+                Ok(client) => break client,
+                Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY) && tries < 20 => {
+                    tries += 1;
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                Err(_) => return Err(CoreError::Unavailable),
+            }
+        };
         let mut answers = Vec::new();
         let hello = Call::Hello { protocol: PROTOCOL_VERSION, client: "helios-desktop".into() };
         for (index, call) in std::iter::once(hello).chain(calls).enumerate() {
