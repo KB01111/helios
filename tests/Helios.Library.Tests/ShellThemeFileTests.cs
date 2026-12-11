@@ -22,6 +22,24 @@ public sealed class ShellThemeFileTests : IDisposable
     }
 
     [Fact]
+    public async Task WriteAccent_WaitsWhileTheShellHoldsTheLock()
+    {
+        File.WriteAllText(ThemePath, "{ \"version\": 1, \"name\": \"Ink\" }");
+        // The shell (helios-theme) holds theme.json.lock exclusively while it switches presets.
+        var held = new FileStream(ThemePath + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        var write = Task.Run(() => ShellThemeFile.WriteAccent(ThemePath, "#22C55E"));
+        await Task.Delay(150);
+        Assert.False(write.IsCompleted);
+        File.WriteAllText(ThemePath, "{ \"version\": 1, \"name\": \"Blue Space\" }");
+        held.Dispose();
+        Assert.True(await write);
+        var root = JsonNode.Parse(File.ReadAllText(ThemePath))!;
+        Assert.Equal("Blue Space", (string)root["name"]!);
+        Assert.Equal("#22C55E", ShellThemeFile.ReadAccent(ThemePath));
+        Assert.Empty(Directory.GetFiles(_root, "*.tmp"));
+    }
+
+    [Fact]
     public void WriteAccent_KeepsEverythingElseInTheFile()
     {
         File.WriteAllText(ThemePath, """
