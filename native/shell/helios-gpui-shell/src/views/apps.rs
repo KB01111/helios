@@ -1,5 +1,11 @@
 //! The desktop app grid and the All apps drawer. Every tile is the same 108×116 glass card with its icon on a
 //! 52×52 plate, so bare vector logos and full-bleed icons sit at the same visual weight.
+//!
+//! Switching workspace swaps the tiles at once; the grid then slides in from the side it moved toward (24 px,
+//! 160 ms, `glide.rs`), continuing from where it is on a quick switch back. An empty desktop or workspace offers
+//! what to do next (open an app, the Code workspace) instead of a decorative panel.
+
+use std::time::Instant;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -11,8 +17,9 @@ use helios_theme::Theme;
 
 use super::now_minute;
 use super::widgets::{MenuItem, MenuState, render_menu};
+use crate::glide::{self, Glide};
 use crate::store::{Store, StoreEvent};
-use crate::theme::{ThemeGlobal, eyebrow, glow, glyph, hsla, icon, island, theme};
+use crate::theme::{ThemeGlobal, chip, chip_hover, eyebrow, glow, glyph, hsla, icon, island, theme};
 use crate::win32::AppEntry;
 
 const TILE_GAP: f32 = 14.;
@@ -145,6 +152,30 @@ pub fn step(selected: usize, count: usize, columns: usize, key: &str) -> usize {
     .min(last)
 }
 
+/// A quiet action on an empty desktop: a chip with an icon and a label, a Tab stop that Enter or Space presses.
+fn empty_action(
+    t: &Theme,
+    id: &'static str,
+    glyph: &'static str,
+    label: &'static str,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let ring = hsla(t.color.accent_bright);
+    chip(t)
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .tab_index(0)
+        .h(px(30.))
+        .px(px(12.))
+        .cursor_pointer()
+        .hover(chip_hover(t))
+        .focus_visible(move |s| s.border_color(ring))
+        .on_click(move |_, window, cx| on_click(window, cx))
+        .child(icon(glyph, 14., hsla(t.color.text_body)))
+        .child(label)
+}
+
 pub struct AppGrid {
     store: Entity<Store>,
     focus: FocusHandle,
@@ -152,6 +183,8 @@ pub struct AppGrid {
     selected: usize,
     columns: usize,
     menu: Option<(MenuState, AppEntry)>,
+    /// The workspace slide: a horizontal offset that settles to 0.
+    slide: Glide,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -161,6 +194,19 @@ impl AppGrid {
             cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
             cx.subscribe_in(&store, window, |this, _, event, window, cx| match event {
                 StoreEvent::Apps | StoreEvent::Icons => cx.notify(),
+                StoreEvent::Workspace => {
+                    // The tiles are already the new workspace's; the slide only shows which way it went.
+                    let step = f32::from(this.store.read(cx).workspace_step);
+                    let shift = glide::WORKSPACE_SHIFT;
+                    let animate = crate::win32::animations_enabled();
+                    this.slide.kick(step * shift, shift, 0., glide::WORKSPACE, animate, Instant::now());
+                    this.selected = 0;
+                    if let Some((menu, _)) = this.menu.take() {
+                        menu.restore_focus(window, cx);
+                    }
+                    this.scroll.set_offset(point(px(0.), px(0.)));
+                    cx.notify();
+                }
                 StoreEvent::ResetView => {
                     this.selected = 0;
                     if let Some((menu, _)) = this.menu.take() {
@@ -179,8 +225,48 @@ impl AppGrid {
             selected: 0,
             columns: 1,
             menu: None,
+            slide: Glide::at(0., Instant::now()),
             _subscriptions: subscriptions,
         }
+    }
+
+    /// What an empty desktop offers: open an app (All apps) or the Code workspace, with one line saying why it is
+    /// empty. Compact, at the top left where the tiles would be.
+    fn empty_state(&self, t: &Theme, in_workspace: bool) -> gpui::Div {
+        let (apps, code) = (self.store.clone(), self.store.clone());
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .pt(px(4.))
+            .child(div().text_size(px(t.type_scale.body)).text_color(hsla(t.color.text_secondary)).child(
+                if in_workspace {
+                    "Nothing in this workspace yet."
+                } else {
+                    "Nothing pinned here yet. Right-click an app in All apps to pin it."
+                },
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .child(empty_action(t, "empty-open-app", glyph::ALL_APPS, "Open an app", move |_, cx| {
+                        apps.update(cx, |store, cx| store.set_drawer(Some(Default::default()), cx))
+                    }))
+                    .child(empty_action(
+                        t,
+                        "empty-code-workspace",
+                        glyph::CODE,
+                        "Open Code workspace",
+                        move |_, cx| {
+                            code.update(cx, |store, cx| {
+                                store.tiling_command(crate::tiler::Command::Workspace("code".into()), cx)
+                            })
+                        },
+                    )),
+            )
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -276,6 +362,11 @@ impl Render for AppGrid {
             })
         });
         let empty = apps.is_empty() && self.store.read(cx).apps_loaded;
+        let in_workspace = self.store.read(cx).active_workspace().is_some();
+        let (shift, sliding) = self.slide.sample(Instant::now());
+        if sliding {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
         div()
             .id("app-grid")
             .role(Role::ListBox)
@@ -292,15 +383,12 @@ impl Render for AppGrid {
             .gap(px(TILE_GAP))
             .pt(px(4.))
             .pb(px(16.))
+            // The workspace slide: offset toward where it came from, a little faded, settling in place.
+            .relative()
+            .left(px(shift))
+            .opacity(1. - 0.5 * (shift.abs() / glide::WORKSPACE_SHIFT))
             .children(tiles)
-            .when(empty, |this| {
-                this.child(
-                    div()
-                        .text_size(px(13.5))
-                        .text_color(hsla(t.color.text_secondary))
-                        .child("Right-click an app in All apps and choose Pin to desktop."),
-                )
-            })
+            .when(empty, |this| this.child(self.empty_state(&t, in_workspace)))
             .children(menu)
     }
 }
