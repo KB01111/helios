@@ -441,7 +441,7 @@ impl Dock {
                 .tab_index(0)
                 // A 24 × 32 target around a 6 px mark: easy to hit, quiet to look at.
                 .h(px(32.))
-                .w(px(if selected { 30. } else { 22. }))
+                .w(px(if selected { 30. } else { 24. }))
                 .flex()
                 .items_center()
                 .justify_center()
