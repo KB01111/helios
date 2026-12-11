@@ -6,6 +6,7 @@
 //! two talk over `\\.\pipe\helios-shell-ipc-<SID>` and share `theme.json`. See docs/architecture/gpui-shell.md.
 
 mod access;
+mod bluetooth;
 mod clock;
 mod crash;
 mod displays;

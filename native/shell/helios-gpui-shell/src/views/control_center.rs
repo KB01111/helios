@@ -55,6 +55,10 @@ enum Slot {
     /// One app's mute button and slider in the open list.
     AppMute(u8),
     AppLevel(u8),
+    /// The Bluetooth panel (open from the Bluetooth tile): its on/off switch, the paired devices, and Settings.
+    BtRadio,
+    BtDevice(u8),
+    BtMore,
 }
 
 const LINKS: u8 = 9;
@@ -64,6 +68,8 @@ const DEVICES: u8 = 8;
 const NETWORKS: u8 = 8;
 /// At most this many apps are listed under App volume.
 const APPS: u8 = 6;
+/// At most this many paired Bluetooth devices are listed.
+const BT_DEVICES: u8 = 8;
 
 impl Slot {
     fn index(self) -> usize {
@@ -89,28 +95,46 @@ impl Slot {
             Self::AppLevel(i) => {
                 13 + networks + devices + usize::from(LINKS) + usize::from(APPS) + usize::from(i.min(APPS - 1))
             }
+            Self::BtRadio => 13 + networks + devices + usize::from(LINKS) + 2 * usize::from(APPS),
+            Self::BtDevice(i) => {
+                14 + networks
+                    + devices
+                    + usize::from(LINKS)
+                    + 2 * usize::from(APPS)
+                    + usize::from(i.min(BT_DEVICES - 1))
+            }
+            Self::BtMore => {
+                14 + networks + devices + usize::from(LINKS) + 2 * usize::from(APPS) + usize::from(BT_DEVICES)
+            }
         }
     }
 }
 
-const SLOTS: usize = 13 + NETWORKS as usize + DEVICES as usize + LINKS as usize + 2 * APPS as usize;
+const SLOTS: usize =
+    15 + NETWORKS as usize + DEVICES as usize + LINKS as usize + 2 * APPS as usize + BT_DEVICES as usize;
 
 /// The stops that are on screen for the current audio and brightness state, in Tab order. `outputs`: the output row
 /// is shown (`Some`), with this many outputs listed under it.
 /// `wifi`: the Wi-Fi panel is open (`Some`), listing this many networks. `apps`: the App volume row is shown, with
-/// this many apps listed under it.
+/// this many apps listed under it. `bluetooth`: the Bluetooth panel is open, listing this many devices.
 fn slots(
     has_audio: bool,
     has_brightness: bool,
     outputs: Option<usize>,
     wifi: Option<usize>,
     apps: Option<usize>,
+    bluetooth: Option<usize>,
 ) -> Vec<Slot> {
     let mut order = vec![Slot::WiFi, Slot::Bluetooth, Slot::Window, Slot::Power, Slot::Microphone, Slot::Tiling];
     if let Some(listed) = wifi {
         order.push(Slot::WifiRadio);
         order.extend((0..listed.min(usize::from(NETWORKS)) as u8).map(Slot::Network));
         order.push(Slot::WifiMore);
+    }
+    if let Some(listed) = bluetooth {
+        order.push(Slot::BtRadio);
+        order.extend((0..listed.min(usize::from(BT_DEVICES)) as u8).map(Slot::BtDevice));
+        order.push(Slot::BtMore);
     }
     if has_audio {
         order.extend([Slot::Mute, Slot::Volume]);
@@ -146,7 +170,7 @@ fn prepare_audio_and_focus(
         *audio = Some(Audio { volume: change.volume, muted: change.muted });
     }
     let target = (*focus_target)?;
-    if slots(audio.is_some(), has_brightness, None, None, None).contains(&target) {
+    if slots(audio.is_some(), has_brightness, None, None, None, None).contains(&target) {
         *focus_target = None;
         Some(target)
     } else {
@@ -292,6 +316,12 @@ pub struct ControlCenter {
     /// An app volume write is running; the latest edit made meanwhile waits here.
     app_writing: bool,
     app_pending: Option<AppEdit>,
+    /// The Bluetooth panel is open.
+    bt_open: bool,
+    /// The paired devices; `None` until read.
+    bt_devices: Option<Vec<crate::bluetooth::Device>>,
+    /// The device (its container) being connected or disconnected, until the list shows the change.
+    bt_switching: Option<String>,
     /// The Wi-Fi panel is open.
     wifi_open: bool,
     wifi_scan: Option<crate::wifi::Scan>,
@@ -355,9 +385,10 @@ impl ControlCenter {
             }),
         ];
         // `HELIOS_SHELL_OPEN=control-center` opens it at start, for screenshots and checks.
-        // `wifi` opens it with the Wi-Fi panel showing, `apps` with the App volume list.
+        // `wifi` opens it with the Wi-Fi panel showing, `apps` with the App volume list, `bluetooth` with the
+        // Bluetooth panel.
         let open_with = std::env::var("HELIOS_SHELL_OPEN").unwrap_or_default();
-        let open_at_start = matches!(open_with.as_str(), "control-center" | "wifi" | "apps");
+        let open_at_start = matches!(open_with.as_str(), "control-center" | "wifi" | "apps" | "bluetooth");
         let mut center = Self {
             store,
             focus: cx.focus_handle(),
@@ -387,6 +418,9 @@ impl ControlCenter {
             apps_open: false,
             app_writing: false,
             app_pending: None,
+            bt_open: false,
+            bt_devices: None,
+            bt_switching: None,
             wifi_open: false,
             wifi_scan: None,
             wifi_radio: None,
@@ -402,6 +436,7 @@ impl ControlCenter {
         if open_at_start {
             center.wifi_open = open_with == "wifi";
             center.apps_open = open_with == "apps";
+            center.bt_open = open_with == "bluetooth";
             center.set_open(true, cx);
             center.refresh(cx);
         }
@@ -434,7 +469,16 @@ impl ControlCenter {
         let outputs = (!self.outputs.is_empty()).then_some(if self.outputs_open { self.outputs.len() } else { 0 });
         let wifi = self.wifi_open.then(|| self.listed_networks().len());
         let apps = (!self.apps.is_empty()).then_some(if self.apps_open { self.apps.len() } else { 0 });
-        slots(self.audio.is_some(), self.brightness.is_some(), outputs, wifi, apps)
+        let bluetooth = self.bt_open.then(|| self.listed_bt_devices().len());
+        slots(self.audio.is_some(), self.brightness.is_some(), outputs, wifi, apps, bluetooth)
+    }
+
+    /// The paired devices the Bluetooth panel lists (none while the radio is off).
+    fn listed_bt_devices(&self) -> &[crate::bluetooth::Device] {
+        match &self.bt_devices {
+            Some(list) if self.bluetooth != Some(false) => &list[..list.len().min(usize::from(BT_DEVICES))],
+            _ => &[],
+        }
     }
 
     /// The networks the panel lists (none while the radio is off).
@@ -586,6 +630,7 @@ impl ControlCenter {
         self.refresh_outputs(cx);
         self.refresh_apps(cx);
         self.refresh_wifi(false, cx);
+        self.refresh_bt_devices(cx);
         let targets: Vec<String> = self.store.read(cx).apps.iter().filter_map(|app| app.target.clone()).collect();
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
@@ -742,9 +787,85 @@ impl ControlCenter {
     fn toggle_wifi_panel(&mut self, cx: &mut Context<Self>) {
         self.wifi_open = !self.wifi_open;
         if self.wifi_open {
+            self.bt_open = false;
             self.refresh_wifi(true, cx);
         }
         cx.notify();
+    }
+
+    fn toggle_bt_panel(&mut self, cx: &mut Context<Self>) {
+        self.bt_open = !self.bt_open;
+        if self.bt_open {
+            self.wifi_open = false;
+            self.refresh_bt_devices(cx);
+        }
+        cx.notify();
+    }
+
+    fn refresh_bt_devices(&mut self, cx: &mut Context<Self>) {
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let devices = executor.spawn(async { crate::bluetooth::devices() }).await;
+            let _ = this.update(cx, |this, cx| this.bt_devices_read(devices, cx));
+        })
+        .detach();
+    }
+
+    fn bt_devices_read(&mut self, devices: Vec<crate::bluetooth::Device>, cx: &mut Context<Self>) {
+        if self.bt_devices.as_ref() != Some(&devices) {
+            self.bt_devices = Some(devices);
+            cx.notify();
+        }
+    }
+
+    /// An audio device connects or disconnects in place; any other device (Windows connects those itself) opens
+    /// Bluetooth settings.
+    fn bt_device_clicked(&mut self, device: crate::bluetooth::Device, cx: &mut Context<Self>) {
+        if !device.audio {
+            let _ = win32::shell_open("ms-settings:bluetooth", None, None, None);
+            return;
+        }
+        if self.bt_switching.is_some() {
+            return;
+        }
+        let connect = !device.connected;
+        let container = device.container.clone();
+        self.bt_switching = Some(container.clone());
+        cx.notify();
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let asked = {
+                let container = container.clone();
+                executor.spawn(async move { crate::bluetooth::set_connected(&container, connect) }).await
+            };
+            // A connection takes a few seconds; look again until it shows (or give up after about 12 s).
+            for wait in [1_500, 2_500, 3_000, 5_000] {
+                if !asked {
+                    break;
+                }
+                executor.timer(Duration::from_millis(wait)).await;
+                let devices = executor.spawn(async { crate::bluetooth::devices() }).await;
+                let done = devices.iter().any(|d| d.container == container && d.connected == connect);
+                let Ok(()) = this.update(cx, |this, cx| this.bt_devices_read(devices, cx)) else { return };
+                if done {
+                    break;
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.bt_switching = None;
+                if !asked {
+                    this.store.update(cx, |store, cx| {
+                        store.notice = Some(format!(
+                            "Windows did not {} the device. Try Bluetooth settings.",
+                            if connect { "connect" } else { "disconnect" }
+                        ));
+                        cx.emit(crate::store::StoreEvent::Hub);
+                    });
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn toggle_wifi_radio(&mut self, cx: &mut Context<Self>) {
@@ -1359,6 +1480,130 @@ impl ControlCenter {
         section
     }
 
+    fn bt_panel(&self, t: &helios_theme::Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let entity = cx.entity();
+        let ring = hsla(t.color.accent_bright);
+        let row = |id: ElementId, slot: Slot| {
+            div()
+                .id(id)
+                .track_focus(self.handle(slot))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .focus_visible(move |s| s.border_color(ring))
+                .h(px(30.))
+                .px(px(6.))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .rounded(px(t.metrics.control_radius))
+                .cursor_pointer()
+                .hover(|s| s.bg(gpui::white().opacity(0.06)))
+        };
+        let label = |text: String, strong: bool| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(t.type_scale.label))
+                .text_color(hsla(if strong { t.color.text_primary } else { t.color.text_body }))
+                .child(text)
+        };
+        let quiet = |text: &'static str| {
+            div().px(px(6.)).text_size(px(11.)).text_color(hsla(t.color.text_secondary)).child(text)
+        };
+        let on = self.bluetooth == Some(true);
+        let radio = entity.clone();
+        let mut panel = section(t).child(
+            row("cc-bt-radio".into(), Slot::BtRadio)
+                .role(Role::Switch)
+                .aria_label("Bluetooth")
+                .aria_toggled(match (self.bluetooth_busy, on) {
+                    (true, _) => Toggled::Mixed,
+                    (false, true) => Toggled::True,
+                    (false, false) => Toggled::False,
+                })
+                .on_click(move |_, _, cx| radio.update(cx, |this, cx| this.toggle_bluetooth(cx)))
+                .child(label(if self.bluetooth_busy { "Switching…".into() } else { "Bluetooth".into() }, true))
+                .child(
+                    div()
+                        .w(px(30.))
+                        .h(px(16.))
+                        .p(px(2.))
+                        .flex()
+                        .when(on, |track| track.justify_end())
+                        .rounded_full()
+                        .bg(if on { hsla(t.color.accent) } else { gpui::white().opacity(0.14) })
+                        .child(div().size(px(12.)).rounded_full().bg(hsla(t.color.text_primary))),
+                ),
+        );
+        if on {
+            match &self.bt_devices {
+                None => panel = panel.child(quiet("Looking…")),
+                Some(list) if list.is_empty() => panel = panel.child(quiet("No paired devices. Pair one in Settings.")),
+                Some(_) => {}
+            }
+            for (index, device) in self.listed_bt_devices().iter().enumerate() {
+                let click = entity.clone();
+                let chosen = device.clone();
+                let switching = self.bt_switching.as_deref() == Some(device.container.as_str());
+                let state = match (switching, device.connected) {
+                    (true, true) => "Disconnecting…",
+                    (true, false) => "Connecting…",
+                    (false, true) => "Connected",
+                    (false, false) => "Not connected",
+                };
+                panel = panel.child(
+                    row(ElementId::NamedInteger("cc-bt-device".into(), index as u64), Slot::BtDevice(index as u8))
+                        .role(Role::Button)
+                        .aria_label(device.name.clone())
+                        .aria_description(state)
+                        .tooltip(tooltip(match (device.audio, device.connected) {
+                            (true, true) => format!("Disconnect {}", device.name),
+                            (true, false) => format!("Connect {}", device.name),
+                            (false, _) => "Bluetooth settings".to_string(),
+                        }))
+                        .on_click(move |_, _, cx| {
+                            let chosen = chosen.clone();
+                            click.update(cx, |this, cx| this.bt_device_clicked(chosen, cx))
+                        })
+                        .child(icon(
+                            if device.audio { glyph::HEADPHONES } else { glyph::BLUETOOTH },
+                            14.,
+                            hsla(if device.connected { t.color.accent_bright } else { t.color.text_body }),
+                        ))
+                        .child(label(device.name.clone(), device.connected))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(11.))
+                                .text_color(hsla(if device.connected {
+                                    t.color.accent_bright
+                                } else {
+                                    t.color.text_secondary
+                                }))
+                                .child(state),
+                        ),
+                );
+            }
+        }
+        panel
+            .child(
+                row("cc-bt-more".into(), Slot::BtMore)
+                    .role(Role::Link)
+                    .aria_label("Bluetooth settings")
+                    .on_click(|_, _, _| {
+                        let _ = win32::shell_open("ms-settings:bluetooth", None, None, None);
+                    })
+                    .child(div().flex_none().w(px(14.)).flex().justify_center().child(icon(
+                        glyph::CHEVRON,
+                        12.,
+                        hsla(t.color.text_secondary),
+                    )))
+                    .child(label("Pair a device and more…".into(), false)),
+            )
+            .into_any_element()
+    }
+
     fn wifi_panel(&self, t: &helios_theme::Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
         let entity = cx.entity();
         let ring = hsla(t.color.accent_bright);
@@ -1561,11 +1806,12 @@ impl Render for ControlCenter {
                     )
             }));
 
+        let connected_device = self.listed_bt_devices().iter().find(|d| d.connected).map(|d| d.name.clone());
         let bluetooth_state = match (self.bluetooth, self.bluetooth_busy) {
-            (_, true) => "Switching…",
-            (Some(true), _) => "On",
-            (Some(false), _) => "Off",
-            (None, _) => "Settings",
+            (_, true) => "Switching…".to_string(),
+            (Some(true), _) => connected_device.unwrap_or_else(|| "On".into()),
+            (Some(false), _) => "Off".into(),
+            (None, _) => "Settings".into(),
         };
         let toggle_bluetooth = entity.clone();
         let toggle_window = self.store.clone();
@@ -1599,16 +1845,18 @@ impl Render for ControlCenter {
                 bluetooth_state,
                 self.bluetooth == Some(true),
             )
-            // A switch whenever the radio is known, mid-change too, so a screen reader keeps the same control under the
-            // user: switching reads as mixed (indeterminate) until the radio settles. No radio: a button to Settings.
-            .when_some(self.bluetooth, |tile, on| {
-                tile.role(Role::Switch).aria_toggled(match (self.bluetooth_busy, on) {
-                    (true, _) => Toggled::Mixed,
-                    (false, true) => Toggled::True,
-                    (false, false) => Toggled::False,
+            // The tile opens the Bluetooth panel (its switch, the paired devices); with no radio, Settings.
+            .aria_expanded(self.bt_open)
+            .tooltip(tooltip("Bluetooth devices"))
+            .on_click(move |_, _, cx| {
+                toggle_bluetooth.update(cx, |this, cx| {
+                    if this.bluetooth.is_some() {
+                        this.toggle_bt_panel(cx);
+                    } else {
+                        this.toggle_bluetooth(cx);
+                    }
                 })
             })
-            .on_click(move |_, _, cx| toggle_bluetooth.update(cx, |this, cx| this.toggle_bluetooth(cx)))
             .into_any_element(),
             tile(
                 &t,
@@ -1687,6 +1935,7 @@ impl Render for ControlCenter {
         );
 
         let wifi_panel = self.wifi_open.then(|| self.wifi_panel(&t, cx));
+        let bt_panel = self.bt_open.then(|| self.bt_panel(&t, cx));
 
         let mut sliders = section(&t);
         if self.audio_unconfirmed {
@@ -2002,6 +2251,7 @@ impl Render for ControlCenter {
                         .child(header)
                         .child(div().flex().flex_wrap().gap(px(8.)).children(tiles))
                         .children(wifi_panel)
+                        .children(bt_panel)
                         .when(has_sliders, |this| this.child(sliders))
                         .child(div().h(px(1.)).bg(hsla(t.color.divider)))
                         .child(links)
@@ -2038,14 +2288,21 @@ mod tests {
 
     #[test]
     fn every_stop_has_its_own_focus_handle() {
-        let all = slots(true, true, Some(usize::from(DEVICES)), Some(usize::from(NETWORKS)), Some(usize::from(APPS)));
+        let all = slots(
+            true,
+            true,
+            Some(usize::from(DEVICES)),
+            Some(usize::from(NETWORKS)),
+            Some(usize::from(APPS)),
+            Some(usize::from(BT_DEVICES)),
+        );
         let mut indices: Vec<usize> = all.iter().map(|slot| slot.index()).collect();
         assert_eq!(all.len(), SLOTS, "with everything open, every handle is a stop");
         indices.sort_unstable();
         indices.dedup();
         assert_eq!(indices.len(), SLOTS);
         assert!(indices.iter().all(|&index| index < SLOTS));
-        let apps = slots(true, false, None, None, Some(2));
+        let apps = slots(true, false, None, None, Some(2), None);
         let position = apps.iter().position(|slot| *slot == Slot::Apps).unwrap();
         assert_eq!(
             apps[position..position + 5],
