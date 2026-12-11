@@ -32,6 +32,7 @@ mod tiler;
 mod tiler_win32;
 mod tray;
 mod views;
+mod vpn;
 mod wallpaper;
 mod widget_grid;
 mod wifi;

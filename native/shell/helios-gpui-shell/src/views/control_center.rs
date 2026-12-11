@@ -330,6 +330,8 @@ pub struct ControlCenter {
     wifi_busy: bool,
     /// The connection Windows uses for the internet, for the tile.
     wifi_name: Option<String>,
+    /// The VPN connections that are up.
+    vpns: Vec<String>,
     /// The network being joined, until the list says it is connected.
     joining: Option<String>,
     /// Counts openings, so each one plays the entrance once.
@@ -426,6 +428,7 @@ impl ControlCenter {
             wifi_radio: None,
             wifi_busy: false,
             wifi_name: None,
+            vpns: Vec::new(),
             joining: None,
             opened: 0,
             handles: (0..SLOTS).map(|_| cx.focus_handle()).collect(),
@@ -752,10 +755,15 @@ impl ControlCenter {
                 let radio = crate::wifi::radio_on();
                 let name = crate::wifi::connection_name();
                 let scan = (list && radio != Some(false)).then(|| crate::wifi::networks(rescan));
-                (radio, name, scan)
+                (radio, (name, crate::vpn::connected()), scan)
             };
             let (radio, name, scan) = executor.spawn(read(rescan)).await;
-            let apply = |this: &mut Self, radio, name, scan: Option<crate::wifi::Scan>, cx: &mut Context<Self>| {
+            let apply = |this: &mut Self,
+                         radio,
+                         (name, vpns): (Option<String>, Vec<String>),
+                         scan: Option<crate::wifi::Scan>,
+                         cx: &mut Context<Self>| {
+                this.vpns = vpns;
                 if !this.wifi_busy {
                     this.wifi_radio = radio;
                 }
@@ -1736,6 +1744,24 @@ impl ControlCenter {
                         ),
                 );
             }
+        }
+        for (index, name) in self.vpns.iter().enumerate() {
+            panel = panel.child(
+                div()
+                    .id(ElementId::NamedInteger("cc-vpn".into(), index as u64))
+                    .role(Role::Label)
+                    .aria_label(format!("VPN {name}, connected"))
+                    .h(px(30.))
+                    .px(px(7.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(icon(glyph::SECURE, 14., hsla(t.color.accent_bright)))
+                    .child(label(format!("VPN · {name}"), true))
+                    .child(
+                        div().flex_none().text_size(px(11.)).text_color(hsla(t.color.accent_bright)).child("Connected"),
+                    ),
+            );
         }
         panel
             .child(
