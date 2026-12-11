@@ -110,6 +110,7 @@ fn icon_button(
     let tip = if item.tip.trim().is_empty() { label.clone() } else { item.tip.trim().to_string() };
     let (left, right, hover) = (item.clone(), item.clone(), item.clone());
     let after_right = after.clone();
+    let after_menu_key = after.clone();
     let ring = hsla(t.color.accent_bright);
     div()
         .id(ElementId::Name(format!("tray-{:?}", item.key).into()))
@@ -151,10 +152,12 @@ fn icon_button(
         })
         .on_key_down({
             let item = item.clone();
-            move |event, _, cx| {
+            move |event, window, cx| {
                 let keys = &event.keystroke;
                 if keys.key == "f10" && keys.modifiers.shift || keys.key == "menu" {
                     tray::activate(&item, Click::Right, None);
+                    // As a right click does: the overflow panel steps aside for the app's menu.
+                    after_menu_key(Click::Right, window, cx);
                     cx.stop_propagation();
                 }
             }
