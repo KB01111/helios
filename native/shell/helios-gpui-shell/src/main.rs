@@ -16,6 +16,7 @@ mod edge;
 mod file_search;
 mod focus;
 mod fonts;
+mod glide;
 mod hdr;
 mod hotkey;
 mod icons;
