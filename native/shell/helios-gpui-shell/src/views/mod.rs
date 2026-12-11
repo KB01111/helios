@@ -13,7 +13,7 @@ mod media;
 mod notifications;
 mod osd;
 mod palette;
-mod plugin_bar;
+mod plugin_surface;
 mod telemetry;
 mod top_bar;
 mod tray;
@@ -220,6 +220,7 @@ pub struct HomeView {
     wallpaper: Entity<Wallpaper>,
     top_bar: Entity<top_bar::TopBar>,
     grid: Entity<apps::AppGrid>,
+    plugin_cards: Entity<plugin_surface::PluginSurface>,
     widgets: Entity<desktop::DesktopCanvas>,
     dock: Entity<dock::Dock>,
     drawer: Entity<apps::Drawer>,
@@ -300,6 +301,7 @@ impl HomeView {
             dock: cx.new(|cx| dock::Dock::new(store.clone(), window, cx)),
             drawer: cx.new(|cx| apps::Drawer::new(store.clone(), cx)),
             palette: cx.new(|cx| palette::Palette::new(store.clone(), cx)),
+            plugin_cards: cx.new(|cx| plugin_surface::PluginSurface::workspace(store.clone(), cx)),
             grid,
             store,
             focus,
@@ -428,7 +430,13 @@ impl Render for HomeView {
                                     .flex_1()
                                     .min_w_0()
                                     .min_h_0()
-                                    .child(AnyView::from(self.grid.clone()).cached(full())),
+                                    .flex()
+                                    .flex_col()
+                                    // The active workspace's plugin cards, above its apps.
+                                    .child(self.plugin_cards.clone())
+                                    .child(
+                                        div().flex_1().min_h_0().child(AnyView::from(self.grid.clone()).cached(full())),
+                                    ),
                             )
                             .child(
                                 div()

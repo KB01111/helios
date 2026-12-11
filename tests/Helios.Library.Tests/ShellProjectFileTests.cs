@@ -119,6 +119,7 @@ public sealed class ShellProjectFileTests : IDisposable
             ("folder", @"C:\docs", @"C:\docs"),
             ("website", "https://mail.example.com", "https://mail.example.com"),
         ], items);
+        Assert.Equal(["helios.focus"], desktop.GetProperty("plugins").EnumerateArray().Select(plugin => plugin.GetString()));
     }
 
     public void Dispose() => Directory.Delete(_directory, recursive: true);

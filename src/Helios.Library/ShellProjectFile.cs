@@ -110,8 +110,9 @@ public static class ShellProjectFile
     }
     /// <summary>
     /// The workspaces that are not projects, as the desktops in the shell's dock: each item with its title, what it
-    /// matches among the shell's apps (<c>target</c>) and what the shell opens (<c>launch</c>). Commands are left out:
-    /// they run in the hub's palette.
+    /// matches among the shell's apps (<c>target</c>) and what the shell opens (<c>launch</c>). Commands are left out
+    /// (they run in the hub's palette), but the plugins they belong to are listed: the shell shows those plugins'
+    /// workspace widgets on the workspace's desktop.
     /// </summary>
     private static void WriteWorkspaces(Utf8JsonWriter writer, IReadOnlyList<Workspace> workspaces, IReadOnlyList<GameEntry> library)
     {
@@ -137,6 +138,15 @@ public static class ShellProjectFile
                 writer.WriteString("target", shell.Target);
                 writer.WriteString("launch", shell.Launch);
                 writer.WriteEndObject();
+            }
+            writer.WriteEndArray();
+            writer.WriteStartArray("plugins");
+            var plugins = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var item in workspace.Items)
+            {
+                if (item.Kind == WorkspaceItemKind.Command && PaletteIds.TryParsePlugin(item.Target, out string plugin, out _)
+                    && plugins.Add(plugin))
+                    writer.WriteStringValue(plugin);
             }
             writer.WriteEndArray();
             writer.WriteEndObject();

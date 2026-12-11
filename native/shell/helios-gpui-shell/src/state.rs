@@ -30,6 +30,9 @@ pub struct SharedWorkspace {
     pub name: String,
     #[serde(default)]
     pub items: Vec<SharedItem>,
+    /// The plugins whose commands the workspace includes; their `workspace` widgets show on its desktop.
+    #[serde(default)]
+    pub plugins: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]

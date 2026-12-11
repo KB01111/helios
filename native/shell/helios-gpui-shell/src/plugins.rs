@@ -116,14 +116,16 @@ pub fn invoke(plugin: &str, command: &str) -> Result<String, CoreError> {
     Ok(message)
 }
 
-/// The widgets the usable plugins show on `surface`, in plugin order. Empty when Core is not running.
-pub fn widgets(surface: &str) -> Vec<PluginWidget> {
+/// The widgets the usable plugins show on `surface`, in plugin order, from the plugins in `only` when given. Empty
+/// when Core is not running.
+pub fn widgets(surface: &str, only: Option<&[String]>) -> Vec<PluginWidget> {
     let Ok(value) = one(Call::ListPlugins) else { return Vec::new() };
     let plugins: Vec<PluginInfo> = serde_json::from_value(value).unwrap_or_default();
     let ids: Vec<String> = plugins
         .into_iter()
         .filter(|p| matches!(p.state, PluginState::Ready | PluginState::Running))
         .filter(|p| p.surfaces.iter().any(|s| s == surface))
+        .filter(|p| only.is_none_or(|only| only.contains(&p.id)))
         .map(|p| p.id)
         .collect();
     if ids.is_empty() {

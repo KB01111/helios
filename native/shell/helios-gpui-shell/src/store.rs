@@ -1845,7 +1845,8 @@ mod tests {
                 {"kind":"app","title":"Store","target":"Store_co!App","launch":"shell:AppsFolder\\Store_co!App"},
                 {"kind":"app","title":"Game","target":"10","launch":"steam://rungameid/10"},
                 {"kind":"folder","title":"Docs","target":"C:\\docs","launch":"C:\\docs"},
-                {"kind":"website","title":"Mail","target":"https://mail.example.com","launch":"https://mail.example.com"}]}]}"#,
+                {"kind":"website","title":"Mail","target":"https://mail.example.com","launch":"https://mail.example.com"}],
+                "plugins":["helios.focus"]}]}"#,
         )
         .unwrap();
         let workspace = &snapshot.workspaces[0];
@@ -1862,9 +1863,12 @@ mod tests {
         assert_eq!(tiles[2].launch_uri(), "steam://rungameid/10");
         assert_eq!(tiles[3].launch_uri(), r"C:\docs");
         assert_eq!(tiles[4].launch_uri(), "https://mail.example.com");
-        // An older snapshot without workspaces still reads.
+        assert_eq!(workspace.plugins, ["helios.focus"]);
+        // An older snapshot without workspaces or plugins still reads.
         let old: SharedProjects = serde_json::from_str(r#"{"projects":[]}"#).unwrap();
         assert!(old.workspaces.is_empty());
+        let bare: SharedWorkspace = serde_json::from_str(r#"{"id":"a","name":"A","items":[]}"#).unwrap();
+        assert!(bare.plugins.is_empty());
     }
 
     #[test]
