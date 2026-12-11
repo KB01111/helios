@@ -44,22 +44,23 @@
             </ResourceDictionary.MergedDictionaries>
             <ResourceDictionary.ThemeDictionaries>
                 <ResourceDictionary x:Key="Dark">
-                    <!-- Blue Space: the tokens of sdk/schemas/helios-theme.schema.json (Helios.Library.BlueSpaceTokens), the same
-                         values the GPUI desktop shell paints with. BlueSpaceTokensTests checks these brushes against the
-                         schema. Dashboard.Theme.ApplyAccent retints every accent brush below at runtime. -->
-                    <SolidColorBrush x:Key="HeliosBase" Color="#070D1C" />
-                    <SolidColorBrush x:Key="HeliosPanel" Color="#EB0E172B" />
-                    <!-- Layer 2: frosted space acrylic for popovers, the palette and Control Center. Windows swaps in the
+                    <!-- Ink, the default desktop theme: the tokens of sdk/schemas/helios-theme.schema.json (Helios.Library.DesktopPalette),
+                         the same values the GPUI desktop shell paints with. DesktopPaletteTests checks these brushes against
+                         the schema. Dashboard.DesktopPalette retints the surface brushes for Blue Space, and
+                         Dashboard.Theme.ApplyAccent every accent brush, at runtime. -->
+                    <SolidColorBrush x:Key="HeliosBase" Color="#0C0C0D" />
+                    <SolidColorBrush x:Key="HeliosPanel" Color="#F5161616" />
+                    <!-- Layer 2: matte acrylic for popovers, the palette and Control Center. Windows swaps in the
                          fallback colour when transparency effects are off. -->
-                    <AcrylicBrush x:Key="HeliosShellPanel" TintColor="#0E172B" TintOpacity=".82" TintLuminosityOpacity=".9" FallbackColor="#EB0E172B" />
-                    <SolidColorBrush x:Key="HeliosShellOutline" Color="#38C8DCFF" />
-                    <SolidColorBrush x:Key="HeliosShellEdge" Color="#1AC8DCFF" />
-                    <SolidColorBrush x:Key="HeliosCard" Color="#A80A1224" />
-                    <SolidColorBrush x:Key="HeliosChip" Color="#14C8DCFF" />
+                    <AcrylicBrush x:Key="HeliosShellPanel" TintColor="#161616" TintOpacity=".82" TintLuminosityOpacity=".9" FallbackColor="#F5161616" />
+                    <SolidColorBrush x:Key="HeliosShellOutline" Color="#2EEDE6D8" />
+                    <SolidColorBrush x:Key="HeliosShellEdge" Color="#14EDE6D8" />
+                    <SolidColorBrush x:Key="HeliosCard" Color="#DB111111" />
+                    <SolidColorBrush x:Key="HeliosChip" Color="#12EDE6D8" />
                     <SolidColorBrush x:Key="HeliosHover" Color="#12FFFFFF" />
                     <!-- Layer 1: the top bar, the dock and desktop widgets. -->
-                    <SolidColorBrush x:Key="HeliosIslandFill" Color="#A80A1224" />
-                    <SolidColorBrush x:Key="HeliosArtwork" Color="#0F1930" />
+                    <SolidColorBrush x:Key="HeliosIslandFill" Color="#DB111111" />
+                    <SolidColorBrush x:Key="HeliosArtwork" Color="#1C1C1C" />
                     <SolidColorBrush x:Key="HeliosAccent" Color="#3B82F6" />
                     <SolidColorBrush x:Key="HeliosAccentSecondary" Color="#E63B82F6" />
                     <SolidColorBrush x:Key="HeliosAccentTertiary" Color="#CC3B82F6" />
@@ -68,15 +69,15 @@
                     <!-- A quiet wash of the accent: the selected workspace pill, without a second solid accent block. -->
                     <SolidColorBrush x:Key="HeliosAccentSoft" Color="#473B82F6" />
                     <SolidColorBrush x:Key="HeliosOnAccent" Color="#070D1C" />
-                    <SolidColorBrush x:Key="HeliosMuted" Color="#94A3B8" />
-                    <!-- The 1px specular hairline around glass, and the brighter one of a hovered widget. -->
-                    <SolidColorBrush x:Key="HeliosWidgetEdge" Color="#1AC8DCFF" />
-                    <SolidColorBrush x:Key="HeliosWidgetEdgeHover" Color="#38C8DCFF" />
+                    <SolidColorBrush x:Key="HeliosMuted" Color="#8E887D" />
+                    <!-- The 1px hairline around glass, and the brighter one of a hovered widget. -->
+                    <SolidColorBrush x:Key="HeliosWidgetEdge" Color="#14EDE6D8" />
+                    <SolidColorBrush x:Key="HeliosWidgetEdgeHover" Color="#2EEDE6D8" />
                     <!-- Layer 1 widget glass: neutral, never tinted by the accent or artwork. -->
-                    <SolidColorBrush x:Key="HeliosWidgetFill" Color="#A80A1224" />
-                    <SolidColorBrush x:Key="HeliosWidgetFillHover" Color="#B8101A30" />
+                    <SolidColorBrush x:Key="HeliosWidgetFill" Color="#DB111111" />
+                    <SolidColorBrush x:Key="HeliosWidgetFillHover" Color="#E61A1A1A" />
                     <!-- Good night sits on the same glass; the indigo is kept for its timeline. -->
-                    <SolidColorBrush x:Key="HeliosNightFill" Color="#A80A1224" />
+                    <SolidColorBrush x:Key="HeliosNightFill" Color="#DB111111" />
                     <SolidColorBrush x:Key="HeliosNightGlow" Color="#C4B5FD" />
                     <LinearGradientBrush x:Key="HeliosNightTrail" StartPoint="0,0" EndPoint="1,0">
                         <GradientStop Color="#A78BFA" Offset="0" />
@@ -84,8 +85,8 @@
                     </LinearGradientBrush>
                     <!-- Over the cover-art wash: dark at the bottom where the controls are, clearer at the top. -->
                     <LinearGradientBrush x:Key="HeliosMediaScrim" StartPoint="0,0" EndPoint="0,1">
-                        <GradientStop Color="#A60A1224" Offset="0" />
-                        <GradientStop Color="#E00A1224" Offset="1" />
+                        <GradientStop Color="#A6111111" Offset="0" />
+                        <GradientStop Color="#E0111111" Offset="1" />
                     </LinearGradientBrush>
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="Light">

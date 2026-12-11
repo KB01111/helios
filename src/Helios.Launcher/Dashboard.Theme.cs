@@ -295,6 +295,7 @@ public sealed partial class Dashboard
 
     private void BuildAppearance()
     {
+        AddDesktopThemeRow();
         AddOptionRow("Theme", ConsoleTheme.Presets.Select(preset => (preset.Name, preset.Name)).ToList(),
             theme => theme.Name,
             (theme, name) => ConsoleTheme.Presets.First(preset => preset.Name == name)

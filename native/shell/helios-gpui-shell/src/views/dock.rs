@@ -1,4 +1,6 @@
-//! Dock controls and app icons sit above a low shelf. Only the app artwork moves, so pointer targets stay fixed.
+//! The dock: one matte slab holding the Helios mark (All apps), the pinned and running apps, and the desktops as a
+//! row of dots. Only the app artwork moves, so pointer targets stay fixed. Status and system controls live in the
+//! top bar, so the dock carries nothing that repeats them.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -13,12 +15,14 @@ use gpui::{
 };
 
 use super::dock_preview::LiveThumbnail;
-use super::widgets::{MenuItem, MenuState, icon_button, render_menu, tooltip};
+use super::widgets::{MenuItem, MenuState, render_menu, tooltip};
 use crate::store::{DockApp, Store, StoreEvent};
 use crate::theme::{ThemeGlobal, glass_fill, glass_shadow, glyph, hsla, icon, theme};
 use crate::win32;
 
-const SLOT: f32 = 50.;
+/// One app's slot, and the artwork inside it at rest.
+const SLOT: f32 = 48.;
+const ICON: f32 = 34.;
 const GAP: f32 = 4.;
 const PREVIEW_DELAY: Duration = Duration::from_millis(330);
 const WAVE_DURATION: Duration = Duration::from_millis(160);
@@ -397,12 +401,18 @@ impl Dock {
 }
 
 fn divider(t: &helios_theme::Theme) -> impl IntoElement {
-    div().flex_none().mx(px(8.)).w(px(1.)).h(px(16.)).bg(hsla(t.color.divider))
+    div().flex_none().mx(px(6.)).w(px(1.)).h(px(20.)).bg(hsla(t.color.divider))
+}
+
+/// The dock's corner radius: a little rounder than popovers, so the 56 px bar reads as one soft slab.
+fn dock_radius(t: &helios_theme::Theme) -> f32 {
+    (t.metrics.popover_radius + 4.).min(t.metrics.dock_height / 2.)
 }
 
 impl Dock {
-    /// The hub's workspaces as desktops: Desktop (the apps pinned to it) and one pill per workspace. The selected one
-    /// shows its name in a wash of the accent; the others show their initial. `None` without workspaces.
+    /// The hub's workspaces as desktops: Desktop (the apps pinned to it) and one per workspace, drawn as a row of
+    /// quiet dots. The selected one stretches into an accent capsule and its name sits beside the row; the others
+    /// name themselves in a tooltip. `None` without workspaces.
     fn desktops(&self, t: &helios_theme::Theme, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
         let store = self.store.read(cx);
         if store.workspaces.is_empty() {
@@ -412,46 +422,44 @@ impl Dock {
         let mut choices: Vec<(Option<String>, String)> = vec![(None, "Desktop".to_string())];
         choices.extend(store.workspaces.iter().map(|w| (Some(w.id.clone()), w.name.clone())));
         let count = choices.len();
+        let selected_name = choices.iter().find(|(id, _)| *id == active).map(|(_, name)| name.clone());
         let accent_bright = hsla(t.color.accent_bright);
-        let pills = choices.into_iter().enumerate().map(|(index, (id, name))| {
+        let idle = hsla(t.color.text_secondary);
+        let lit = hsla(t.color.text_primary);
+        let dots = choices.into_iter().enumerate().map(|(index, (id, name))| {
             let selected = id == active;
             let select = self.store.clone();
-            let chosen = id.clone();
-            let initial = name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+            let group = SharedString::from(format!("desktop-dot-{index}"));
             div()
                 .id(SharedString::from(format!("desktop-{index}")))
+                .group(group.clone())
                 .role(Role::RadioButton)
                 .aria_label(format!("{name} desktop"))
                 .aria_toggled(if selected { gpui::Toggled::True } else { gpui::Toggled::False })
                 .aria_position_in_set(index + 1)
                 .aria_size_of_set(count)
                 .tab_index(0)
+                // A 24 × 32 target around a 6 px mark: easy to hit, quiet to look at.
                 .h(px(32.))
-                .min_w(px(32.))
-                .px(px(if selected { 12. } else { 0. }))
+                .w(px(if selected { 30. } else { 24. }))
                 .flex()
                 .items_center()
                 .justify_center()
-                .gap(px(6.))
                 .rounded(px(t.metrics.control_radius))
                 .border_1()
                 .border_color(gpui::transparent_black())
                 .focus_visible(move |s| s.border_color(accent_bright))
-                .when(selected, |pill| pill.bg(accent_bright.opacity(0.16)).border_color(accent_bright.opacity(0.35)))
                 .cursor_pointer()
-                .hover(|s| s.bg(gpui::white().opacity(0.06)))
-                .text_size(px(12.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(if selected { hsla(t.color.text_primary) } else { hsla(t.color.text_body) })
-                .when(!selected, |pill| pill.tooltip(tooltip(name.clone())))
-                .on_click(move |_, _, cx| select.update(cx, |store, cx| store.set_workspace(chosen.clone(), cx)))
-                .map(|pill| match (&id, selected) {
-                    (None, _) => pill
-                        .child(icon(glyph::HOME, 14., if selected { accent_bright } else { hsla(t.color.text_body) }))
-                        .when(selected, |pill| pill.child(name.clone())),
-                    (Some(_), true) => pill.child(name.clone()),
-                    (Some(_), false) => pill.child(initial),
-                })
+                .tooltip(tooltip(name.clone()))
+                .on_click(move |_, _, cx| select.update(cx, |store, cx| store.set_workspace(id.clone(), cx)))
+                .child(
+                    div()
+                        .h(px(6.))
+                        .w(px(if selected { 18. } else { 6. }))
+                        .rounded_full()
+                        .bg(if selected { accent_bright } else { idle })
+                        .when(!selected, |dot| dot.group_hover(group, move |s| s.bg(lit))),
+                )
         });
         Some(
             div()
@@ -460,8 +468,18 @@ impl Dock {
                 .aria_label("Desktops")
                 .flex()
                 .items_center()
-                .gap(px(2.))
-                .children(pills),
+                .children(dots)
+                .children(selected_name.map(|name| {
+                    div()
+                        .pl(px(6.))
+                        .pr(px(4.))
+                        .max_w(px(120.))
+                        .truncate()
+                        .text_size(px(t.type_scale.label))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(hsla(t.color.text_body))
+                        .child(name)
+                })),
         )
     }
 }
@@ -492,89 +510,46 @@ impl Render for Dock {
             menu.restore_focus(window, cx);
         }
 
-        let orb_store = self.store.clone();
-        let orb = div()
-            .id("orb")
+        // One way in: the Helios mark opens All apps, whose field searches every installed app (Ctrl+Space too).
+        let launcher_store = self.store.clone();
+        let rest_mark = hsla(t.color.text_primary);
+        let launcher = div()
+            .id("launcher")
             .role(Role::Button)
-            // Ctrl+Space opens the same All apps list, whose field searches every installed app.
-            .aria_label("Search apps")
-            .aria_description("Opens All apps with its search field")
+            .aria_label("All apps")
+            .aria_description("Search and open every installed app")
             .aria_keyshortcuts("Control+Space")
             // Would also name the drawer with aria-controls, which gpui-fast 0.1.20 lacks (see gpui-shell.md).
             .aria_expanded(drawer_open)
             .tab_index(0)
-            .focus_visible(move |s| s.border_color(accent_bright))
             .size(px(40.))
             .flex_none()
             .flex()
             .items_center()
             .justify_center()
-            .rounded_full()
-            .bg(gpui::linear_gradient(
-                135.,
-                gpui::linear_color_stop(accent_bright, 0.),
-                gpui::linear_color_stop(hsla(t.color.button_from), 1.),
-            ))
-            // No idle bloom: the accent marks state, so the orb is a flat accent disc with a hairline.
-            .border_1()
-            .border_color(gpui::white().opacity(0.18))
-            .cursor_pointer()
-            .hover(|s| s.border_color(gpui::white().opacity(0.8)))
-            .tooltip(tooltip("Search apps (Ctrl+Space)"))
-            .on_click(move |_, _, cx| orb_store.update(cx, |s, cx| s.set_drawer(Some(Default::default()), cx)))
-            .child(icon(glyph::LOGO, 21., crate::theme::hsla(crate::access::on_accent())));
-
-        let all_store = self.store.clone();
-        let all_apps = div()
-            .id("all-apps")
-            .role(Role::Button)
-            .aria_label("All apps")
-            .aria_expanded(drawer_open)
-            .tab_index(0)
+            .rounded(px(t.metrics.control_radius + 2.))
             .border_1()
             .border_color(gpui::transparent_black())
-            .focus_visible(move |s| s.rounded(px(6.)).border_color(accent_bright))
-            .flex_none()
-            .h(px(40.))
-            .px(px(8.))
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .text_size(px(13.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(if drawer_open { accent_bright } else { hsla(t.color.text_body) })
+            .focus_visible(move |s| s.border_color(accent_bright))
             .cursor_pointer()
-            .hover(move |style| style.text_color(accent_bright))
+            .map(|this| {
+                if drawer_open {
+                    // Open: the same lit segment as any selected pill, so the accent means one thing.
+                    this.bg(accent_bright.opacity(0.14))
+                } else {
+                    this.hover(|s| s.bg(gpui::white().opacity(0.06))).active(|s| s.bg(gpui::white().opacity(0.03)))
+                }
+            })
+            .tooltip(tooltip("All apps (Ctrl+Space)"))
             .on_click(move |_, _, cx| {
-                all_store.update(cx, |s, cx| {
+                launcher_store.update(cx, |s, cx| {
                     let next = if s.drawer.is_some() { None } else { Some(Default::default()) };
                     s.set_drawer(next, cx)
                 })
             })
-            .child(icon(glyph::ALL_APPS, 13., accent_bright))
-            .child("All apps");
+            .child(icon(glyph::LOGO, 20., if drawer_open { accent_bright } else { rest_mark }));
 
         let desktops = self.desktops(&t, cx);
-
-        let quick_store = self.store.clone();
-        let bell_store = self.store.clone();
-        let utilities = div()
-            .flex()
-            .items_center()
-            .gap(px(2.))
-            .child(icon_button(&t, "dev", glyph::CODE, "Terminal", |_, _| {
-                let _ = win32::shell_open("wt.exe", None, None, None);
-            }))
-            .child(icon_button(&t, "notifications", glyph::BELL, "Notifications", move |_, cx| {
-                bell_store.update(cx, |store, cx| store.open_notifications(cx));
-            }))
-            // Helios's own Control Center: Windows' quick settings belong to Explorer, which is gone in Xbox mode.
-            .child(icon_button(&t, "quick", glyph::BOLT, "Control Center", move |_, cx| {
-                quick_store.update(cx, |store, cx| store.open_control_center(cx));
-            }))
-            .child(icon_button(&t, "media", glyph::MUSIC, "Sound and media", |_, _| {
-                let _ = win32::shell_open("ms-settings:apps-volume", None, None, None);
-            }));
 
         let apps = entries
             .iter()
@@ -585,11 +560,11 @@ impl Render for Dock {
                 let activate = id.clone();
                 let context = id.clone();
                 let amount = wave.amount(index);
-                // Restrained magnification: at most 1.25× and a 4 px lift.
-                let artwork_size = px(32. + 8. * amount);
+                // Restrained magnification: at most 1.18× and a 3 px lift, on the artwork only.
+                let artwork_size = px(ICON + 6. * amount);
                 let artwork = div()
                     .absolute()
-                    .bottom(px(9. + 4. * amount))
+                    .bottom(px(10. + 3. * amount))
                     .left(px(SLOT / 2.) - artwork_size / 2.)
                     .size(artwork_size)
                     .flex()
@@ -597,20 +572,26 @@ impl Render for Dock {
                     .justify_center()
                     .map(|this| match image {
                         Some(image) => this.child(img(ImageSource::Render(image)).size_full()),
-                        None => this.rounded(px(9.)).bg(hsla(t.color.glass_elevated)).child(
-                            div()
-                                .text_size(px(17. + 3. * amount))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(accent_bright)
-                                .child(
-                                    entry
-                                        .title
-                                        .chars()
-                                        .next()
-                                        .map(|c| c.to_uppercase().to_string())
-                                        .unwrap_or_default(),
-                                ),
-                        ),
+                        // No icon yet: a neutral plate with the initial, not an accent block.
+                        None => this
+                            .rounded(px(t.metrics.icon_plate_radius))
+                            .bg(hsla(t.color.tile_rest))
+                            .border_1()
+                            .border_color(hsla(t.color.hairline))
+                            .child(
+                                div()
+                                    .text_size(px(15. + 2. * amount))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(hsla(t.color.text_body))
+                                    .child(
+                                        entry
+                                            .title
+                                            .chars()
+                                            .next()
+                                            .map(|c| c.to_uppercase().to_string())
+                                            .unwrap_or_default(),
+                                    ),
+                            ),
                     });
                 let description = match (entry.windows.len(), entry.focused) {
                     (0, _) => "Pinned".to_string(),
@@ -618,6 +599,18 @@ impl Render for Dock {
                     (1, false) => "Running".to_string(),
                     (count, false) => format!("Running, {count} windows"),
                 };
+                // Running apps carry a dot; the app in front stretches it into a short accent bar.
+                let indicator = (!entry.windows.is_empty()).then(|| {
+                    let width = if entry.focused { 14. } else { 4. };
+                    div()
+                        .absolute()
+                        .bottom(px(2.))
+                        .left(px((SLOT - width) / 2.))
+                        .w(px(width))
+                        .h(px(if entry.focused { 3. } else { 4. }))
+                        .rounded_full()
+                        .bg(if entry.focused { accent_bright } else { hsla(t.color.text_secondary) })
+                });
                 div()
                     .id(id)
                     .role(Role::Button)
@@ -628,10 +621,10 @@ impl Render for Dock {
                     .tab_index(0)
                     .border_1()
                     .border_color(gpui::transparent_black())
-                    .focus_visible(|s| s.rounded(px(6.)).border_color(accent_bright))
+                    .focus_visible(|s| s.rounded(px(8.)).border_color(accent_bright))
                     .relative()
                     .w(px(SLOT))
-                    .h(px(46.))
+                    .h(px(48.))
                     .flex_none()
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -648,23 +641,37 @@ impl Render for Dock {
                         }),
                     )
                     .child(artwork)
-                    .when(!entry.windows.is_empty(), |this| {
-                        this.child(
-                            div()
-                                .absolute()
-                                .bottom(px(1.))
-                                .left(px((SLOT - 4.) / 2.))
-                                .size(px(4.))
-                                .rounded_full()
-                                .bg(if entry.focused { accent_bright } else { hsla(t.color.text_secondary) }),
-                        )
-                    })
+                    .children(indicator)
             })
             .collect::<Vec<_>>();
 
-        let add_store = self.store.clone();
-        let customize = icon_button(&t, "customize", glyph::ADD, "Pin apps to the dock", move |_, cx| {
-            add_store.update(cx, |s, cx| s.set_drawer(Some(Default::default()), cx))
+        // Nothing pinned or open: say what the dock is for, and open All apps to pin something.
+        let empty = entries.is_empty().then(|| {
+            let pin_store = self.store.clone();
+            let text = hsla(t.color.text_secondary);
+            let lit = hsla(t.color.text_primary);
+            div()
+                .id("pin-apps")
+                .role(Role::Button)
+                .aria_label("Pin apps to the dock")
+                .tab_index(0)
+                .h(px(36.))
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .rounded(px(t.metrics.control_radius))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .focus_visible(move |s| s.border_color(accent_bright))
+                .cursor_pointer()
+                .text_size(px(t.type_scale.label))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(text)
+                .hover(move |s| s.bg(gpui::white().opacity(0.06)).text_color(lit))
+                .on_click(move |_, _, cx| pin_store.update(cx, |s, cx| s.set_drawer(Some(Default::default()), cx)))
+                .child(icon(glyph::ADD, 14., text))
+                .child("Pin apps")
         });
 
         let menu = self.menu.as_ref().and_then(|(menu, id)| {
@@ -747,21 +754,20 @@ impl Render for Dock {
             .items_center()
             .max_w((window.viewport_size().width - px(24.)).max(px(0.)))
             .h(px(t.metrics.dock_height))
-            .px(px(10.))
+            .pl(px(8.))
+            .pr(px(10.))
             .gap(px(2.))
-            // A floating Layer 1 glass pill.
-            .rounded(px(t.metrics.popover_radius))
+            // One floating Layer 1 slab: the launcher, the apps, then the desktops.
+            .rounded(px(dock_radius(&t)))
             .bg(glass_fill(&t))
             .border_1()
             .border_color(hsla(t.color.hairline))
             .shadow(glass_shadow(&t))
-            .child(orb)
+            .child(launcher)
             .child(divider(&t))
-            .child(div().flex().items_center().gap(px(6.)).child(all_apps).child(utilities))
+            .when(!entries.is_empty(), |this| this.child(rail))
+            .children(empty)
             .children(desktops.map(|desktops| div().flex().items_center().child(divider(&t)).child(desktops)))
-            .when(!entries.is_empty(), |this| this.child(divider(&t)).child(rail))
-            .child(divider(&t))
-            .child(customize)
             .children(menu)
             .children(card)
     }

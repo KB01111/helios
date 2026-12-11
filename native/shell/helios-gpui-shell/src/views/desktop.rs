@@ -164,12 +164,22 @@ impl DesktopCanvas {
                         wallpaper_store
                             .update(cx, |store, cx| store.set_wallpaper_source(WallpaperSource::Windows, cx));
                     }),
-                    WallpaperSource::Windows => MenuItem::new("Use the Blue Space sky", move |_, cx| {
+                    WallpaperSource::Windows => MenuItem::new("Use the Helios sky", move |_, cx| {
                         wallpaper_store
                             .update(cx, |store, cx| store.set_wallpaper_source(WallpaperSource::BlueSpace, cx));
                     }),
                 };
+                // The other preset, by name: Ink and Blue Space are the two looks.
+                let current = theme(cx).preset_name();
+                let theme_items =
+                    helios_theme::PRESETS.into_iter().filter(|preset| Some(*preset) != current).map(|preset| {
+                        let store = store.clone();
+                        MenuItem::new(format!("Use the {preset} theme"), move |_, cx| {
+                            store.update(cx, |store, cx| store.set_theme_preset(preset, cx));
+                        })
+                    });
                 let mut items = vec![edit_item, wallpaper_item];
+                items.extend(theme_items);
                 items.extend(hidden.into_iter().map(|kind| {
                     let store = store.clone();
                     MenuItem::new(format!("Add {}", kind.title()), move |_, cx| {

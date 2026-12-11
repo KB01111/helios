@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum WallpaperSource {
-    /// The Blue Space sky, drawn from the theme.
+    /// The Helios sky, drawn from the theme (its name predates the Ink theme; it is saved as `blueSpace`).
     #[default]
     BlueSpace,
     /// The picture Windows uses for the desktop.

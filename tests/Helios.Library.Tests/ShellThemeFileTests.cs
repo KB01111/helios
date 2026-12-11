@@ -22,6 +22,24 @@ public sealed class ShellThemeFileTests : IDisposable
     }
 
     [Fact]
+    public async Task WriteAccent_WaitsWhileTheShellHoldsTheLock()
+    {
+        File.WriteAllText(ThemePath, "{ \"version\": 1, \"name\": \"Ink\" }");
+        // The shell (helios-theme) holds theme.json.lock exclusively while it switches presets.
+        var held = new FileStream(ThemePath + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        var write = Task.Run(() => ShellThemeFile.WriteAccent(ThemePath, "#22C55E"));
+        await Task.Delay(150);
+        Assert.False(write.IsCompleted);
+        File.WriteAllText(ThemePath, "{ \"version\": 1, \"name\": \"Blue Space\" }");
+        held.Dispose();
+        Assert.True(await write);
+        var root = JsonNode.Parse(File.ReadAllText(ThemePath))!;
+        Assert.Equal("Blue Space", (string)root["name"]!);
+        Assert.Equal("#22C55E", ShellThemeFile.ReadAccent(ThemePath));
+        Assert.Empty(Directory.GetFiles(_root, "*.tmp"));
+    }
+
+    [Fact]
     public void WriteAccent_KeepsEverythingElseInTheFile()
     {
         File.WriteAllText(ThemePath, """
@@ -64,6 +82,68 @@ public sealed class ShellThemeFileTests : IDisposable
     {
         File.WriteAllText(ThemePath, """{ "color": { "accent": "#3b82f6cc" } }""");
         Assert.Equal("#3B82F6", ShellThemeFile.ReadAccent(ThemePath));
+    }
+
+    [Fact]
+    public void WritePreset_KeepsTheAccentAndDropsTheOtherColors()
+    {
+        File.WriteAllText(ThemePath, """
+            { "version": 1, "name": "Ink", "color": { "accent": "#22C55E", "glassBase": "#090F1EB8" }, "metrics": { "dockHeight": 64 } }
+            """);
+        Assert.Equal(DesktopPalette.Ink, DesktopPalette.For(ShellThemeFile.ReadPresetName(ThemePath)));
+        Assert.Equal(ShellThemeFile.PresetWrite.Saved, ShellThemeFile.WritePreset(ThemePath, DesktopPalette.BlueSpace));
+        var root = JsonNode.Parse(File.ReadAllText(ThemePath))!;
+        Assert.Equal("Blue Space", (string)root["name"]!);
+        Assert.Equal("#22C55E", (string)root["color"]!["accent"]!);
+        Assert.Null(root["color"]!["glassBase"]);
+        Assert.Equal(64, (int)root["metrics"]!["dockHeight"]!);
+        Assert.Same(DesktopPalette.BlueSpace, DesktopPalette.For(ShellThemeFile.ReadPresetName(ThemePath)));
+        // Already that preset: nothing to write.
+        Assert.Equal(ShellThemeFile.PresetWrite.Unchanged, ShellThemeFile.WritePreset(ThemePath, DesktopPalette.BlueSpace));
+    }
+
+    [Fact]
+    public void WritePreset_CreatesAFileAndLeavesABrokenOneAlone()
+    {
+        Assert.Equal(ShellThemeFile.PresetWrite.Saved, ShellThemeFile.WritePreset(ThemePath, DesktopPalette.BlueSpace));
+        Assert.Equal("Blue Space", ShellThemeFile.ReadPresetName(ThemePath));
+        File.WriteAllText(ThemePath, "{ not json");
+        Assert.Equal(ShellThemeFile.PresetWrite.Failed, ShellThemeFile.WritePreset(ThemePath, DesktopPalette.Ink));
+        Assert.Equal("{ not json", File.ReadAllText(ThemePath));
+        Assert.Null(ShellThemeFile.ReadPresetName(ThemePath));
+    }
+
+    [Fact]
+    public void WritePreset_RefusesAnAccentTheShellWouldRejectAndLeavesTheFile()
+    {
+        string text = "{ \"name\": \"Ink\", \"color\": { \"accent\": \"blue\" } }";
+        File.WriteAllText(ThemePath, text);
+        Assert.Equal(ShellThemeFile.PresetWrite.Failed, ShellThemeFile.WritePreset(ThemePath, DesktopPalette.BlueSpace));
+        Assert.Equal(text, File.ReadAllText(ThemePath));
+        // A valid custom accent, with or without alpha, is kept.
+        File.WriteAllText(ThemePath, "{ \"name\": \"Ink\", \"color\": { \"accent\": \"#22c55e\", \"accentGlow\": \"#22C55E47\" } }");
+        Assert.Equal(ShellThemeFile.PresetWrite.Saved, ShellThemeFile.WritePreset(ThemePath, DesktopPalette.BlueSpace));
+        Assert.Equal("#22c55e", ShellThemeFile.ReadAccent(ThemePath)?.ToLowerInvariant());
+    }
+
+    [Fact]
+    public void WritePreset_KeepsTheOldFileWhenTheResultWouldBeTooLarge()
+    {
+        string text = "{\"name\":\"Ink\",\"font\":{\"ui\":\"" + new string('a', 65_493) + "\"}}";
+        File.WriteAllText(ThemePath, text);
+        Assert.Equal(ShellThemeFile.PresetWrite.Failed, ShellThemeFile.WritePreset(ThemePath, DesktopPalette.BlueSpace));
+        Assert.Equal(text, File.ReadAllText(ThemePath));
+        Assert.Empty(Directory.GetFiles(_root, "*.tmp"));
+    }
+
+    [Fact]
+    public void TryReadPresetName_SeparatesAMissingNameFromAFileItCannotRead()
+    {
+        Assert.True(ShellThemeFile.TryReadPresetName(ThemePath, out string? none) && none is null);
+        File.WriteAllText(ThemePath, "{ \"version\": 1 }");
+        Assert.True(ShellThemeFile.TryReadPresetName(ThemePath, out none) && none is null);
+        File.WriteAllText(ThemePath, "{ not json");
+        Assert.False(ShellThemeFile.TryReadPresetName(ThemePath, out _));
     }
 
     [Fact]

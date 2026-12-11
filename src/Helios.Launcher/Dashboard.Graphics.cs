@@ -280,7 +280,7 @@ public sealed partial class Dashboard
         if (request != _ambientRequest)
             return; // Focus moved on while the art was sampled.
         // On the Work desktop the aurora stays Blue Space; art colors only light Play and the console Home.
-        colors = BlueSpaceTokens.AmbientColors(ShellWorkHome, colors, _theme.Accent);
+        colors = DesktopPalette.Current.AmbientColors(ShellWorkHome, colors, _theme.Accent);
         var aurora = ArtworkPalette.Aurora(colors, 6);
         if (aurora.Count == 0)
             return;

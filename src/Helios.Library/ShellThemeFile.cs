@@ -6,8 +6,8 @@ namespace Helios.Library;
 
 /// <summary>
 /// The hub's side of <c>theme.json</c>, the design-token file the GPUI desktop shell watches (native/crates/helios-theme
-/// owns the full schema). The hub reads and writes only the accent tokens and leaves everything else in the file, so
-/// hand edits and tokens this version does not know survive a round trip. Uses <see cref="JsonNode"/>, which needs no
+/// owns the full schema). The hub reads and writes only the preset <c>name</c> and the accent tokens and leaves
+/// everything else in the file, so hand edits and tokens this version does not know survive a round trip. Uses <see cref="JsonNode"/>, which needs no
 /// reflection, so it stays Native AOT safe.
 /// </summary>
 public static class ShellThemeFile
@@ -40,6 +40,9 @@ public static class ShellThemeFile
         if (!ConsoleTheme.TryParseColor(accent, out var rgb))
             return false;
         accent = accent.ToUpperInvariant();
+        using var held = Lock(path);
+        if (held is null)
+            return false;
         JsonObject root;
         if (File.Exists(path))
         {
@@ -62,19 +65,133 @@ public static class ShellThemeFile
         color["accent"] = accent;
         color["accentBright"] = Lighten(rgb, 0.35);
         color["accentGlow"] = accent + "47"; // 28 % alpha.
+        return Save(path, root);
+    }
+
+    private static bool Save(string path, JsonObject root)
+    {
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            string temporary = path + ".tmp";
-            File.WriteAllText(temporary, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            // A bare file name has no folder to create; it is written to the current one.
+            if (Path.GetDirectoryName(Path.GetFullPath(path)) is { Length: > 0 } folder)
+                Directory.CreateDirectory(folder);
+            // The process id keeps the hub and the shell out of each other's temporary file.
+            string temporary = $"{path}.{Environment.ProcessId}.tmp";
+            string text = root.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
+            // A file over the limit would be saved and then refused by the shell (and by Load below): keep the old one.
+            if (System.Text.Encoding.UTF8.GetByteCount(text) > MaxBytes)
+                return false;
+            File.WriteAllText(temporary, text);
             File.Move(temporary, path, overwrite: true);
             return true;
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
             return false;
         }
     }
+
+    /// <summary>The preset theme.json names (<see cref="DesktopPalette.For"/> resolves it), or null without a file or name.</summary>
+    public static string? ReadPresetName(string path) => TryReadPresetName(path, out string? name) ? name : null;
+
+    /// <summary>
+    /// The preset theme.json names, telling a file with no name (or no file: the shell's default applies, <paramref name="name"/> is
+    /// null) from one that cannot be read. False for the latter: the shell keeps its current theme then, so the hub should too.
+    /// </summary>
+    public static bool TryReadPresetName(string path, out string? name)
+    {
+        name = null;
+        if (!File.Exists(path))
+            return true;
+        if (Load(path) is not JsonObject root)
+            return false;
+        name = root["name"] is JsonValue value && value.TryGetValue(out string? text) ? text : null;
+        return true;
+    }
+
+    /// <summary>What <see cref="WritePreset"/> did.</summary>
+    public enum PresetWrite
+    {
+        /// <summary>The file already holds that preset with nothing else to drop.</summary>
+        Unchanged,
+        Saved,
+        /// <summary>The file was left as it was: it does not parse, would not stay valid, would be too large, or could not be written.</summary>
+        Failed,
+    }
+
+    /// <summary>
+    /// Switches theme.json to <paramref name="palette"/>, as the shell's <c>Theme::write_preset</c> does: the name
+    /// changes and every color token except the accent ones is dropped, so the preset's surfaces show through. Fonts,
+    /// sizes and the accent stay. Returns false when it is already that preset or the file could not be updated; a
+    /// file that does not parse is left alone.
+    /// </summary>
+    public static PresetWrite WritePreset(string path, DesktopPalette palette)
+    {
+        using var held = Lock(path);
+        if (held is null)
+            return PresetWrite.Failed;
+        JsonObject root;
+        if (File.Exists(path))
+        {
+            if (Load(path) is not JsonObject existing)
+                return PresetWrite.Failed;
+            root = existing;
+        }
+        else
+        {
+            root = new JsonObject { ["version"] = 1 };
+        }
+        bool keptColors = root["color"] is not JsonObject color || color.All(token => AccentTokens.Contains(token.Key));
+        if (Same(root["name"], palette.Name) && keptColors)
+            return PresetWrite.Unchanged;
+        root["name"] = palette.Name;
+        if (root["color"] is JsonObject colors)
+        {
+            foreach (string token in colors.Select(pair => pair.Key).Where(key => !AccentTokens.Contains(key)).ToList())
+                colors.Remove(token);
+            // The shell rejects a theme with an accent it cannot read and keeps its old one, as helios-theme's own
+            // preset writer refuses to save it: say it failed rather than paint a preset the shell never shows.
+            if (AccentTokens.Any(token => colors[token] is { } node && !IsColorToken(node)))
+                return PresetWrite.Failed;
+        }
+        return Save(path, root) ? PresetWrite.Saved : PresetWrite.Failed;
+    }
+
+    /// <summary>A color theme.json accepts: <c>#RRGGBB</c> or <c>#RRGGBBAA</c>.</summary>
+    private static bool IsColorToken(JsonNode node) =>
+        node is JsonValue value && value.TryGetValue(out string? text) && text is { Length: 7 or 9 } && text[0] == '#'
+        && text.AsSpan(1).IndexOfAnyExcept("0123456789abcdefABCDEF".AsSpan()) < 0;
+
+    /// <summary>
+    /// Opens <c>theme.json.lock</c> for exclusive use while the file is read, changed and written back. The shell's
+    /// <c>helios-theme</c> opens the same file the same way, so an accent saved here and a preset switched in the shell
+    /// at the same moment cannot overwrite each other's change. Null when the other side held it for too long or the
+    /// folder cannot be written.
+    /// </summary>
+    private static FileStream? Lock(string path)
+    {
+        string lockPath = path + ".lock";
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(2);
+        while (true)
+        {
+            try
+            {
+                if (Path.GetDirectoryName(Path.GetFullPath(lockPath)) is { Length: > 0 } folder)
+                    Directory.CreateDirectory(folder);
+                return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) when (DateTime.UtcNow < deadline)
+            {
+                Thread.Sleep(15);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                return null;
+            }
+        }
+    }
+
+    private static readonly string[] AccentTokens = ["accent", "accentBright", "accentGlow"];
 
     /// <summary>Mixes the color toward white by <paramref name="amount"/> (0–1).</summary>
     public static string Lighten((byte R, byte G, byte B) color, double amount)

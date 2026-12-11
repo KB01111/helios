@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/KB01111/helios-xbox/sdk/schemas/helios-theme.schema.json",
-  "title": "Helios desktop theme (theme.json), version 1: Blue Space",
-  "description": "Design tokens shared by the GPUI desktop shell and the WinUI hub. This file and native/crates/helios-theme are the canonical token definition: every token below carries its default, the Rust crate's tests check Theme::default() against these defaults, and Helios.Library's BlueSpaceTokens is checked against them too. Unknown fields are rejected, and a file that does not parse leaves the previous theme on screen. The hub reads and writes only color.accent, color.accentBright and color.accentGlow.",
+  "title": "Helios desktop theme (theme.json), version 1",
+  "description": "Design tokens shared by the GPUI desktop shell and the WinUI hub. This file and native/crates/helios-theme are the canonical token definition: every token below carries its default, the Rust crate's tests check Theme::default() against these defaults, and Helios.Library's BlueSpaceTokens is checked against them too. The tokens of the other presets are listed under x-presets. Unknown fields are rejected, and a file that does not parse leaves the previous theme on screen. The hub reads and writes name, color.accent, color.accentBright and color.accentGlow; switching preset drops the other color tokens.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -18,7 +18,8 @@
     "name": {
       "type": "string",
       "maxLength": 64,
-      "default": "Blue Space"
+      "default": "Ink",
+      "description": "\"Ink\" or \"Blue Space\" picks the preset every token left out comes from; any other name keeps Ink's defaults."
     },
     "font": {
       "type": "object",
@@ -42,7 +43,7 @@
     "color": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Palette. Defaults are the Blue Space theme: obsidian-navy canvas, two glass layers with an ice-blue hairline, accent #3B82F6 kept for interactive state.",
+      "description": "Palette. Defaults come from the preset `name` picks. Ink (the default): matte near-black surfaces, warm bone type and hairlines, no stars, accent #3B82F6 kept for interactive state. Blue Space (see x-presets): obsidian-navy glass with an ice-blue hairline and a starfield.",
       "properties": {
         "accent": {
           "$ref": "#/$defs/color",
@@ -60,61 +61,61 @@
         },
         "glassBase": {
           "$ref": "#/$defs/color",
-          "default": "#0A1224A8",
+          "default": "#111111DB",
           "description": "Layer 1 glass: desktop widgets, the top bar and the dock."
         },
         "glassElevated": {
           "$ref": "#/$defs/color",
-          "default": "#0E172BEB",
+          "default": "#161616F5",
           "description": "Layer 2 glass: popovers, menus, dock previews, the command palette and Control Center."
         },
         "tileRest": {
           "$ref": "#/$defs/color",
-          "default": "#0F19306B"
+          "default": "#1C1C1C80"
         },
         "hairline": {
           "$ref": "#/$defs/color",
-          "default": "#C8DCFF1A",
-          "description": "The 1px specular hairline around glass."
+          "default": "#EDE6D814",
+          "description": "The 1px hairline around glass."
         },
         "hairlineHover": {
           "$ref": "#/$defs/color",
-          "default": "#C8DCFF38",
+          "default": "#EDE6D82E",
           "description": "The hairline of a hovered widget or control."
         },
         "divider": {
           "$ref": "#/$defs/color",
-          "default": "#C8DCFF14"
+          "default": "#EDE6D812"
         },
         "catchlight": {
           "$ref": "#/$defs/color",
-          "default": "#DCE8FF1A",
+          "default": "#FFFFFF0A",
           "description": "The 1px inner top-edge highlight."
         },
         "shadow": {
           "$ref": "#/$defs/color",
-          "default": "#01030A8C",
+          "default": "#00000099",
           "description": "The drop shadow under Layer 2 surfaces."
         },
         "textPrimary": {
           "$ref": "#/$defs/color",
-          "default": "#F1F5F9"
+          "default": "#EDE6D8"
         },
         "textSecondary": {
           "$ref": "#/$defs/color",
-          "default": "#94A3B8"
+          "default": "#8E887D"
         },
         "textBody": {
           "$ref": "#/$defs/color",
-          "default": "#CBD5E1"
+          "default": "#CEC7BA"
         },
         "textDate": {
           "$ref": "#/$defs/color",
-          "default": "#E2E8F0"
+          "default": "#DDD6C9"
         },
         "eyebrow": {
           "$ref": "#/$defs/color",
-          "default": "#94A3B8"
+          "default": "#8E887D"
         },
         "good": {
           "$ref": "#/$defs/color",
@@ -143,18 +144,23 @@
         },
         "wallpaperTop": {
           "$ref": "#/$defs/color",
-          "default": "#070D1C",
-          "description": "Deep space: the upper sky and the canvas behind everything."
+          "default": "#0C0C0D",
+          "description": "The upper sky and the canvas behind everything."
         },
         "wallpaperBottom": {
           "$ref": "#/$defs/color",
-          "default": "#03050C",
+          "default": "#060606",
           "description": "The lower sky, the darkest point (kept above the HDR black floor)."
         },
         "nebula": {
           "$ref": "#/$defs/color",
-          "default": "#2B4C9B38",
-          "description": "The single restrained nebula falloff along the upper horizon."
+          "default": "#EDE6D809",
+          "description": "The single restrained luminance falloff along the upper horizon."
+        },
+        "star": {
+          "$ref": "#/$defs/color",
+          "default": "#EDE6D800",
+          "description": "The wallpaper's sparse stars at their brightest. Fully transparent draws none."
         }
       }
     },
@@ -305,6 +311,38 @@
       "type": "number",
       "minimum": 0,
       "maximum": 1000
+    }
+  },
+  "x-presets": {
+    "Blue Space": {
+      "color": {
+        "accent": "#3B82F6",
+        "accentBright": "#60A5FA",
+        "accentGlow": "#3B82F647",
+        "glassBase": "#0A1224A8",
+        "glassElevated": "#0E172BEB",
+        "tileRest": "#0F19306B",
+        "hairline": "#C8DCFF1A",
+        "hairlineHover": "#C8DCFF38",
+        "divider": "#C8DCFF14",
+        "catchlight": "#DCE8FF1A",
+        "shadow": "#01030A8C",
+        "textPrimary": "#F1F5F9",
+        "textSecondary": "#94A3B8",
+        "textBody": "#CBD5E1",
+        "textDate": "#E2E8F0",
+        "eyebrow": "#94A3B8",
+        "good": "#22D3EE",
+        "warn": "#F59E0B",
+        "bad": "#EF4444",
+        "buttonFrom": "#2563EB",
+        "buttonTo": "#3B82F6",
+        "sleep": "#6366F1",
+        "wallpaperTop": "#070D1C",
+        "wallpaperBottom": "#03050C",
+        "nebula": "#2B4C9B38",
+        "star": "#F1F5F9"
+      }
     }
   }
 }
