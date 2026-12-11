@@ -201,7 +201,7 @@ fn cycle(count: usize, current: Option<usize>, forward: bool) -> usize {
 }
 
 /// A slider's new value (0–1) for `key`, snapped to the segment grid, or `None` for keys that are not slider keys.
-fn nudge(value: f32, key: &str) -> Option<f32> {
+pub(super) fn nudge(value: f32, key: &str) -> Option<f32> {
     let step = 1. / SEGMENTS as f32;
     let snapped = (value.clamp(0., 1.) * SEGMENTS as f32).round() / SEGMENTS as f32;
     let next = match key {

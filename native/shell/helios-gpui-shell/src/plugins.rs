@@ -38,6 +38,8 @@ pub struct PluginCommand {
 /// A plugin's widget for a surface, validated.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PluginWidget {
+    /// Position in Core's plugin list, for merging workspace reads without reordering cards.
+    pub order: usize,
     pub plugin: String,
     pub widget: Widget,
 }
@@ -138,31 +140,49 @@ pub fn invoke(plugin: &str, command: &str) -> Result<String, CoreError> {
 pub fn widgets(surface: &str, only: Option<&[String]>) -> Vec<PluginWidget> {
     let Ok(value) = one(Call::ListPlugins) else { return Vec::new() };
     let plugins: Vec<PluginInfo> = serde_json::from_value(value).unwrap_or_default();
-    let ids: Vec<String> = plugins
+    let ids: Vec<_> = plugins
         .into_iter()
-        .filter(|p| matches!(p.state, PluginState::Ready | PluginState::Running))
-        .filter(|p| p.surfaces.iter().any(|s| s == surface))
-        .filter(|p| only.is_none_or(|only| only.contains(&p.id)))
-        .map(|p| p.id)
+        .enumerate()
+        .filter(|(_, p)| matches!(p.state, PluginState::Ready | PluginState::Running))
+        .filter(|(_, p)| p.surfaces.iter().any(|s| s == surface))
+        .filter(|(_, p)| only.is_none_or(|only| only.contains(&p.id)))
+        .map(|(order, p)| (order, p.id))
         .collect();
     if ids.is_empty() {
         return Vec::new();
     }
-    let calls = ids.iter().map(|id| Call::Render { plugin: id.clone(), surface: surface.into() }).collect();
+    let calls = ids.iter().map(|(_, id)| Call::Render { plugin: id.clone(), surface: surface.into() }).collect();
     let Ok(answers) = ask(calls) else { return Vec::new() };
     // A plugin that fails to render (or renders something invalid) is left out; the others still show.
     ids.into_iter()
         .zip(answers)
-        .filter_map(|(plugin, value)| {
-            let widget: Widget = serde_json::from_value(value.ok()?).ok()?;
-            Some(PluginWidget { plugin, widget: widget.validate(false).ok()? })
-        })
+        .filter_map(|((order, plugin), value)| plugin_widget(order, plugin, value.ok()?))
         .collect()
+}
+
+fn plugin_widget(order: usize, plugin: String, value: Value) -> Option<PluginWidget> {
+    let widget: Widget = serde_json::from_value(value).ok()?;
+    // Core's render already checked the plugin's notification grant. Recheck the tree without overriding that grant.
+    Some(PluginWidget { order, plugin, widget: widget.validate(true).ok()? })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeps_core_authorized_notifications_and_rejects_invalid_trees() {
+        let mut widget = serde_json::json!({
+            "title": "Plugin",
+            "nodes": [
+                {"kind": "column", "key": "root"},
+                {"kind": "notification", "key": "notice", "parent": 0, "text": "Ready"}
+            ]
+        });
+        assert!(plugin_widget(0, "test".into(), widget.clone()).is_some());
+        widget["nodes"][1]["parent"] = 1.into();
+        assert!(plugin_widget(0, "test".into(), widget).is_none());
+    }
 
     /// Read-only: with Core stopped this is empty; with it running, every listed command has a plugin and a title.
     #[test]

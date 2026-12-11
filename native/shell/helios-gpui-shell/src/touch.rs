@@ -5,6 +5,51 @@
 //! The keyboard is TabTip's `ITipInvocation::Toggle`, the documented-by-use interface Windows' own shells call; its
 //! state is read from `IFrameworkInputPane::Location`, which is empty while the keyboard is hidden.
 
+use std::sync::mpsc;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Show {
+    Raised,
+    #[cfg(any(windows, test))]
+    AlreadyVisible,
+    Failed,
+}
+
+/// Both search surfaces send their desired state to the same worker. Ownership stays on that worker.
+#[derive(Default)]
+pub struct Keyboard(Option<mpsc::Sender<bool>>);
+
+impl Keyboard {
+    pub fn set_desired(&mut self, visible: bool) {
+        if self.0.is_none() && !visible {
+            return;
+        }
+        let sender = self.0.get_or_insert_with(|| {
+            let (sender, requests) = mpsc::channel();
+            std::thread::spawn(move || follow(requests, show, hide));
+            sender
+        });
+        let _ = sender.send(visible);
+    }
+}
+
+fn follow(requests: mpsc::Receiver<bool>, mut show: impl FnMut() -> Show, mut hide: impl FnMut()) {
+    let mut owned = false;
+    while let Ok(visible) = requests.recv() {
+        // Coalesce requests received during the previous operation before touching TabTip again.
+        let visible = requests.try_iter().last().unwrap_or(visible);
+        if visible && !owned {
+            owned = show() == Show::Raised;
+        } else if !visible && owned {
+            hide();
+            owned = false;
+        }
+    }
+    if owned {
+        hide();
+    }
+}
+
 /// The input that is being handled came from touch or a pen. Call while handling the click (or key) that opens the
 /// field: Windows answers for the message being processed.
 #[cfg(windows)]
@@ -34,7 +79,7 @@ fn touch_screen() -> bool {
 }
 
 #[cfg(windows)]
-pub use imp::{hide, show};
+use imp::{hide, show};
 
 #[cfg(not(windows))]
 pub fn from_touch() -> bool {
@@ -45,16 +90,18 @@ pub fn tablet_posture() -> bool {
     false
 }
 #[cfg(not(windows))]
-pub fn show() -> bool {
-    false
+fn show() -> Show {
+    Show::Failed
 }
 #[cfg(not(windows))]
-pub fn hide() {}
+fn hide() {}
 
 // The COM method keeps its name, as the vtable defines it.
 #[cfg(windows)]
 #[allow(non_snake_case)]
 mod imp {
+    use super::Show;
+    use std::time::{Duration, Instant};
     use windows::Win32::Foundation::HWND;
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CLSCTX_LOCAL_SERVER, CoCreateInstance};
     use windows::Win32::UI::Shell::{FrameworkInputPane, IFrameworkInputPane};
@@ -70,16 +117,13 @@ mod imp {
     }
 
     /// The touch keyboard is on screen.
-    pub fn visible() -> bool {
+    pub fn visible() -> Option<bool> {
         crate::win32::with_sta(|| {
             // SAFETY: COM calls on an apartment `with_sta` set up; the rectangle is returned by value.
             unsafe {
-                let Ok(pane) =
-                    CoCreateInstance::<_, IFrameworkInputPane>(&FrameworkInputPane, None, CLSCTX_INPROC_SERVER)
-                else {
-                    return false;
-                };
-                pane.Location().is_ok_and(|rect| rect.right > rect.left && rect.bottom > rect.top)
+                let pane =
+                    CoCreateInstance::<_, IFrameworkInputPane>(&FrameworkInputPane, None, CLSCTX_INPROC_SERVER).ok()?;
+                pane.Location().ok().map(|rect| rect.right > rect.left && rect.bottom > rect.top)
             }
         })
     }
@@ -94,27 +138,30 @@ mod imp {
         })
     }
 
-    /// Waits up to `limit` for the keyboard to show (it slides in after the call returns).
-    fn appears(limit: std::time::Duration) -> bool {
-        let until = std::time::Instant::now() + limit;
+    /// Waits for TabTip to finish sliding in or out after a toggle.
+    fn wait_for(expected: bool) -> bool {
+        let until = Instant::now() + Duration::from_millis(1500);
         loop {
-            if visible() {
+            if visible() == Some(expected) {
                 return true;
             }
-            if std::time::Instant::now() >= until {
+            if Instant::now() >= until {
                 return false;
             }
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            std::thread::sleep(Duration::from_millis(100));
         }
     }
 
-    /// Shows the touch keyboard (starting TabTip when it is not running). Returns whether it is now showing.
-    pub fn show() -> bool {
-        if visible() {
-            return true;
+    /// Shows the touch keyboard, distinguishing an existing keyboard from one we opened.
+    pub(super) fn show() -> Show {
+        match visible() {
+            Some(true) => return Show::AlreadyVisible,
+            Some(false) => {}
+            None => return Show::Failed,
         }
+        let result = |raised| if raised { Show::Raised } else { Show::Failed };
         if toggle() {
-            return appears(std::time::Duration::from_millis(1500));
+            return result(wait_for(true));
         }
         // TabTip is not running: starting it shows the keyboard on current Windows; if it does not, ask again.
         let common = std::env::var("CommonProgramW6432")
@@ -122,14 +169,54 @@ mod imp {
             .unwrap_or_else(|_| r"C:\Program Files\Common Files".into());
         let tabtip = format!(r"{common}\microsoft shared\ink\TabTip.exe");
         if crate::win32::shell_open(&tabtip, None, None, None).is_err() {
-            return false;
+            return Show::Failed;
         }
-        appears(std::time::Duration::from_millis(1500)) || (toggle() && appears(std::time::Duration::from_millis(1500)))
+        result(wait_for(true) || (visible() == Some(false) && toggle() && wait_for(true)))
     }
 
     pub fn hide() {
-        if visible() {
-            toggle();
+        if visible() == Some(true) && toggle() {
+            wait_for(false);
+        }
+    }
+}
+
+#[cfg(test)]
+mod ownership_tests {
+    use super::*;
+
+    #[test]
+    fn close_during_show_hides_only_a_keyboard_the_worker_raised() {
+        for result in [Show::Raised, Show::AlreadyVisible, Show::Failed] {
+            let (send, receive) = mpsc::channel();
+            let (started, start) = mpsc::channel();
+            let (resume, resumed) = mpsc::channel();
+            let (hidden, hide) = mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                let mut hides = 0;
+                follow(
+                    receive,
+                    || {
+                        started.send(()).unwrap();
+                        resumed.recv().unwrap();
+                        result
+                    },
+                    || {
+                        hides += 1;
+                        hidden.send(()).unwrap();
+                    },
+                );
+                hides
+            });
+            send.send(true).unwrap();
+            start.recv_timeout(std::time::Duration::from_secs(1)).unwrap();
+            send.send(false).unwrap();
+            resume.send(()).unwrap();
+            if result == Show::Raised {
+                hide.recv_timeout(std::time::Duration::from_secs(1)).unwrap();
+            }
+            drop(send);
+            assert_eq!(worker.join().unwrap(), usize::from(result == Show::Raised));
         }
     }
 }
@@ -140,7 +227,7 @@ mod tests {
     #[test]
     fn reads_the_keyboard_state() {
         println!(
-            "touch keyboard visible: {}, tablet: {}, touch: {}",
+            "touch keyboard visible: {:?}, tablet: {}, touch: {}",
             super::imp::visible(),
             super::tablet_posture(),
             super::from_touch()
@@ -154,9 +241,9 @@ mod live {
     #[test]
     #[ignore]
     fn shows_and_hides_the_keyboard() {
-        assert!(super::show(), "the touch keyboard shows");
+        assert_eq!(super::show(), super::Show::Raised, "start with the keyboard hidden");
         super::hide();
         std::thread::sleep(std::time::Duration::from_millis(600));
-        assert!(!super::imp::visible(), "the touch keyboard goes away");
+        assert_eq!(super::imp::visible(), Some(false), "the touch keyboard goes away");
     }
 }
