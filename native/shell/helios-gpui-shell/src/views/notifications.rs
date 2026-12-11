@@ -40,6 +40,8 @@ pub struct NotificationBell {
     /// Windows says when toasts change (otherwise the bell polls).
     watching: bool,
     changes: UnboundedSender<()>,
+    /// Windows Focus is on (banners silenced); `None` when this Windows has no Focus.
+    dnd: Option<bool>,
     /// Move focus into the center at its next paint (opened from the keyboard or Quick Access).
     focus_on_open: bool,
     _subscriptions: Vec<Subscription>,
@@ -103,13 +105,48 @@ impl NotificationBell {
             watching: false,
             changes,
             focus_on_open: false,
+            dnd: None,
             _subscriptions: subscriptions,
         };
         if std::env::var("HELIOS_SHELL_OPEN").is_ok_and(|v| v == "notifications") {
             bell.open = Some(gpui::point(px(f32::MAX), px(0.)));
         }
         bell.refresh(cx);
+        bell.follow_focus(cx);
         bell
+    }
+
+    /// Reads Windows Focus and follows it from then on.
+    fn follow_focus(&mut self, cx: &mut Context<Self>) {
+        let (changes, mut changed) = unbounded::<bool>();
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let dnd = executor
+                .spawn(async move {
+                    let dnd = crate::focus::active();
+                    if dnd.is_some() {
+                        crate::focus::watch(changes);
+                    }
+                    dnd
+                })
+                .await;
+            if this.update(cx, |this, cx| this.set_dnd(dnd, cx)).is_err() {
+                return;
+            }
+            while let Some(on) = changed.next().await {
+                if this.update(cx, |this, cx| this.set_dnd(Some(on), cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn set_dnd(&mut self, dnd: Option<bool>, cx: &mut Context<Self>) {
+        if self.dnd != dnd {
+            self.dnd = dnd;
+            cx.notify();
+        }
     }
 
     /// Reads the access and the history in the background (and starts watching once allowed).
@@ -306,6 +343,44 @@ fn card(t: &helios_theme::Theme, toast: &Toast, now: i64, entity: Entity<Notific
         )
 }
 
+/// Windows Focus (which silences banners): its state, and Windows' Focus settings to change it (Windows lets only
+/// its own apps start or end a session).
+fn dnd_row(t: &helios_theme::Theme, on: bool) -> impl IntoElement {
+    let ring = hsla(t.color.accent_bright);
+    div()
+        .id("notifications-dnd")
+        .role(Role::Link)
+        .aria_label(if on {
+            "Focus is on, notifications are silenced. Change it in Windows settings."
+        } else {
+            "Focus is off. Start it in Windows settings."
+        })
+        .tab_index(0)
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .focus_visible(move |s| s.border_color(ring))
+        .h(px(30.))
+        .px(px(8.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .rounded(px(t.metrics.control_radius))
+        .bg(if on { hsla(t.color.accent).opacity(0.18) } else { gpui::white().opacity(0.04) })
+        .cursor_pointer()
+        .hover(|s| s.bg(gpui::white().opacity(0.08)))
+        .tooltip(tooltip("Focus settings"))
+        .on_click(|_, _, _| {
+            let _ = win32::shell_open("ms-settings:focus", None, None, None);
+        })
+        .child(icon(if on { glyph::BELL_OFF } else { glyph::BELL }, 13., hsla(t.color.text_body)))
+        .child(div().flex_1().text_size(px(12.)).text_color(hsla(t.color.text_body)).child(if on {
+            "Focus is on: banners are silenced"
+        } else {
+            "Focus is off"
+        }))
+        .child(icon(glyph::CHEVRON, 12., hsla(t.color.text_secondary)))
+}
+
 /// A quiet line of text with an optional action under it.
 fn note(t: &helios_theme::Theme, glyph: &'static str, text: &'static str) -> gpui::Div {
     div()
@@ -350,7 +425,8 @@ impl Render for NotificationBell {
         let count = self.badge();
         let access = self.access;
         let is_open = self.open.is_some();
-        let quiet = matches!(access, Some(Access::Denied | Access::Unavailable));
+        let silenced = self.dnd == Some(true);
+        let quiet = silenced || matches!(access, Some(Access::Denied | Access::Unavailable));
 
         let toggle = entity.clone();
         let keyboard = entity.clone();
@@ -377,7 +453,8 @@ impl Render for NotificationBell {
             .cursor_pointer()
             .when(is_open, |this| this.bg(hsla(t.color.accent).opacity(0.22)))
             .hover(|s| s.bg(gpui::white().opacity(0.06)))
-            .tooltip(tooltip("Notifications"))
+            .when(silenced, |this| this.aria_description("Focus is on."))
+            .tooltip(tooltip(if silenced { "Notifications (Focus is on)" } else { "Notifications" }))
             .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                 window.prevent_default();
                 toggle.update(cx, |this, cx| this.toggle(event.position, cx));
@@ -546,6 +623,7 @@ impl Render for NotificationBell {
                                 }
                             })
                             .child(header)
+                            .children(self.dnd.map(|on| dnd_row(&t, on)))
                             .child(body)
                             .child(div().flex().justify_end().child(link(
                                 &t,

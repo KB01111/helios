@@ -1,0 +1,50 @@
+//! Windows Focus (`Windows.UI.Shell.FocusSessionManager`), which silences notification banners while it runs. The
+//! bell and the notification center follow it, wherever it is turned on (the Clock app, Settings, Windows' own
+//! notification center). Starting and ending a session is a Limited Access Feature
+//! (`com.microsoft.windows.focussessionmanager.1`, refused without Microsoft's unlock token), so the notification
+//! center opens Windows' settings to change it instead.
+
+#[cfg(windows)]
+pub use imp::*;
+
+#[cfg(windows)]
+mod imp {
+    use futures::channel::mpsc::UnboundedSender;
+    use windows::Foundation::TypedEventHandler;
+    use windows::UI::Shell::FocusSessionManager;
+
+    fn manager() -> Option<FocusSessionManager> {
+        if !FocusSessionManager::IsSupported().unwrap_or(false) {
+            return None;
+        }
+        FocusSessionManager::GetDefault().ok()
+    }
+
+    /// Whether Focus is on; `None` when this Windows has no Focus.
+    pub fn active() -> Option<bool> {
+        manager()?.IsFocusActive().ok()
+    }
+
+    /// Says when Focus turns on or off (from anywhere). `false` when Windows will not.
+    pub fn watch(changes: UnboundedSender<bool>) -> bool {
+        let Some(manager) = manager() else { return false };
+        let handler = TypedEventHandler::new(move |sender: windows::core::Ref<FocusSessionManager>, _| {
+            if let Some(manager) = sender.as_ref() {
+                let _ = changes.unbounded_send(manager.IsFocusActive().unwrap_or(false));
+            }
+            Ok(())
+        });
+        let watching = manager.IsFocusActiveChanged(&handler).is_ok();
+        // The registration lives as long as the process, and so does the manager it was made on.
+        std::mem::forget(manager);
+        watching
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    #[test]
+    fn reads_focus_on_this_pc() {
+        eprintln!("focus active={:?}", super::active());
+    }
+}

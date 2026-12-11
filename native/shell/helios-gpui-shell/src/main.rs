@@ -10,6 +10,7 @@ mod bluetooth;
 mod clock;
 mod crash;
 mod displays;
+mod focus;
 mod fonts;
 mod hotkey;
 mod icons;
