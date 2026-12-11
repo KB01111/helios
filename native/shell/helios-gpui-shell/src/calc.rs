@@ -4,6 +4,8 @@
 
 /// Whether a query reads as arithmetic (and not as a name with a digit in it).
 pub fn looks_like_math(query: &str) -> bool {
+    // Surrounding spaces do not matter: ` =pi` asks the same as `=pi`.
+    let query = query.trim();
     // A leading `=` asks for a result outright: `=2` and `=pi` count, though bare `pi` or `e` stay name searches.
     if let Some(text) = query.strip_prefix('=') {
         return text.len() <= 200 && !text.trim().is_empty();
@@ -17,6 +19,7 @@ pub fn looks_like_math(query: &str) -> bool {
 
 /// The value of an expression, or `None` when it is not one (or is not finite).
 pub fn evaluate(query: &str) -> Option<f64> {
+    let query = query.trim();
     let text = query.strip_prefix('=').unwrap_or(query);
     let mut parser = Parser { text: text.chars().collect(), position: 0, depth: 0 };
     let value = parser.expression()?;
@@ -179,6 +182,13 @@ mod tests {
 
     fn calc(text: &str) -> Option<String> {
         evaluate(text).map(format)
+    }
+
+    #[test]
+    fn surrounding_spaces_do_not_hide_a_calculation() {
+        assert!(looks_like_math(" =pi"));
+        assert!(looks_like_math("  12*7 "));
+        assert_eq!(calc(" =2^10 ").as_deref(), Some("1024"));
     }
 
     #[test]
