@@ -260,7 +260,7 @@ fn commands(store: &Store) -> Vec<Entry<Row>> {
         ),
         command(
             "Notifications",
-            "Windows' notification center and calendar",
+            "The notifications Windows is holding: open, dismiss, clear",
             "notification center toast alerts calendar action center messages",
             glyph::BELL,
             Command::Notifications,
@@ -584,10 +584,13 @@ impl Palette {
                 Command::TilingGaps => store.cycle_tiling_gaps(cx),
                 Command::TrayIcons => store.toggle_tray_icons(cx),
                 Command::HeliosSettings => store.open_settings(None, cx),
-                Command::Networks | Command::Notifications | Command::PowerOptions => {
+                Command::Notifications => {
+                    store.clear_summoner();
+                    store.open_notifications(cx);
+                }
+                Command::Networks | Command::PowerOptions => {
                     let (target, what) = match command {
                         Command::Networks => ("ms-availablenetworks:", "the network list"),
-                        Command::Notifications => ("ms-actioncenter:", "notifications"),
                         _ => ("", "the shut-down dialog"),
                     };
                     let opened = if target.is_empty() {

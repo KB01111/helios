@@ -57,6 +57,8 @@ pub enum StoreEvent {
     /// Something asked for the Control Center (the dock's quick settings button, Quick Access); see
     /// [`Store::control_center_focus`].
     OpenControlCenter,
+    /// Something asked for the notification center (the dock's bell, Quick Access).
+    OpenNotifications,
     /// Quick Access opened or closed.
     Palette,
     /// `Store::recent_files` was read again.
@@ -1089,6 +1091,10 @@ impl Store {
     pub fn open_control_center_at(&mut self, focus: ControlCenterFocus, cx: &mut Context<Self>) {
         self.control_center_focus = focus;
         cx.emit(StoreEvent::OpenControlCenter);
+    }
+
+    pub fn open_notifications(&mut self, cx: &mut Context<Self>) {
+        cx.emit(StoreEvent::OpenNotifications);
     }
 
     pub fn set_wallpaper_source(&mut self, source: WallpaperSource, cx: &mut Context<Self>) {

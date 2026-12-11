@@ -489,6 +489,7 @@ impl Render for Dock {
             .child("All apps");
 
         let quick_store = self.store.clone();
+        let bell_store = self.store.clone();
         let utilities = div()
             .flex()
             .items_center()
@@ -496,8 +497,8 @@ impl Render for Dock {
             .child(icon_button(&t, "dev", glyph::CODE, "Terminal", |_, _| {
                 let _ = win32::shell_open("wt.exe", None, None, None);
             }))
-            .child(icon_button(&t, "notifications", glyph::BELL, "Notifications", |_, _| {
-                let _ = win32::shell_open("ms-actioncenter:", None, None, None);
+            .child(icon_button(&t, "notifications", glyph::BELL, "Notifications", move |_, cx| {
+                bell_store.update(cx, |store, cx| store.open_notifications(cx));
             }))
             // Helios's own Control Center: Windows' quick settings belong to Explorer, which is gone in Xbox mode.
             .child(icon_button(&t, "quick", glyph::BOLT, "Control Center", move |_, cx| {

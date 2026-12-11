@@ -34,6 +34,7 @@ tokio = { version = "1.54", features = ["rt", "net", "io-util", "sync", "macros"
 # `#[implement]` (Core Audio callbacks) expands to paths in windows-core.
 windows-core = "0.62"
 windows = { version = "0.62", features = [
+    "ApplicationModel",
     "Devices_Radios",
     "Win32_Devices_FunctionDiscovery",
     "Foundation",
@@ -41,6 +42,8 @@ windows = { version = "0.62", features = [
     "Media_Control",
     "Networking_Connectivity",
     "Storage_Streams",
+    "UI_Notifications",
+    "UI_Notifications_Management",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Dwm",

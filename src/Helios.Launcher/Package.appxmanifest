@@ -100,10 +100,14 @@
     <rescap:Capability Name="runFullTrust" />
     <!-- Required by RegistryWriteVirtualization=disabled above. -->
     <rescap:Capability Name="unvirtualizedResources" />
+    <!-- Helios Desktop's notification center reads the toast history (UserNotificationListener; the user consents). -->
+    <uap3:Capability Name="userNotificationListener" />
     <!-- Required for the gaming home picker. Installation needs Developer Mode (see CustomCapability.SCCD). -->
     <uap4:CustomCapability Name="Microsoft.appCategory.gamingHome_8wekyb3d8bbwe" />
     <DeviceCapability Name="bluetooth" />
     <!-- Control Center: Wi-Fi, Bluetooth and airplane mode switches (Windows.Devices.Radios). -->
     <DeviceCapability Name="radios" />
+    <!-- Control Center: since Windows 11 24H2 the Wi-Fi network list needs location access (the user consents). -->
+    <DeviceCapability Name="location" />
   </Capabilities>
 </Package>

@@ -10,6 +10,7 @@ mod desktop;
 mod dock;
 mod dock_preview;
 mod media;
+mod notifications;
 mod osd;
 mod palette;
 mod telemetry;

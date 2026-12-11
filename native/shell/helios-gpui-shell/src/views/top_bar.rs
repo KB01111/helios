@@ -15,6 +15,7 @@ use gpui::{
 use helios_ipc::shell::ShellMode;
 
 use super::control_center::ControlCenter;
+use super::notifications::NotificationBell;
 use super::telemetry::{self, Telemetry};
 use super::tray::TrayIsland;
 use super::widgets::{MenuItem, MenuState, render_menu, tab_key, tooltip};
@@ -46,6 +47,7 @@ pub struct TopBar {
     telemetry: Entity<Telemetry>,
     control_center: Entity<ControlCenter>,
     tray: Entity<TrayIsland>,
+    bell: Entity<NotificationBell>,
     control_center_trigger: FocusHandle,
     /// One per mode tab. Only the selected tab is a Tab stop; the arrow keys move between them.
     mode_focus: [FocusHandle; 3],
@@ -112,6 +114,7 @@ impl TopBar {
             telemetry: cx.new(|cx| Telemetry::new(store.clone(), window, cx)),
             control_center,
             tray: cx.new(|cx| TrayIsland::new(store.clone(), cx)),
+            bell: cx.new(|cx| NotificationBell::new(store.clone(), cx)),
             control_center_trigger,
             mode_focus: std::array::from_fn(|_| cx.focus_handle()),
             store,
@@ -481,6 +484,7 @@ impl Render for TopBar {
                         )
                     })
                     .child(self.tray.clone())
+                    .child(self.bell.clone())
                     .child(status)
                     .child(power),
             )
