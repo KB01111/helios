@@ -278,8 +278,9 @@ impl HomeView {
                 this.store.update(cx, |store, cx| store.apply_takeover(scale, cx));
             }),
             // Quick Access is a transient surface: switching away closes it and forgets where it was summoned from.
+            // A check started with `HELIOS_SHELL_QUERY` keeps it open, since a background launch loses the foreground.
             cx.observe_window_activation(window, |this, window, cx| {
-                if !window.is_window_active() {
+                if !window.is_window_active() && std::env::var_os("HELIOS_SHELL_QUERY").is_none() {
                     this.store.update(cx, |store, cx| {
                         store.clear_summoner();
                         store.set_palette(false, cx);

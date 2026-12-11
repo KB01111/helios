@@ -4,6 +4,8 @@
 /// What a result is. The order breaks ties: a window you can switch to beats starting the app again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
+    /// A calculator result, always first when the query is a sum.
+    Calculation,
     Window,
     App,
     Project,

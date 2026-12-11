@@ -86,6 +86,9 @@ pub mod glyph {
     pub const MIXER: &str = "icons/audio-lines.svg";
     /// The keyboard-layout pill.
     pub const KEYBOARD: &str = "icons/keyboard.svg";
+    /// A file in Quick Access results.
+    pub const FILE: &str = "icons/file.svg";
+    pub const CALCULATOR: &str = "icons/calculator.svg";
     pub const BELL_OFF: &str = "icons/bell-off.svg";
     pub const CLEAR: &str = "icons/trash-2.svg";
     /// A secured Wi-Fi network.

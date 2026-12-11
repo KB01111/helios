@@ -7,9 +7,11 @@
 
 mod access;
 mod bluetooth;
+mod calc;
 mod clock;
 mod crash;
 mod displays;
+mod file_search;
 mod focus;
 mod fonts;
 mod hotkey;
