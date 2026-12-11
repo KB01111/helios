@@ -30,6 +30,7 @@ mod tray;
 mod views;
 mod wallpaper;
 mod widget_grid;
+mod wifi;
 mod win32;
 mod winkey;
 mod zorder;

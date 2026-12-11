@@ -44,6 +44,9 @@ icons!(
     "trash-2",
     "keyboard",
     "lock-keyhole",
+    "wifi-high",
+    "wifi-low",
+    "wifi-off",
     "square-terminal",
     "lock",
     "monitor-off",
@@ -128,6 +131,9 @@ mod tests {
             CLEAR,
             KEYBOARD,
             SECURE,
+            WIFI_HIGH,
+            WIFI_LOW,
+            WIFI_OFF,
         ] {
             let svg = Assets.load(path).unwrap().unwrap_or_else(|| panic!("{path} is not bundled"));
             // Lucide files carry their license header; the Helios mark is our own artwork.

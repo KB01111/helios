@@ -87,6 +87,9 @@ pub mod glyph {
     pub const KEYBOARD: &str = "icons/keyboard.svg";
     /// A secured Wi-Fi network.
     pub const SECURE: &str = "icons/lock-keyhole.svg";
+    pub const WIFI_HIGH: &str = "icons/wifi-high.svg";
+    pub const WIFI_LOW: &str = "icons/wifi-low.svg";
+    pub const WIFI_OFF: &str = "icons/wifi-off.svg";
     pub const NEXT: &str = "icons/skip-forward.svg";
     pub const PREVIOUS: &str = "icons/skip-back.svg";
 }

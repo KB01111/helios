@@ -38,6 +38,10 @@ enum Slot {
     Power,
     Microphone,
     Tiling,
+    /// The Wi-Fi panel (open from the Wi-Fi tile): its on/off switch, the networks, and Windows' own list.
+    WifiRadio,
+    Network(u8),
+    WifiMore,
     Mute,
     Volume,
     /// The output row, which opens the list of outputs.
@@ -51,10 +55,12 @@ enum Slot {
 const LINKS: u8 = 9;
 /// At most this many outputs are listed.
 const DEVICES: u8 = 8;
+/// At most this many networks are listed.
+const NETWORKS: u8 = 8;
 
 impl Slot {
     fn index(self) -> usize {
-        let devices = usize::from(DEVICES);
+        let (devices, networks) = (usize::from(DEVICES), usize::from(NETWORKS));
         match self {
             Self::WiFi => 0,
             Self::Bluetooth => 1,
@@ -62,22 +68,31 @@ impl Slot {
             Self::Power => 3,
             Self::Microphone => 4,
             Self::Tiling => 5,
-            Self::Mute => 6,
-            Self::Volume => 7,
-            Self::Output => 8,
-            Self::Device(i) => 9 + usize::from(i.min(DEVICES - 1)),
-            Self::Brightness => 9 + devices,
-            Self::Link(i) => 10 + devices + usize::from(i),
+            Self::WifiRadio => 6,
+            Self::Network(i) => 7 + usize::from(i.min(NETWORKS - 1)),
+            Self::WifiMore => 7 + networks,
+            Self::Mute => 8 + networks,
+            Self::Volume => 9 + networks,
+            Self::Output => 10 + networks,
+            Self::Device(i) => 11 + networks + usize::from(i.min(DEVICES - 1)),
+            Self::Brightness => 11 + networks + devices,
+            Self::Link(i) => 12 + networks + devices + usize::from(i),
         }
     }
 }
 
-const SLOTS: usize = 10 + DEVICES as usize + LINKS as usize;
+const SLOTS: usize = 12 + NETWORKS as usize + DEVICES as usize + LINKS as usize;
 
 /// The stops that are on screen for the current audio and brightness state, in Tab order. `outputs`: the output row
 /// is shown (`Some`), with this many outputs listed under it.
-fn slots(has_audio: bool, has_brightness: bool, outputs: Option<usize>) -> Vec<Slot> {
+/// `wifi`: the Wi-Fi panel is open (`Some`), listing this many networks.
+fn slots(has_audio: bool, has_brightness: bool, outputs: Option<usize>, wifi: Option<usize>) -> Vec<Slot> {
     let mut order = vec![Slot::WiFi, Slot::Bluetooth, Slot::Window, Slot::Power, Slot::Microphone, Slot::Tiling];
+    if let Some(listed) = wifi {
+        order.push(Slot::WifiRadio);
+        order.extend((0..listed.min(usize::from(NETWORKS)) as u8).map(Slot::Network));
+        order.push(Slot::WifiMore);
+    }
     if has_audio {
         order.extend([Slot::Mute, Slot::Volume]);
         if let Some(listed) = outputs {
@@ -106,7 +121,7 @@ fn prepare_audio_and_focus(
         *audio = Some(Audio { volume: change.volume, muted: change.muted });
     }
     let target = (*focus_target)?;
-    if slots(audio.is_some(), has_brightness, None).contains(&target) {
+    if slots(audio.is_some(), has_brightness, None, None).contains(&target) {
         *focus_target = None;
         Some(target)
     } else {
@@ -230,6 +245,16 @@ pub struct ControlCenter {
     outputs: Vec<quick::OutputDevice>,
     outputs_open: bool,
     output_busy: bool,
+    /// The Wi-Fi panel is open.
+    wifi_open: bool,
+    wifi_scan: Option<crate::wifi::Scan>,
+    /// The Wi-Fi radio; `None` without one.
+    wifi_radio: Option<bool>,
+    wifi_busy: bool,
+    /// The connection Windows uses for the internet, for the tile.
+    wifi_name: Option<String>,
+    /// The network being joined, until the list says it is connected.
+    joining: Option<String>,
     /// Counts openings, so each one plays the entrance once.
     opened: u64,
     /// One focus handle per [`Slot`].
@@ -280,7 +305,9 @@ impl ControlCenter {
             }),
         ];
         // `HELIOS_SHELL_OPEN=control-center` opens it at start, for screenshots and checks.
-        let open_at_start = std::env::var("HELIOS_SHELL_OPEN").is_ok_and(|v| v == "control-center");
+        // `wifi` opens it with the Wi-Fi panel showing.
+        let open_with = std::env::var("HELIOS_SHELL_OPEN").unwrap_or_default();
+        let open_at_start = open_with == "control-center" || open_with == "wifi";
         let mut center = Self {
             store,
             focus: cx.focus_handle(),
@@ -306,6 +333,12 @@ impl ControlCenter {
             outputs: Vec::new(),
             outputs_open: false,
             output_busy: false,
+            wifi_open: false,
+            wifi_scan: None,
+            wifi_radio: None,
+            wifi_busy: false,
+            wifi_name: None,
+            joining: None,
             opened: 0,
             handles: (0..SLOTS).map(|_| cx.focus_handle()).collect(),
             previous_focus: None,
@@ -313,6 +346,7 @@ impl ControlCenter {
             _subscriptions: subscriptions,
         };
         if open_at_start {
+            center.wifi_open = open_with == "wifi";
             center.set_open(true, cx);
             center.refresh(cx);
         }
@@ -343,7 +377,18 @@ impl ControlCenter {
     /// The stops that are on screen, in Tab order.
     fn order(&self) -> Vec<Slot> {
         let outputs = (!self.outputs.is_empty()).then_some(if self.outputs_open { self.outputs.len() } else { 0 });
-        slots(self.audio.is_some(), self.brightness.is_some(), outputs)
+        let wifi = self.wifi_open.then(|| self.listed_networks().len());
+        slots(self.audio.is_some(), self.brightness.is_some(), outputs, wifi)
+    }
+
+    /// The networks the panel lists (none while the radio is off).
+    fn listed_networks(&self) -> &[crate::wifi::Network] {
+        match &self.wifi_scan {
+            Some(crate::wifi::Scan::Networks(list)) if self.wifi_radio != Some(false) => {
+                &list[..list.len().min(usize::from(NETWORKS))]
+            }
+            _ => &[],
+        }
     }
 
     /// Closes the panel and, when focus was inside it, returns focus to where it was before it opened.
@@ -480,6 +525,7 @@ impl ControlCenter {
         }
         self.refresh_microphone(cx);
         self.refresh_outputs(cx);
+        self.refresh_wifi(false, cx);
         let targets: Vec<String> = self.store.read(cx).apps.iter().filter_map(|app| app.target.clone()).collect();
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
@@ -526,6 +572,111 @@ impl ControlCenter {
                     }
                     cx.notify();
                 }
+            });
+        })
+        .detach();
+    }
+
+    /// Reads the radio, the connection name and (with the panel open) the networks. `rescan` asks the adapter for a
+    /// fresh scan and reads the list again once it has had time to finish.
+    fn refresh_wifi(&mut self, rescan: bool, cx: &mut Context<Self>) {
+        let list = self.wifi_open;
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let read = |rescan: bool| async move {
+                let radio = crate::wifi::radio_on();
+                let name = crate::wifi::connection_name();
+                let scan = (list && radio != Some(false)).then(|| crate::wifi::networks(rescan));
+                (radio, name, scan)
+            };
+            let (radio, name, scan) = executor.spawn(read(rescan)).await;
+            let apply = |this: &mut Self, radio, name, scan: Option<crate::wifi::Scan>, cx: &mut Context<Self>| {
+                if !this.wifi_busy {
+                    this.wifi_radio = radio;
+                }
+                this.wifi_name = name;
+                if let Some(scan) = scan {
+                    if let crate::wifi::Scan::Networks(list) = &scan
+                        && list.iter().any(|n| n.connected && Some(&n.ssid) == this.joining.as_ref())
+                    {
+                        this.joining = None;
+                    }
+                    this.wifi_scan = Some(scan);
+                }
+                cx.notify();
+            };
+            if this.update(cx, |this, cx| apply(this, radio, name, scan, cx)).is_err() || !rescan {
+                return;
+            }
+            // A scan takes a few seconds; read what it found.
+            cx.background_executor().timer(std::time::Duration::from_secs(4)).await;
+            let open = this.update(cx, |this, _| this.open && this.wifi_open).unwrap_or(false);
+            if open {
+                let (radio, name, scan) = executor.spawn(read(false)).await;
+                let _ = this.update(cx, |this, cx| apply(this, radio, name, scan, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn toggle_wifi_panel(&mut self, cx: &mut Context<Self>) {
+        self.wifi_open = !self.wifi_open;
+        if self.wifi_open {
+            self.refresh_wifi(true, cx);
+        }
+        cx.notify();
+    }
+
+    fn toggle_wifi_radio(&mut self, cx: &mut Context<Self>) {
+        let Some(on) = self.wifi_radio else {
+            let _ = win32::shell_open("ms-settings:network-wifi", None, None, None);
+            return;
+        };
+        if self.wifi_busy {
+            return;
+        }
+        self.wifi_busy = true;
+        self.wifi_radio = Some(!on);
+        cx.notify();
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let state = executor.spawn(async move { crate::wifi::set_radio(!on) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.wifi_busy = false;
+                this.wifi_radio = state.or(Some(on));
+                this.refresh_wifi(state == Some(true), cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Joins `network`: with its saved profile from here, or through Windows' own list for a new one (which asks for
+    /// the password).
+    fn join(&mut self, network: crate::wifi::Network, cx: &mut Context<Self>) {
+        if network.connected {
+            return;
+        }
+        let Some(profile) = network.profile.clone() else {
+            let _ = win32::shell_open("ms-availablenetworks:", None, None, None);
+            return;
+        };
+        self.joining = Some(network.ssid.clone());
+        cx.notify();
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let result = executor.spawn(async move { crate::wifi::connect(&profile) }).await;
+            let _ = this.update(cx, |this, cx| {
+                if result.is_err() {
+                    this.joining = None;
+                    let _ = win32::shell_open("ms-availablenetworks:", None, None, None);
+                }
+                this.refresh_wifi(false, cx);
+            });
+            // Joining takes a moment: read the list again.
+            cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.joining = None;
+                this.refresh_wifi(false, cx);
             });
         })
         .detach();
@@ -922,6 +1073,159 @@ fn section(t: &helios_theme::Theme) -> gpui::Div {
         .border_color(hsla(t.color.hairline))
 }
 
+impl ControlCenter {
+    fn wifi_panel(&self, t: &helios_theme::Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let entity = cx.entity();
+        let ring = hsla(t.color.accent_bright);
+        let row = |id: ElementId, slot: Slot| {
+            div()
+                .id(id)
+                .track_focus(self.handle(slot))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .focus_visible(move |s| s.border_color(ring))
+                .h(px(30.))
+                .px(px(6.))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .rounded(px(t.metrics.control_radius))
+                .cursor_pointer()
+                .hover(|s| s.bg(gpui::white().opacity(0.06)))
+        };
+        let label = |text: String, strong: bool| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(t.type_scale.label))
+                .text_color(hsla(if strong { t.color.text_primary } else { t.color.text_body }))
+                .child(text)
+        };
+        let on = self.wifi_radio != Some(false);
+        let radio = entity.clone();
+        let mut panel = section(t).child(
+            row("cc-wifi-radio".into(), Slot::WifiRadio)
+                .role(Role::Switch)
+                .aria_label("Wi-Fi")
+                .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                .on_click(move |_, _, cx| radio.update(cx, |this, cx| this.toggle_wifi_radio(cx)))
+                .child(label(if self.wifi_busy { "Switching…".into() } else { "Wi-Fi".into() }, true))
+                .child(
+                    div()
+                        .w(px(30.))
+                        .h(px(16.))
+                        .p(px(2.))
+                        .flex()
+                        .when(on, |track| track.justify_end())
+                        .rounded_full()
+                        .bg(if on { hsla(t.color.accent) } else { gpui::white().opacity(0.14) })
+                        .child(div().size(px(12.)).rounded_full().bg(hsla(t.color.text_primary))),
+                ),
+        );
+        if on {
+            match &self.wifi_scan {
+                None => {
+                    panel = panel.child(
+                        div().px(px(6.)).text_size(px(11.)).text_color(hsla(t.color.text_secondary)).child("Looking…"),
+                    )
+                }
+                Some(crate::wifi::Scan::Denied) => {
+                    panel = panel.child(
+                        div()
+                            .px(px(6.))
+                            .text_size(px(11.))
+                            .text_color(hsla(t.color.text_secondary))
+                            .child("Windows lists networks only to apps with location access. Turn on \"Let desktop apps access your location\" in Location settings, or choose below."),
+                    )
+                }
+                Some(crate::wifi::Scan::NoAdapter) => {
+                    panel = panel.child(
+                        div()
+                            .px(px(6.))
+                            .text_size(px(11.))
+                            .text_color(hsla(t.color.text_secondary))
+                            .child("This PC has no Wi-Fi adapter."),
+                    )
+                }
+                Some(_) => {}
+            }
+            for (index, network) in self.listed_networks().iter().enumerate() {
+                let join = entity.clone();
+                let chosen = network.clone();
+                let joining = self.joining.as_deref() == Some(network.ssid.as_str());
+                let state = if network.connected {
+                    "Connected"
+                } else if joining {
+                    "Connecting…"
+                } else if network.profile.is_some() {
+                    "Saved"
+                } else if network.secured {
+                    "Secured"
+                } else {
+                    "Open"
+                };
+                let signal = match crate::wifi::bars(network.signal) {
+                    3 => glyph::WIFI,
+                    2 => glyph::WIFI_HIGH,
+                    _ => glyph::WIFI_LOW,
+                };
+                panel = panel.child(
+                    row(ElementId::NamedInteger("cc-network".into(), index as u64), Slot::Network(index as u8))
+                        .role(Role::Button)
+                        .aria_label(network.ssid.clone())
+                        .aria_description(format!("{state}, signal {}%", network.signal))
+                        .tooltip(tooltip(if network.connected {
+                            "Connected".to_string()
+                        } else if network.profile.is_some() {
+                            format!("Connect to {}", network.ssid)
+                        } else {
+                            format!("Join {} in Windows' network list", network.ssid)
+                        }))
+                        .on_click(move |_, _, cx| {
+                            let chosen = chosen.clone();
+                            join.update(cx, |this, cx| this.join(chosen, cx))
+                        })
+                        .child(icon(
+                            signal,
+                            14.,
+                            hsla(if network.connected { t.color.accent_bright } else { t.color.text_body }),
+                        ))
+                        .child(label(network.ssid.clone(), network.connected))
+                        .when(network.secured, |row| row.child(icon(glyph::SECURE, 11., hsla(t.color.text_secondary))))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(11.))
+                                .text_color(hsla(if network.connected {
+                                    t.color.accent_bright
+                                } else {
+                                    t.color.text_secondary
+                                }))
+                                .child(state),
+                        ),
+                );
+            }
+        }
+        panel
+            .child(
+                row("cc-wifi-more".into(), Slot::WifiMore)
+                    .role(Role::Link)
+                    .aria_label("More networks in Windows")
+                    .on_click(|_, _, _| {
+                        let _ = win32::shell_open("ms-availablenetworks:", None, None, None);
+                    })
+                    .child(div().flex_none().w(px(14.)).flex().justify_center().child(icon(
+                        glyph::CHEVRON,
+                        12.,
+                        hsla(t.color.text_secondary),
+                    )))
+                    .child(label("More networks and VPN…".into(), false)),
+            )
+            .into_any_element()
+    }
+}
+
 impl Render for ControlCenter {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.open {
@@ -981,12 +1285,26 @@ impl Render for ControlCenter {
         let toggle_bluetooth = entity.clone();
         let toggle_window = self.store.clone();
         let mut tiles = vec![
-            tile(&t, "cc-wifi", self.handle(Slot::WiFi), glyph::WIFI, "Wi-Fi", "Networks", false)
-                .tooltip(tooltip("Choose a network"))
-                .on_click(|_, _, _| {
-                    let _ = win32::shell_open("ms-availablenetworks:", None, None, None);
-                })
-                .into_any_element(),
+            tile(
+                &t,
+                "cc-wifi",
+                self.handle(Slot::WiFi),
+                if self.wifi_radio == Some(false) { glyph::WIFI_OFF } else { glyph::WIFI },
+                "Wi-Fi",
+                match (self.wifi_radio, &self.wifi_name) {
+                    (Some(false), _) => "Off".to_string(),
+                    (_, Some(name)) => name.clone(),
+                    (_, None) => "Not connected".to_string(),
+                },
+                self.wifi_radio != Some(false) && self.wifi_name.is_some(),
+            )
+            .aria_expanded(self.wifi_open)
+            .tooltip(tooltip("Networks"))
+            .on_click({
+                let panel = entity.clone();
+                move |_, _, cx| panel.update(cx, |this, cx| this.toggle_wifi_panel(cx))
+            })
+            .into_any_element(),
             tile(
                 &t,
                 "cc-bluetooth",
@@ -1082,6 +1400,8 @@ impl Render for ControlCenter {
             .on_click(move |_, _, cx| toggle_tiling.update(cx, |store, cx| store.toggle_tiling(cx)))
             .into_any_element(),
         );
+
+        let wifi_panel = self.wifi_open.then(|| self.wifi_panel(&t, cx));
 
         let mut sliders = section(&t);
         if self.audio_unconfirmed {
@@ -1393,6 +1713,7 @@ impl Render for ControlCenter {
                         })
                         .child(header)
                         .child(div().flex().flex_wrap().gap(px(8.)).children(tiles))
+                        .children(wifi_panel)
                         .when(has_sliders, |this| this.child(sliders))
                         .child(div().h(px(1.)).bg(hsla(t.color.divider)))
                         .child(links)
