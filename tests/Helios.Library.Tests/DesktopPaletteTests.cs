@@ -75,7 +75,7 @@ public sealed class DesktopPaletteTests
             Assert.Equal([(255, 122, 156)], palette.AmbientColors(workDesktop: false, [], "#FF7A9C"));
         }
         Assert.All(DesktopPalette.BlueSpace.Ambient, color => Assert.True(color.B > color.R, "Blue Space hues are blue-led"));
-        // Ink lights the desktop with the accent and neutrals only: no second hue.
-        Assert.All(DesktopPalette.Ink.Ambient.Skip(1), color => Assert.InRange(Math.Max(color.R, Math.Max(color.G, color.B)) - Math.Min(color.R, Math.Min(color.G, color.B)), 0, 12));
+        // Ink lights the desktop with neutrals only: the blue accent is kept for state.
+        Assert.All(DesktopPalette.Ink.Ambient, color => Assert.InRange(Math.Max(color.R, Math.Max(color.G, color.B)) - Math.Min(color.R, Math.Min(color.G, color.B)), 0, 12));
     }
 }

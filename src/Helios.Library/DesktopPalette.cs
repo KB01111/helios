@@ -49,8 +49,8 @@ public sealed record DesktopPalette(
         WallpaperTop: "#0C0C0D",
         WallpaperBottom: "#060606",
         Nebula: "#EDE6D809",
-        // The accent, a dim warm bone and graphite: light without a second hue.
-        Ambient: [BlueSpaceTokens.Rgb(BlueSpaceTokens.Accent), (0x3A, 0x36, 0x30), (0x22, 0x22, 0x26)]);
+        // Dim warm bone, ash and graphite: light without a hue. Ink keeps the blue accent for state only.
+        Ambient: [(0x3A, 0x36, 0x30), (0x2C, 0x2A, 0x27), (0x22, 0x22, 0x26)]);
 
     /// <summary>Obsidian-navy glass with an ice-blue hairline: the original Helios desktop.</summary>
     public static DesktopPalette BlueSpace { get; } = new(
