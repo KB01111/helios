@@ -221,7 +221,37 @@ pub fn hwnd_of(window: &gpui::Window) -> Option<HWND> {
 /// accent border, which otherwise draws a light line around the glass.
 pub fn style_shell_window(hwnd: HWND, desktop: bool) {
     style_shell_window_only(hwnd, desktop);
+    set_edge_swipes(hwnd, !desktop);
     crate::zorder::set_desktop(hwnd, desktop);
+}
+
+/// Whether Windows' own edge swipes act over the window while it fills the screen. The full-screen shell turns them
+/// off and answers edge swipes itself (`edge.rs`); other apps keep them.
+pub fn set_edge_swipes(hwnd: HWND, system: bool) {
+    use windows::Win32::Foundation::{VARIANT_FALSE, VARIANT_TRUE};
+    use windows::Win32::Storage::EnhancedStorage::PKEY_EdgeGesture_DisableTouchWhenFullscreen;
+    use windows::Win32::System::Com::StructuredStorage::{
+        PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
+    };
+    use windows::Win32::System::Variant::VT_BOOL;
+    use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
+    let value = PROPVARIANT {
+        Anonymous: PROPVARIANT_0 {
+            Anonymous: std::mem::ManuallyDrop::new(PROPVARIANT_0_0 {
+                vt: VT_BOOL,
+                wReserved1: 0,
+                wReserved2: 0,
+                wReserved3: 0,
+                Anonymous: PROPVARIANT_0_0_0 { boolVal: if system { VARIANT_FALSE } else { VARIANT_TRUE } },
+            }),
+        },
+    };
+    // SAFETY: our own window's property store; a VT_BOOL value owns nothing to free.
+    unsafe {
+        if let Ok(store) = SHGetPropertyStoreForWindow::<IPropertyStore>(hwnd) {
+            let _ = store.SetValue(&PKEY_EdgeGesture_DisableTouchWhenFullscreen, &value);
+        }
+    }
 }
 
 /// The styles alone, for windows whose z-order is managed elsewhere (the secondary displays' desktops).
@@ -513,6 +543,12 @@ pub fn focus_task_window(window: &TaskWindow) -> bool {
         }
         SetForegroundWindow(hwnd).as_bool()
     }
+}
+
+/// The window is the foreground window (it gets the keyboard and the controller).
+pub fn is_foreground(hwnd: HWND) -> bool {
+    // SAFETY: no arguments; returns a handle or null.
+    unsafe { GetForegroundWindow() == hwnd }
 }
 
 /// Brings the shell's own window to the front (restoring it if minimized), for the Quick Access shortcut.

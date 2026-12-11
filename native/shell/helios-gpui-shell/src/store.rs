@@ -175,6 +175,8 @@ pub struct Store {
     hub_sessions: BTreeMap<u64, String>,
     pub ipc: Option<ShellIpc>,
     pub hwnd: Option<HWND>,
+    /// The shell raised the touch keyboard for a search field (and puts it away when the field closes).
+    touch_keyboard: bool,
     pending_present: Option<Option<bool>>,
     pub notice: Option<String>,
     /// Edit widgets mode: widgets can be dragged, and hidden ones added.
@@ -400,6 +402,7 @@ impl Store {
             hub_sessions: BTreeMap::new(),
             ipc,
             hwnd: None,
+            touch_keyboard: false,
             pending_present: None,
             notice,
             editing_widgets: false,
@@ -1416,8 +1419,26 @@ impl Store {
             self.set_palette(false, cx);
         }
         if self.drawer != drawer {
+            let opening = self.drawer.is_none();
             self.drawer = drawer;
+            self.follow_touch_keyboard(opening && self.drawer.is_some());
             cx.emit(StoreEvent::Drawer);
+        }
+    }
+
+    /// Raises the touch keyboard when a search field opens by touch or pen (or in tablet posture), and puts it away
+    /// when the last one closes, if the shell raised it. Called as the field opens, while the input is handled.
+    fn follow_touch_keyboard(&mut self, opening: bool) {
+        if opening {
+            if crate::touch::from_touch() || crate::touch::tablet_posture() {
+                self.touch_keyboard = true;
+                std::thread::spawn(|| {
+                    crate::touch::show();
+                });
+            }
+        } else if self.touch_keyboard && !self.palette_open && self.drawer.is_none() {
+            self.touch_keyboard = false;
+            std::thread::spawn(crate::touch::hide);
         }
     }
 
@@ -1441,6 +1462,7 @@ impl Store {
             if open {
                 self.summon_generation = self.summon_generation.wrapping_add(1);
             }
+            self.follow_touch_keyboard(open);
             cx.emit(StoreEvent::Palette);
         }
     }

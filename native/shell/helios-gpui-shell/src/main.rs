@@ -9,8 +9,10 @@ mod access;
 mod bluetooth;
 mod calc;
 mod clock;
+mod controller;
 mod crash;
 mod displays;
+mod edge;
 mod file_search;
 mod focus;
 mod fonts;
@@ -36,6 +38,7 @@ mod takeover;
 mod theme;
 mod tiler;
 mod tiler_win32;
+mod touch;
 mod tray;
 mod views;
 mod vpn;
@@ -278,6 +281,47 @@ fn start_keyboard(store: &gpui::Entity<store::Store>, cx: &mut App) {
     .detach();
 }
 
+/// Reads the controller while the shell is in front and turns its presses into the keys the views answer to.
+fn start_controller(store: &gpui::Entity<store::Store>, window: gpui::AnyWindowHandle, cx: &mut App) {
+    let weak = store.downgrade();
+    cx.spawn(async move |cx| {
+        let mut pad = controller::Pad::default();
+        let mut in_front = false;
+        loop {
+            let Ok(hwnd) = weak.read_with(cx, |store, _| store.hwnd) else { break };
+            let front = hwnd.is_some_and(win32::is_foreground);
+            if front != in_front {
+                in_front = front;
+                pad.reset();
+            }
+            let state = if front { controller::read() } else { None };
+            let wait = match state {
+                Some(_) => controller::ACTIVE,
+                None if front => controller::DISCOVERY,
+                None => controller::BACKGROUND,
+            };
+            if let Some((buttons, x, y)) = state {
+                for input in pad.step(buttons, x, y, std::time::Instant::now()) {
+                    let _ = match input {
+                        controller::Input::Key(key) => cx.update_window(window, |_, window, cx| {
+                            if let Ok(keystroke) = gpui::Keystroke::parse(key) {
+                                window.dispatch_keystroke(keystroke, cx);
+                            }
+                        }),
+                        controller::Input::QuickAccess => weak.update(cx, |store, cx| {
+                            let open = !store.palette_open;
+                            store.set_palette(open, cx);
+                        }),
+                        controller::Input::ControlCenter => weak.update(cx, |store, cx| store.open_control_center(cx)),
+                    };
+                }
+            }
+            cx.background_executor().timer(wait).await;
+        }
+    })
+    .detach();
+}
+
 fn start_tray(store: &gpui::Entity<store::Store>, cx: &mut App) {
     let (snapshots, mut changes) = unbounded::<tray::TraySnapshot>();
     let mode = store.read(cx).state.tray_icons;
@@ -479,11 +523,14 @@ fn main() {
             });
             cx.new(|cx| views::HomeView::new(store_for_window.clone(), window, cx))
         });
-        if let Err(error) = window {
-            eprintln!("helios-gpui-shell: cannot open the window: {error}");
-            cx.quit();
-            return;
-        }
+        let window = match window {
+            Ok(window) => window,
+            Err(error) => {
+                eprintln!("helios-gpui-shell: cannot open the window: {error}");
+                cx.quit();
+                return;
+            }
+        };
         // Keep the WinEvent hooks alive for the life of the app.
         std::mem::forget(window_events);
         start_quick_access(&store, cx);
@@ -492,6 +539,7 @@ fn main() {
         start_power(&store, cx);
         start_tray(&store, cx);
         start_keyboard(&store, cx);
+        start_controller(&store, window.into(), cx);
         displays::start(&store, cx);
         // `HELIOS_SHELL_OPEN=quick-access` opens Quick Access at start, for screenshots and checks.
         if std::env::var("HELIOS_SHELL_OPEN").is_ok_and(|v| v == "quick-access") {

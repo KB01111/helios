@@ -225,6 +225,8 @@ pub struct HomeView {
     drawer: Entity<apps::Drawer>,
     palette: Entity<palette::Palette>,
     osd: Entity<osd::VolumeOsd>,
+    /// A touch that started at a screen edge, and where (see `edge.rs`).
+    swipe: Option<(crate::edge::Edge, (f32, f32))>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -290,6 +292,7 @@ impl HomeView {
             }),
         ];
         Self {
+            swipe: None,
             wallpaper: cx.new(|cx| Wallpaper::new(store.clone(), cx)),
             osd: cx.new(|cx| osd::VolumeOsd::new(store.clone(), window, cx)),
             top_bar: cx.new(|cx| top_bar::TopBar::new(store.clone(), window, cx)),
@@ -328,9 +331,29 @@ impl Render for HomeView {
         let mut ui = div().font_family(SharedString::from(t.font.ui.clone())).font_features(crate::theme::tabular());
         ui.text_style().font_fallbacks = Some(crate::theme::ui_fallbacks());
 
+        let full_screen = !self.store.read(cx).state.windowed;
+        let (width, height) = (f32::from(viewport.width), f32::from(viewport.height));
         ui.id("home")
             .key_context("HeliosShell")
             .track_focus(&self.focus)
+            // Edge swipes, seen before the views under the finger take the touch.
+            .capture_any_mouse_down(cx.listener(move |this, event: &gpui::MouseDownEvent, _, _| {
+                let (x, y) = (f32::from(event.position.x), f32::from(event.position.y));
+                this.swipe = (full_screen && crate::touch::from_touch())
+                    .then(|| crate::edge::start(x, y, width, height).map(|edge| (edge, (x, y))))
+                    .flatten();
+            }))
+            .capture_any_mouse_up(cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
+                let Some((edge, from)) = this.swipe.take() else { return };
+                let to = (f32::from(event.position.x), f32::from(event.position.y));
+                if crate::edge::completes(edge, from, to) {
+                    this.store.update(cx, |store, cx| match edge {
+                        crate::edge::Edge::Left => store.set_palette(true, cx),
+                        crate::edge::Edge::Right => store.open_control_center(cx),
+                        crate::edge::Edge::Top => store.open_notifications(cx),
+                    });
+                }
+            }))
             .on_key_down(move |event, window, cx| {
                 let key = &event.keystroke;
                 if !drawer_open
