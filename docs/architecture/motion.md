@@ -12,6 +12,31 @@ Helios borrows five animation features from the [WinUI 3 Gallery](https://github
 
 The shared code is `src/Helios.Launcher/Graphics/ShellTransitions.cs`; the places it is used are listed in `Dashboard.Transitions.cs`.
 
+## Alt+Tab, the signature motion (Ink Glass)
+
+The compact ring (`SwitcherWindow`, `Graphics/AppRing.cs`) and the frames row (`Graphics/WindowFrames.cs`) follow
+`Helios.Library.SwitcherMotion`, which `SwitcherMotionTests` and `LivePreviewGateTests` pin:
+
+- **Open at once.** The ring has no layer fade: its glass is on screen from the first frame at
+  `FirstFrameOpacity` and grows from `PlateFromScale` (94 %) to full size in `PlateGrowMs` (120 ms) on the
+  decelerate curve, so it lands without overshoot. The detent draws in with it; the icons settle in a stagger of
+  at most 24 ms.
+- **Steps retarget, never queue.** Next and Previous move the ring's `Angle` with the cached spring template
+  (`Motion.SpringScalar`), so a step mid-turn changes the target from the current position and velocity. The step
+  pulse (detent and halo) starts animation templates built once; chip and frame brushes are built once and
+  recolored per opening. A step allocates no brush and no animation.
+- **Commit is immediate.** Alt released or Enter activates the chosen window first; the ring's exit plays in
+  parallel and a new Alt+Tab during it starts a fresh opening (the generation check drops the old completion). If
+  the chosen window closed meanwhile, focus returns to where the switch started. Esc returns there as before.
+- **Animate the frame, not the window.** The preview frame shows the app's icon at once (the ring's decoded
+  bitmap). The DWM live preview is placed only in the frame's final rectangle, after the plate has grown or the
+  selection has rested `PreviewSettleMs` (90 ms) after a step: one reusable timer, restarted by every step, guarded
+  by `LivePreviewGate` so a timer or icon load from an earlier opening or selection does nothing. Rapid Tab presses
+  therefore create no DWM thumbnail per step. Performance, minimized and closed windows keep the icon. Hiding stops
+  the timers and releases every preview.
+- **Motion off** (Windows Animation effects off): every state is placed directly and the live preview
+  appears without waiting.
+
 ## Rules learned the hard way
 
 - **A handout visual and the XAML facades cannot share an element.** After `ElementCompositionPreview.GetElementVisual(element)`, setting `element.Scale` or `element.Translation` throws `UnauthorizedAccessException` ("Calling Scale API is not allowed on this object"). `Motion` uses the facades, so composition interop goes on a different element. Desktop icons get a wrapper `Grid` in `DesktopIconTemplate`: the slot's visual follows layout and the button inside keeps the facades for the arrival stagger. `DesktopIconButton()` gets from a slot to its button.
