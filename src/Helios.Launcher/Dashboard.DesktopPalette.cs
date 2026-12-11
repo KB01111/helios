@@ -18,7 +18,10 @@ public sealed partial class Dashboard
     /// <summary>Follows the preset theme.json names. Runs at startup and on every change on disk.</summary>
     private void AdoptDesktopPalette()
     {
-        var palette = DesktopPalette.For(ShellThemeFile.ReadPresetName(ShellThemePath));
+        // A theme.json that cannot be read (mid-edit) is rejected by the shell, which keeps its theme: so does the hub.
+        if (!ShellThemeFile.TryReadPresetName(ShellThemePath, out string? name))
+            return;
+        var palette = DesktopPalette.For(name);
         if (!ReferenceEquals(palette, DesktopPalette.Current))
             ApplyDesktopPalette(palette);
     }
@@ -27,12 +30,15 @@ public sealed partial class Dashboard
     {
         if (ReferenceEquals(palette, DesktopPalette.Current))
             return;
-        bool saved = ShellThemeFile.WritePreset(ShellThemePath, palette);
+        // The hub paints the preset only once theme.json holds it, so the hub and the shell never show different themes.
+        if (ShellThemeFile.WritePreset(ShellThemePath, palette) == ShellThemeFile.PresetWrite.Failed)
+        {
+            Status.Text = $"Could not save {palette.Name} to theme.json; Helios Desktop and the hub keep their current theme.";
+            return;
+        }
         ApplyDesktopPalette(palette);
         PlayMenuSound(MenuCue.Confirm);
-        if (!saved && !ReferenceEquals(DesktopPalette.For(ShellThemeFile.ReadPresetName(ShellThemePath)), palette))
-            Status.Text = $"Could not save {palette.Name} to theme.json; Helios Desktop keeps its current theme.";
-        else if (_shellLink is { IsConnected: true } link)
+        if (_shellLink is { IsConnected: true } link)
             _ = SendToShellAsync(link.SendThemeChangedAsync);
     }
 

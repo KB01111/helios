@@ -77,7 +77,11 @@ public static class ShellThemeFile
                 Directory.CreateDirectory(folder);
             // The process id keeps the hub and the shell out of each other's temporary file.
             string temporary = $"{path}.{Environment.ProcessId}.tmp";
-            File.WriteAllText(temporary, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            string text = root.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
+            // A file over the limit would be saved and then refused by the shell (and by Load below): keep the old one.
+            if (System.Text.Encoding.UTF8.GetByteCount(text) > MaxBytes)
+                return false;
+            File.WriteAllText(temporary, text);
             File.Move(temporary, path, overwrite: true);
             return true;
         }
@@ -88,8 +92,32 @@ public static class ShellThemeFile
     }
 
     /// <summary>The preset theme.json names (<see cref="DesktopPalette.For"/> resolves it), or null without a file or name.</summary>
-    public static string? ReadPresetName(string path) =>
-        Load(path) is JsonObject root && root["name"] is JsonValue value && value.TryGetValue(out string? name) ? name : null;
+    public static string? ReadPresetName(string path) => TryReadPresetName(path, out string? name) ? name : null;
+
+    /// <summary>
+    /// The preset theme.json names, telling a file with no name (or no file: the shell's default applies, <paramref name="name"/> is
+    /// null) from one that cannot be read. False for the latter: the shell keeps its current theme then, so the hub should too.
+    /// </summary>
+    public static bool TryReadPresetName(string path, out string? name)
+    {
+        name = null;
+        if (!File.Exists(path))
+            return true;
+        if (Load(path) is not JsonObject root)
+            return false;
+        name = root["name"] is JsonValue value && value.TryGetValue(out string? text) ? text : null;
+        return true;
+    }
+
+    /// <summary>What <see cref="WritePreset"/> did.</summary>
+    public enum PresetWrite
+    {
+        /// <summary>The file already holds that preset with nothing else to drop.</summary>
+        Unchanged,
+        Saved,
+        /// <summary>The file was left as it was: it does not parse, would not stay valid, would be too large, or could not be written.</summary>
+        Failed,
+    }
 
     /// <summary>
     /// Switches theme.json to <paramref name="palette"/>, as the shell's <c>Theme::write_preset</c> does: the name
@@ -97,16 +125,16 @@ public static class ShellThemeFile
     /// sizes and the accent stay. Returns false when it is already that preset or the file could not be updated; a
     /// file that does not parse is left alone.
     /// </summary>
-    public static bool WritePreset(string path, DesktopPalette palette)
+    public static PresetWrite WritePreset(string path, DesktopPalette palette)
     {
         using var held = Lock(path);
         if (held is null)
-            return false;
+            return PresetWrite.Failed;
         JsonObject root;
         if (File.Exists(path))
         {
             if (Load(path) is not JsonObject existing)
-                return false;
+                return PresetWrite.Failed;
             root = existing;
         }
         else
@@ -115,15 +143,24 @@ public static class ShellThemeFile
         }
         bool keptColors = root["color"] is not JsonObject color || color.All(token => AccentTokens.Contains(token.Key));
         if (Same(root["name"], palette.Name) && keptColors)
-            return false;
+            return PresetWrite.Unchanged;
         root["name"] = palette.Name;
         if (root["color"] is JsonObject colors)
         {
             foreach (string token in colors.Select(pair => pair.Key).Where(key => !AccentTokens.Contains(key)).ToList())
                 colors.Remove(token);
+            // The shell rejects a theme with an accent it cannot read and keeps its old one, as helios-theme's own
+            // preset writer refuses to save it: say it failed rather than paint a preset the shell never shows.
+            if (AccentTokens.Any(token => colors[token] is { } node && !IsColorToken(node)))
+                return PresetWrite.Failed;
         }
-        return Save(path, root);
+        return Save(path, root) ? PresetWrite.Saved : PresetWrite.Failed;
     }
+
+    /// <summary>A color theme.json accepts: <c>#RRGGBB</c> or <c>#RRGGBBAA</c>.</summary>
+    private static bool IsColorToken(JsonNode node) =>
+        node is JsonValue value && value.TryGetValue(out string? text) && text is { Length: 7 or 9 } && text[0] == '#'
+        && text.AsSpan(1).IndexOfAnyExcept("0123456789abcdefABCDEF".AsSpan()) < 0;
 
     /// <summary>
     /// Opens <c>theme.json.lock</c> for exclusive use while the file is read, changed and written back. The shell's
