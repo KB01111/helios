@@ -95,9 +95,10 @@ struct Guard {
     verifying_since: Option<Instant>,
     appbar_failures: u32,
     peeking_since: Option<Instant>,
-    /// The primary taskbar window the takeover state was last applied to. Another window there means Explorer
-    /// restarted, and a state that differs is Explorer's reset rather than a user choice.
-    applied_to: Option<isize>,
+    /// The primary taskbar window (and the Explorer process that owns it) the takeover state was last applied to.
+    /// Another window or process there means Explorer restarted, and a state that differs is Explorer's reset rather
+    /// than a user choice. The process is compared too: a new Explorer can be handed the old taskbar's handle value.
+    applied_to: Option<(isize, u32)>,
     /// When a new Explorer taskbar was first seen (see `plan::EXPLORER_SETTLE_MS`).
     explorer_restarted_at: Option<Instant>,
     /// Windows has been seen with the takeover state. Until then a state that is still the original is a write that
@@ -389,7 +390,7 @@ impl Guard {
             return;
         }
         let current = taskbar_state();
-        let primary = tray_windows().first().map(|bar| bar.0 as isize);
+        let primary = primary_taskbar();
         if self.applied_to.is_some() && primary != self.applied_to {
             self.explorer_restarted_at = Some(Instant::now());
         }
@@ -547,7 +548,7 @@ impl Guard {
 
     /// Whether Explorer's primary taskbar is not the one this guard applied the takeover to (Explorer restarted).
     fn explorer_replaced(&self) -> bool {
-        self.applied_to.is_none() || tray_windows().first().map(|bar| bar.0 as isize) != self.applied_to
+        self.applied_to.is_none() || primary_taskbar() != self.applied_to
     }
 
     /// Registers, moves or removes the Helios app bars to match the reserve on the primary monitor.
@@ -1357,6 +1358,11 @@ fn tray_windows() -> Vec<HWND> {
         unsafe { IsWindow(Some(bar)).as_bool() }
     });
     bars
+}
+
+/// Explorer's primary taskbar as its handle value and owning process id.
+fn primary_taskbar() -> Option<(isize, u32)> {
+    tray_windows().first().map(|&bar| (bar.0 as isize, window_pid(bar)))
 }
 
 fn window_pid(window: HWND) -> u32 {
