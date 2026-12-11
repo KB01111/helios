@@ -477,6 +477,11 @@ impl Theme {
             color.retain(|token, _| ACCENT_TOKENS.contains(&token.as_str()));
         }
         let text = serde_json::to_string_pretty(&document)?;
+        // The file the shell and the hub read back is limited, and the switch adds a name and formatting: a result
+        // over the limit would be written and then refused on every reload, so the old file stays.
+        if text.len() as u64 > MAX_FILE_BYTES {
+            return Err(ThemeError::TooLarge(text.len() as u64));
+        }
         let theme = Theme::from_json(&text)?;
         write_atomically(path, &text)?;
         Ok(theme)
@@ -827,6 +832,17 @@ mod tests {
             .filter(|name| name.ends_with(".tmp"))
             .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_switch_that_would_pass_the_size_limit_leaves_the_file_alone() {
+        let path = scratch("limit");
+        let text = format!(r#"{{"name":"Ink","font":{{"ui":"{}"}}}}"#, "a".repeat(MAX_FILE_BYTES as usize - 40));
+        assert!(text.len() as u64 <= MAX_FILE_BYTES);
+        std::fs::write(&path, &text).unwrap();
+        assert!(matches!(Theme::write_preset(&path, BLUE_SPACE), Err(ThemeError::TooLarge(_))));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
