@@ -218,6 +218,8 @@ impl EventEmitter<StoreEvent> for Store {}
 
 /// How many recent files Quick Access searches.
 const RECENT_FILES: usize = 40;
+/// What a failed Ink / Blue Space switch says first, so a later success can take that notice (and only that one) down.
+const SWITCH_FAILED: &str = "Could not switch to ";
 
 /// Apps that go on a fresh desktop, in this order, when they are installed.
 const STARTER_APPS: &[&str] = &[
@@ -1132,9 +1134,16 @@ impl Store {
     pub fn set_theme_preset(&mut self, name: &str, cx: &mut Context<Self>) {
         let path = cx.global::<crate::theme::ThemeGlobal>().path.clone();
         match helios_theme::Theme::write_preset(&path, name) {
-            Ok(_) => crate::views::reload_theme(cx),
+            Ok(_) => {
+                crate::views::reload_theme(cx);
+                // A failed switch said so; this one worked. Other notices are not this one's to clear.
+                if self.notice.as_deref().is_some_and(|notice| notice.starts_with(SWITCH_FAILED)) {
+                    self.notice = None;
+                    cx.emit(StoreEvent::Hub);
+                }
+            }
             Err(error) => {
-                self.notice = Some(format!("Could not switch to {name}: {error}"));
+                self.notice = Some(format!("{SWITCH_FAILED}{name}: {error}"));
                 cx.emit(StoreEvent::Hub);
             }
         }
