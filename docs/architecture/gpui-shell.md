@@ -145,6 +145,33 @@ GPUI is the way in to what you do every day; only deep settings start the WinUI 
     scaled to cover the primary display and capped at 3840 px. A veil scaled by the picture's mean brightness and
     deeper bands under the menu bar and the dock keep text readable. The folder is watched, so a new wallpaper or a
     slideshow step appears without a restart. Stored as `wallpaper` (`blueSpace` / `windows`) in `shell-state.json`.
+  - *Brightness OSD* (`power.rs`, `views/osd.rs`): `RegisterPowerSettingNotification` for
+    `GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS` delivers each change of the built-in display's brightness as
+    `PBT_POWERSETTINGCHANGE`; the pill shows the level under the same conditions as the volume pill (the first report
+    is a baseline, not a change). An open Control Center's slider uses the same value instead of a WMI read.
+  - *Tray icons* (`tray.rs`, `views/tray.rs`): while Explorer's taskbar is hidden, the apps' notification-area icons
+    sit in the Helios bar. A topmost, invisible `Shell_TrayWnd` (marked with the `HeliosTrayHost` window property so
+    the guard, the hub and Helios itself skip it) receives `Shell_NotifyIcon`'s `WM_COPYDATA`, forwards every message
+    to Explorer's tray with Explorer's answer returned to the app, and broadcasts `TaskbarCreated` so running apps
+    add their icons again. Clicks follow each icon's protocol version (`NIN_SELECT`, `WM_CONTEXTMENU`, the anchor
+    point). The icons Windows is set to show on the taskbar (`HKCU\Control Panel\NotifyIconSettings`, `IsPromoted`)
+    sit in the bar (at most 8); the rest wait behind a chevron, with a link to the taskbar settings. It engages one
+    second after the taskbar hides and lets go 75 s after it comes back. `trayIcons` in `shell-state.json` is
+    `whenTaskbarHidden` (the default) or `off`; Quick Access has **Show tray icons in the bar** / **Leave tray icons
+    to Windows**. `HELIOS_SHELL_TRAY=always` engages it with the taskbar visible and logs each snapshot, for checks.
+  - *Notification center* (`notifications.rs`, `views/notifications.rs`): a bell in the bar, with a count, lists the
+    toasts Windows is holding (`UserNotificationListener`), newest first. Clicking one opens its app
+    (`shell:AppsFolder\<AUMID>`), the cross or Delete dismisses it, **Clear all** empties the history. Windows still
+    draws the toasts. The bell refreshes on Windows' `NotificationChanged` event, or every minute when that is not
+    available. Without consent the center asks for it (then Settings > Privacy > Notifications); a build without the
+    package's `userNotificationListener` capability links to Windows' own notification center. The dock's bell and
+    Quick Access's **Notifications** open it. `HELIOS_SHELL_OPEN=notifications` opens it at start.
+  - *Control Center*: Wi-Fi (the connected network, nearby networks through Native Wifi with a saved profile joined in
+    place and others handed to Windows' list, and the radio switch), Bluetooth, the microphone (mute on both the
+    console and the communications capture device), tiling, the speaker volume with the output device chooser
+    (`IPolicyConfig::SetDefaultEndpoint` for every role) and the brightness slider. Since Windows 11 24H2 the
+    network list needs location access for desktop apps; without it the panel says so and still shows the connected
+    network. `HELIOS_SHELL_OPEN=wifi` opens it with the Wi-Fi panel showing.
   - The dock's quick settings button opens the Helios Control Center (which drops in with a 180 ms fade and slide),
     not Explorer's, which does not exist in Xbox mode.
 - **Window:**
