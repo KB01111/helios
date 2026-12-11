@@ -943,11 +943,10 @@ mod imp {
             if kind == 1 {
                 on_tray_data(bytes);
             }
-            // Explorer answers the app, so `Shell_NotifyIcon` returns exactly what it would without Helios.
-            return match forward(message, wparam, lparam) {
-                Some(result) => result,
-                None => LRESULT(isize::from(kind == 1)),
-            };
+            // Explorer answers the app, so `Shell_NotifyIcon` returns exactly what it would without Helios. Without an
+            // Explorer tray to answer (it is restarting) that is a failure, as it would be without Helios: the app
+            // adds its icon again on Explorer's `TaskbarCreated`, so the icon is not left only in Helios' copy.
+            return forward(message, wparam, lparam).unwrap_or(LRESULT(0));
         }
         if message != 0 && message == taskbar_created {
             // Explorer restarted (or Helios itself broadcast): be the first tray again, then ask the apps once more.
