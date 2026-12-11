@@ -95,6 +95,7 @@ pub fn reload_theme(cx: &mut App) {
         Err(error) => global.error = Some(SharedString::from(error.to_string())),
     }
     let theme = crate::access::adapt((*global.base).clone(), &system);
+    crate::tile_overlay::set_accent(theme.color.accent_bright.to_rgba_u32() >> 8);
     if *global.theme != theme {
         global.theme = Arc::new(theme);
     }
