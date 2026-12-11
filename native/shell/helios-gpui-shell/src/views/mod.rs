@@ -13,6 +13,7 @@ mod media;
 mod notifications;
 mod osd;
 mod palette;
+mod plugin_bar;
 mod telemetry;
 mod top_bar;
 mod tray;

@@ -24,6 +24,8 @@ use crate::win32::{self, AppEntry, TaskWindow};
 const WIDTH: f32 = 640.;
 const ROW_HEIGHT: f32 = 48.;
 const VISIBLE_ROWS: usize = 8;
+/// Windows Search files always shown when there are any, however many other results match.
+const FILES_KEPT: usize = 3;
 const LIMIT: usize = 60;
 const MAX_QUERY: usize = 96;
 const PLACEHOLDER: &str = "Search apps, windows, folders, files and settings";
@@ -76,6 +78,8 @@ enum Target {
     Calculation(String),
     /// A file or folder from a typed path or from Windows Search (`true`: a folder).
     Found(PathBuf, bool),
+    /// A plugin's command, run by Helios Core: plugin id, command id and title.
+    Plugin(String, String, String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -414,6 +418,19 @@ fn found_entry(found: &crate::file_search::Found, query: &str) -> Entry<Row> {
     }
 }
 
+fn plugin_entry(command: &crate::plugins::PluginCommand) -> Entry<Row> {
+    Entry {
+        kind: Kind::Command,
+        title: command.title.clone(),
+        detail: format!("Plugin · {}", command.plugin),
+        keywords: format!("{} plugin", command.keywords),
+        target: Row {
+            target: Target::Plugin(command.plugin.clone(), command.id.clone(), command.title.clone()),
+            glyph: Glyph::Static(glyph::BOLT),
+        },
+    }
+}
+
 fn calculation_entry(query: &str) -> Option<Entry<Row>> {
     if !crate::calc::looks_like_math(query) {
         return None;
@@ -432,6 +449,7 @@ fn kind_label(entry: &Entry<Row>) -> &'static str {
     match &entry.target.target {
         Target::Found(_, true) => return "Folder",
         Target::Found(..) => return "File",
+        Target::Plugin(..) => return "Plugin",
         _ => {}
     }
     match entry.kind {
@@ -458,6 +476,8 @@ pub struct Palette {
     generation: u64,
     /// Counts openings, so each plays the entrance once.
     opened: u64,
+    /// The enabled plugins' commands, read from Helios Core when Quick Access opens (none without Core).
+    plugin_commands: Vec<crate::plugins::PluginCommand>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -474,6 +494,7 @@ impl Palette {
                         this.results.clear();
                         this.selected = 0;
                         this.refresh(cx);
+                        this.read_plugin_commands(cx);
                         // `HELIOS_SHELL_QUERY` types a query into the first opening, for screenshots and checks.
                         if this.opened == 1
                             && let Ok(query) = std::env::var("HELIOS_SHELL_QUERY")
@@ -508,6 +529,7 @@ impl Palette {
             found: None,
             generation: 0,
             opened: 0,
+            plugin_commands: Vec::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -522,8 +544,14 @@ impl Palette {
             return found.unwrap_or_default().iter().take(LIMIT).map(|f| found_entry(f, "")).collect();
         }
         let mut entries = candidates(store, &self.query);
-        entries.extend(found.unwrap_or_default().iter().map(|f| found_entry(f, &self.query)));
-        let mut ranked = palette::rank(entries, &self.query, LIMIT);
+        entries.extend(self.plugin_commands.iter().map(plugin_entry));
+        // Indexed files come after everything else (a file named like the query must not push an app or a
+        // command out of sight), with room kept for a few of them.
+        let files: Vec<_> = found.unwrap_or_default().iter().map(|f| found_entry(f, &self.query)).collect();
+        let files = palette::rank(files, &self.query, LIMIT);
+        let mut ranked = palette::rank(entries, &self.query, LIMIT - files.len().min(FILES_KEPT));
+        let room = LIMIT - ranked.len();
+        ranked.extend(files.into_iter().take(room));
         if let Some(sum) = calculation_entry(&self.query) {
             ranked.insert(0, sum);
         }
@@ -565,6 +593,21 @@ impl Palette {
             let _ = this.update(cx, |this, cx| {
                 if this.generation == generation {
                     this.found = Some((query, found));
+                    this.refresh(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Reads the plugins' commands in the background; Quick Access re-ranks when they arrive.
+    fn read_plugin_commands(&mut self, cx: &mut Context<Self>) {
+        let read = cx.background_spawn(async { crate::plugins::commands() });
+        cx.spawn(async move |this, cx| {
+            let commands = read.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.plugin_commands != commands {
+                    this.plugin_commands = commands;
                     this.refresh(cx);
                 }
             });
@@ -650,6 +693,22 @@ impl Palette {
                 store.set_palette(false, cx);
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
                 open_or_report(store, &path, name.as_deref().unwrap_or("the file"), cx);
+            }),
+            Target::Plugin(plugin, command, title) => store.update(cx, |store, cx| {
+                store.set_palette(false, cx);
+                let run = cx.background_spawn(async move { crate::plugins::invoke(&plugin, &command) });
+                cx.spawn(async move |this, cx| {
+                    let result = run.await;
+                    let _ = this.update(cx, |store, cx| {
+                        store.notice = Some(match result {
+                            Ok(message) if !message.is_empty() => message,
+                            Ok(_) => format!("{title}: done"),
+                            Err(error) => format!("Could not run {title}: {error}"),
+                        });
+                        cx.emit(StoreEvent::Hub);
+                    });
+                })
+                .detach();
             }),
         }
     }

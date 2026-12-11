@@ -24,6 +24,7 @@ mod mixer;
 mod notifications;
 mod occlusion;
 mod palette;
+mod plugins;
 mod power;
 mod power_mode;
 mod quick;

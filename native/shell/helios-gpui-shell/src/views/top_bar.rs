@@ -16,6 +16,7 @@ use helios_ipc::shell::ShellMode;
 
 use super::control_center::ControlCenter;
 use super::notifications::NotificationBell;
+use super::plugin_bar::PluginBar;
 use super::telemetry::{self, Telemetry};
 use super::tray::TrayIsland;
 use super::widgets::{MenuItem, MenuState, render_menu, tab_key, tooltip};
@@ -48,6 +49,7 @@ pub struct TopBar {
     control_center: Entity<ControlCenter>,
     tray: Entity<TrayIsland>,
     bell: Entity<NotificationBell>,
+    plugins: Entity<PluginBar>,
     control_center_trigger: FocusHandle,
     /// One per mode tab. Only the selected tab is a Tab stop; the arrow keys move between them.
     mode_focus: [FocusHandle; 3],
@@ -115,6 +117,7 @@ impl TopBar {
             control_center,
             tray: cx.new(|cx| TrayIsland::new(store.clone(), cx)),
             bell: cx.new(|cx| NotificationBell::new(store.clone(), cx)),
+            plugins: cx.new(|cx| PluginBar::new(store.clone(), cx)),
             control_center_trigger,
             mode_focus: std::array::from_fn(|_| cx.focus_handle()),
             store,
@@ -483,6 +486,7 @@ impl Render for TopBar {
                                 .cached(StyleRefinement::default().w(px(telemetry::WIDTH)).h(px(26.))),
                         )
                     })
+                    .child(self.plugins.clone())
                     .child(self.tray.clone())
                     .child(self.bell.clone())
                     .child(status)
