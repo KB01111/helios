@@ -63,6 +63,8 @@ pub enum StoreEvent {
     RecentFiles,
     /// The power source or battery level changed (see [`Store::battery`] and [`Store::last_power`]).
     Power,
+    /// The built-in display's brightness changed (see [`Store::last_brightness`]).
+    Brightness,
     /// The notification-area icons changed, or the Helios tray engaged or let go (see [`Store::tray`]).
     Tray,
 }
@@ -180,6 +182,8 @@ pub struct Store {
     pub last_volume: Option<VolumeChange>,
     /// The battery as last read, `None` on a PC without one.
     pub battery: Option<crate::quick::Battery>,
+    /// The built-in panel's brightness as Windows last reported it; the first report (at registration) is the baseline.
+    pub last_brightness: Option<u8>,
     /// What the last power change was worth saying, if anything.
     pub last_power: Option<crate::power::PowerNotice>,
     _audio_watcher: Option<AudioWatcher>,
@@ -403,6 +407,7 @@ impl Store {
             wallpaper_watched: Vec::new(),
             wallpaper_poke: None,
             _wallpaper_watcher: None,
+            last_brightness: None,
             tray: Rc::from(Vec::new()),
             tray_engaged: false,
             tray_images: HashMap::new(),
@@ -1408,6 +1413,17 @@ impl Store {
         self.last_power = crate::power::notice(self.battery, battery);
         self.battery = battery;
         cx.emit(StoreEvent::Power);
+    }
+
+    /// Windows reported the panel's brightness. Only a change from the last level is announced.
+    pub fn brightness_changed(&mut self, level: u8, cx: &mut Context<Self>) {
+        let previous = self.last_brightness.replace(level);
+        if previous.is_none() {
+            eprintln!("helios-gpui-shell: display brightness {level}%");
+        }
+        if previous.is_some_and(|previous| previous != level) {
+            cx.emit(StoreEvent::Brightness);
+        }
     }
 
     /// The tray thread sent the current icons. Pixels that did not change keep their decoded image.

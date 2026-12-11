@@ -44,6 +44,7 @@ pub fn should_show_power(
 enum Pill {
     Volume(VolumeChange),
     Power(PowerNotice),
+    Brightness(u8),
 }
 
 pub struct VolumeOsd {
@@ -61,12 +62,12 @@ impl VolumeOsd {
         let subscriptions = vec![
             cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
             cx.subscribe_in(&store, window, |this, store, event, window, cx| {
-                if !matches!(event, StoreEvent::Volume | StoreEvent::Power) {
+                if !matches!(event, StoreEvent::Volume | StoreEvent::Power | StoreEvent::Brightness) {
                     return;
                 }
-                let (volume, power, center_open) = {
+                let (volume, power, brightness, center_open) = {
                     let store = store.read(cx);
-                    (store.last_volume, store.last_power, store.control_center_open)
+                    (store.last_volume, store.last_power, store.last_brightness, store.control_center_open)
                 };
                 let shell = win32::hwnd_of(window);
                 let occluded = shell.is_some_and(win32::desktop_occluded);
@@ -77,6 +78,16 @@ impl VolumeOsd {
                             && should_show(&change, center_open, taskbar, occluded)
                         {
                             this.show(Pill::Volume(change), cx);
+                        }
+                    }
+                    StoreEvent::Brightness => {
+                        // The Control Center's own slider shows its changes; otherwise the same rules as volume.
+                        if let Some(level) = brightness
+                            && !center_open
+                            && !taskbar
+                            && !occluded
+                        {
+                            this.show(Pill::Brightness(level), cx);
                         }
                     }
                     _ => {
@@ -142,6 +153,7 @@ impl Render for VolumeOsd {
         let pill = match shown {
             Pill::Volume(change) => volume_pill(base, &t, change),
             Pill::Power(notice) => power_pill(base, &t, notice),
+            Pill::Brightness(level) => brightness_pill(base, &t, level),
         };
         let (enter, leave) =
             if self.animate { (ENTER, LEAVE) } else { (Duration::from_millis(1), Duration::from_millis(1)) };
@@ -183,6 +195,24 @@ fn volume_pill(base: gpui::Div, t: &helios_theme::Theme, change: VolumeChange) -
             .text_color(hsla(t.color.text_primary))
             .child(if change.muted { "mute".to_string() } else { format!("{:.0}", change.volume * 100.) }),
     )
+}
+
+fn brightness_pill(base: gpui::Div, t: &helios_theme::Theme, level: u8) -> gpui::Div {
+    let lit = lit_segments(f32::from(level) / 100.);
+    let accent = hsla(t.color.accent_bright);
+    base.child(icon(glyph::BRIGHTNESS, 17., hsla(t.color.text_primary)))
+        .child(div().flex().items_center().gap(px(3.)).h(px(10.)).children((0..SEGMENTS).map(move |i| {
+            div().w(px(8.)).h_full().rounded(px(2.)).bg(if i < lit { accent } else { gpui::white().opacity(0.10) })
+        })))
+        .child(
+            mono(t)
+                .w(px(36.))
+                .text_right()
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(hsla(t.color.text_primary))
+                .child(level.to_string()),
+        )
 }
 
 fn power_pill(base: gpui::Div, t: &helios_theme::Theme, notice: PowerNotice) -> gpui::Div {

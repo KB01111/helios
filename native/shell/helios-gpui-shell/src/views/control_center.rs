@@ -456,7 +456,16 @@ impl ControlCenter {
             })
             .detach();
         }
-        if let Some(generation) = self.brightness_generation.begin_refresh(self.brightness_writes.active) {
+        // Windows reports the panel's brightness to the shell (`power.rs`); the WMI read is only for PCs that do not.
+        let reported = self.store.read(cx).last_brightness;
+        if let Some(level) = reported
+            && !self.brightness_writes.active
+        {
+            self.brightness = Some(level);
+        }
+        if reported.is_none()
+            && let Some(generation) = self.brightness_generation.begin_refresh(self.brightness_writes.active)
+        {
             let executor = cx.background_executor().clone();
             cx.spawn(async move |this, cx| {
                 let brightness = executor.spawn(async { quick::brightness() }).await;

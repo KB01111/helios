@@ -4,6 +4,10 @@
 //! Windows broadcasts `WM_POWERBROADCAST` / `PBT_APMPOWERSTATUSCHANGE` to top-level windows when the power source or
 //! the battery level changes. The window subclass in `zorder.rs` forwards it here, and the store reads the battery
 //! again and decides with [`notice`] whether there is something to say.
+//!
+//! The same message carries brightness: once the shell window registers for `GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS`
+//! ([`register_brightness`]), Windows sends `PBT_POWERSETTINGCHANGE` with the built-in panel's new level (0–100)
+//! whenever it changes (the brightness keys, Settings, adaptive brightness), and the pill shows it.
 
 use std::sync::OnceLock;
 
@@ -18,6 +22,47 @@ pub const LOW: u8 = 20;
 pub const CRITICAL: u8 = 10;
 
 static CHANGES: OnceLock<UnboundedSender<()>> = OnceLock::new();
+static BRIGHTNESS: OnceLock<UnboundedSender<u8>> = OnceLock::new();
+
+/// `PBT_POWERSETTINGCHANGE`.
+const POWER_SETTING_CHANGE: u32 = 0x8013;
+/// `GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS`.
+pub const MONITOR_BRIGHTNESS: u128 = 0x8ffee2c6_2d01_46be_adb9_398addc5b4ff;
+
+/// The stream of brightness levels. Only the first caller gets one.
+pub fn subscribe_brightness() -> Option<UnboundedReceiver<u8>> {
+    let (sender, receiver) = unbounded();
+    BRIGHTNESS.set(sender).ok().map(|()| receiver)
+}
+
+/// Reads a `POWERBROADCAST_SETTING` (its GUID, then the data length, then the data): the brightness when it is one.
+pub fn brightness_from(setting: &[u8]) -> Option<u8> {
+    let guid = setting.get(0..16)?;
+    let data1 = u32::from_le_bytes(guid[0..4].try_into().ok()?);
+    let data2 = u16::from_le_bytes(guid[4..6].try_into().ok()?);
+    let data3 = u16::from_le_bytes(guid[6..8].try_into().ok()?);
+    let data4 = u64::from_be_bytes(guid[8..16].try_into().ok()?);
+    let id = (u128::from(data1) << 96) | (u128::from(data2) << 80) | (u128::from(data3) << 64) | u128::from(data4);
+    let length = u32::from_le_bytes(setting.get(16..20)?.try_into().ok()?);
+    if id != MONITOR_BRIGHTNESS || length < 4 {
+        return None;
+    }
+    let level = u32::from_le_bytes(setting.get(20..24)?.try_into().ok()?);
+    (level <= 100).then_some(level as u8)
+}
+
+/// Asks Windows to report the built-in panel's brightness to `hwnd`. Windows answers at once with the current level.
+#[cfg(windows)]
+pub fn register_brightness(hwnd: windows::Win32::Foundation::HWND) {
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Power::RegisterPowerSettingNotification;
+    use windows::Win32::UI::WindowsAndMessaging::DEVICE_NOTIFY_WINDOW_HANDLE;
+    let guid = windows::core::GUID::from_u128(MONITOR_BRIGHTNESS);
+    // SAFETY: registers our own window; the registration lives as long as the window.
+    if unsafe { RegisterPowerSettingNotification(HANDLE(hwnd.0), &guid, DEVICE_NOTIFY_WINDOW_HANDLE) }.is_err() {
+        eprintln!("helios-gpui-shell: brightness changes are not reported on this PC");
+    }
+}
 
 /// The stream of power status changes. Only the first caller gets one.
 pub fn subscribe() -> Option<UnboundedReceiver<()>> {
@@ -25,8 +70,15 @@ pub fn subscribe() -> Option<UnboundedReceiver<()>> {
     CHANGES.set(sender).ok().map(|()| receiver)
 }
 
-/// Called from the window procedure for `WM_POWERBROADCAST`.
-pub fn on_power_broadcast(event: u32) {
+/// Called from the window procedure for `WM_POWERBROADCAST`; `setting` is the `POWERBROADCAST_SETTING` that a
+/// `PBT_POWERSETTINGCHANGE` points at (empty otherwise).
+pub fn on_power_broadcast(event: u32, setting: &[u8]) {
+    if event == POWER_SETTING_CHANGE
+        && let Some(level) = brightness_from(setting)
+        && let Some(levels) = BRIGHTNESS.get()
+    {
+        let _ = levels.unbounded_send(level);
+    }
     if event == POWER_STATUS_CHANGE
         && let Some(changes) = CHANGES.get()
     {
@@ -135,10 +187,40 @@ mod tests {
         // The only subscriber in the test binary (the shell's store is the only one in the app).
         let mut changes = subscribe().expect("first subscriber");
         assert!(subscribe().is_none(), "only the first caller gets the stream");
-        on_power_broadcast(0x0004); // PBT_APMSUSPEND
+        on_power_broadcast(0x0004, &[]); // PBT_APMSUSPEND
         assert!(changes.try_recv().is_err(), "a suspend is not a status change");
-        on_power_broadcast(POWER_STATUS_CHANGE);
+        on_power_broadcast(POWER_STATUS_CHANGE, &[]);
         assert!(changes.try_recv().is_ok());
+    }
+
+    #[test]
+    fn brightness_is_read_from_its_power_setting() {
+        let mut setting = Vec::new();
+        let guid = windows_guid_bytes(MONITOR_BRIGHTNESS);
+        setting.extend_from_slice(&guid);
+        setting.extend_from_slice(&4u32.to_le_bytes());
+        setting.extend_from_slice(&65u32.to_le_bytes());
+        assert_eq!(brightness_from(&setting), Some(65));
+        let mut other = setting.clone();
+        other[0] ^= 1;
+        assert_eq!(brightness_from(&other), None, "another power setting");
+        assert_eq!(brightness_from(&setting[..20]), None, "no data");
+        let mut wild = setting.clone();
+        wild[20] = 200;
+        assert_eq!(brightness_from(&wild), None, "out of range");
+
+        let mut levels = subscribe_brightness().expect("first subscriber");
+        on_power_broadcast(POWER_SETTING_CHANGE, &setting);
+        assert_eq!(levels.try_recv().ok(), Some(65));
+    }
+
+    fn windows_guid_bytes(value: u128) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&((value >> 96) as u32).to_le_bytes());
+        bytes.extend_from_slice(&((value >> 80) as u16).to_le_bytes());
+        bytes.extend_from_slice(&((value >> 64) as u16).to_le_bytes());
+        bytes.extend_from_slice(&(value as u64).to_be_bytes());
+        bytes
     }
 
     #[test]

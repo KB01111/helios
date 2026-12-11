@@ -195,6 +195,20 @@ fn start_quick_access(store: &gpui::Entity<store::Store>, cx: &mut App) {
 /// A lone Win tap opens Quick Access where Windows' Start would have nowhere to belong (see `winkey.rs`).
 /// Power status broadcasts reach the shell window's subclass (`zorder.rs`), which forwards them here.
 fn start_power(store: &gpui::Entity<store::Store>, cx: &mut App) {
+    if let Some(mut levels) = power::subscribe_brightness() {
+        if let Some(hwnd) = store.read(cx).hwnd {
+            power::register_brightness(hwnd);
+        }
+        let weak = store.downgrade();
+        cx.spawn(async move |cx| {
+            while let Some(level) = levels.next().await {
+                if weak.update(cx, |store, cx| store.brightness_changed(level, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
     let Some(mut changes) = power::subscribe() else { return };
     let weak = store.downgrade();
     cx.spawn(async move |cx| {
