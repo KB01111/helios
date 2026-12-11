@@ -200,7 +200,7 @@ impl Dock {
                         this.dismiss(cx);
                     }
                 }
-                if matches!(event, StoreEvent::Running | StoreEvent::Icons | StoreEvent::Drawer) {
+                if matches!(event, StoreEvent::Running | StoreEvent::Icons | StoreEvent::Drawer | StoreEvent::Apps) {
                     cx.notify();
                 }
             }),
@@ -400,6 +400,72 @@ fn divider(t: &helios_theme::Theme) -> impl IntoElement {
     div().flex_none().mx(px(8.)).w(px(1.)).h(px(16.)).bg(hsla(t.color.divider))
 }
 
+impl Dock {
+    /// The hub's workspaces as desktops: Desktop (the apps pinned to it) and one pill per workspace. The selected one
+    /// shows its name in a wash of the accent; the others show their initial. `None` without workspaces.
+    fn desktops(&self, t: &helios_theme::Theme, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
+        let store = self.store.read(cx);
+        if store.workspaces.is_empty() {
+            return None;
+        }
+        let active = store.active_workspace().map(|workspace| workspace.id.clone());
+        let mut choices: Vec<(Option<String>, String)> = vec![(None, "Desktop".to_string())];
+        choices.extend(store.workspaces.iter().map(|w| (Some(w.id.clone()), w.name.clone())));
+        let count = choices.len();
+        let accent_bright = hsla(t.color.accent_bright);
+        let pills = choices.into_iter().enumerate().map(|(index, (id, name))| {
+            let selected = id == active;
+            let select = self.store.clone();
+            let chosen = id.clone();
+            let initial = name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+            div()
+                .id(SharedString::from(format!("desktop-{index}")))
+                .role(Role::RadioButton)
+                .aria_label(format!("{name} desktop"))
+                .aria_toggled(if selected { gpui::Toggled::True } else { gpui::Toggled::False })
+                .aria_position_in_set(index + 1)
+                .aria_size_of_set(count)
+                .tab_index(0)
+                .h(px(32.))
+                .min_w(px(32.))
+                .px(px(if selected { 12. } else { 0. }))
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(6.))
+                .rounded(px(t.metrics.control_radius))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .focus_visible(move |s| s.border_color(accent_bright))
+                .when(selected, |pill| pill.bg(accent_bright.opacity(0.16)).border_color(accent_bright.opacity(0.35)))
+                .cursor_pointer()
+                .hover(|s| s.bg(gpui::white().opacity(0.06)))
+                .text_size(px(12.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(if selected { hsla(t.color.text_primary) } else { hsla(t.color.text_body) })
+                .when(!selected, |pill| pill.tooltip(tooltip(name.clone())))
+                .on_click(move |_, _, cx| select.update(cx, |store, cx| store.set_workspace(chosen.clone(), cx)))
+                .map(|pill| match (&id, selected) {
+                    (None, _) => pill
+                        .child(icon(glyph::HOME, 14., if selected { accent_bright } else { hsla(t.color.text_body) }))
+                        .when(selected, |pill| pill.child(name.clone())),
+                    (Some(_), true) => pill.child(name.clone()),
+                    (Some(_), false) => pill.child(initial),
+                })
+        });
+        Some(
+            div()
+                .id("desktops")
+                .role(Role::RadioGroup)
+                .aria_label("Desktops")
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .children(pills),
+        )
+    }
+}
+
 impl Render for Dock {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.hover.is_some() && !window.is_window_hovered() {
@@ -487,6 +553,8 @@ impl Render for Dock {
             })
             .child(icon(glyph::ALL_APPS, 13., accent_bright))
             .child("All apps");
+
+        let desktops = self.desktops(&t, cx);
 
         let quick_store = self.store.clone();
         let bell_store = self.store.clone();
@@ -690,6 +758,7 @@ impl Render for Dock {
             .child(orb)
             .child(divider(&t))
             .child(div().flex().items_center().gap(px(6.)).child(all_apps).child(utilities))
+            .children(desktops.map(|desktops| div().flex().items_center().child(divider(&t)).child(desktops)))
             .when(!entries.is_empty(), |this| this.child(divider(&t)).child(rail))
             .child(divider(&t))
             .child(customize)

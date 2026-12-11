@@ -897,11 +897,16 @@ pub struct AppEntry {
     pub name: String,
     /// The file a shortcut points at, when there is one (for Run as administrator and Open file location).
     pub target: Option<String>,
+    /// What to open instead of the AppsFolder entry: a workspace's folder or site, or an app the Start menu lacks.
+    pub launch: Option<String>,
 }
 
 impl AppEntry {
     pub fn launch_uri(&self) -> String {
-        format!(r"shell:AppsFolder\{}", self.id)
+        match &self.launch {
+            Some(launch) => launch.clone(),
+            None => format!(r"shell:AppsFolder\{}", self.id),
+        }
     }
 }
 
@@ -949,7 +954,7 @@ pub fn list_apps() -> Vec<AppEntry> {
                     CoTaskMemFree(Some(text.0 as *const c_void));
                     (!value.is_empty()).then_some(value)
                 });
-                apps.push(AppEntry { id, name, target });
+                apps.push(AppEntry { id, name, target, launch: None });
             }
         }
     }

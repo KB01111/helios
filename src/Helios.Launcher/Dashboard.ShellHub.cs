@@ -267,7 +267,7 @@ public sealed partial class Dashboard
         try
         {
             var coding = PersistedCodingApp;
-            await Task.Run(() => ShellProjectFile.Write(_window.DataDirectory, store.ReadWorkspaces(), coding));
+            await Task.Run(() => ShellProjectFile.Write(_window.DataDirectory, store.ReadWorkspaces(), coding, store.ReadGames()));
         }
         catch (Exception error) when (IsLocalError(error))
         {

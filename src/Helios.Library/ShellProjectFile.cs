@@ -56,7 +56,12 @@ public static class ShellProjectFile
         return separator >= 0 ? trimmed[(separator + 1)..] : trimmed;
     }
 
-    public static void Write(string directory, IReadOnlyList<Workspace> workspaces, GameEntry? codingApp)
+    /// <summary>
+    /// Writes the snapshot. <paramref name="library"/> resolves workspace apps to what the shell launches; without it
+    /// (or for an app no longer in the library) a workspace keeps only its folders and sites.
+    /// </summary>
+    public static void Write(string directory, IReadOnlyList<Workspace> workspaces, GameEntry? codingApp,
+        IReadOnlyList<GameEntry>? library = null)
     {
         var target = codingApp?.Target;
         bool packaged = target is not null && GameEntry.IsValidTarget(GameSource.Windows, target);
@@ -85,6 +90,7 @@ public static class ShellProjectFile
                     writer.WriteEndObject();
                 }
                 writer.WriteEndArray();
+                WriteWorkspaces(writer, workspaces, library ?? []);
                 if (codingApp is not null && (packaged || fileTarget || terminal))
                 {
                     writer.WriteStartObject("codingApp");
@@ -100,6 +106,64 @@ public static class ShellProjectFile
         finally
         {
             File.Delete(temporary);
+        }
+    }
+    /// <summary>
+    /// The workspaces that are not projects, as the desktops in the shell's dock: each item with its title, what it
+    /// matches among the shell's apps (<c>target</c>) and what the shell opens (<c>launch</c>). Commands are left out:
+    /// they run in the hub's palette.
+    /// </summary>
+    private static void WriteWorkspaces(Utf8JsonWriter writer, IReadOnlyList<Workspace> workspaces, IReadOnlyList<GameEntry> library)
+    {
+        var byId = new Dictionary<string, GameEntry>(StringComparer.Ordinal);
+        foreach (var game in library)
+            byId.TryAdd(game.Id, game);
+        writer.WriteStartArray("workspaces");
+        foreach (var workspace in workspaces)
+        {
+            if (workspace.ProjectRoot is not null)
+                continue;
+            writer.WriteStartObject();
+            writer.WriteString("id", workspace.Id);
+            writer.WriteString("name", workspace.Name);
+            writer.WriteStartArray("items");
+            foreach (var item in workspace.Items)
+            {
+                if (ShellItem(item, byId) is not { } shell)
+                    continue;
+                writer.WriteStartObject();
+                writer.WriteString("kind", shell.Kind);
+                writer.WriteString("title", item.Title);
+                writer.WriteString("target", shell.Target);
+                writer.WriteString("launch", shell.Launch);
+                writer.WriteEndObject();
+            }
+            writer.WriteEndArray();
+            writer.WriteEndObject();
+        }
+        writer.WriteEndArray();
+    }
+
+    private static (string Kind, string Target, string Launch)? ShellItem(WorkspaceItem item, Dictionary<string, GameEntry> library)
+    {
+        switch (item.Kind)
+        {
+            case WorkspaceItemKind.Folder:
+                return ("folder", item.Target, item.Target);
+            case WorkspaceItemKind.Website:
+                return ("website", item.Target, item.Target);
+            case WorkspaceItemKind.App when library.GetValueOrDefault(item.Target) is { IsAvailable: true } game
+                && GameEntry.IsValidTarget(game.Source, game.Target):
+                string launch = game.Source switch
+                {
+                    GameSource.Steam => $"steam://rungameid/{game.Target}",
+                    GameSource.Windows => @"shell:AppsFolder\" + game.Target,
+                    GameSource.App when GameEntry.IsPackagedTarget(game.Target) => @"shell:AppsFolder\" + game.Target,
+                    _ => game.Target,
+                };
+                return ("app", game.Target, launch);
+            default:
+                return null;
         }
     }
 }

@@ -23,7 +23,7 @@ const NO_RETRY_EXIT_CODES: [i32; 4] = [0, 9, 10, 12];
 use crate::ipc::ShellIpc;
 use crate::media::{MediaCommand, MediaHandle, NowPlaying};
 use crate::quick::{AudioWatcher, VolumeChange};
-use crate::state::{self, CodingApp, Project, SafeStart, SharedProjects, ShellState};
+use crate::state::{self, CodingApp, Project, SafeStart, SharedItem, SharedProjects, SharedWorkspace, ShellState};
 use crate::wallpaper::{LoadOutcome, Picture, WallpaperSource};
 use crate::win32::{self, AppEntry, TaskWindow};
 
@@ -146,6 +146,8 @@ pub struct Store {
     pub icons: HashMap<String, Option<Arc<RenderImage>>>,
     icon_requests: UnboundedSender<(String, String)>,
     pub projects: Vec<Project>,
+    /// The hub's workspaces, the desktops in the dock (empty without the hub's snapshot).
+    pub workspaces: Vec<SharedWorkspace>,
     project_read: u64,
     shared_projects_loaded: bool,
     pub coding_app: Option<CodingApp>,
@@ -363,6 +365,7 @@ impl Store {
             leaving_windows: false,
             tiling_revision: 0,
             projects: Vec::new(),
+            workspaces: Vec::new(),
             project_read: 0,
             shared_projects_loaded: false,
             coding_app: None,
@@ -486,8 +489,27 @@ impl Store {
         self.apps.iter().find(|a| a.id == id)
     }
 
+    /// The desktop's tiles: the active workspace's items, or the apps pinned to the desktop.
     pub fn desktop_apps(&self) -> Vec<AppEntry> {
+        if let Some(workspace) = self.active_workspace() {
+            return workspace_entries(&workspace.items, &self.apps);
+        }
         self.state.pinned_apps.as_deref().unwrap_or_default().iter().filter_map(|id| self.app(id)).cloned().collect()
+    }
+
+    /// The workspace the desktop shows, while the hub still has it.
+    pub fn active_workspace(&self) -> Option<&SharedWorkspace> {
+        let id = self.state.workspace.as_deref()?;
+        self.workspaces.iter().find(|workspace| workspace.id == id)
+    }
+
+    /// Shows a workspace's items on the desktop (`None`: the apps pinned to the desktop).
+    pub fn set_workspace(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        if self.state.workspace != id {
+            self.state.workspace = id;
+            self.save();
+            cx.emit(StoreEvent::Apps);
+        }
     }
 
     /// Apps for the Quick launch widget: the dock's pins first, then the desktop's, without repeats.
@@ -1230,14 +1252,14 @@ impl Store {
                         project
                     })
                     .collect();
-                (true, projects, snapshot.coding_app)
+                (true, projects, snapshot.coding_app, snapshot.workspaces)
             } else {
                 let projects = folders.iter().map(|f| Project::read(f, home.as_deref())).collect();
-                (false, projects, None)
+                (false, projects, None, Vec::new())
             }
         });
         cx.spawn(async move |this, cx| {
-            let (shared, projects, coding_app) = read.await;
+            let (shared, projects, coding_app, workspaces) = read.await;
             let _ = this.update(cx, |store, cx| {
                 if store.project_read != generation || (store.shared_projects_loaded && !shared) {
                     return;
@@ -1247,6 +1269,11 @@ impl Store {
                     store.projects = projects;
                     store.coding_app = coding_app;
                     cx.emit(StoreEvent::Projects);
+                }
+                if store.workspaces != workspaces {
+                    store.workspaces = workspaces;
+                    // The desktop shows the active workspace's items, and the dock its desktops.
+                    cx.emit(StoreEvent::Apps);
                 }
             });
         })
@@ -1755,12 +1782,67 @@ pub fn create(
     (store, events)
 }
 
+/// A workspace's items as desktop tiles. Apps the Start menu lists are its entries (with their icons and menus);
+/// other apps, folders and sites open what the hub resolved them to.
+pub fn workspace_entries(items: &[SharedItem], apps: &[AppEntry]) -> Vec<AppEntry> {
+    items
+        .iter()
+        .map(|item| {
+            let installed = (item.kind == "app").then(|| {
+                apps.iter().find(|app| {
+                    app.id.eq_ignore_ascii_case(&item.target)
+                        || app.target.as_deref().is_some_and(|target| target.eq_ignore_ascii_case(&item.target))
+                })
+            });
+            match installed.flatten() {
+                Some(app) => app.clone(),
+                None => AppEntry {
+                    id: format!("workspace:{}", item.launch),
+                    name: item.title.clone(),
+                    target: None,
+                    launch: Some(item.launch.clone()),
+                },
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn app(id: &str, name: &str, target: Option<&str>) -> AppEntry {
-        AppEntry { id: id.into(), name: name.into(), target: target.map(Into::into) }
+        AppEntry { id: id.into(), name: name.into(), target: target.map(Into::into), launch: None }
+    }
+
+    #[test]
+    fn workspace_items_become_desktop_tiles() {
+        let snapshot: SharedProjects = serde_json::from_str(
+            r#"{"projects":[],"workspaces":[{"id":"work","name":"Work","items":[
+                {"kind":"app","title":"Editor","target":"C:\\Tools\\editor.exe","launch":"C:\\Tools\\editor.exe"},
+                {"kind":"app","title":"Store","target":"Store_co!App","launch":"shell:AppsFolder\\Store_co!App"},
+                {"kind":"app","title":"Game","target":"10","launch":"steam://rungameid/10"},
+                {"kind":"folder","title":"Docs","target":"C:\\docs","launch":"C:\\docs"},
+                {"kind":"website","title":"Mail","target":"https://mail.example.com","launch":"https://mail.example.com"}]}]}"#,
+        )
+        .unwrap();
+        let workspace = &snapshot.workspaces[0];
+        let apps = [
+            app("{6D809377}\\Tools\\editor.exe", "Editor (Start menu)", Some(r"c:\tools\EDITOR.exe")),
+            app("Store_co!App", "Store app", None),
+        ];
+        let tiles = workspace_entries(&workspace.items, &apps);
+        let names: Vec<&str> = tiles.iter().map(|tile| tile.name.as_str()).collect();
+        assert_eq!(names, ["Editor (Start menu)", "Store app", "Game", "Docs", "Mail"]);
+        // Installed apps keep their Start menu entry; the rest open what the hub resolved.
+        assert_eq!(tiles[0], apps[0]);
+        assert_eq!(tiles[1].launch_uri(), r"shell:AppsFolder\Store_co!App");
+        assert_eq!(tiles[2].launch_uri(), "steam://rungameid/10");
+        assert_eq!(tiles[3].launch_uri(), r"C:\docs");
+        assert_eq!(tiles[4].launch_uri(), "https://mail.example.com");
+        // An older snapshot without workspaces still reads.
+        let old: SharedProjects = serde_json::from_str(r#"{"projects":[]}"#).unwrap();
+        assert!(old.workspaces.is_empty());
     }
 
     #[test]

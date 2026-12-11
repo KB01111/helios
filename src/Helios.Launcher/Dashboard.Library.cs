@@ -186,6 +186,7 @@ public sealed partial class Dashboard
             {
                 _games = games;
                 UpdateLibraryViews();
+                PublishShellProjects(); // Workspace apps resolve against the library in the shell's snapshot.
             }
         }
         finally
