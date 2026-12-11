@@ -455,6 +455,12 @@ impl Theme {
     /// ([`ACCENT_TOKENS`]) is dropped, so the preset's surfaces show through. Fonts, sizes and the accent stay. A
     /// file that does not parse is refused rather than replaced; a missing one is created. Returns the new theme.
     pub fn write_preset(path: &Path, name: &str) -> Result<Self, ThemeError> {
+        let _lock = lock(path)?;
+        Theme::write_preset_locked(path, name)
+    }
+
+    /// [`Theme::write_preset`] for a caller that already holds the file's [`lock`].
+    fn write_preset_locked(path: &Path, name: &str) -> Result<Self, ThemeError> {
         let preset = Theme::preset(name)
             .ok_or_else(|| ThemeError::Json(<serde_json::Error as de::Error>::custom(format!("no preset {name:?}"))))?;
         let mut document = match std::fs::metadata(path) {
@@ -480,6 +486,11 @@ impl Theme {
     /// picked. Such a file, with no token changed but the accent, moves to Ink (keeping the accent). A file that
     /// chose Blue Space by name alone, or that changed any other token, is left alone. Returns whether it moved.
     pub fn adopt_ink_default(path: &Path) -> Result<bool, ThemeError> {
+        match std::fs::metadata(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            _ => {}
+        }
+        let _lock = lock(path)?;
         match std::fs::metadata(path) {
             Ok(metadata) if metadata.len() > MAX_FILE_BYTES => return Err(ThemeError::TooLarge(metadata.len())),
             Ok(_) => {}
@@ -510,7 +521,7 @@ impl Theme {
         if !untouched {
             return Ok(false);
         }
-        Theme::write_preset(path, DEFAULT_NAME)?;
+        Theme::write_preset_locked(path, DEFAULT_NAME)?;
         Ok(true)
     }
 
@@ -580,12 +591,50 @@ fn overlay(base: &mut Value, overlay_value: Value) {
     }
 }
 
-/// Writes beside the file and renames over it, so the shell's watcher never reads half a theme.
+/// Held while theme.json is read, changed and written back. The shell and the hub (`ShellThemeFile` in
+/// Helios.Library) both open `theme.json.lock` beside it for exclusive use, so an accent saved in the hub and a preset
+/// switched in the shell at the same moment cannot overwrite each other's change.
+struct FileLock {
+    _file: std::fs::File,
+}
+
+/// How long to wait for the other side to finish its write; each holds the lock for one small read and write.
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+fn lock(path: &Path) -> io::Result<FileLock> {
+    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".lock");
+    let started = std::time::Instant::now();
+    loop {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0);
+        match options.open(&name) {
+            Ok(file) => {
+                #[cfg(not(windows))]
+                file.lock()?;
+                return Ok(FileLock { _file: file });
+            }
+            // ERROR_SHARING_VIOLATION: the other side holds it.
+            Err(error) if error.raw_os_error() == Some(32) && started.elapsed() < LOCK_WAIT => {
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Writes beside the file and renames over it, so the shell's watcher never reads half a theme. The temporary name
+/// carries the process id, so the shell and the hub never write into each other's temporary file.
 fn write_atomically(path: &Path, text: &str) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let temporary = path.with_extension("json.tmp");
+    let temporary = path.with_extension(format!("json.{}.tmp", std::process::id()));
     std::fs::write(&temporary, text)?;
     std::fs::rename(&temporary, path)
 }
@@ -753,6 +802,31 @@ mod tests {
         std::fs::write(&path, "{ not json").unwrap();
         assert!(Theme::write_preset(&path, BLUE_SPACE).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not json");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_preset_switch_waits_for_the_other_writer_and_keeps_its_change() {
+        let path = scratch("lock");
+        std::fs::write(&path, r#"{ "version": 1, "name": "Blue Space" }"#).unwrap();
+        // The hub holds the lock while it writes an accent.
+        let held = lock(&path).unwrap();
+        let switch = {
+            let path = path.clone();
+            std::thread::spawn(move || Theme::write_preset(&path, DEFAULT_NAME))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        assert!(!switch.is_finished(), "the switch must wait for the lock");
+        std::fs::write(&path, r##"{ "version": 1, "name": "Blue Space", "color": { "accent": "#22C55E" } }"##).unwrap();
+        drop(held);
+        let ink = switch.join().unwrap().unwrap();
+        assert_eq!((ink.name.as_str(), ink.color.accent), ("Ink", Color::rgb(0x22C55E)));
+        let leftovers: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|name| name.ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

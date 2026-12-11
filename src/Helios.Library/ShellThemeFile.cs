@@ -40,6 +40,9 @@ public static class ShellThemeFile
         if (!ConsoleTheme.TryParseColor(accent, out var rgb))
             return false;
         accent = accent.ToUpperInvariant();
+        using var held = Lock(path);
+        if (held is null)
+            return false;
         JsonObject root;
         if (File.Exists(path))
         {
@@ -72,7 +75,8 @@ public static class ShellThemeFile
             // A bare file name has no folder to create; it is written to the current one.
             if (Path.GetDirectoryName(Path.GetFullPath(path)) is { Length: > 0 } folder)
                 Directory.CreateDirectory(folder);
-            string temporary = path + ".tmp";
+            // The process id keeps the hub and the shell out of each other's temporary file.
+            string temporary = $"{path}.{Environment.ProcessId}.tmp";
             File.WriteAllText(temporary, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
             File.Move(temporary, path, overwrite: true);
             return true;
@@ -95,6 +99,9 @@ public static class ShellThemeFile
     /// </summary>
     public static bool WritePreset(string path, DesktopPalette palette)
     {
+        using var held = Lock(path);
+        if (held is null)
+            return false;
         JsonObject root;
         if (File.Exists(path))
         {
@@ -116,6 +123,35 @@ public static class ShellThemeFile
                 colors.Remove(token);
         }
         return Save(path, root);
+    }
+
+    /// <summary>
+    /// Opens <c>theme.json.lock</c> for exclusive use while the file is read, changed and written back. The shell's
+    /// <c>helios-theme</c> opens the same file the same way, so an accent saved here and a preset switched in the shell
+    /// at the same moment cannot overwrite each other's change. Null when the other side held it for too long or the
+    /// folder cannot be written.
+    /// </summary>
+    private static FileStream? Lock(string path)
+    {
+        string lockPath = path + ".lock";
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(2);
+        while (true)
+        {
+            try
+            {
+                if (Path.GetDirectoryName(Path.GetFullPath(lockPath)) is { Length: > 0 } folder)
+                    Directory.CreateDirectory(folder);
+                return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) when (DateTime.UtcNow < deadline)
+            {
+                Thread.Sleep(15);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                return null;
+            }
+        }
     }
 
     private static readonly string[] AccentTokens = ["accent", "accentBright", "accentGlow"];
