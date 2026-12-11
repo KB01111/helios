@@ -1,6 +1,6 @@
 using System.Numerics;
 using Helios_Launcher.Windows;
-using WinColor = Windows.UI.Color;
+using Helios.Library;
 
 namespace Helios_Launcher.Graphics;
 
@@ -24,7 +24,8 @@ internal interface ISwitcherView
     /// <summary>Takes over the shared composition host when the switcher opens in this style.</summary>
     void Attach();
 
-    void SetAccent(WinColor accent);
+    /// <summary>Paints the view with this opening's Ink Glass material (palette, accent, profile, contrast theme).</summary>
+    void ApplySurface(SwitcherSurface surface);
     void Populate(IReadOnlyList<TaskWindow> windows, int selected, double rasterScale);
     void Clear();
     void AnimateOpen();

@@ -13,19 +13,19 @@ using WinColor = Windows.UI.Color;
 namespace Helios_Launcher.Graphics;
 
 /// <summary>
-/// The app switcher's compact radial wheel. Every icon's position, scale and opacity — together with the Blue Space
-/// translucent glass disc, specular rim hairline, orbital track, 12-o'clock focus detent arc and radial halo — is
-/// driven on the WinUI 3 GPU compositor from one shared property set. Rapid Alt+Tab bursts retarget a velocity-
-/// preserving spring with zero UI-thread frame ticks and zero per-step brush allocations.
+/// The app switcher's compact radial wheel. Every icon's position, scale and opacity — together with the Ink Glass
+/// disc, its directed edge reflex, the orbital track, the 12-o'clock focus detent and the accent halo — is driven on
+/// the WinUI 3 GPU compositor from one shared property set. Rapid Alt+Tab bursts retarget the ring's spring
+/// mid-flight with no UI-thread frame ticks, and a step allocates no brushes or animations: the pulse animations are
+/// templates built once. Colors come from <see cref="SwitcherSurface"/> (<see cref="InkGlass"/>), applied at each opening.
 /// </summary>
 internal sealed class AppRing : ISwitcherView
 {
     private const float Radians = MathF.PI / 180f;
     private const float DetentRimArc = .105f;   // ~38° luminous rim detent crowning 12 o'clock.
     private const float DetentTrackArc = .17f;  // ~61° accent cradle along the orbital track behind 12 o'clock.
-    private const float HaloRestOpacity = .62f;   // Accent halo behind the focused icon at rest; pulses up on each step.
     private const float DetentRestOpacity = .82f; // 12-o'clock detent at rest; flashes to 1 on each step.
-    private const double MaxEntranceStaggerMs = 36;
+    private const double MaxEntranceStaggerMs = 24;
     private const double StepPulseMs = 160;
     private const double CommitMs = 125;
     private const double CancelMs = 112;
@@ -80,7 +80,13 @@ internal sealed class AppRing : ISwitcherView
     private readonly SolidColorBrush _chipBorderAccent;
     private readonly SolidColorBrush _fallbackForeground;
 
+    // Step pulse templates: StartAnimation copies them, so a step allocates nothing.
+    private readonly ScalarKeyFrameAnimation _detentPulse;
+    private readonly ScalarKeyFrameAnimation _haloFlash;
+    private readonly Vector3KeyFrameAnimation _haloPulse;
+
     private readonly List<Item> _items = [];
+    private SwitcherSurface _surface;
     private Vector2 _center;
     private RingMetrics _metrics;
     private float _plateRadius;
@@ -88,11 +94,14 @@ internal sealed class AppRing : ISwitcherView
     private int _selected;
     private int _hovered = -1;
 
-    private sealed class Item(FrameworkElement element, CompositionPropertySet properties, Border chip)
+    private sealed class Item(FrameworkElement element, CompositionPropertySet properties, Border chip, Image icon)
     {
         internal FrameworkElement Element { get; } = element;
         internal CompositionPropertySet Properties { get; } = properties;
         internal Border Chip { get; } = chip;
+
+        /// <summary>The app's icon, once decoded: the preview frame shows it at once while the live preview waits.</summary>
+        internal Image Icon { get; } = icon;
 
         /// <summary>Where the icon sits on the ring (degrees), or is heading after a reflow.</summary>
         internal float Theta { get; set; }
@@ -124,20 +133,20 @@ internal sealed class AppRing : ISwitcherView
         wheelOpacity.SetReferenceParameter("ring", _ring);
         _wheelDecor.StartAnimation("Opacity", wheelOpacity);
 
-        // Layer 0: a translucent dark-glass radial disc in the desktop palette + directional ambient shadow + 1px specular rim.
+        // Layer 0: the Ink Glass disc, toned toward the upper-left light, on a short contact shadow, with a 1 px rim
+        // whose reflex is brightest where that light strikes. Colors are set by ApplySurface at each opening.
         _plateShadow = compositor.CreateDropShadow();
-        _plateShadow.Color = TokenColor(DesktopPalette.Current.Shadow, 0xC4);
-        _plateShadow.BlurRadius = 22f;
-        _plateShadow.Offset = new Vector3(0, 8, 0);
+        _plateShadow.BlurRadius = 18f;
+        _plateShadow.Offset = new Vector3(0, 6, 0);
 
         _plateFillGeometry = compositor.CreateEllipseGeometry();
         var plateFillBrush = compositor.CreateRadialGradientBrush();
         plateFillBrush.MappingMode = CompositionMappingMode.Relative;
-        plateFillBrush.EllipseCenter = new Vector2(.5f, .36f);
-        plateFillBrush.EllipseRadius = new Vector2(.68f, .68f);
-        _plateStopTop = compositor.CreateColorGradientStop(0f, TokenColor(DesktopPalette.Current.GlassElevated, 0xEA));
-        _plateStopMid = compositor.CreateColorGradientStop(.68f, TokenColor(DesktopPalette.Current.GlassBase, 0xE2));
-        _plateStopEdge = compositor.CreateColorGradientStop(1f, TokenColor(DesktopPalette.Current.WallpaperTop, 0xDC));
+        plateFillBrush.EllipseCenter = new Vector2(.36f, .3f);
+        plateFillBrush.EllipseRadius = new Vector2(.82f, .82f);
+        _plateStopTop = compositor.CreateColorGradientStop(0f, default);
+        _plateStopMid = compositor.CreateColorGradientStop(.62f, default);
+        _plateStopEdge = compositor.CreateColorGradientStop(1f, default);
         plateFillBrush.ColorStops.Add(_plateStopTop);
         plateFillBrush.ColorStops.Add(_plateStopMid);
         plateFillBrush.ColorStops.Add(_plateStopEdge);
@@ -147,11 +156,12 @@ internal sealed class AppRing : ISwitcherView
         _plateRimGeometry = compositor.CreateEllipseGeometry();
         var rimBrush = compositor.CreateLinearGradientBrush();
         rimBrush.MappingMode = CompositionMappingMode.Relative;
-        rimBrush.StartPoint = new Vector2(.5f, 0f);
-        rimBrush.EndPoint = new Vector2(.5f, 1f);
-        _rimStopTop = compositor.CreateColorGradientStop(0f, TokenColor(DesktopPalette.Current.Catchlight, 0x38));
-        _rimStopMid = compositor.CreateColorGradientStop(.45f, TokenColor(DesktopPalette.Current.Hairline, 0x1E));
-        _rimStopEdge = compositor.CreateColorGradientStop(1f, TokenColor(DesktopPalette.Current.Hairline, 0x0C));
+        // Lit from the upper left (InkGlass.LightAngleDegrees): the reflex runs along the diagonal.
+        rimBrush.StartPoint = new Vector2(.15f, .05f);
+        rimBrush.EndPoint = new Vector2(.85f, .95f);
+        _rimStopTop = compositor.CreateColorGradientStop(0f, default);
+        _rimStopMid = compositor.CreateColorGradientStop(.38f, default);
+        _rimStopEdge = compositor.CreateColorGradientStop(1f, default);
         rimBrush.ColorStops.Add(_rimStopTop);
         rimBrush.ColorStops.Add(_rimStopMid);
         rimBrush.ColorStops.Add(_rimStopEdge);
@@ -161,7 +171,7 @@ internal sealed class AppRing : ISwitcherView
 
         _hubRingGeometry = compositor.CreateEllipseGeometry();
         var hubRingShape = compositor.CreateSpriteShape(_hubRingGeometry);
-        _hubRingBrush = compositor.CreateColorBrush(TokenColor(DesktopPalette.Current.Divider, 0x1E));
+        _hubRingBrush = compositor.CreateColorBrush();
         hubRingShape.StrokeBrush = _hubRingBrush;
         hubRingShape.StrokeThickness = 1f;
 
@@ -176,11 +186,10 @@ internal sealed class AppRing : ISwitcherView
         _plateLayer.Children.InsertAtTop(_plateVisual);
         _wheelDecor.Children.InsertAtBottom(_plateLayer);
 
-        // Layer 1: Precision orbital rail + subtle 12-o'clock accent cradle on the track.
-        var defaultAccent = TokenColor(BlueSpaceTokens.Accent, 0xFF);
+        // Layer 1: a neutral orbital rail + the 12-o'clock accent cradle (state: where the selection sits).
         _track = compositor.CreateEllipseGeometry();
         _track.TrimOffset = .75f;
-        _trackBrush = compositor.CreateColorBrush(BlendHairlineWithAccent(defaultAccent));
+        _trackBrush = compositor.CreateColorBrush();
         var trackShape = compositor.CreateSpriteShape(_track);
         trackShape.StrokeThickness = 1.5f;
         trackShape.StrokeBrush = _trackBrush;
@@ -189,7 +198,7 @@ internal sealed class AppRing : ISwitcherView
         _detentTrack.TrimOffset = .75f - DetentTrackArc / 2f;
         _detentTrack.TrimStart = 0f;
         _detentTrack.TrimEnd = DetentTrackArc;
-        _detentTrackBrush = compositor.CreateColorBrush(WinColor.FromArgb(0x88, defaultAccent.R, defaultAccent.G, defaultAccent.B));
+        _detentTrackBrush = compositor.CreateColorBrush();
         var detentTrackShape = compositor.CreateSpriteShape(_detentTrack);
         detentTrackShape.StrokeThickness = 2f;
         detentTrackShape.StrokeBrush = _detentTrackBrush;
@@ -206,7 +215,7 @@ internal sealed class AppRing : ISwitcherView
         _detentRim.TrimOffset = .75f - DetentRimArc / 2f;
         _detentRim.TrimStart = 0f;
         _detentRim.TrimEnd = DetentRimArc;
-        _detentRimBrush = compositor.CreateColorBrush(WinColor.FromArgb(0xEC, defaultAccent.R, defaultAccent.G, defaultAccent.B));
+        _detentRimBrush = compositor.CreateColorBrush();
         var detentRimShape = compositor.CreateSpriteShape(_detentRim);
         detentRimShape.StrokeThickness = 2.25f;
         detentRimShape.StrokeBrush = _detentRimBrush;
@@ -218,29 +227,42 @@ internal sealed class AppRing : ISwitcherView
         _detentVisual.Shapes.Add(detentRimShape);
         _wheelDecor.Children.InsertAtTop(_detentVisual);
 
-        // Layer 3: Soft radial accent halo behind the 12-o'clock focus slot.
+        // Layer 3: the accent halo behind the 12-o'clock slot. Dark at rest; it flashes when the selection steps.
         var glow = compositor.CreateRadialGradientBrush();
-        _haloInner = compositor.CreateColorGradientStop(0f, WinColor.FromArgb(0x78, defaultAccent.R, defaultAccent.G, defaultAccent.B));
-        _haloMid = compositor.CreateColorGradientStop(.5f, WinColor.FromArgb(0x24, defaultAccent.R, defaultAccent.G, defaultAccent.B));
-        _haloOuter = compositor.CreateColorGradientStop(1f, WinColor.FromArgb(0, defaultAccent.R, defaultAccent.G, defaultAccent.B));
+        _haloInner = compositor.CreateColorGradientStop(0f, default);
+        _haloMid = compositor.CreateColorGradientStop(.5f, default);
+        _haloOuter = compositor.CreateColorGradientStop(1f, default);
         glow.ColorStops.Add(_haloInner);
         glow.ColorStops.Add(_haloMid);
         glow.ColorStops.Add(_haloOuter);
         _halo = compositor.CreateSpriteVisual();
         _halo.Brush = glow;
-        _halo.Opacity = HaloRestOpacity;
+        _halo.Opacity = 0;
         _wheelDecor.Children.InsertAtTop(_halo);
 
-        // Cached Blue Space chip brushes (eliminates per-step brush allocations in UpdateChips).
-        _chipBgRest = new SolidColorBrush(TokenColor(DesktopPalette.Current.GlassBase, 0xCC));
-        _chipBgFocused = new SolidColorBrush(TokenColor(DesktopPalette.Current.GlassElevated, 0xF0));
-        _chipBorderRest = new SolidColorBrush(TokenColor(DesktopPalette.Current.Hairline, 0x26));
-        _chipBorderHover = new SolidColorBrush(TokenColor(DesktopPalette.Current.HairlineHover, 0x60));
-        _chipBorderAccent = new SolidColorBrush(TokenColor(BlueSpaceTokens.AccentBright, 0xFF));
-        _fallbackForeground = new SolidColorBrush(TokenColor(DesktopPalette.Current.TextPrimary, 0xEC));
+        // Chip brushes, built once and recolored per opening: a step swaps references, it never allocates.
+        _chipBgRest = new SolidColorBrush();
+        _chipBgFocused = new SolidColorBrush();
+        _chipBorderRest = new SolidColorBrush();
+        _chipBorderHover = new SolidColorBrush();
+        _chipBorderAccent = new SolidColorBrush();
+        _fallbackForeground = new SolidColorBrush();
 
+        _detentPulse = compositor.CreateScalarKeyFrameAnimation();
+        _detentPulse.InsertKeyFrame(0f, 1f);
+        _detentPulse.InsertKeyFrame(1f, DetentRestOpacity, Motion.Decelerate);
+        _haloFlash = compositor.CreateScalarKeyFrameAnimation();
+        _haloPulse = compositor.CreateVector3KeyFrameAnimation();
+        _haloPulse.InsertKeyFrame(0f, new Vector3(1.12f, 1.12f, 1f));
+        _haloPulse.InsertKeyFrame(1f, Vector3.One, Motion.Decelerate);
+
+        _surface = InkGlass.Switcher(DesktopPalette.Current, GlassColor.From(BlueSpaceTokens.Accent), glass: true, glow: true, shadows: true);
+        ApplySurface(_surface);
         ElementCompositionPreview.SetElementChildVisual(decorHost, _decor);
     }
+
+    /// <summary>The ring's icon for an entry once it has decoded, or null (the chip shows initials meanwhile).</summary>
+    internal ImageSource? IconAt(int index) => index >= 0 && index < _items.Count ? _items[index].Icon.Source : null;
 
     /// <summary>Puts the ring's glass disc, track, detent and halo under the icons (the frames view shares the host).</summary>
     public void Attach() => ElementCompositionPreview.SetElementChildVisual(_decorHost, _decor);
@@ -311,15 +333,38 @@ internal sealed class AppRing : ISwitcherView
             Place(item);
     }
 
-    public void SetAccent(WinColor accent)
+    /// <summary>
+    /// Paints the ring with this opening's material: the palette (Ink or Blue Space), the accent, the graphics profile
+    /// and the contrast theme. Recolors existing brushes and stops; nothing is created.
+    /// </summary>
+    public void ApplySurface(SwitcherSurface surface)
     {
-        _chipBorderAccent.Color = accent;
-        _haloInner.Color = WinColor.FromArgb(0x78, accent.R, accent.G, accent.B);
-        _haloMid.Color = WinColor.FromArgb(0x24, accent.R, accent.G, accent.B);
-        _haloOuter.Color = WinColor.FromArgb(0, accent.R, accent.G, accent.B);
-        _detentRimBrush.Color = WinColor.FromArgb(0xEC, accent.R, accent.G, accent.B);
-        _detentTrackBrush.Color = WinColor.FromArgb(0x88, accent.R, accent.G, accent.B);
-        _trackBrush.Color = BlendHairlineWithAccent(accent);
+        _surface = surface;
+        _plateStopTop.Color = surface.PlateLit.ToWin();
+        _plateStopMid.Color = surface.PlateBody.ToWin();
+        _plateStopEdge.Color = surface.PlateEdge.ToWin();
+        _rimStopTop.Color = surface.ReflexLit.ToWin();
+        _rimStopMid.Color = surface.ReflexBody.ToWin();
+        _rimStopEdge.Color = surface.ReflexFade.ToWin();
+        _hubRingBrush.Color = surface.Hub.ToWin();
+        _trackBrush.Color = surface.Track.ToWin();
+        _detentRimBrush.Color = surface.Detent.ToWin();
+        _detentTrackBrush.Color = surface.DetentTrack.ToWin();
+        var halo = surface.Halo;
+        _haloInner.Color = halo.WithAlpha(0x78).ToWin();
+        _haloMid.Color = halo.WithAlpha(0x24).ToWin();
+        _haloOuter.Color = halo.WithAlpha(0).ToWin();
+        _plateShadow.Color = surface.Shadow.ToWin();
+        _plateLayer.Shadow = surface.CastsShadow ? _plateShadow : null;
+        _chipBgRest.Color = surface.ChipRest.ToWin();
+        _chipBgFocused.Color = surface.ChipFocused.ToWin();
+        _chipBorderRest.Color = surface.ChipEdge.ToWin();
+        _chipBorderHover.Color = surface.ChipEdgeHover.ToWin();
+        _chipBorderAccent.Color = surface.ChipEdgeFocused.ToWin();
+        _fallbackForeground.Color = surface.Text.ToWin();
+        // The step flash: from the surface's step brightness back to its rest (dark).
+        _haloFlash.InsertKeyFrame(0f, surface.HaloStep);
+        _haloFlash.InsertKeyFrame(1f, surface.HaloRest, Motion.Decelerate);
     }
 
     /// <summary>Builds the icons for a new set of windows. Icons arrive asynchronously and fade in as they decode.</summary>
@@ -362,15 +407,15 @@ internal sealed class AppRing : ISwitcherView
     // ---- Motion ----
 
     /// <summary>
-    /// Compact operate-mode entrance bloom (~165–185 ms perceived): glass disc & orbital ring bloom smoothly from
-    /// center with a crisp opacity ramp, orbital track sweep, symmetric 12-o'clock detent reveal, subtle angle settle,
-    /// and tightly capped outward icon stagger (&lt;= 36 ms total).
+    /// Opens at once: the glass is on screen from the first frame and grows from
+    /// <see cref="SwitcherMotion.PlateFromScale"/> to full size in <see cref="SwitcherMotion.PlateGrowMs"/>, the detent
+    /// draws in with it and the icons settle in a stagger of at most 24 ms. The halo stays dark until a step. With
+    /// Animation effects off everything is placed in its final state.
     /// </summary>
     public void AnimateOpen()
     {
         var profile = _graphics.Profile;
-        ApplySurfaceProfile(profile);
-        _halo.IsVisible = profile.RingGlow;
+        _halo.IsVisible = profile.RingGlow && _surface.HaloStep > 0;
 
         StopDecorAnimations();
         foreach (var item in _items)
@@ -380,21 +425,21 @@ internal sealed class AppRing : ISwitcherView
             item.Properties.StopAnimation("Hover");
             item.Properties.InsertScalar("Hover", 0f);
         }
+        _ring.InsertScalar("Angle", _angle);
+        _track.TrimOffset = .75f;
+        _track.TrimEnd = 1f;
+        _halo.Opacity = _surface.HaloRest;
+        _halo.Scale = Vector3.One;
 
         if (!Motion.Enabled)
         {
-            _ring.InsertScalar("Angle", _angle);
             _ring.InsertScalar("Open", 1f);
             _ring.InsertScalar("Fade", 1f);
-            _track.TrimOffset = .75f;
-            _track.TrimEnd = 1f;
             _detentTrack.TrimStart = 0f;
             _detentTrack.TrimEnd = DetentTrackArc;
             _detentRim.TrimStart = 0f;
             _detentRim.TrimEnd = DetentRimArc;
             _detentVisual.Opacity = DetentRestOpacity;
-            _halo.Opacity = HaloRestOpacity;
-            _halo.Scale = Vector3.One;
             foreach (var item in _items)
             {
                 item.Properties.InsertScalar("Pop", 1f);
@@ -403,65 +448,39 @@ internal sealed class AppRing : ISwitcherView
             return;
         }
 
-        // Bloom outward from 0.60 -> 1.0 with a crisp critically-near-damped spring (no mushy cartoon bounce).
-        _ring.InsertScalar("Open", .60f);
-        Motion.SpringScalar(_ring, "Open", 1f, damping: .72f, periodMs: 40);
+        const double grow = SwitcherMotion.PlateGrowMs;
+        // The plate grows a few percent, on a curve that lands without overshoot: discreet, not a bloom.
+        _ring.InsertScalar("Open", SwitcherMotion.PlateFromScale);
+        Motion.ScalarFrom(_ring, "Open", SwitcherMotion.PlateFromScale, 1f, grow, Motion.Decelerate, useWorkDesktopClamp: false);
+        _ring.InsertScalar("Fade", SwitcherMotion.FirstFrameOpacity);
+        Motion.ScalarFrom(_ring, "Fade", SwitcherMotion.FirstFrameOpacity, 1f, grow * .75, Motion.Decelerate, useWorkDesktopClamp: false);
 
-        // Crisp Decelerate opacity ramp (~105 ms) so glass disc, rim, track and detent appear cleanly with zero jump.
-        _ring.InsertScalar("Fade", 0f);
-        Motion.ScalarFrom(_ring, "Fade", 0f, 1f, 105, Motion.Decelerate, useWorkDesktopClamp: false);
-
-        // Subtle initial angle sweep into the 12-o'clock detent.
-        float step = RingLayout.Step(_items.Count);
-        _ring.InsertScalar("Angle", _angle - step * .18f);
-        Motion.SpringScalar(_ring, "Angle", _angle, damping: .78f, periodMs: 38);
-
-        // Orbital track sweeps around from 12 o'clock (~175 ms).
-        _track.TrimOffset = .75f;
-        _track.TrimEnd = .15f;
-        Motion.ScalarFrom(_track, "TrimEnd", .15f, 1f, 175, Motion.Decelerate, useWorkDesktopClamp: false);
-
-        // 12-o'clock detent arcs blossom symmetrically outward from dead-center top.
+        // The 12-o'clock detent draws outward from dead center with the plate.
         float halfRim = DetentRimArc / 2f;
         _detentRim.TrimStart = halfRim;
         _detentRim.TrimEnd = halfRim;
-        Motion.ScalarFrom(_detentRim, "TrimStart", halfRim, 0f, 175, Motion.Decelerate, useWorkDesktopClamp: false);
-        Motion.ScalarFrom(_detentRim, "TrimEnd", halfRim, DetentRimArc, 175, Motion.Decelerate, useWorkDesktopClamp: false);
+        Motion.ScalarFrom(_detentRim, "TrimStart", halfRim, 0f, grow, Motion.Decelerate, useWorkDesktopClamp: false);
+        Motion.ScalarFrom(_detentRim, "TrimEnd", halfRim, DetentRimArc, grow, Motion.Decelerate, useWorkDesktopClamp: false);
 
         float halfTrack = DetentTrackArc / 2f;
         _detentTrack.TrimStart = halfTrack;
         _detentTrack.TrimEnd = halfTrack;
-        Motion.ScalarFrom(_detentTrack, "TrimStart", halfTrack, 0f, 175, Motion.Decelerate, useWorkDesktopClamp: false);
-        Motion.ScalarFrom(_detentTrack, "TrimEnd", halfTrack, DetentTrackArc, 175, Motion.Decelerate, useWorkDesktopClamp: false);
+        Motion.ScalarFrom(_detentTrack, "TrimStart", halfTrack, 0f, grow, Motion.Decelerate, useWorkDesktopClamp: false);
+        Motion.ScalarFrom(_detentTrack, "TrimEnd", halfTrack, DetentTrackArc, grow, Motion.Decelerate, useWorkDesktopClamp: false);
+        Motion.ScalarFrom(_detentVisual, "Opacity", .3f, DetentRestOpacity, grow, Motion.Decelerate, useWorkDesktopClamp: false);
 
-        _detentVisual.Opacity = 0f;
-        Motion.ScalarFrom(_detentVisual, "Opacity", 0f, DetentRestOpacity, 140, Motion.Decelerate, useWorkDesktopClamp: false);
-
-        // Tightly capped outward icon stagger (<= 36 ms total) so icons arrive as one cohesive bloom.
+        // The icons settle outward from the selection as one piece (a stagger of at most 24 ms).
         int maxDist = _items.Count / 2;
-        double staggerStep = maxDist > 0 ? Math.Min(9.0, MaxEntranceStaggerMs / maxDist) : 0;
+        double staggerStep = maxDist > 0 ? Math.Min(6.0, MaxEntranceStaggerMs / maxDist) : 0;
         for (int index = 0; index < _items.Count; index++)
         {
             var item = _items[index];
             int distance = Math.Min(RingLayout.Wrap(index - _selected, _items.Count), RingLayout.Wrap(_selected - index, _items.Count));
             double delay = distance * staggerStep;
-            item.Properties.InsertScalar("Pop", .78f);
-            item.Properties.InsertScalar("Alpha", 0f);
-            Motion.ScalarFrom(item.Properties, "Pop", .78f, 1f, 155, Motion.Decelerate, delayMs: delay, useWorkDesktopClamp: false);
-            Motion.ScalarFrom(item.Properties, "Alpha", 0f, 1f, 105, Motion.Decelerate, delayMs: delay, useWorkDesktopClamp: false);
-        }
-
-        // Gentle radial halo bloom from 0 opacity (zero start-jump).
-        if (profile.RingGlow)
-        {
-            var compositor = _graphics.Compositor;
-            var scale = compositor.CreateVector3KeyFrameAnimation();
-            scale.InsertKeyFrame(0f, new Vector3(.80f, .80f, 1f));
-            scale.InsertKeyFrame(1f, Vector3.One, Motion.Decelerate);
-            scale.Duration = Motion.Ms(180);
-            _halo.StartAnimation("Scale", scale);
-            _halo.Opacity = 0f;
-            Motion.ScalarFrom(_halo, "Opacity", 0f, HaloRestOpacity, 140, Motion.Decelerate, useWorkDesktopClamp: false);
+            item.Properties.InsertScalar("Pop", .9f);
+            item.Properties.InsertScalar("Alpha", .35f);
+            Motion.ScalarFrom(item.Properties, "Pop", .9f, 1f, grow, Motion.Decelerate, delayMs: delay, useWorkDesktopClamp: false);
+            Motion.ScalarFrom(item.Properties, "Alpha", .35f, 1f, grow * .75, Motion.Decelerate, delayMs: delay, useWorkDesktopClamp: false);
         }
     }
 
@@ -562,7 +581,7 @@ internal sealed class AppRing : ISwitcherView
         detentFlash.Duration = flashDuration;
         _detentVisual.StartAnimation("Opacity", detentFlash);
 
-        if (_graphics.Profile.RingGlow)
+        if (_graphics.Profile.RingGlow && _surface.HaloStep > 0)
         {
             var haloScale = compositor.CreateVector3KeyFrameAnimation();
             haloScale.InsertKeyFrame(1f, new Vector3(1.24f, 1.24f, 1f), Motion.Decelerate);
@@ -570,7 +589,7 @@ internal sealed class AppRing : ISwitcherView
             _halo.StartAnimation("Scale", haloScale);
 
             var haloFlash = compositor.CreateScalarKeyFrameAnimation();
-            haloFlash.InsertKeyFrame(.25f, 1f, Motion.Decelerate);
+            haloFlash.InsertKeyFrame(.25f, _surface.HaloStep, Motion.Decelerate);
             haloFlash.InsertKeyFrame(1f, 0f, Motion.EaseIn);
             haloFlash.Duration = flashDuration;
             _halo.StartAnimation("Opacity", haloFlash);
@@ -640,21 +659,23 @@ internal sealed class AppRing : ISwitcherView
 
     private void Turn() => Motion.SpringScalar(_ring, "Angle", _angle, damping: .78f, periodMs: 37);
 
-    /// <summary>Crisp 12-o'clock micro-pulse (~1.12 -> 1.0, ~160 ms) acknowledging each step.</summary>
+    /// <summary>
+    /// The step's acknowledgement: the detent brightens and settles, and where glow is allowed the accent halo flashes
+    /// and goes dark again. Started from templates built once, so rapid steps retarget without allocating.
+    /// </summary>
     private void PulseStep()
     {
         if (!Motion.Enabled)
             return;
-        Motion.ScalarFrom(_detentVisual, "Opacity", 1f, DetentRestOpacity, StepPulseMs, Motion.Decelerate, useWorkDesktopClamp: false);
-        if (!_graphics.Profile.RingGlow)
+        var duration = Motion.Ms(StepPulseMs);
+        _detentPulse.Duration = duration;
+        _detentVisual.StartAnimation("Opacity", _detentPulse);
+        if (!_graphics.Profile.RingGlow || _surface.HaloStep <= 0)
             return;
-        var compositor = _graphics.Compositor;
-        var scale = compositor.CreateVector3KeyFrameAnimation();
-        scale.InsertKeyFrame(0f, new Vector3(1.12f, 1.12f, 1f));
-        scale.InsertKeyFrame(1f, Vector3.One, Motion.Decelerate);
-        scale.Duration = Motion.Ms(StepPulseMs);
-        _halo.StartAnimation("Scale", scale);
-        Motion.ScalarFrom(_halo, "Opacity", .96f, HaloRestOpacity, StepPulseMs, Motion.Decelerate, useWorkDesktopClamp: false);
+        _haloPulse.Duration = duration;
+        _halo.StartAnimation("Scale", _haloPulse);
+        _haloFlash.Duration = duration;
+        _halo.StartAnimation("Opacity", _haloFlash);
     }
 
     private void StopDecorAnimations()
@@ -670,40 +691,6 @@ internal sealed class AppRing : ISwitcherView
         _detentVisual.StopAnimation("Opacity");
         _halo.StopAnimation("Opacity");
         _halo.StopAnimation("Scale");
-    }
-
-    /// <summary>
-    /// Applies the graphics profile and the current desktop palette. Runs at every open: the ring is built once and
-    /// reused, and the palette can change live (Ink and Blue Space), so its surface colors are read again here. The
-    /// accent comes through <see cref="SetAccent"/>.
-    /// </summary>
-    private void ApplySurfaceProfile(GraphicsProfile profile)
-    {
-        var palette = DesktopPalette.Current;
-        _plateShadow.Color = TokenColor(palette.Shadow, 0xC4);
-        _rimStopTop.Color = TokenColor(palette.Catchlight, 0x38);
-        _rimStopMid.Color = TokenColor(palette.Hairline, 0x1E);
-        _rimStopEdge.Color = TokenColor(palette.Hairline, 0x0C);
-        _hubRingBrush.Color = TokenColor(palette.Divider, 0x1E);
-        _chipBgRest.Color = TokenColor(palette.GlassBase, 0xCC);
-        _chipBgFocused.Color = TokenColor(palette.GlassElevated, 0xF0);
-        _chipBorderRest.Color = TokenColor(palette.Hairline, 0x26);
-        _chipBorderHover.Color = TokenColor(palette.HairlineHover, 0x60);
-        _fallbackForeground.Color = TokenColor(palette.TextPrimary, 0xEC);
-        _plateLayer.Shadow = profile.Shadows != ShadowMode.Off ? _plateShadow : null;
-        if (profile.Glass)
-        {
-            _plateStopTop.Color = TokenColor(DesktopPalette.Current.GlassElevated, 0xEA);
-            _plateStopMid.Color = TokenColor(DesktopPalette.Current.GlassBase, 0xE2);
-            _plateStopEdge.Color = TokenColor(DesktopPalette.Current.WallpaperTop, 0xDC);
-        }
-        else
-        {
-            // Transparency effects off / Performance mode: keep a crisp, high-contrast dark surface.
-            _plateStopTop.Color = TokenColor(DesktopPalette.Current.GlassElevated, 0xF8);
-            _plateStopMid.Color = TokenColor(DesktopPalette.Current.GlassBase, 0xF6);
-            _plateStopEdge.Color = TokenColor(DesktopPalette.Current.WallpaperTop, 0xF4);
-        }
     }
 
     // ---- Items ----
@@ -746,7 +733,7 @@ internal sealed class AppRing : ISwitcherView
         properties.InsertScalar("Alpha", 0);
         properties.InsertScalar("Hover", 0);
         _ = LoadIconAsync(window.IconSource, image, fallback, (int)Math.Ceiling(size * .64 * Math.Max(1, rasterScale)));
-        return new Item(chip, properties, chip);
+        return new Item(chip, properties, chip, image);
     }
 
     internal static async Task LoadIconAsync(string? source, Image image, TextBlock fallback, int pixels)
@@ -876,20 +863,5 @@ internal sealed class AppRing : ISwitcherView
             }
         }
         return found;
-    }
-
-    private static WinColor TokenColor(string hex, byte alpha)
-    {
-        var (r, g, b) = BlueSpaceTokens.Rgb(hex);
-        return WinColor.FromArgb(alpha, r, g, b);
-    }
-
-    private static WinColor BlendHairlineWithAccent(WinColor accent)
-    {
-        var (hr, hg, hb) = BlueSpaceTokens.Rgb(DesktopPalette.Current.Hairline);
-        byte r = (byte)((hr * 7 + accent.R * 3) / 10);
-        byte g = (byte)((hg * 7 + accent.G * 3) / 10);
-        byte b = (byte)((hb * 7 + accent.B * 3) / 10);
-        return WinColor.FromArgb(0x34, r, g, b);
     }
 }
