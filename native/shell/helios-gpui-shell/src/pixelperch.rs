@@ -760,6 +760,11 @@ impl Supervisor {
     fn once(&self) -> Run {
         let started = Instant::now();
         let since = SystemTime::now();
+        // A job no start has been ended in: the one from the previous try had `terminate` called on it.
+        if !self.job.renew() {
+            eprintln!("helios-gpui-shell: no job object for PixelPerch; the bar keeps its clock.");
+            return Run::Failed(Reason::NotTied);
+        }
         // Created inside the job, or not at all: a process outside it could outlive a shell crash.
         let child = match self.platform.start(&self.launch, &self.job) {
             Ok(child) => child,
@@ -946,6 +951,10 @@ fn environment(extra: &[(&str, &std::ffi::OsStr)]) -> Vec<u16> {
 /// creates it, so there is no moment in which a shell crash could leave it outside (and running). When Windows
 /// refuses, no process exists and the error says why.
 fn spawn_in_job(launch: &Launch, job: &Job) -> std::io::Result<Proc> {
+    job.with(|handle| spawn_with_job_handle(launch, handle))
+}
+
+fn spawn_with_job_handle(launch: &Launch, job: windows::Win32::Foundation::HANDLE) -> std::io::Result<Proc> {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{
         CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
@@ -959,7 +968,7 @@ fn spawn_in_job(launch: &Launch, job: &Job) -> std::io::Result<Proc> {
         ("HELIOS_RESERVED_KEYS", launch.reserved.as_ref()),
     ]);
     let mut line = command_line(launch);
-    let jobs = [job.handle()];
+    let jobs = [job];
     // SAFETY: the attribute list is sized as Windows asks, lives (with `jobs`, which it points to) until
     // CreateProcessW has returned, and is deleted once; the handles CreateProcessW returns are closed or owned.
     unsafe {
@@ -1155,10 +1164,14 @@ fn post_quit(pid: u32) -> bool {
 
 /// A job object that ends its processes when it is terminated, or when its last handle closes (the shell exits or
 /// crashes).
-struct Job(isize);
+struct Job(std::sync::Mutex<isize>);
 
 impl Job {
     fn new() -> Option<Self> {
+        Some(Self(std::sync::Mutex::new(Self::create()?)))
+    }
+
+    fn create() -> Option<isize> {
         use windows::Win32::System::JobObjects::{
             CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
             JobObjectExtendedLimitInformation, SetInformationJobObject,
@@ -1177,12 +1190,24 @@ impl Job {
                 let _ = windows::Win32::Foundation::CloseHandle(job);
                 return None;
             }
-            Some(Self(job.0 as isize))
+            Some(job.0 as isize)
         }
     }
 
-    fn handle(&self) -> windows::Win32::Foundation::HANDLE {
-        windows::Win32::Foundation::HANDLE(self.0 as _)
+    /// Runs `f` with the job's handle, which stays open meanwhile (`renew` waits for it).
+    fn with<R>(&self, f: impl FnOnce(windows::Win32::Foundation::HANDLE) -> R) -> R {
+        let handle = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        f(windows::Win32::Foundation::HANDLE(*handle as _))
+    }
+
+    /// Puts a fresh job in place of the old one, which is closed (ending anything left in it): each start gets a job
+    /// that has never been ended, not one that `terminate` was called on. False when Windows would not make one.
+    fn renew(&self) -> bool {
+        let Some(fresh) = Self::create() else { return false };
+        let old = std::mem::replace(&mut *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner), fresh);
+        // SAFETY: the handle came from CreateJobObjectW and is closed once, here.
+        let _ = unsafe { windows::Win32::Foundation::CloseHandle(windows::Win32::Foundation::HANDLE(old as _)) };
+        true
     }
 
     /// No process is left in the job (or it cannot be asked).
@@ -1192,15 +1217,15 @@ impl Job {
         };
         let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
         // SAFETY: the handle is open while `self` lives; `info` is sized for the class asked for.
-        let read = unsafe {
+        let read = self.with(|handle| unsafe {
             QueryInformationJobObject(
-                Some(self.handle()),
+                Some(handle),
                 JobObjectBasicAccountingInformation,
                 (&raw mut info).cast(),
                 size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
                 None,
             )
-        };
+        });
         read.is_err() || info.ActiveProcesses == 0
     }
 
@@ -1215,14 +1240,17 @@ impl Job {
     /// Ends the processes in the job now.
     fn terminate(&self) {
         // SAFETY: the handle is open while `self` lives.
-        let _ = unsafe { windows::Win32::System::JobObjects::TerminateJobObject(self.handle(), 1) };
+        self.with(|handle| {
+            let _ = unsafe { windows::Win32::System::JobObjects::TerminateJobObject(handle, 1) };
+        });
     }
 }
 
 impl Drop for Job {
     fn drop(&mut self) {
         // SAFETY: the handle came from CreateJobObjectW and is closed once, by the last owner.
-        let _ = unsafe { windows::Win32::Foundation::CloseHandle(self.handle()) };
+        let handle = *self.0.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _ = unsafe { windows::Win32::Foundation::CloseHandle(windows::Win32::Foundation::HANDLE(handle as _)) };
     }
 }
 
@@ -1542,7 +1570,7 @@ mod tests {
                 seen.get_or_insert(self.previous.iter().all(|pid| gone(*pid)));
             }
             // Not a job: Windows refuses to create the process in it.
-            let not_a_job = Job(0);
+            let not_a_job = Job(std::sync::Mutex::new(0));
             let child = spawn_in_job(launch, if self.refused { &not_a_job } else { job })?;
             if let Some(file) = &self.crash_after_start {
                 std::fs::write(file, child.id().to_string()).unwrap();
@@ -1597,9 +1625,9 @@ mod tests {
     fn in_job(child: &Proc, job: &Job) -> bool {
         let mut inside = windows::core::BOOL(0);
         // SAFETY: both handles are open while their owners live.
-        let asked = unsafe {
-            windows::Win32::System::JobObjects::IsProcessInJob(child.handle(), Some(job.handle()), &mut inside)
-        };
+        let asked = job.with(|handle| unsafe {
+            windows::Win32::System::JobObjects::IsProcessInJob(child.handle(), Some(handle), &mut inside)
+        });
         asked.is_ok() && inside.as_bool()
     }
 
@@ -1668,7 +1696,7 @@ mod tests {
         let fake = Fake::new(true, false);
         let (events, mut reports) = bridge();
         let host = Host::spawn(sleeper(), fake.clone(), FAST, 7, events, Vec::new()).unwrap();
-        assert!(until(|| reports.seen(Report::GaveUp(Reason::NotReady))));
+        assert!(until(|| reports.seen(Report::GaveUp(Reason::NotReady))), "{:?}", reports.drain());
         let all: Vec<Report> = reports.drain().iter().map(|(_, report)| *report).collect();
         // The clock all the time: never Ready, and every ended try said so.
         assert!(!all.contains(&Report::Ready), "{all:?}");
@@ -1705,6 +1733,23 @@ mod tests {
         assert_eq!(children("choice.exe"), 0, "a process outside the job was left running");
         assert!(!reports.seen(Report::Ready));
         drop(host);
+    }
+
+    #[test]
+    fn every_try_gets_a_job_that_was_not_ended_and_what_is_left_in_the_old_one_ends() {
+        let job = Job::new().unwrap();
+        let first = spawn_in_job(&sleeper(), &job).unwrap();
+        job.terminate();
+        assert!(first.wait(Duration::from_secs(10)).is_some());
+        // The try after an ended one: a fresh job that takes a process and has it in it.
+        assert!(job.renew());
+        let second = spawn_in_job(&sleeper(), &job).unwrap();
+        assert!(in_job(&second, &job));
+        // A job renewed with a process still in it closes the old one, which ends that process.
+        assert!(job.renew());
+        assert!(second.wait(Duration::from_secs(10)).is_some(), "a process was left in the replaced job");
+        let third = spawn_in_job(&sleeper(), &job).unwrap();
+        assert!(in_job(&third, &job));
     }
 
     #[test]
