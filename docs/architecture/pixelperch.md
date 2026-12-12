@@ -36,6 +36,12 @@ Windows 11 written in Rust. Helios ships it as the middle of its top bar, and it
   starts a new one).
 - A crash is restarted after 1, 2, 4, 8 and 16 s; after five quick failures the bar keeps its clock. An exit with code
   0 after 10 s is the user's Quit (PixelPerch's tray menu) and is respected until the island is switched on again.
+- Switching the island off, or quitting the shell, asks PixelPerch to quit as its own Quit and its updater do
+  (`WM_APP_QUIT` to its window, so it takes its tray icon away and keeps its files), and the job ends what is left
+  after 3 s (400 ms when the shell quits). The bar has its clock back at once. Each start is numbered, so a report
+  from the previous run's supervisor (switched off and on quickly) is ignored.
+- The island's events change only how the bar is composed (`views::recompose_theme`): theme.json is read again only
+  when it changes on disk.
 - `HELIOS_PIXELPERCH=off` stops the shell from starting it; `HELIOS_PIXELPERCH=<path>` uses another build.
 - It runs in the Helios package, so it has the package identity its notifications tab needs (Helios declares
   `userNotificationListener`).
@@ -51,6 +57,8 @@ its read-only folder) and adds:
 - **The desktop.** Windows of `HELIOS_SHELL_PID` count as the desktop, so the full-screen Helios window is not taken
   for a game (which would hide the island).
 - **Its own single-instance name**, so it runs beside a PixelPerch installed on its own.
+- **No Search key by default.** PixelPerch's would take Alt+Space (Helios's Quick Access) or Ctrl+Space (Helios's
+  apps drawer) from every app; one can still be chosen in its Settings.
 - **No startup task and no restart registration**: Helios starts it.
 - **`helios-look.json`** in its data folder, written whole and only when it changes: the island's colours as on screen
   (its theme, the wallpaper's colours for the *wallpaper* theme, the music's tint), its closed size, radius, shape and
@@ -103,6 +111,9 @@ gives way to the cyan. A file that names a preset on its own, or changed any oth
 
 ## Checks
 
-`HELIOS_SHELL_ISLAND=preview` draws the bar and dock as if the island ran (its look file, or PixelPerch's default
-glass), in a window too, without starting PixelPerch: launch with `--windowed --data-dir <scratch>` and capture the
-shell's own window.
+- CI tests PixelPerch in both variants, builds the Helios one, and audits its lockfile (`cargo deny check advisories
+  sources`; its `deny.toml` lets chrono and chrono-tz through: unmaintained, no successor yet).
+
+- `HELIOS_SHELL_ISLAND=preview` draws the bar and dock as if the island ran (its look file, or PixelPerch's default
+glass), in a window too, without starting PixelPerch: launch with `--windowed --data-dir <scratch>` and capture
+  the shell's own window.

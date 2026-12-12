@@ -417,11 +417,11 @@ fn main() {
         // read, so a change between here and the watcher's start is still noticed.
         let initial_access = access::system();
         // The island is not running yet: the first theme is Helios's own, and it is fitted to the island once it is.
-        let (adapted, bar) = theme::compose(&base, &installed_fonts, &initial_access, None);
+        let adapted = Arc::new(access::adapt(base.clone(), &initial_access));
         tile_overlay::set_accent(adapted.color.accent_bright.to_rgba_u32() >> 8);
         cx.set_global(ThemeGlobal {
-            theme: Arc::new(adapted),
-            bar: Arc::new(bar),
+            theme: adapted.clone(),
+            bar: adapted,
             base: Arc::new(base),
             installed_fonts,
             path: theme_path.clone(),
@@ -435,20 +435,20 @@ fn main() {
 
         // PixelPerch's island: its supervisor's reports and its look file both arrive here.
         let (perch_tx, mut perch_events) = unbounded::<pixelperch::Event>();
-        let perch_global = pixelperch::PerchGlobal::new(&data_dir, !windowed, perch_tx.clone());
-        let look_tx = perch_tx.clone();
+        let perch_global = pixelperch::PerchGlobal::new(&data_dir, !windowed, perch_tx);
         let (look_changes_tx, mut look_changes) = unbounded::<()>();
         let _ = std::fs::create_dir_all(perch_global.look_path().parent().unwrap_or(&data_dir));
         let look_watcher = theme::watch(perch_global.look_path(), look_changes_tx).ok();
         cx.set_global(perch_global);
-        // The first theme was composed before the island's state was known.
-        views::reload_theme(cx);
+        // The first theme was composed before the island's state was known (it matters for the preview).
+        views::recompose_theme(cx);
+        // The look file, debounced like theme.json: one write can be reported more than once.
         cx.spawn(async move |cx| {
             let _watcher = look_watcher;
             while look_changes.next().await.is_some() {
                 cx.background_executor().timer(Duration::from_millis(120)).await;
                 while look_changes.try_recv().is_ok() {}
-                let _ = look_tx.unbounded_send(pixelperch::Event::Look);
+                cx.update(|cx| pixelperch::apply(pixelperch::Event::Look, cx));
             }
         })
         .detach();
@@ -498,7 +498,7 @@ fn main() {
                 let now = access::system();
                 if now != last {
                     last = now;
-                    cx.update(views::reload_theme);
+                    cx.update(views::recompose_theme);
                 }
             }
         })
@@ -574,6 +574,11 @@ fn main() {
         if store.read(cx).state.island {
             pixelperch::set_enabled(true, cx);
         }
+        cx.on_app_quit(|cx| {
+            pixelperch::shutdown(cx);
+            async {}
+        })
+        .detach();
         start_quick_access(&store, cx);
         start_win_key(&store, cx);
         start_return_to_windows(&store, cx);

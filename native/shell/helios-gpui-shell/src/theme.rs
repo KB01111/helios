@@ -40,22 +40,22 @@ pub fn bar_theme(cx: &App) -> Arc<Theme> {
 
 /// The shell's theme and the bar's, from theme.json's `base` (fonts resolved): both adapted to Windows'
 /// accessibility settings, and fitted to the island while it is in the bar. A contrast theme wins over the island's
-/// colours: the bar is tinted before it is adapted.
+/// colours: the bar is tinted before it is adapted. Without the island the bar's theme is the shell's (None).
 pub fn compose(
     base: &Theme,
     installed: &[String],
     system: &crate::access::System,
     island: Option<&crate::pixelperch::Look>,
-) -> (Theme, Theme) {
+) -> (Theme, Option<Theme>) {
     let mut theme = crate::access::adapt(base.clone(), system);
     let Some(look) = island else {
-        return (theme.clone(), theme);
+        return (theme, None);
     };
     crate::pixelperch::fit(&mut theme.metrics, look);
     let tinted = resolve_fonts(crate::pixelperch::tint(base.clone(), look), installed);
     let mut bar = crate::access::adapt(tinted, system);
     bar.metrics = theme.metrics.clone();
-    (theme, bar)
+    (theme, Some(bar))
 }
 
 pub fn hsla(color: Color) -> Hsla {

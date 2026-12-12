@@ -15,7 +15,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::UnboundedSender;
@@ -37,6 +37,14 @@ pub const SHOULDER: f32 = 12.;
 const MAX_RESTARTS: u32 = 5;
 /// An exit with code 0 after this long is the user's Quit; earlier it is another copy holding the single instance.
 const QUIT_AFTER: Duration = Duration::from_secs(10);
+/// PixelPerch's window class (`window/overlay.rs`) and its own quit message (`WM_APP + 11`, `events.rs`), which its
+/// updater sends too. It is not `WM_CLOSE`.
+const OVERLAY_CLASS: windows::core::PCWSTR = windows::core::w!("PixelPerchOverlay");
+const WM_APP_QUIT: u32 = 0x8000 + 11;
+/// How long the island may take to quit when switched off, and when the shell exits (GPUI waits about 200 ms for
+/// its quit observers), before the job ends it.
+const QUIT_WAIT: Duration = Duration::from_secs(3);
+const EXIT_WAIT: Duration = Duration::from_millis(400);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {
@@ -179,6 +187,8 @@ pub struct PerchGlobal {
     data_dir: PathBuf,
     events: UnboundedSender<Event>,
     host: Option<Host>,
+    /// Counts starts and stops, so a report from an earlier run's supervisor (still ending) is ignored.
+    run: u64,
     /// `HELIOS_SHELL_ISLAND=preview`.
     pub preview: bool,
 }
@@ -206,6 +216,7 @@ impl PerchGlobal {
             data_dir: data_dir.to_path_buf(),
             events,
             host: None,
+            run: 0,
         }
     }
 
@@ -217,16 +228,25 @@ impl PerchGlobal {
     pub fn active(&self) -> Option<&Look> {
         if self.preview || (self.running && self.presented) { self.look.as_deref() } else { None }
     }
+
+    /// A supervisor's report; true when it changed what is drawn. Only the current run's count.
+    fn note_running(&mut self, run: u64, running: bool) -> bool {
+        run == self.run && std::mem::replace(&mut self.running, running) != running
+    }
 }
 
 pub fn active(cx: &App) -> Option<Arc<Look>> {
     cx.try_global::<PerchGlobal>().and_then(|g| g.active().is_some().then(|| g.look.clone()).flatten())
 }
 
-/// What the supervisor reports to the UI thread.
+/// What the supervisor and the look file's watcher report to the UI thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
-    Running(bool),
+    /// The process of start number `run` began or ended.
+    Running {
+        run: u64,
+        running: bool,
+    },
     Look,
 }
 
@@ -236,17 +256,30 @@ pub fn set_enabled(on: bool, cx: &mut App) {
     if global.preview || on == global.host.is_some() {
         return;
     }
-    global.host = if on { Host::start(&global.data_dir, global.events.clone()) } else { None };
-    if global.host.is_none() && global.running {
-        let _ = global.events.unbounded_send(Event::Running(false));
+    global.run += 1;
+    global.host = if on { Host::start(&global.data_dir, global.run, global.events.clone()) } else { None };
+    // Stopped (or not started): the bar has its clock back now, not when the old supervisor gets round to it.
+    if global.host.is_none() && std::mem::replace(&mut global.running, false) {
+        crate::views::recompose_theme(cx);
     }
+}
+
+/// The shell is quitting: the island quits too, as its own Quit does (it takes its tray icon away and keeps its
+/// files), and is ended by the job if it takes longer than a moment.
+pub fn shutdown(cx: &mut App) {
+    if !cx.has_global::<PerchGlobal>() {
+        return;
+    }
+    let Some(host) = cx.global_mut::<PerchGlobal>().host.take() else { return };
+    host.stop.store(true, Ordering::SeqCst);
+    Host::end(&host.job, host.pid.swap(0, Ordering::SeqCst), EXIT_WAIT);
 }
 
 /// Applies what the supervisor or the look file's watcher reported; the theme follows.
 pub fn apply(event: Event, cx: &mut App) {
     let global = cx.global_mut::<PerchGlobal>();
     let changed = match event {
-        Event::Running(running) => std::mem::replace(&mut global.running, running) != running,
+        Event::Running { run, running } => global.note_running(run, running),
         Event::Look => {
             let look = read_look(&global.look_path).map(Arc::new);
             // A broken or half-written file keeps the last good look.
@@ -254,14 +287,14 @@ pub fn apply(event: Event, cx: &mut App) {
         }
     };
     if changed {
-        crate::views::reload_theme(cx);
+        crate::views::recompose_theme(cx);
     }
 }
 
 /// The shell went to a window or back to the whole screen.
 pub fn set_presented(presented: bool, cx: &mut App) {
     if std::mem::replace(&mut cx.global_mut::<PerchGlobal>().presented, presented) != presented {
-        crate::views::reload_theme(cx);
+        crate::views::recompose_theme(cx);
     }
 }
 
@@ -304,37 +337,93 @@ fn seed_config(dir: &Path) {
     }
 }
 
-/// The running island: a job object (closing it ends the process) and the supervisor's stop flag.
+/// The running island: the job object its process is in, shared with the supervisor so the handle stays open while
+/// either uses it, and the supervisor's stop flag.
 struct Host {
     stop: Arc<AtomicBool>,
-    _job: Job,
+    job: Arc<Job>,
+    /// The running process, 0 between runs.
+    pid: Arc<AtomicU32>,
 }
 
 impl Host {
-    fn start(data_dir: &Path, events: UnboundedSender<Event>) -> Option<Self> {
+    fn start(data_dir: &Path, run: u64, events: UnboundedSender<Event>) -> Option<Self> {
         let exe = exe_path()?;
         let dir = data_dir.join(FOLDER);
         std::fs::create_dir_all(&dir).ok()?;
         seed_config(&dir);
-        let job = Job::new()?;
+        let job = Arc::new(Job::new()?);
         let stop = Arc::new(AtomicBool::new(false));
-        let (flag, raw) = (stop.clone(), job.raw());
+        let pid = Arc::new(AtomicU32::new(0));
+        let (flag, shared, current) = (stop.clone(), job.clone(), pid.clone());
         std::thread::Builder::new()
             .name("helios-pixelperch".into())
-            .spawn(move || supervise(&exe, &dir, raw, &flag, &events))
+            .spawn(move || supervise(&exe, &dir, &shared, &flag, &current, run, &events))
             .ok()?;
-        Some(Self { stop, _job: job })
+        Some(Self { stop, job, pid })
+    }
+
+    /// Asks process `pid` to quit, waits up to `wait` for it, then ends whatever is left in the job.
+    fn end(job: &Job, pid: u32, wait: Duration) {
+        if pid != 0 && post_quit(pid) {
+            job.wait_empty(wait);
+        }
+        job.terminate();
     }
 }
 
 impl Drop for Host {
     fn drop(&mut self) {
-        // Set before the job closes, so the supervisor sees a stop and not a crash.
+        // Set before the process ends, so the supervisor sees a stop and not a crash.
         self.stop.store(true, Ordering::SeqCst);
+        let pid = self.pid.swap(0, Ordering::SeqCst);
+        if pid == 0 {
+            self.job.terminate();
+            return;
+        }
+        // Off the UI thread: quitting takes PixelPerch a moment.
+        let job = self.job.clone();
+        let quit = std::thread::Builder::new()
+            .name("helios-pixelperch-quit".into())
+            .spawn(move || Host::end(&job, pid, QUIT_WAIT));
+        if quit.is_err() {
+            self.job.terminate();
+        }
     }
 }
 
-fn supervise(exe: &Path, dir: &Path, job: isize, stop: &AtomicBool, events: &UnboundedSender<Event>) {
+/// Posts PixelPerch's quit to its window in process `pid`; false when it has none (yet).
+fn post_quit(pid: u32) -> bool {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId, PostMessageW};
+    let mut after = None;
+    // SAFETY: plain window queries; a window that closes meanwhile only makes a call fail.
+    unsafe {
+        // A PixelPerch installed on its own has the same class: only this process's window.
+        while let Ok(hwnd) = FindWindowExW(None, after, OVERLAY_CLASS, None) {
+            let mut owner = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut owner));
+            if owner == pid {
+                return PostMessageW(Some(hwnd), WM_APP_QUIT, WPARAM(0), LPARAM(0)).is_ok();
+            }
+            after = Some(hwnd);
+        }
+    }
+    false
+}
+
+fn supervise(
+    exe: &Path,
+    dir: &Path,
+    job: &Job,
+    stop: &AtomicBool,
+    pid: &AtomicU32,
+    run: u64,
+    events: &UnboundedSender<Event>,
+) {
+    let report = |running| {
+        let _ = events.unbounded_send(Event::Running { run, running });
+    };
     let mut restarts = 0;
     while !stop.load(Ordering::SeqCst) {
         let started = Instant::now();
@@ -351,10 +440,18 @@ fn supervise(exe: &Path, dir: &Path, job: isize, stop: &AtomicBool, events: &Unb
             eprintln!("helios-gpui-shell: {} did not start; the bar keeps its clock.", exe.display());
             break;
         };
-        Job::assign(job, &child);
-        let _ = events.unbounded_send(Event::Running(true));
+        job.assign(&child);
+        pid.store(child.id(), Ordering::SeqCst);
+        // Stopped while it started: the job may have ended before this process was in it.
+        if stop.load(Ordering::SeqCst) {
+            let _ = child.kill();
+            let _ = child.wait();
+            break;
+        }
+        report(true);
         let status = child.wait();
-        let _ = events.unbounded_send(Event::Running(false));
+        pid.store(0, Ordering::SeqCst);
+        report(false);
         if stop.load(Ordering::SeqCst) {
             break;
         }
@@ -375,7 +472,8 @@ fn supervise(exe: &Path, dir: &Path, job: isize, stop: &AtomicBool, events: &Unb
     }
 }
 
-/// A job object that ends its processes when the shell closes it or exits.
+/// A job object that ends its processes when it is terminated, or when its last handle closes (the shell exits or
+/// crashes).
 struct Job(isize);
 
 impl Job {
@@ -402,26 +500,56 @@ impl Job {
         }
     }
 
-    fn raw(&self) -> isize {
-        self.0
+    fn handle(&self) -> windows::Win32::Foundation::HANDLE {
+        windows::Win32::Foundation::HANDLE(self.0 as _)
     }
 
-    fn assign(job: isize, child: &std::process::Child) {
+    fn assign(&self, child: &std::process::Child) {
         use std::os::windows::io::AsRawHandle;
         use windows::Win32::Foundation::HANDLE;
         let process = HANDLE(child.as_raw_handle());
-        // SAFETY: both handles are open: the job until `Host` drops (after which `stop` ends this loop), the process
-        // while `child` lives.
-        if unsafe { windows::Win32::System::JobObjects::AssignProcessToJobObject(HANDLE(job as _), process) }.is_err() {
+        // SAFETY: the job's handle is open while `self` lives, the process's while `child` does.
+        if unsafe { windows::Win32::System::JobObjects::AssignProcessToJobObject(self.handle(), process) }.is_err() {
             eprintln!("helios-gpui-shell: PixelPerch is not tied to the shell; it may outlive a crash.");
         }
+    }
+
+    /// Waits up to `wait` for the job's processes to end.
+    fn wait_empty(&self, wait: Duration) {
+        use windows::Win32::System::JobObjects::{
+            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation, QueryInformationJobObject,
+        };
+        let until = Instant::now() + wait;
+        while Instant::now() < until {
+            let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+            // SAFETY: the handle is open while `self` lives; `info` is sized for the class asked for.
+            let read = unsafe {
+                QueryInformationJobObject(
+                    Some(self.handle()),
+                    JobObjectBasicAccountingInformation,
+                    (&raw mut info).cast(),
+                    size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+                    None,
+                )
+            };
+            if read.is_err() || info.ActiveProcesses == 0 {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Ends the processes in the job now.
+    fn terminate(&self) {
+        // SAFETY: the handle is open while `self` lives.
+        let _ = unsafe { windows::Win32::System::JobObjects::TerminateJobObject(self.handle(), 1) };
     }
 }
 
 impl Drop for Job {
     fn drop(&mut self) {
-        // SAFETY: the handle came from CreateJobObjectW and is closed once.
-        let _ = unsafe { windows::Win32::Foundation::CloseHandle(windows::Win32::Foundation::HANDLE(self.0 as _)) };
+        // SAFETY: the handle came from CreateJobObjectW and is closed once, by the last owner.
+        let _ = unsafe { windows::Win32::Foundation::CloseHandle(self.handle()) };
     }
 }
 
@@ -487,6 +615,18 @@ mod tests {
         assert!(global.active().is_some());
         global.presented = false;
         assert!(global.active().is_none());
+    }
+
+    #[test]
+    fn an_earlier_runs_report_is_ignored() {
+        let (events, _) = futures::channel::mpsc::unbounded();
+        let mut global = PerchGlobal::new(Path::new("does-not-exist"), true, events);
+        // Switched off and on again: run 1's process ends after run 2's has begun.
+        global.run = 2;
+        assert!(global.note_running(2, true));
+        assert!(!global.note_running(1, false));
+        assert!(global.running);
+        assert!(global.note_running(2, false));
     }
 
     #[test]
