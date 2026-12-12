@@ -764,7 +764,7 @@ impl Supervisor {
         let child = match self.platform.start(&self.launch, &self.job) {
             Ok(child) => child,
             Err(error) => {
-                let missing = error.kind() == std::io::ErrorKind::NotFound;
+                let missing = is_launch_failure(&error);
                 eprintln!(
                     "helios-gpui-shell: {} was not started{} ({error}); the bar keeps its clock.",
                     self.launch.exe.display(),
@@ -873,6 +873,14 @@ impl Drop for Proc {
         // SAFETY: the handle came from CreateProcessW and is closed once.
         let _ = unsafe { windows::Win32::Foundation::CloseHandle(self.handle()) };
     }
+}
+
+/// Whether `error` says the program itself would not start (missing, not an executable, blocked by policy), as
+/// opposed to Windows refusing to create it inside the job. Only the latter is `Reason::NotTied`.
+fn is_launch_failure(error: &std::io::Error) -> bool {
+    // 2 file not found, 3 path not found, 193 bad exe format, 216 wrong machine type, 1260 blocked by group policy,
+    // 4551 blocked by an application control policy.
+    matches!(error.raw_os_error(), Some(2 | 3 | 193 | 216 | 1260 | 4551))
 }
 
 /// `launch` as one command line, quoted as the C runtime splits it again.
@@ -1449,6 +1457,14 @@ mod tests {
             line,
             r#""C:\Program Files\Helios\pixelperch.exe" plain "a b" "" "say \"hi\"" "dir\ x\\""#.to_owned() + "\0"
         );
+    }
+
+    #[test]
+    fn only_a_program_that_would_not_start_is_not_a_job_refusal() {
+        let os = std::io::Error::from_raw_os_error;
+        assert!([2, 3, 193, 216, 1260, 4551].into_iter().all(|code| is_launch_failure(&os(code))));
+        // Invalid parameter or handle, access denied: what a job Windows will not use looks like.
+        assert!(![87, 6, 5].into_iter().any(|code| is_launch_failure(&os(code))));
     }
 
     #[test]
