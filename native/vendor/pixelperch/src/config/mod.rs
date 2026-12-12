@@ -619,7 +619,10 @@ pub struct SearchCfg {
 
 impl Default for SearchCfg {
     fn default() -> Self {
-        Self { key: Hotkey::parse("alt+space").unwrap_or_default() }
+        // In Helios, Alt+Space opens Helios's own Quick Access and Ctrl+Space
+        // its apps: no key, unless one is chosen in Settings.
+        let key = if crate::helios::HELIOS { "off" } else { "alt+space" };
+        Self { key: Hotkey::parse(key).unwrap_or_default() }
     }
 }
 

@@ -124,6 +124,12 @@ mod tests {
     }
 
     #[test]
+    fn the_search_key_leaves_helios_its_alt_space() {
+        let cfg = crate::config::parse("").unwrap();
+        assert_eq!(cfg.search.key == crate::window::hotkeys::Hotkey::parse("off").unwrap(), HELIOS);
+    }
+
+    #[test]
     fn a_solid_theme_keeps_its_own_fill() {
         let cfg = crate::config::parse("theme = \"graphite\"\n").unwrap();
         let v: serde_json::Value = serde_json::from_str(&look_json(cfg.active_theme(), &cfg)).unwrap();

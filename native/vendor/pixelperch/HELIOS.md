@@ -20,7 +20,11 @@ the build is upstream's, and both variants' tests pass.
   restart registration.
 - `src/app.rs`: `set_island_theme` publishes the look.
 - `src/window/foreground.rs`: Helios's full-screen window counts as the desktop.
+- `src/config/mod.rs`: no Search key by default (Helios's Quick Access has Alt+Space, its apps drawer Ctrl+Space).
 - `src/settings/window.rs` and `src/i18n/lang/*.txt`: "Updates come with Helios".
+- `deny.toml` (new) and `Cargo.lock`: Helios audits these dependencies in CI; serde and serde_json are past the
+  yanked and vulnerable versions upstream's lockfile had. The audit lets chrono and chrono-tz through: unmaintained,
+  no successor yet.
 
 To take a newer upstream: copy its tree over this one (keeping the list above), redo the changes, and run
-`cargo test --features helios` and `cargo test`.
+`cargo test --features helios`, `cargo test` and `cargo deny check advisories sources`.
