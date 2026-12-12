@@ -230,16 +230,27 @@ public sealed class LivePreviewGate
     private int _generation;
     private int _selection = -1;
     private bool _armed;
+    private double _openingReadyAtMs;
+    private double _selectionReadyAtMs;
 
     public bool Armed => _armed;
 
+    /// <summary>Sets the plate's deadline once per opening, independently of later selection requests.</summary>
+    public void BeginOpening(double readyAtMs) => _openingReadyAtMs = readyAtMs;
+
     /// <summary>A preview is wanted for <paramref name="selection"/> in opening <paramref name="generation"/>.</summary>
-    public void Arm(int generation, int selection)
+    public void Arm(int generation, int selection) => Arm(generation, selection, 0);
+
+    public void Arm(int generation, int selection, double selectionReadyAtMs)
     {
         _generation = generation;
         _selection = selection;
+        _selectionReadyAtMs = selectionReadyAtMs;
         _armed = true;
     }
+
+    public double RemainingDelayMs(double nowMs) =>
+        Math.Max(0, Math.Max(_openingReadyAtMs, _selectionReadyAtMs) - nowMs);
 
     /// <summary>True once, when the request still matches the switcher's current opening and selection.</summary>
     public bool TryFire(int generation, int selection)

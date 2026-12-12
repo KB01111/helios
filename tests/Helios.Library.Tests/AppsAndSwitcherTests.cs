@@ -536,6 +536,21 @@ public sealed class SwitcherMotionTests
 
 public sealed class LivePreviewGateTests
 {
+    [Theory]
+    [InlineData(5, 119, 1)]
+    [InlineData(75, 120, 45)]
+    public void SteppingDuringOpen_WaitsForBothDeadlines(double stepMs, double checkMs, double remainingMs)
+    {
+        const double openingMs = 1000;
+        var gate = new LivePreviewGate();
+        gate.BeginOpening(openingMs + SwitcherMotion.PlateGrowMs);
+        gate.Arm(generation: 1, selection: 0);
+        gate.Cancel(); // A step cancels the old selection, but the plate is still growing.
+        gate.Arm(generation: 1, selection: 1, openingMs + stepMs + SwitcherMotion.PreviewSettleMs);
+        Assert.Equal(remainingMs, gate.RemainingDelayMs(openingMs + checkMs));
+        Assert.Equal(0, gate.RemainingDelayMs(openingMs + checkMs + remainingMs));
+    }
+
     [Fact]
     public void FiresOnceForTheCurrentOpeningAndSelection()
     {

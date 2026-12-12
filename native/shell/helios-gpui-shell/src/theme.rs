@@ -187,8 +187,8 @@ pub fn glass_fill(t: &Theme) -> gpui::Background {
 pub fn elevated_stops(t: &Theme) -> (Hsla, Hsla) {
     let glass = hsla(t.color.glass_elevated);
     let catchlight = hsla(t.color.catchlight);
-    // `mix` takes the catchlight's color at its own strength and keeps the glass's alpha.
-    (mix(glass, catchlight, catchlight.a), glass)
+    // Keep the fill tint subtle even when the edge catchlight is opaque.
+    (mix(glass, catchlight, catchlight.a.min(0.12)), glass)
 }
 
 /// The Layer 2 fill: `elevated_stops` from the upper-left corner to the lower right.
@@ -520,6 +520,16 @@ mod tests {
             assert_eq!(hue(reflex), hue(hsla(t.color.text_primary)), "the reflex is the type's warm white");
             assert_ne!(hue(reflex), hue(hsla(t.color.accent)));
         }
+    }
+
+    #[test]
+    fn an_opaque_catchlight_still_leaves_the_lit_surface_dark() {
+        let mut t = Theme::default();
+        t.color.catchlight = Color::rgb(0xFFFFFF);
+        let (lit, body) = elevated_stops(&t);
+        assert!(luminance(lit) > luminance(body));
+        assert!(luminance(lit) < 0.25);
+        assert!((lit.a - body.a).abs() < 1e-4);
     }
 
     #[test]

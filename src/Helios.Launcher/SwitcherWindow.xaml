@@ -12,6 +12,13 @@
             <Grid x:Name="Root" RequestedTheme="Dark" PreviewKeyDown="RootKeyDown" PointerWheelChanged="RootWheel"
                   PointerPressed="RootPressed" PointerReleased="RootReleased" PointerCanceled="RootTouchCanceled"
                   PointerCaptureLost="RootTouchCanceled" PointerMoved="RootPointerMoved" SizeChanged="RootResized" Background="Transparent">
+                <Grid.Resources>
+                    <SolidColorBrush x:Key="SwitcherSystemWindow" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="SwitcherSystemText" Color="{ThemeResource SystemColorWindowTextColor}" />
+                    <SolidColorBrush x:Key="SwitcherSystemHighlight" Color="{ThemeResource SystemColorHighlightColor}" />
+                    <SolidColorBrush x:Key="SwitcherSystemHighlightText" Color="{ThemeResource SystemColorHighlightTextColor}" />
+                    <SolidColorBrush x:Key="SwitcherSystemGrayText" Color="{ThemeResource SystemColorGrayTextColor}" />
+                </Grid.Resources>
                 <!-- Full-screen dimming is used only by Frames mode; Ring mode floats compactly over the desktop. -->
                 <Rectangle x:Name="Scrim" Fill="#88050914" IsHitTestVisible="False" />
                 <Rectangle x:Name="Vignette" IsHitTestVisible="False">

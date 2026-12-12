@@ -47,13 +47,16 @@ public sealed partial class SwitcherWindow : Window
     private FrameMetrics _frameMetrics;
     private readonly DispatcherQueueTimer _previewRamp;
 
-    /// <summary>One timer, restarted by every step: the live preview waits until the selection rests.</summary>
+    /// <summary>One timer, restarted by every step: the live preview waits for the plate and the selection.</summary>
     private readonly DispatcherQueueTimer _previewSettle;
     private readonly LivePreviewGate _previewGate = new();
+    private readonly Stopwatch _previewClock = Stopwatch.StartNew();
     private readonly AccessibilitySettings _accessibility = new();
     private readonly UISettings _uiSettings = new();
+    private global::Windows.UI.Color _surfaceAccent;
+    private bool _observingContrast;
 
-    // Ink Glass brushes for the caption pill, preview frame and scrim: built once, recolored at each opening.
+    // Ink Glass brushes for the caption pill, preview frame and scrim: reused when the material changes.
     private readonly SolidColorBrush _captionFill = new();
     private readonly SolidColorBrush _previewFill = new();
     private readonly SolidColorBrush _titleBrush = new();
@@ -152,7 +155,23 @@ public sealed partial class SwitcherWindow : Window
         PreviewHint.Foreground = _secondaryBrush;
         CompactHints.Foreground = _secondaryBrush;
         Scrim.Fill = _scrimBrush;
+
+        try
+        {
+            _accessibility.HighContrastChanged += ContrastSettingsChanged;
+            _observingContrast = true;
+        }
+        catch (Exception error) when (error is System.Runtime.InteropServices.COMException or InvalidCastException)
+        {
+            Debug.WriteLine(error);
+        }
     }
+
+    private void ContrastSettingsChanged(AccessibilitySettings sender, object args) => DispatcherQueue.TryEnqueue(() =>
+    {
+        if (IsOpen)
+            ApplySurface(_surfaceAccent);
+    });
 
     internal nint Handle => _handle;
     internal nint ReturnTo => _returnTo;
@@ -192,7 +211,6 @@ public sealed partial class SwitcherWindow : Window
         _compactRing = style == SwitcherStyle.Ring;
         // Ring mode floats compactly without dimming the whole desktop; Frames mode keeps the full-monitor scrim.
         Scrim.Visibility = _compactRing ? Visibility.Collapsed : Visibility.Visible;
-        Vignette.Visibility = _compactRing ? Visibility.Collapsed : Visibility.Visible;
         PreviewFrame.Visibility = _compactRing ? Visibility.Visible : Visibility.Collapsed;
         _frames.LivePreviews = _graphics.Profile.LivePreview && !Inspection.Enabled;
         _windows = [.. windows];
@@ -226,6 +244,7 @@ public sealed partial class SwitcherWindow : Window
         {
             AppWindow.MoveAndResize(Inspection.Enabled ? Inspection.OffScreen(monitor) : monitor);
         }
+        _surfaceAccent = accent;
         ApplySurface(accent);
 
         // Keep Root free of Scale/Translation facades (HdrBlackLevel attaches a handout visual to Root in HDR).
@@ -286,6 +305,7 @@ public sealed partial class SwitcherWindow : Window
             // The preview frame grows with the plate; the caption follows a beat behind, without a delay.
             Motion.Enter(PreviewFrame, Vector3.Zero, SwitcherMotion.PlateGrowMs, fromOpacity: SwitcherMotion.FirstFrameOpacity,
                 fromScale: SwitcherMotion.PlateFromScale, useWorkDesktopClamp: false);
+            _previewGate.BeginOpening(_previewClock.Elapsed.TotalMilliseconds + PreviewDelayMs(opening: true));
             Motion.Enter(CaptionBacking, new Vector3(0, 4, 0), 110, fromOpacity: .35f, useWorkDesktopClamp: false);
         }
         _open = true;
@@ -302,7 +322,7 @@ public sealed partial class SwitcherWindow : Window
     }
 
     /// <summary>
-    /// Resolves this opening's Ink Glass material (the desktop palette, the accent, the graphics profile and any
+    /// Resolves the current Ink Glass material (the desktop palette, the accent, the graphics profile and any
     /// contrast theme) and recolors the view and the switcher's own brushes. Nothing is allocated.
     /// </summary>
     private void ApplySurface(global::Windows.UI.Color accent)
@@ -320,8 +340,7 @@ public sealed partial class SwitcherWindow : Window
         _edgeBody.Color = surface.CaptionEdge.ToWin();
         _edgeFade.Color = surface.CaptionEdge.ToWin();
         // A solid surface (Transparency effects off, a contrast theme) needs no vignette over its scrim.
-        if (surface.Opaque)
-            Vignette.Visibility = Visibility.Collapsed;
+        Vignette.Visibility = _compactRing || surface.Opaque ? Visibility.Collapsed : Visibility.Visible;
     }
 
     /// <summary>The contrast theme's system colors while one is on, else null.</summary>
@@ -337,9 +356,12 @@ public sealed partial class SwitcherWindow : Window
         }
         catch (Exception error) when (error is System.Runtime.InteropServices.COMException or InvalidCastException)
         {
-            // Without the query, XAML still swaps in its HighContrast resources for the theme brushes.
+            // The custom brushes and composition visuals need system colors explicitly.
             Debug.WriteLine(error);
-            return null;
+            GlassColor ReadResource(string key) => ((SolidColorBrush)Root.Resources[key]).Color.ToGlass();
+            return new ContrastColors(ReadResource("SwitcherSystemWindow"), ReadResource("SwitcherSystemText"),
+                ReadResource("SwitcherSystemHighlight"), ReadResource("SwitcherSystemHighlightText"),
+                ReadResource("SwitcherSystemGrayText"));
         }
     }
 
@@ -519,6 +541,11 @@ public sealed partial class SwitcherWindow : Window
         _allowClose = true;
         _generation++;
         _open = false;
+        if (_observingContrast)
+        {
+            _accessibility.HighContrastChanged -= ContrastSettingsChanged;
+            _observingContrast = false;
+        }
         if (_trackedXamlRoot is not null)
         {
             _trackedXamlRoot.Changed -= XamlRootChanged;
@@ -783,8 +810,8 @@ public sealed partial class SwitcherWindow : Window
 
     /// <summary>
     /// Shows the selected app in the preview frame: its icon at once, then its live preview in the frame's final
-    /// rectangle once the frame has stopped moving (<see cref="SwitcherMotion.LiveRevealDelayMs"/>). Steps during the
-    /// wait restart it, so rapid Tab presses never create a DWM thumbnail per step. Minimized and closed windows, and
+    /// rectangle once the frame has stopped moving and the selection has settled. Steps during the wait restart
+    /// the selection delay, so rapid Tab presses never create a DWM thumbnail per step. Minimized and closed windows, and
     /// the Performance level, keep the icon.
     /// </summary>
     private void ShowPreview(bool opening = false)
@@ -807,23 +834,29 @@ public sealed partial class SwitcherWindow : Window
         PreviewIcon.Source = _ring.IconAt(focused);
         _ = ShowPreviewIconAsync(selected, _generation);
 
-        _previewGate.Arm(_generation, focused);
-        double delay = SwitcherMotion.LiveRevealDelayMs(opening, Motion.Enabled);
-        if (delay <= 0)
-        {
-            RevealLivePreview();
-            return;
-        }
-        _previewSettle.Interval = Motion.Ms(delay);
-        _previewSettle.Start();
+        double settleMs = opening ? 0 : PreviewDelayMs(opening: false);
+        _previewGate.Arm(_generation, focused, _previewClock.Elapsed.TotalMilliseconds + settleMs);
+        RevealLivePreview();
     }
+
+    private static double PreviewDelayMs(bool opening) =>
+        Motion.Enabled ? Motion.Ms(SwitcherMotion.LiveRevealDelayMs(opening, motion: true)).TotalMilliseconds : 0;
 
     /// <summary>The frame stands still: the live preview appears, if it is still for this opening and selection.</summary>
     private void RevealLivePreview()
     {
-        if (!IsOpen || _windows.Count == 0 || !_previewGate.TryFire(_generation, _view.Focused))
+        _previewSettle.Stop();
+        if (!IsOpen || _windows.Count == 0 || !_previewGate.Armed)
             return;
-        ShowRingThumbnail(_windows[_view.Focused]);
+        double delay = Motion.Enabled ? _previewGate.RemainingDelayMs(_previewClock.Elapsed.TotalMilliseconds) : 0;
+        if (delay > 0)
+        {
+            _previewSettle.Interval = TimeSpan.FromMilliseconds(Math.Max(1, delay));
+            _previewSettle.Start();
+            return;
+        }
+        if (_previewGate.TryFire(_generation, _view.Focused))
+            ShowRingThumbnail(_windows[_view.Focused]);
     }
 
     private void ShowRingThumbnail(TaskWindow selected)
