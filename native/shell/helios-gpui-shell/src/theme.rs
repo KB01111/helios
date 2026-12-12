@@ -180,14 +180,53 @@ pub fn glass_fill(t: &Theme) -> gpui::Background {
     linear_gradient(180., linear_color_stop(mix(base, gpui::white(), 0.035), 0.), linear_color_stop(base, 1.))
 }
 
-/// Layer 2 glass: denser and flat, so text over busy windows stays readable.
+/// Ink Glass (shared with the WinUI hub's `Helios.Library.InkGlass`): surfaces are lit from the upper left. Layer 2
+/// glass takes the catchlight there and its plain tint at the far corner, so a popover reads as raised above the matte
+/// dock and bar without any background sampling. The tint stays as opaque as the glass, so text over bright or busy
+/// windows keeps its contrast. A contrast theme's catchlight is clear, so its popovers stay one flat system color.
+pub fn elevated_stops(t: &Theme) -> (Hsla, Hsla) {
+    let glass = hsla(t.color.glass_elevated);
+    let catchlight = hsla(t.color.catchlight);
+    // Keep the fill tint subtle even when the edge catchlight is opaque.
+    (mix(glass, catchlight, catchlight.a.min(0.12)), glass)
+}
+
+/// The Layer 2 fill: `elevated_stops` from the upper-left corner to the lower right.
+pub fn elevated_fill(t: &Theme) -> gpui::Background {
+    let (lit, body) = elevated_stops(t);
+    linear_gradient(135., linear_color_stop(lit, 0.), linear_color_stop(body, 1.))
+}
+
+/// The edge reflex's brightest color: the type's warm white (bone on Ink, ice on Blue Space), never the accent, scaled
+/// from the theme's catchlight so a contrast theme (clear catchlight) has none.
+pub fn reflex_color(t: &Theme) -> Hsla {
+    hsla(t.color.text_primary).opacity((t.color.catchlight.alpha() * 6.).min(0.24))
+}
+
+/// A thin directed reflex along a raised surface's top edge: brightest at the upper left, gone by two thirds of the
+/// way across. Static (no animation, no sampling); the parent must be `relative`. It keeps clear of the rounded
+/// corners so it never pokes out of the curve.
+pub fn edge_reflex(t: &Theme, radius: f32) -> Div {
+    let lit = reflex_color(t);
+    div().absolute().top_0().left(px(radius)).right(px(radius)).h(px(1.)).bg(linear_gradient(
+        90.,
+        linear_color_stop(lit, 0.),
+        linear_color_stop(lit.opacity(0.), 0.7),
+    ))
+}
+
+/// Layer 2 glass: dense, lit from the upper left with a directed edge reflex, on a crisp drop shadow, so it sits
+/// above the matte Layer 1 dock and bar and text over busy windows stays readable.
 pub fn popover_surface(t: &Theme) -> Div {
+    let radius = t.metrics.popover_radius;
     div()
-        .bg(hsla(t.color.glass_elevated))
+        .relative()
+        .bg(elevated_fill(t))
         .border_1()
         .border_color(hsla(t.color.hairline_hover))
-        .rounded(px(t.metrics.popover_radius))
+        .rounded(px(radius))
         .shadow(popover_shadow(t))
+        .child(edge_reflex(t, radius))
 }
 
 /// Floating Layer 1 glass for the dock: the popover radius, an ice hairline and the catchlight.
@@ -443,6 +482,75 @@ pub fn watch(path: &Path, changed: UnboundedSender<()>) -> notify::Result<notify
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn max_lift(shadows: &[BoxShadow]) -> (f32, f32) {
+        shadows
+            .iter()
+            .filter(|s| !s.inset)
+            .fold((0., 0.), |(blur, drop), s| (blur.max(f32::from(s.blur_radius)), drop.max(f32::from(s.offset.y))))
+    }
+
+    fn luminance(color: Hsla) -> f32 {
+        let c = color.to_rgb();
+        0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+    }
+
+    #[test]
+    fn popovers_sit_above_the_matte_layer() {
+        for t in [Theme::default(), Theme::preset("Blue Space").expect("Blue Space preset")] {
+            let (glass_blur, glass_drop) = max_lift(&glass_shadow(&t));
+            let (popover_blur, popover_drop) = max_lift(&popover_shadow(&t));
+            assert!(
+                popover_blur > glass_blur && popover_drop > glass_drop,
+                "Layer 2 casts a deeper shadow than Layer 1"
+            );
+        }
+    }
+
+    #[test]
+    fn elevated_glass_is_lit_from_the_upper_left_and_never_takes_the_accent() {
+        for t in [Theme::default(), Theme::preset("Blue Space").expect("Blue Space preset")] {
+            let (lit, body) = elevated_stops(&t);
+            assert!(luminance(lit) > luminance(body), "the lit corner is lighter");
+            assert!((lit.a - body.a).abs() < 1e-4, "the tint is exactly as opaque as the glass");
+            assert!(lit.a >= 0.9, "Layer 2 stays dense enough to read over busy windows");
+            let reflex = reflex_color(&t);
+            assert!(reflex.a > 0. && reflex.a <= 0.24, "a thin reflex, not a glow");
+            let hue = |c: Hsla| (c.h, c.s, c.l);
+            assert_eq!(hue(reflex), hue(hsla(t.color.text_primary)), "the reflex is the type's warm white");
+            assert_ne!(hue(reflex), hue(hsla(t.color.accent)));
+        }
+    }
+
+    #[test]
+    fn an_opaque_catchlight_still_leaves_the_lit_surface_dark() {
+        let mut t = Theme::default();
+        t.color.catchlight = Color::rgb(0xFFFFFF);
+        let (lit, body) = elevated_stops(&t);
+        assert!(luminance(lit) > luminance(body));
+        assert!(luminance(lit) < 0.25);
+        assert!((lit.a - body.a).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_contrast_theme_has_flat_opaque_popovers_without_a_reflex() {
+        let contrast = crate::access::Contrast {
+            window: 0x000000,
+            text: 0xFFFFFF,
+            highlight: 0x1AEBFF,
+            highlight_text: 0x000000,
+            hotlight: 0xFFFF00,
+            gray_text: 0x3FF23F,
+        };
+        let t = crate::access::adapt(
+            Theme::default(),
+            &crate::access::System { contrast: Some(contrast), text_scale: 1.0 },
+        );
+        let (lit, body) = elevated_stops(&t);
+        assert_eq!(lit, body);
+        assert_eq!(body.a, 1.);
+        assert_eq!(reflex_color(&t).a, 0.);
+    }
 
     #[test]
     fn tracks_text_with_hair_spaces() {

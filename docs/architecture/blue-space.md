@@ -168,3 +168,28 @@ One matte Layer 1 slab, 56 px tall with a 20 px radius, holding three things:
 
 Terminal, Notifications, Control Center and Sound are no longer in the dock: the bar's bell and status cluster already
 hold them, so the dock carries nothing that repeats the bar.
+
+## Ink Glass, the launcher's material
+
+One material, in both renderers, built from the preset's tokens (no new tokens, no change to presets or how the
+accent is saved): a matte near-black base, warm-white type, a thin edge reflex lit from the upper left, a short
+contact shadow and the accent only on focus and the active state.
+
+| Rule | WinUI (`Helios.Library.InkGlass`) | GPUI (`theme.rs`) |
+| --- | --- | --- |
+| Raised surfaces are lit from the upper left | The switcher plate's radial tone is centered up and left; `SwitcherSurface.PlateLit` → `PlateEdge` | `elevated_stops` / `elevated_fill`: the catchlight over `glassElevated` at the upper left, plain glass at the far corner |
+| A thin, directed edge reflex | The plate rim and the caption/preview edge run `ReflexLit` → `ReflexFade` along the diagonal | `edge_reflex`: a 1 px line under the top edge, `textPrimary` at up to 24 %, gone by 70 % of the width |
+| Popovers above the matte layer | The switcher (plate, caption, preview frame) | Control Center, notifications, tray, plugin islands (`popover_surface`) and now Quick Access, on `popover_shadow`; the dock and bar keep Layer 1 |
+| Accent marks state | The focused chip, the 12-o'clock detent; the halo is dark at rest and only flashes on a step | Focus rings, the selected row and pill |
+| Readable over anything | `CaptionFill` keeps the title at ≥ 7:1 and the app name at ≥ 4.5:1 over white, a bright photo and mid-gray (`InkGlassTests`) | Layer 2 glass stays ≥ 90 % opaque; the tint never lowers it |
+| Transparency effects off, Performance | Every fill solid; no halo or shadow at Performance | Unchanged: Layer 2 is already dense |
+| High contrast | Opaque system colors (`Window`, `WindowText`, `Highlight`, `GrayText`), solid edges, no glow or shadow | `access::adapt` clears the catchlight, so the fill is flat and the reflex disappears |
+
+No background sampling, blur shader or continuous effect is added: every piece is a static gradient, recolored when
+the switcher opens or the theme changes.
+
+**Why no in-app Acrylic on the switcher.** The switcher is a see-through window (`TransparentBackdrop`), so an
+in-app `AcrylicBrush` on the caption or plate would blur only the window's own transparent content and show its
+fallback tint; real backdrop blur would need a window backdrop (`DesktopAcrylicController`), which blurs the whole
+overlay window. Neither fits, so the material is tint, edge and shadow on the existing primitives.
+

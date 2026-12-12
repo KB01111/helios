@@ -496,3 +496,99 @@ public sealed class XboxModeRouteTests
         Assert.False(GraphicsProfile.For(GraphicsQuality.Ultra, animationsEnabled: false, true).RingGlow);
     }
 }
+
+/// <summary>Ink Glass motion: the ring answers on the first frame and the live preview waits for a still frame.</summary>
+public sealed class SwitcherMotionTests
+{
+    [Fact]
+    public void Plate_GrowsDiscreetlyAndQuickly()
+    {
+        Assert.InRange(SwitcherMotion.PlateFromScale, .92f, .96f);
+        Assert.InRange(SwitcherMotion.PlateGrowMs, 100, 140);
+        // Something is on screen on the first frame: the ring is not a fade-in from nothing.
+        Assert.InRange(SwitcherMotion.FirstFrameOpacity, .4f, 1f);
+    }
+
+    [Fact]
+    public void LivePreview_WaitsForTheFrameToStandStill()
+    {
+        Assert.Equal(SwitcherMotion.PlateGrowMs, SwitcherMotion.LiveRevealDelayMs(opening: true, motion: true));
+        Assert.Equal(SwitcherMotion.PreviewSettleMs, SwitcherMotion.LiveRevealDelayMs(opening: false, motion: true));
+        // Animation effects off: nothing moves, so nothing waits.
+        Assert.Equal(0, SwitcherMotion.LiveRevealDelayMs(opening: true, motion: false));
+        Assert.Equal(0, SwitcherMotion.LiveRevealDelayMs(opening: false, motion: false));
+    }
+
+    [Theory]
+    [InlineData(true, false, true, false, true)]
+    [InlineData(false, false, true, false, false)] // Performance: the icon only.
+    [InlineData(true, true, true, false, false)]   // Minimized: DWM has nothing current to show.
+    [InlineData(true, false, false, false, false)] // Closed while switching.
+    [InlineData(true, false, true, true, false)]   // Headless inspection renders without DWM.
+    public void IconIsTheCompleteFallback(bool live, bool minimized, bool showing, bool headless, bool expected) =>
+        Assert.Equal(expected, SwitcherMotion.ShowsLivePreview(live, minimized, showing, headless));
+
+    [Fact]
+    public void Performance_HasNoLivePreview() =>
+        Assert.False(SwitcherMotion.ShowsLivePreview(GraphicsProfile.For(GraphicsQuality.Performance, true, true).LivePreview,
+            minimized: false, showing: true, headless: false));
+}
+
+public sealed class LivePreviewGateTests
+{
+    [Theory]
+    [InlineData(5, 119, 1)]
+    [InlineData(75, 120, 45)]
+    public void SteppingDuringOpen_WaitsForBothDeadlines(double stepMs, double checkMs, double remainingMs)
+    {
+        const double openingMs = 1000;
+        var gate = new LivePreviewGate();
+        gate.BeginOpening(openingMs + SwitcherMotion.PlateGrowMs);
+        gate.Arm(generation: 1, selection: 0);
+        gate.Cancel(); // A step cancels the old selection, but the plate is still growing.
+        gate.Arm(generation: 1, selection: 1, openingMs + stepMs + SwitcherMotion.PreviewSettleMs);
+        Assert.Equal(remainingMs, gate.RemainingDelayMs(openingMs + checkMs));
+        Assert.Equal(0, gate.RemainingDelayMs(openingMs + checkMs + remainingMs));
+    }
+
+    [Fact]
+    public void FiresOnceForTheCurrentOpeningAndSelection()
+    {
+        var gate = new LivePreviewGate();
+        gate.Arm(generation: 4, selection: 1);
+        Assert.True(gate.TryFire(4, 1));
+        Assert.False(gate.TryFire(4, 1));
+        Assert.False(gate.Armed);
+    }
+
+    [Fact]
+    public void ATimerFromAnEarlierOpening_DoesNothing()
+    {
+        var gate = new LivePreviewGate();
+        gate.Arm(generation: 4, selection: 1);
+        // Alt released, Alt+Tab again: a new opening is armed before the old timer fires.
+        gate.Arm(generation: 6, selection: 1);
+        Assert.False(gate.TryFire(4, 1));
+        Assert.True(gate.Armed);
+        Assert.True(gate.TryFire(6, 1));
+    }
+
+    [Fact]
+    public void ASteppedPastSelection_DoesNothing()
+    {
+        var gate = new LivePreviewGate();
+        gate.Arm(generation: 2, selection: 1);
+        Assert.False(gate.TryFire(2, 2));
+        gate.Arm(generation: 2, selection: 2);
+        Assert.True(gate.TryFire(2, 2));
+    }
+
+    [Fact]
+    public void HidingCancels()
+    {
+        var gate = new LivePreviewGate();
+        gate.Arm(generation: 2, selection: 0);
+        gate.Cancel();
+        Assert.False(gate.TryFire(2, 0));
+    }
+}
