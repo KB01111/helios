@@ -32,6 +32,16 @@ internal sealed class WindowFrames : ISwitcherView
     private readonly CompositionSpriteShape _ringShape;
     private readonly SpriteVisual _glow;
     private readonly CompositionColorGradientStop _glowInner;
+    private readonly CompositionColorGradientStop _glowOuter;
+    private readonly CompositionColorBrush _ringBrush;
+
+    // Built once and recolored per opening: moving the selection swaps references, it never allocates.
+    private readonly SolidColorBrush _frameFill = new();
+    private readonly SolidColorBrush _edgeRest = new();
+    private readonly SolidColorBrush _edgeFocused = new();
+    private readonly Vector3KeyFrameAnimation _pulseScale;
+    private readonly ScalarKeyFrameAnimation _pulseOpacity;
+    private SwitcherSurface? _surface;
     private readonly List<Frame> _frames = [];
     private FrameMetrics _metrics;
     private Vector2 _viewport;
@@ -73,19 +83,24 @@ internal sealed class WindowFrames : ISwitcherView
         _strip.InsertScalar("Open", 1);
 
         _decor = compositor.CreateContainerVisual();
-        // A soft glow behind the selected frame, pulsing on each move at Balanced and Ultra.
+        // An accent glow behind the selected frame: dark at rest, it flashes when the selection moves (Balanced, Ultra).
         var glow = compositor.CreateRadialGradientBrush();
         _glowInner = compositor.CreateColorGradientStop(0, WinColor.FromArgb(0x70, 37, 99, 235));
+        _glowOuter = compositor.CreateColorGradientStop(1, WinColor.FromArgb(0, 37, 99, 235));
         glow.ColorStops.Add(_glowInner);
-        glow.ColorStops.Add(compositor.CreateColorGradientStop(1, WinColor.FromArgb(0, 37, 99, 235)));
+        glow.ColorStops.Add(_glowOuter);
         _glow = compositor.CreateSpriteVisual();
         _glow.Brush = glow;
+        _glow.Opacity = 0;
         _decor.Children.InsertAtBottom(_glow);
+        _pulseScale = compositor.CreateVector3KeyFrameAnimation();
+        _pulseOpacity = compositor.CreateScalarKeyFrameAnimation();
 
         _ringGeometry = compositor.CreateRoundedRectangleGeometry();
         _ringShape = compositor.CreateSpriteShape(_ringGeometry);
         _ringShape.StrokeThickness = RingThickness;
-        _ringShape.StrokeBrush = compositor.CreateColorBrush(WinColor.FromArgb(255, 37, 99, 235));
+        _ringBrush = compositor.CreateColorBrush(WinColor.FromArgb(255, 37, 99, 235));
+        _ringShape.StrokeBrush = _ringBrush;
         _ringVisual = compositor.CreateShapeVisual();
         _ringVisual.Shapes.Add(_ringShape);
         _decor.Children.InsertAtTop(_ringVisual);
@@ -105,11 +120,20 @@ internal sealed class WindowFrames : ISwitcherView
         BindDecor();
     }
 
-    public void SetAccent(WinColor accent)
+    public void ApplySurface(SwitcherSurface surface)
     {
-        _ringShape.StrokeBrush = _graphics.Compositor.CreateColorBrush(accent);
-        _glowInner.Color = WinColor.FromArgb(0x70, accent.R, accent.G, accent.B);
+        _surface = surface;
+        _ringBrush.Color = surface.ChipEdgeFocused.ToWin();
+        _glowInner.Color = surface.Halo.WithAlpha(0x70).ToWin();
+        _glowOuter.Color = surface.Halo.WithAlpha(0).ToWin();
+        _frameFill.Color = surface.FrameFill.ToWin();
+        _edgeRest.Color = surface.FrameEdge.ToWin();
+        // The focused frame's edge brightens to the reflex; the accent ring around it marks the state.
+        _edgeFocused.Color = surface.ReflexLit.ToWin();
     }
+
+    private float GlowRest => _surface?.HaloRest ?? 0;
+    private float GlowStep => _surface?.HaloStep ?? 0;
 
     /// <summary>Lays the row out for a viewport (the stage above the caption).</summary>
     internal void Measure(Vector2 viewport, FrameMetrics metrics)
@@ -172,7 +196,7 @@ internal sealed class WindowFrames : ISwitcherView
     /// <summary>Frames rise into place one after another, outward from the selection, and the ring draws in.</summary>
     public void AnimateOpen()
     {
-        _glow.IsVisible = _graphics.Profile.RingGlow;
+        _glow.IsVisible = _graphics.Profile.RingGlow && GlowStep > 0;
         _strip.StopAnimation("Open");
         _glow.StopAnimation("Scale");
         _glow.StopAnimation("Opacity");
@@ -180,7 +204,7 @@ internal sealed class WindowFrames : ISwitcherView
         {
             _strip.InsertScalar("Open", 1);
             _glow.Scale = Vector3.One;
-            _glow.Opacity = .65f;
+            _glow.Opacity = GlowRest;
             return;
         }
         const double duration = 220;
@@ -365,31 +389,25 @@ internal sealed class WindowFrames : ISwitcherView
             _strip.InsertScalar("RingX", x);
     }
 
+    /// <summary>The glow flashes on a move and goes dark again. One pair of templates serves every step.</summary>
     private void Pulse(bool strong)
     {
-        if (!_graphics.Profile.RingGlow || !Motion.Enabled)
+        if (!_graphics.Profile.RingGlow || !Motion.Enabled || GlowStep <= 0)
             return;
-        var compositor = _graphics.Compositor;
-        var scale = compositor.CreateVector3KeyFrameAnimation();
-        scale.InsertKeyFrame(0, new Vector3(strong ? .6f : 1.12f, strong ? .6f : 1.12f, 1));
-        scale.InsertKeyFrame(1, Vector3.One, Motion.EaseOut);
-        scale.Duration = Motion.Transition(strong ? 300 : 240);
-        _glow.StartAnimation("Scale", scale);
-        var opacity = compositor.CreateScalarKeyFrameAnimation();
-        opacity.InsertKeyFrame(0, 1);
-        opacity.InsertKeyFrame(1, .65f, Motion.EaseOut);
-        opacity.Duration = scale.Duration;
-        _glow.StartAnimation("Opacity", opacity);
+        float from = strong ? .6f : 1.12f;
+        _pulseScale.InsertKeyFrame(0, new Vector3(from, from, 1));
+        _pulseScale.InsertKeyFrame(1, Vector3.One, Motion.EaseOut);
+        _pulseScale.Duration = Motion.Transition(strong ? 300 : 240);
+        _glow.StartAnimation("Scale", _pulseScale);
+        _pulseOpacity.InsertKeyFrame(0, GlowStep);
+        _pulseOpacity.InsertKeyFrame(1, GlowRest, Motion.EaseOut);
+        _pulseOpacity.Duration = _pulseScale.Duration;
+        _glow.StartAnimation("Opacity", _pulseOpacity);
     }
 
-    private static void Spring(CompositionObject target, string property, float to, float damping, double periodMs)
-    {
-        var spring = Motion.Compositor.CreateSpringScalarAnimation();
-        spring.FinalValue = to;
-        spring.DampingRatio = damping;
-        spring.Period = Motion.Ms(periodMs);
-        target.StartAnimation(property, spring);
-    }
+    // The scroll and the ring retarget the cached spring templates mid-flight (no new animation per step).
+    private static void Spring(CompositionObject target, string property, float to, float damping, double periodMs) =>
+        Motion.SpringScalar(target, property, to, damping, periodMs, respectCurve: false);
 
     // ---- Live previews ----
 
@@ -452,7 +470,7 @@ internal sealed class WindowFrames : ISwitcherView
         {
             var frame = _frames[index];
             bool selected = index == focused;
-            frame.Element.BorderBrush = new SolidColorBrush(selected ? WinColor.FromArgb(0x60, 255, 255, 255) : WinColor.FromArgb(0x26, 255, 255, 255));
+            frame.Element.BorderBrush = selected ? _edgeFocused : _edgeRest;
             if (frame.Element.Child is Grid grid && grid.Children[0] is FrameworkElement header)
                 header.Opacity = selected ? 1 : .62;
             frame.Preview?.SetOpacity(PreviewOpacity(index));
@@ -484,7 +502,7 @@ internal sealed class WindowFrames : ISwitcherView
         body.Children.Add(bigIcon);
         var element = new Border
         {
-            Background = new SolidColorBrush(WinColor.FromArgb(0xE0, 13, 21, 38)),
+            Background = _frameFill,
             BorderThickness = new Thickness(1),
             Child = body,
         };

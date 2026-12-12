@@ -1060,11 +1060,15 @@ impl Render for Palette {
                     .max_w_full()
                     .flex()
                     .flex_col()
+                    // Ink Glass Layer 2, like Control Center: lit from the upper left, a directed edge reflex and the
+                    // popover shadow, a level above the matte dock and bar.
+                    .relative()
                     .rounded(px(t.metrics.popover_radius))
-                    .bg(hsla(t.color.glass_elevated))
+                    .bg(crate::theme::elevated_fill(&t))
                     .border_1()
                     .border_color(hsla(t.color.hairline_hover))
-                    .shadow(crate::theme::glass_shadow(&t))
+                    .shadow(crate::theme::popover_shadow(&t))
+                    .child(crate::theme::edge_reflex(&t, t.metrics.popover_radius))
                     .child(
                         div()
                             .h(px(52.))

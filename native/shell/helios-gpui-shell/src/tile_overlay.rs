@@ -40,6 +40,8 @@ const FRAME: Duration = Duration::from_millis(16);
 pub enum Cue {
     /// Flash the focus frame on this tile (physical pixels; `scale` is its display's DPI scale).
     Focus { rect: Rect, scale: f64 },
+    /// A completed drop hands the target marker over to the focus frame at the landing tile.
+    Drop { rect: Rect, scale: f64 },
     /// A drag is over `rect`: another tile (`swap`) or the dragged window's own tile.
     Target { rect: Rect, scale: f64, swap: bool },
     /// The drag ended.
@@ -134,9 +136,8 @@ impl Plan {
 
     pub fn apply(&mut self, cue: Cue, animate: bool, now: Instant) {
         match cue {
-            Cue::Focus { rect, scale } => {
-                // The drop is over: the frame takes over from the marker where it stands.
-                if self.target.visible(now) {
+            Cue::Focus { rect, scale } | Cue::Drop { rect, scale } => {
+                if matches!(cue, Cue::Drop { .. }) && self.target.visible(now) {
                     self.focus.rect = self.target.rect;
                     self.focus.alpha = Glide::at(self.target.alpha.sample(now).0, now);
                     self.target = Marker::new(now);
@@ -201,7 +202,9 @@ mod win {
     use std::ffi::c_void;
     use std::time::Instant;
 
-    use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows::Win32::Foundation::{
+        COLORREF, ERROR_SUCCESS, GetLastError, HWND, LPARAM, LRESULT, RECT, SetLastError, WPARAM,
+    };
     use windows::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute};
     use windows::Win32::Graphics::Gdi::{
         BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, InvalidateRect, PAINTSTRUCT,
@@ -215,11 +218,13 @@ mod win {
     };
     use windows::core::w;
 
-    use super::{Cue, Paint, Plan, Shown, edges, paint, thickness};
+    use super::{Cue, FRAME, Paint, Plan, Shown, edges, paint, thickness};
 
     const CLASS: windows::core::PCWSTR = w!("HeliosTileOverlay");
     /// The drop target's translucent fill.
     const FILL_ALPHA: f32 = 0.14;
+    /// Extra frames for transient native failures once the plan would otherwise be idle.
+    const DRAW_RETRIES: u8 = 3;
 
     fn bgr(rgb: u32) -> COLORREF {
         COLORREF(((rgb & 0xFF) << 16) | (rgb & 0xFF00) | ((rgb >> 16) & 0xFF))
@@ -251,12 +256,15 @@ mod win {
     /// One click-through strip: an edge of a frame, or the target's fill.
     struct Strip {
         hwnd: Option<HWND>,
-        placed: Option<([i32; 4], u8, u32)>,
+        placed: Option<[i32; 4]>,
+        alpha: Option<u8>,
+        rgb: Option<u32>,
+        may_be_visible: bool,
     }
 
     impl Strip {
         const fn new() -> Self {
-            Self { hwnd: None, placed: None }
+            Self { hwnd: None, placed: None, alpha: None, rgb: None, may_be_visible: false }
         }
 
         fn ensure(&mut self) -> Option<HWND> {
@@ -292,27 +300,31 @@ mod win {
             self.hwnd
         }
 
-        fn show(&mut self, rect: [i32; 4], alpha: f32, rgb: u32) {
+        /// Returns whether the requested native state has been applied.
+        fn show(&mut self, rect: [i32; 4], alpha: f32, rgb: u32) -> bool {
             let alpha = (alpha.clamp(0., 1.) * 255.).round() as u8;
             if rect[2] <= 0 || rect[3] <= 0 || alpha == 0 {
                 self.hide();
-                return;
+                return true;
             }
-            if self.placed == Some((rect, alpha, rgb)) {
-                return;
-            }
-            let Some(hwnd) = self.ensure() else { return };
+            let Some(hwnd) = self.ensure() else { return false };
             // SAFETY: our own window on this thread.
             unsafe {
-                if self.placed.is_none_or(|(_, _, old)| old != rgb) {
-                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, bgr(rgb).0 as isize);
-                    let _ = InvalidateRect(Some(hwnd), None, true);
+                if self.rgb != Some(rgb) {
+                    SetLastError(ERROR_SUCCESS);
+                    let previous = SetWindowLongPtrW(hwnd, GWLP_USERDATA, bgr(rgb).0 as isize);
+                    self.rgb = ((previous != 0 || GetLastError() == ERROR_SUCCESS)
+                        && InvalidateRect(Some(hwnd), None, true).as_bool())
+                    .then_some(rgb);
                 }
-                if self.placed.is_none_or(|(_, old, _)| old != alpha) {
-                    let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA);
+                if self.alpha != Some(alpha) && SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA).is_ok()
+                {
+                    self.alpha = Some(alpha);
                 }
-                if self.placed.is_none_or(|(old, _, _)| old != rect) {
-                    let _ = SetWindowPos(
+                // Never show a new strip before its color and opacity are initialized.
+                if self.placed != Some(rect) && self.alpha.is_some() && self.rgb.is_some() {
+                    self.may_be_visible = true;
+                    if SetWindowPos(
                         hwnd,
                         Some(HWND_TOPMOST),
                         rect[0],
@@ -320,14 +332,21 @@ mod win {
                         rect[2],
                         rect[3],
                         SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
-                    );
+                    )
+                    .is_ok()
+                    {
+                        self.placed = Some(rect);
+                    } else {
+                        // A failed update leaves the rectangle uncertain, but the strip may still be visible.
+                        self.placed = None;
+                    }
                 }
             }
-            self.placed = Some((rect, alpha, rgb));
+            self.placed == Some(rect) && self.alpha == Some(alpha) && self.rgb == Some(rgb)
         }
 
         fn hide(&mut self) {
-            if self.placed.take().is_some()
+            if self.may_be_visible
                 && let Some(hwnd) = self.hwnd
             {
                 // SAFETY: our own window on this thread.
@@ -335,6 +354,8 @@ mod win {
                     let _ = ShowWindow(hwnd, SW_HIDE);
                 }
             }
+            self.may_be_visible = false;
+            self.placed = None;
         }
     }
 
@@ -376,16 +397,14 @@ mod win {
         focus: [Strip; 4],
         target: [Strip; 4],
         fill: Strip,
+        retries: u8,
     }
 
     impl Overlay {
         /// The focus frame's edge windows and where each is shown, for the on-screen check.
         #[cfg(test)]
         pub fn focus_strips(&self) -> Vec<(HWND, Option<[i32; 4]>)> {
-            self.focus
-                .iter()
-                .filter_map(|strip| strip.hwnd.map(|hwnd| (hwnd, strip.placed.map(|(r, _, _)| r))))
-                .collect()
+            self.focus.iter().filter_map(|strip| strip.hwnd.map(|hwnd| (hwnd, strip.placed))).collect()
         }
 
         pub fn new() -> Self {
@@ -401,6 +420,7 @@ mod win {
                 focus: [const { Strip::new() }; 4],
                 target: [const { Strip::new() }; 4],
                 fill: Strip::new(),
+                retries: 0,
             }
         }
 
@@ -410,34 +430,44 @@ mod win {
                 self.animate = crate::win32::animations_enabled();
                 self.paint = paint(crate::access::system().contrast, transparency_enabled());
             }
+            self.retries = DRAW_RETRIES;
             self.plan.apply(cue, self.animate, Instant::now());
         }
 
         /// Draws the current frame; returns when to tick again (`None`: idle until the next cue).
         pub fn tick(&mut self) -> Option<std::time::Duration> {
             let (focus, target, next) = self.plan.tick(self.animate, Instant::now());
-            Self::draw(&mut self.focus, focus, self.paint.edge, false);
-            Self::draw(&mut self.target, target, self.paint.edge, true);
-            match (target, self.paint.fill) {
+            let focus_ok = Self::draw(&mut self.focus, focus, self.paint.edge, false);
+            let target_ok = Self::draw(&mut self.target, target, self.paint.edge, true);
+            let fill_ok = match (target, self.paint.fill) {
                 (Some(shown), Some(rgb)) if shown.swap => {
                     let [x, y, w, h] = shown.rect.map(|v| v.round() as i32);
-                    self.fill.show([x, y, w, h], shown.alpha * FILL_ALPHA, rgb);
+                    self.fill.show([x, y, w, h], shown.alpha * FILL_ALPHA, rgb)
                 }
-                _ => self.fill.hide(),
+                _ => {
+                    self.fill.hide();
+                    true
+                }
+            };
+            if (!focus_ok || !target_ok || !fill_ok) && self.retries > 0 && next.is_none_or(|wait| wait > FRAME) {
+                self.retries -= 1;
+                return Some(FRAME);
             }
             next
         }
 
-        fn draw(strips: &mut [Strip; 4], shown: Option<Shown>, rgb: u32, target: bool) {
-            match shown {
-                Some(shown) => {
-                    // The snap-back marker is quieter than a swap target.
-                    let alpha = if target && !shown.swap { shown.alpha * 0.55 } else { shown.alpha * 0.9 };
-                    for (strip, rect) in strips.iter_mut().zip(edges(shown.rect, thickness(shown.scale, shown.swap))) {
-                        strip.show(rect, alpha, rgb);
-                    }
+        fn draw(strips: &mut [Strip; 4], shown: Option<Shown>, rgb: u32, target: bool) -> bool {
+            if let Some(shown) = shown {
+                // The snap-back marker is quieter than a swap target.
+                let alpha = if target && !shown.swap { shown.alpha * 0.55 } else { shown.alpha * 0.9 };
+                let mut complete = true;
+                for (strip, rect) in strips.iter_mut().zip(edges(shown.rect, thickness(shown.scale, shown.swap))) {
+                    complete &= strip.show(rect, alpha, rgb);
                 }
-                None => strips.iter_mut().for_each(Strip::hide),
+                complete
+            } else {
+                strips.iter_mut().for_each(Strip::hide);
+                true
             }
         }
     }
@@ -507,9 +537,16 @@ mod tests {
         let target = target.expect("over another tile");
         assert!(target.swap && target.rect[0] > 0. && target.rect[0] < 500.);
 
-        // Dropped and swapped: the focus frame starts where the marker was, and the marker is gone.
+        let shortcut = over + MOVE / 2;
+        plan.apply(Cue::Focus { rect: rect(700, 0, 100, 100), scale: 1.5 }, true, shortcut);
+        let (focus, still_dragging, _) = plan.tick(true, shortcut);
+        assert!(focus.is_some());
+        assert_eq!(still_dragging, Some(target), "a shortcut does not consume the drag marker");
+
+        // The frame takes over from the marker, even when the final drop is at a new position.
         let dropped = over + MOVE;
-        plan.apply(Cue::Focus { rect: rect(500, 0, 100, 100), scale: 1.5 }, true, dropped);
+        plan.apply(Cue::EndDrag, true, dropped);
+        plan.apply(Cue::Drop { rect: rect(600, 0, 100, 100), scale: 1.5 }, true, dropped);
         let (focus, target, _) = plan.tick(true, dropped);
         assert_eq!(target, None);
         assert_eq!(focus.expect("frame").rect[0], 500.);
