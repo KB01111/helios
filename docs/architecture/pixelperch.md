@@ -42,6 +42,11 @@ Windows 11 written in Rust. Helios ships it as the middle of its top bar, and it
   crash after it was up is restarted after 1, 2, 4, 8 and 16 s. Then the bar keeps its clock, and the shell's notice
   line says why: hiding and showing the island in the Helios menu tries again. An exit with code 0 after 10 s is the
   user's Quit (PixelPerch's tray menu) and is respected until the island is switched on again.
+- **A build that never signals.** The island counts as ready only when it writes its look at start (this build does).
+  Another `pixelperch.exe` through `HELIOS_PIXELPERCH` that does not ends in the fallback after about 33 s, with the
+  notice; that is intended, since a started process alone says nothing about the island.
+- **Off and on at once.** A start right after a stop waits (up to 5 s) for the old process to end, since it still holds
+  PixelPerch's single-instance name; a second one started meanwhile would exit at once and cost a retry.
 - **The job.** A process Windows will not put in the shell's job object (which is what ends it after a shell crash) is
   closed and waited for, not kept, and the bar keeps its clock.
 - Switching the island off, or quitting the shell, asks PixelPerch to quit as its own Quit and its updater do
@@ -123,6 +128,11 @@ Ink) moves to PixelPerch once at startup (`Theme::adopt_default`). An accent som
 gives way to the cyan. A file that names a preset on its own, or changed any other token, is left alone.
 
 ## Checks
+
+- `scripts/Test-PixelPerchSmoke.ps1` runs the windowed shell with the real `pixelperch.exe` on a development PC and
+  checks readiness, a saved key that Helios owns, a restart after a kill, no process left after a shell crash and the
+  fallback for an island that never shows (PASS, FAIL or BLOCKED; no keys are sent). It is not the installed-preview
+  test.
 
 - CI tests PixelPerch in both variants, builds the Helios one, and audits its lockfile (`cargo deny check advisories
   sources`; its `deny.toml` lets chrono and chrono-tz through: unmaintained, no successor yet).

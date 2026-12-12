@@ -181,6 +181,18 @@ mod tests {
     }
 
     #[test]
+    fn the_helios_hooks_are_still_in_the_files_an_upstream_copy_overwrites() {
+        // HELIOS.md lists these; copying a newer upstream tree over this one loses them silently otherwise.
+        let app = include_str!("app.rs");
+        assert!(app.contains("crate::helios::owns("), "app.rs: Helios's keys are not left alone");
+        assert!(app.matches("crate::helios::publish(").count() >= 2, "app.rs: the look is not published at start");
+        assert!(include_str!("config/mod.rs").contains("crate::helios::HELIOS"), "config: the Search key default");
+        assert!(include_str!("window/foreground.rs").contains("is_shell_window"), "foreground.rs: the desktop window");
+        assert!(include_str!("main.rs").contains("Helios.PixelPerch.SingleInstance"), "main.rs: the instance name");
+        assert!(include_str!("store.rs").contains("crate::helios::data_dir()"), "store.rs: the data folder");
+    }
+
+    #[test]
     fn standalone_and_unset_leave_every_key_alone() {
         use crate::window::hotkeys::Hotkey;
         // No `HELIOS_RESERVED_KEYS` here, and without the feature there never is one.

@@ -192,13 +192,16 @@ fn start_quick_access(store: &gpui::Entity<store::Store>, cx: &mut App) {
                     }
                     Err(error) => {
                         let taken = hotkey::keystroke(&spec);
+                        // A PixelPerch installed on its own may be the one that holds it (Alt+Space is its default).
+                        let hint =
+                            if pixelperch::separate_copy_running() { pixelperch::SEPARATE_COPY_HINT } else { "" };
                         match bind_local_fallback(taken.as_deref(), store, cx) {
                             Some(fallback) => format!(
-                                "{} is unavailable system-wide ({error}); use {fallback} while Helios is in front, or change quickAccessShortcut in shell-state.json.",
+                                "{} is unavailable system-wide ({error}); use {fallback} while Helios is in front, or change quickAccessShortcut in shell-state.json.{hint}",
                                 hotkey::label(&spec),
                             ),
                             None => format!(
-                                "{} is unavailable system-wide ({error}) and fallback shortcuts are also owned by other apps; open Quick Access from the Helios menu or change quickAccessShortcut in shell-state.json.",
+                                "{} is unavailable system-wide ({error}) and fallback shortcuts are also owned by other apps; open Quick Access from the Helios menu or change quickAccessShortcut in shell-state.json.{hint}",
                                 hotkey::label(&spec),
                             ),
                         }

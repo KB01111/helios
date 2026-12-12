@@ -6,6 +6,9 @@ CI, mocks and `--windowed` runs do not count for them. Record each line as PASS,
 `acceptance-matrix.json` with the steps, the environment (OS build, GPU, displays) and an artifact (log, screenshot or a
 short recording).
 
+On a development PC, `scripts/Test-PixelPerchSmoke.ps1` covers part of section 2 (windowed, not installed); it is not a
+substitute for the lines below.
+
 **Setup.** Install the *Desktop* preview MSIX of the exact SHA under test (`build-info.json` has its SHA-256) as a
 standard user. Do not set `HELIOS_SHELL_ISLAND=preview`: the real `pixelperch.exe` must run. Note `Get-AppxPackage
 KB01111.HeliosLauncher` (version) and the file hashes. Close the WinUI hub. A checked line is only PASS if the Windows

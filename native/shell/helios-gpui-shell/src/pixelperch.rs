@@ -54,6 +54,8 @@ const EXIT_WAIT: Duration = Duration::from_millis(400);
 const MAX_UNREADY: u32 = 3;
 /// How long a process that never showed its island may take to quit when it is ended.
 const STUCK_QUIT_WAIT: Duration = Duration::from_secs(1);
+/// How long a start waits for the previous process to end (it is asked to quit for `QUIT_WAIT`, then ended).
+const PREVIOUS_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {
@@ -348,7 +350,9 @@ pub fn set_enabled(on: bool, cx: &mut App) {
     let (host, phase) = if !on {
         (None, Phase::Off)
     } else {
-        match Host::start(&global.data_dir, &global.reserved, global.run, global.events.clone()) {
+        // A start right after a stop waits for the old process to end: it still holds the single-instance name.
+        let previous = global.host.as_ref().map(|host| host.job.clone());
+        match Host::start(&global.data_dir, &global.reserved, global.run, global.events.clone(), previous) {
             Ok(host) => (Some(host), Phase::Starting),
             Err(reason) => (None, Phase::Fallback(reason)),
         }
@@ -401,6 +405,40 @@ pub fn apply(event: Event, cx: &mut App) -> Option<&'static str> {
 pub fn set_presented(presented: bool, cx: &mut App) {
     if std::mem::replace(&mut cx.global_mut::<PerchGlobal>().presented, presented) != presented {
         crate::views::recompose_theme(cx);
+    }
+}
+
+/// What the Quick Access notice adds when a PixelPerch of its own is running.
+pub const SEPARATE_COPY_HINT: &str =
+    " A PixelPerch installed on its own is running and may hold it: set its search key to Off in its Settings.";
+
+/// A process that is a PixelPerch Helios did not start.
+fn is_separate_copy(exe: &str, parent: u32, shell: u32) -> bool {
+    exe.eq_ignore_ascii_case(EXE) && parent != shell
+}
+
+/// Whether a PixelPerch that is not the island's is running (one installed on its own). A system-wide shortcut cannot
+/// be shared with it, and its search key is Alt+Space unless changed, so Helios's Quick Access is often what it holds.
+pub fn separate_copy_running() -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+    let shell = std::process::id();
+    // SAFETY: a process snapshot walked with a correctly sized entry; the handle is closed.
+    unsafe {
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return false };
+        let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut found = false;
+        let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
+        while more && !found {
+            let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+            found =
+                is_separate_copy(&String::from_utf16_lossy(&entry.szExeFile[..len]), entry.th32ParentProcessID, shell);
+            more = Process32NextW(snapshot, &mut entry).is_ok();
+        }
+        let _ = CloseHandle(snapshot);
+        found
     }
 }
 
@@ -601,6 +639,8 @@ struct Supervisor {
     pid: Arc<AtomicU32>,
     run: u64,
     events: UnboundedSender<Event>,
+    /// The job of the island this one replaces, which may still be ending.
+    after: Option<Arc<Job>>,
 }
 
 impl Supervisor {
@@ -613,6 +653,11 @@ impl Supervisor {
     }
 
     fn supervise(&self) {
+        // Switched off and on at once: the old process holds PixelPerch's single-instance name until it is gone, and
+        // a second one started now would exit at once and cost a retry.
+        if let Some(job) = &self.after {
+            job.wait_empty(PREVIOUS_WAIT);
+        }
         let mut tally = Tally::default();
         while !self.stopping() {
             let outcome = match self.once() {
@@ -758,13 +803,19 @@ struct Host {
 }
 
 impl Host {
-    fn start(data_dir: &Path, reserved: &str, run: u64, events: UnboundedSender<Event>) -> Result<Self, Reason> {
+    fn start(
+        data_dir: &Path,
+        reserved: &str,
+        run: u64,
+        events: UnboundedSender<Event>,
+        after: Option<Arc<Job>>,
+    ) -> Result<Self, Reason> {
         let exe = exe_path().ok_or(Reason::Missing)?;
         let dir = data_dir.join(FOLDER);
         std::fs::create_dir_all(&dir).map_err(|_| Reason::Missing)?;
         seed_config(&dir);
         let launch = Launch { exe, args: Vec::new(), dir, reserved: reserved.to_string() };
-        Self::spawn(launch, Arc::new(Live), Timing::LIVE, run, events).ok_or(Reason::Missing)
+        Self::spawn(launch, Arc::new(Live), Timing::LIVE, run, events, after).ok_or(Reason::Missing)
     }
 
     fn spawn(
@@ -773,6 +824,7 @@ impl Host {
         timing: Timing,
         run: u64,
         events: UnboundedSender<Event>,
+        after: Option<Arc<Job>>,
     ) -> Option<Self> {
         let supervisor = Supervisor {
             launch,
@@ -783,6 +835,7 @@ impl Host {
             pid: Arc::new(AtomicU32::new(0)),
             run,
             events,
+            after,
         };
         let host = Self { stop: supervisor.stop.clone(), job: supervisor.job.clone(), pid: supervisor.pid.clone() };
         std::thread::Builder::new().name("helios-pixelperch".into()).spawn(move || supervisor.supervise()).ok()?;
@@ -1100,6 +1153,15 @@ mod tests {
     }
 
     #[test]
+    fn only_a_pixelperch_helios_did_not_start_counts_as_a_separate_copy() {
+        assert!(is_separate_copy("pixelperch.exe", 4, 100));
+        assert!(is_separate_copy("PixelPerch.EXE", 4, 100));
+        // The island's own process has the shell as its parent.
+        assert!(!is_separate_copy("pixelperch.exe", 100, 100));
+        assert!(!is_separate_copy("explorer.exe", 4, 100));
+    }
+
+    #[test]
     fn helios_reserves_alt_space_and_its_own_shortcuts() {
         let keys = reserved_keys("alt-space");
         let listed = |modifiers: u32, vk: u32| keys.split(',').any(|pair| pair == format!("{modifiers:x}:{vk:x}"));
@@ -1153,6 +1215,9 @@ mod tests {
         ready: AtomicBool,
         window: AtomicBool,
         pids: Mutex<Vec<u32>>,
+        /// A process that should have ended before this one starts (0: none), and what was seen when it did.
+        previous: u32,
+        previous_gone_at_start: Mutex<Option<bool>>,
     }
 
     impl Fake {
@@ -1162,6 +1227,19 @@ mod tests {
                 ready: AtomicBool::new(ready),
                 window: AtomicBool::new(ready),
                 pids: Mutex::new(Vec::new()),
+                previous: 0,
+                previous_gone_at_start: Mutex::new(None),
+            })
+        }
+
+        fn after(previous: u32) -> Arc<Self> {
+            Arc::new(Self {
+                tied: true,
+                ready: AtomicBool::new(true),
+                window: AtomicBool::new(true),
+                pids: Mutex::new(Vec::new()),
+                previous,
+                previous_gone_at_start: Mutex::new(None),
             })
         }
 
@@ -1173,6 +1251,9 @@ mod tests {
     impl Platform for Fake {
         fn assign(&self, job: &Job, child: &std::process::Child) -> bool {
             self.pids.lock().unwrap().push(child.id());
+            if self.previous != 0 {
+                *self.previous_gone_at_start.lock().unwrap() = Some(gone(self.previous));
+            }
             self.tied && job.assign(child)
         }
 
@@ -1252,7 +1333,7 @@ mod tests {
     fn a_start_that_never_shows_its_island_is_tried_three_times_then_closed_and_left_to_the_clock() {
         let fake = Fake::new(true, false);
         let (events, mut reports) = bridge();
-        let host = Host::spawn(sleeper(), fake.clone(), FAST, 7, events).unwrap();
+        let host = Host::spawn(sleeper(), fake.clone(), FAST, 7, events, None).unwrap();
         assert!(until(|| reports.seen(Report::GaveUp(Reason::NotReady))));
         let all: Vec<Report> = reports.drain().iter().map(|(_, report)| *report).collect();
         // The clock all the time: never Ready, and every ended try said so.
@@ -1268,7 +1349,7 @@ mod tests {
         let fake = Fake::new(true, false);
         let (events, mut reports) = bridge();
         // `cmd /c exit 1` ends at once, before any island.
-        let host = Host::spawn(crasher(), fake.clone(), FAST, 7, events).unwrap();
+        let host = Host::spawn(crasher(), fake.clone(), FAST, 7, events, None).unwrap();
         assert!(until(|| reports.seen(Report::GaveUp(Reason::KeepsEnding))));
         assert_eq!(fake.pids().len(), 3);
         assert!(!reports.seen(Report::Ready));
@@ -1279,7 +1360,7 @@ mod tests {
     fn a_process_that_cannot_be_tied_to_the_job_is_closed_and_waited_for_and_the_clock_stays() {
         let fake = Fake::new(false, true);
         let (events, mut reports) = bridge();
-        let host = Host::spawn(sleeper(), fake.clone(), FAST, 7, events).unwrap();
+        let host = Host::spawn(sleeper(), fake.clone(), FAST, 7, events, None).unwrap();
         assert!(until(|| reports.seen(Report::GaveUp(Reason::NotTied))));
         // It does not carry on with a process that could outlive a shell crash: closed, not retried, never Ready.
         let pids = fake.pids();
@@ -1293,7 +1374,7 @@ mod tests {
     fn a_ready_island_is_reported_and_normal_stop_ends_its_process_without_a_give_up() {
         let fake = Fake::new(true, true);
         let (events, mut reports) = bridge();
-        let host = Host::spawn(sleeper(), fake.clone(), FAST, 7, events).unwrap();
+        let host = Host::spawn(sleeper(), fake.clone(), FAST, 7, events, None).unwrap();
         assert!(until(|| reports.seen(Report::Ready)));
         let pid = fake.pids()[0];
         assert!(!gone(pid));
@@ -1312,10 +1393,10 @@ mod tests {
         let (events, mut reports) = bridge();
         let first = Fake::new(true, true);
         let second = Fake::new(true, true);
-        let host_one = Host::spawn(sleeper(), first.clone(), FAST, 1, events.clone()).unwrap();
+        let host_one = Host::spawn(sleeper(), first.clone(), FAST, 1, events.clone(), None).unwrap();
         // Off and on before the first has even been seen ready.
         drop(host_one);
-        let host_two = Host::spawn(sleeper(), second.clone(), FAST, 2, events).unwrap();
+        let host_two = Host::spawn(sleeper(), second.clone(), FAST, 2, events, None).unwrap();
         assert!(until(|| reports.drain().contains(&(2, Report::Ready))));
         assert!(until(|| first.pids().iter().all(|pid| gone(*pid))), "the first island's process is still running");
         // What the UI makes of the interleaved reports: only run 2's count.
@@ -1332,10 +1413,38 @@ mod tests {
     }
 
     #[test]
+    fn a_start_right_after_a_stop_waits_for_the_old_process_to_end() {
+        let (events, mut reports) = bridge();
+        let first = Fake::new(true, true);
+        let host_one = Host::spawn(sleeper(), first.clone(), FAST, 1, events.clone(), None).unwrap();
+        assert!(until(|| reports.seen(Report::Ready)));
+        let old = first.pids()[0];
+        // Off, as `Host::drop` does it, but the old process takes its time to end (400 ms).
+        host_one.stop.store(true, Ordering::SeqCst);
+        let old_job = host_one.job.clone();
+        let ending = old_job.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            ending.terminate();
+        });
+        // On again at once: the new island must not start until the old process is gone.
+        let second = Fake::after(old);
+        let host_two = Host::spawn(sleeper(), second.clone(), FAST, 2, events, Some(old_job)).unwrap();
+        assert!(until(|| reports.drain().contains(&(2, Report::Ready))));
+        assert_eq!(
+            *second.previous_gone_at_start.lock().unwrap(),
+            Some(true),
+            "it started before the old one had ended"
+        );
+        drop((host_one, host_two));
+        assert!(until(|| second.pids().iter().all(|pid| gone(*pid))));
+    }
+
+    #[test]
     fn an_island_that_vanishes_while_its_process_lives_is_closed_and_started_again() {
         let fake = Fake::new(true, true);
         let (events, mut reports) = bridge();
-        let host = Host::spawn(sleeper(), fake.clone(), FAST, 7, events).unwrap();
+        let host = Host::spawn(sleeper(), fake.clone(), FAST, 7, events, None).unwrap();
         assert!(until(|| reports.seen(Report::Ready)));
         let first = fake.pids()[0];
         // Its window goes and does not come back: the clock at once, then the process is ended and restarted.
