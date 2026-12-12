@@ -14,6 +14,9 @@ use helios_theme::{Color, Theme};
 pub struct ThemeGlobal {
     /// What the views draw with: `base` adapted to Windows' accessibility settings.
     pub theme: Arc<Theme>,
+    /// What the top bar and the dock draw with: `theme`, in the PixelPerch island's colours while it runs in the bar
+    /// (`crate::pixelperch`).
+    pub bar: Arc<Theme>,
     /// The last theme.json that loaded, fonts resolved, before the accessibility settings: a contrast or Text size
     /// change is applied to it even while theme.json is broken.
     pub base: Arc<Theme>,
@@ -28,6 +31,31 @@ impl Global for ThemeGlobal {}
 
 pub fn theme(cx: &App) -> Arc<Theme> {
     cx.global::<ThemeGlobal>().theme.clone()
+}
+
+/// The theme of the top bar, the dock and their popovers (see `ThemeGlobal::bar`).
+pub fn bar_theme(cx: &App) -> Arc<Theme> {
+    cx.global::<ThemeGlobal>().bar.clone()
+}
+
+/// The shell's theme and the bar's, from theme.json's `base` (fonts resolved): both adapted to Windows'
+/// accessibility settings, and fitted to the island while it is in the bar. A contrast theme wins over the island's
+/// colours: the bar is tinted before it is adapted.
+pub fn compose(
+    base: &Theme,
+    installed: &[String],
+    system: &crate::access::System,
+    island: Option<&crate::pixelperch::Look>,
+) -> (Theme, Theme) {
+    let mut theme = crate::access::adapt(base.clone(), system);
+    let Some(look) = island else {
+        return (theme.clone(), theme);
+    };
+    crate::pixelperch::fit(&mut theme.metrics, look);
+    let tinted = resolve_fonts(crate::pixelperch::tint(base.clone(), look), installed);
+    let mut bar = crate::access::adapt(tinted, system);
+    bar.metrics = theme.metrics.clone();
+    (theme, bar)
 }
 
 pub fn hsla(color: Color) -> Hsla {
@@ -131,6 +159,9 @@ pub fn inset_line(color: Hsla, y: f32) -> BoxShadow {
 pub fn glass_shadow(t: &Theme) -> Vec<BoxShadow> {
     vec![
         inset_line(hsla(t.color.catchlight), 1.),
+        // Liquid glass catches light on its lower edge too, much fainter: the glass has depth, not just a lit top. It
+        // follows the catchlight, so on matte presets (Ink's is nearly clear) it vanishes.
+        inset_line(hsla(t.color.catchlight).opacity(0.35), -1.),
         BoxShadow {
             color: hsla(t.color.shadow).opacity(0.45),
             offset: point(px(0.), px(4.)),
@@ -175,9 +206,12 @@ pub fn glow(t: &Theme) -> Vec<BoxShadow> {
 }
 
 /// Layer 1 glass: the base tint, a shade lighter at the top edge where the catchlight sits.
+/// The sheen grows with the catchlight: PixelPerch's bright rim comes with a lit upper glass, a matte preset's faint
+/// one with barely any.
 pub fn glass_fill(t: &Theme) -> gpui::Background {
     let base = hsla(t.color.glass_base);
-    linear_gradient(180., linear_color_stop(mix(base, gpui::white(), 0.035), 0.), linear_color_stop(base, 1.))
+    let sheen = 0.035 + 0.12 * t.color.catchlight.alpha();
+    linear_gradient(180., linear_color_stop(mix(base, gpui::white(), sheen), 0.), linear_color_stop(base, 1.))
 }
 
 /// Layer 2 glass: denser and flat, so text over busy windows stays readable.

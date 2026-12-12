@@ -76,10 +76,13 @@ impl VolumeOsd {
                 let shell = win32::hwnd_of(window);
                 let occluded = shell.is_some_and(win32::desktop_occluded);
                 let taskbar = win32::explorer_taskbar_visible(shell);
+                // PixelPerch's island shows volume and brightness itself, in the bar where the pointer looks.
+                let island = crate::pixelperch::active(cx).is_some();
                 match event {
                     StoreEvent::Volume => {
                         if let Some(change) = volume
                             && should_show(&change, center_open, taskbar, occluded)
+                            && !island
                         {
                             this.show(Pill::Volume(change), cx);
                         }
@@ -97,6 +100,7 @@ impl VolumeOsd {
                     StoreEvent::Brightness => {
                         // The Control Center's own slider shows its changes; otherwise the same rules as volume.
                         if let Some(level) = brightness
+                            && !island
                             && !center_open
                             && !taskbar
                             && !occluded

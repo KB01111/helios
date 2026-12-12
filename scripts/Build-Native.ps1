@@ -11,7 +11,8 @@ up as optional content; without them Helios still runs and reports plugins as un
 Also runs cargo fmt --check, clippy with warnings as errors, and the Rust tests.
 
 .PARAMETER Desktop
-Builds the separate GPUI desktop workspace for the launcher MSIX.
+Builds the separate GPUI desktop workspace for the launcher MSIX, and PixelPerch (native/vendor/pixelperch, with
+--features helios), the top bar's dynamic island, copied beside helios-gpui-shell.exe.
 #>
 [CmdletBinding()]
 param([switch]$Check, [switch]$Desktop)
@@ -62,4 +63,14 @@ if ($Desktop) {
         Invoke-Cargo @('test', '--workspace', '--locked') $shell
     }
     Invoke-Cargo @('build', '--release', '--locked') $shell
+
+    $perch = Join-Path $native 'vendor\pixelperch'
+    if ($Check) {
+        # Both variants, as upstream asks: the Helios copy builds on the Store's.
+        Invoke-Cargo @('test', '--locked', '--features', 'helios') $perch
+        Invoke-Cargo @('test', '--locked') $perch
+    }
+    Invoke-Cargo @('build', '--release', '--locked', '--features', 'helios') $perch
+    Copy-Item (Join-Path $perch 'target\release\pixelperch.exe') (Join-Path $shell 'target\release\pixelperch.exe') -Force
+    Write-Host "PixelPerch: $(Join-Path $shell 'target\release\pixelperch.exe')"
 }

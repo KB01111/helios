@@ -23,7 +23,7 @@ use super::dock_preview::LiveThumbnail;
 use super::widgets::{MenuItem, MenuState, render_menu, tab_key, tooltip};
 use crate::glide::{self, Glide};
 use crate::store::{DockApp, Store, StoreEvent};
-use crate::theme::{ThemeGlobal, glass_fill, glass_shadow, glyph, hsla, icon, theme};
+use crate::theme::{ThemeGlobal, bar_theme, glass_fill, glass_shadow, glyph, hsla, icon};
 use crate::win32;
 
 /// One app's slot, and the artwork inside it at rest.
@@ -438,6 +438,9 @@ fn divider(t: &helios_theme::Theme) -> impl IntoElement {
     div().flex_none().mx(px(6.)).w(px(1.)).h(px(20.)).bg(hsla(t.color.divider))
 }
 
+/// PixelPerch's dock radius (`DOCK_RADIUS` in its `taskbar/bar.rs`).
+const PERCH_DOCK_RADIUS: f32 = 14.;
+
 /// The dock's corner radius: a little rounder than popovers, so the 56 px bar reads as one soft slab.
 fn dock_radius(t: &helios_theme::Theme) -> f32 {
     (t.metrics.popover_radius + 4.).min(t.metrics.dock_height / 2.)
@@ -593,7 +596,7 @@ impl Render for Dock {
             self.preview = None;
         }
         self.refresh_card(window, cx);
-        let t = theme(cx);
+        let t = bar_theme(cx);
         let accent_bright = hsla(t.color.accent_bright);
         let drawer_open = self.store.read(cx).drawer.is_some();
         let entries = self.store.read(cx).dock.clone();
@@ -846,6 +849,10 @@ impl Render for Dock {
                     .on_children_prepainted(move |bounds, _, _| *slots.borrow_mut() = bounds),
             );
         let card = self.render_card(window, &t, reveal, cx);
+        // With PixelPerch's island in the bar, the dock takes its dock's shape too: PixelPerch's 14 px radius, and as
+        // a notch it stands on the bottom edge with only its top corners round (the gap is in `dock_bottom_margin`).
+        let perch_notch = crate::pixelperch::active(cx).map(|look| look.dock.notch);
+        let radius = if perch_notch.is_some() { PERCH_DOCK_RADIUS } else { dock_radius(&t) };
         div()
             .relative()
             .flex()
@@ -856,11 +863,13 @@ impl Render for Dock {
             .pr(px(10.))
             .gap(px(2.))
             // One floating Layer 1 slab: the launcher, the apps, then the desktops.
-            .rounded(px(dock_radius(&t)))
             .bg(glass_fill(&t))
-            .border_1()
             .border_color(hsla(t.color.hairline))
             .shadow(glass_shadow(&t))
+            .map(|slab| match perch_notch {
+                Some(true) => slab.rounded_tl(px(radius)).rounded_tr(px(radius)).border_t_1().border_l_1().border_r_1(),
+                _ => slab.rounded(px(radius)).border_1(),
+            })
             .child(launcher)
             .child(divider(&t))
             .when(!entries.is_empty(), |this| this.child(rail))
