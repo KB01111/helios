@@ -171,6 +171,8 @@ pub struct App {
     caps_registered: bool,
     hotkeys: Hotkeys,
     refused: Refused,
+    /// Keys from the settings that Helios owns (`helios::owns`), told to the user once while they stay there.
+    helios_told: Vec<crate::window::hotkeys::Hotkey>,
     preview: Option<Preview>,
     picker: Option<Picker>,
     /// The screenshot waiting for the island to close is of the whole screen.
@@ -342,6 +344,7 @@ impl App {
             caps_registered: false,
             hotkeys: Hotkeys::default(),
             refused: Refused::default(),
+            helios_told: Vec::new(),
             preview: None,
             picker: None,
             shot_whole: false,
@@ -368,6 +371,9 @@ impl App {
         }
         app.apply_autostart();
         app.look_at_wallpaper(false);
+        // Helios waits for this file: it says this copy is up (it is also what the bar is drawn from), and until now
+        // it was written only when something changed.
+        crate::helios::publish(&app.island_theme(), &app.cfg.current);
         match update::finish() {
             Some(Finished::New) => app.note(GLYPH_UPDATE, tr("Updated"), &trf("This is PixelPerch {}", &[&env!("CARGO_PKG_VERSION")])),
             Some(Finished::Not) => app.push_popup(PopupKind::Error(tr("The update couldn't be put in place. Nothing has changed.").into())),
@@ -437,6 +443,7 @@ impl App {
     fn update_hotkeys(&mut self) {
         let hwnd = self.hwnd();
         let mut refused = Vec::new();
+        let mut owned = Vec::new();
         for job in JOBS {
             let has = |id| self.panels.iter().any(|p| p.id() == id);
             let key = match job {
@@ -444,10 +451,25 @@ impl App {
                 Job::Screenshot if has(PanelId::Tools) => self.cfg.current.screenshots.key,
                 _ => Default::default(),
             };
+            // With Helios, its keys stay its own, whatever the settings (or an older config.toml) say: the key is
+            // left unregistered, and the file is left as the user wrote it.
+            let key = if crate::helios::owns(key) {
+                owned.push(key);
+                Default::default()
+            } else {
+                key
+            };
             if !self.hotkeys.set(hwnd, job, key) {
                 refused.push(key);
             }
         }
+        let told = std::mem::take(&mut self.helios_told);
+        for key in &owned {
+            if !told.contains(key) {
+                self.push_popup(PopupKind::Error(trf("{} is taken by another app. Pick other keys in Settings, Tabs.", &[key])));
+            }
+        }
+        self.helios_told = owned;
         for key in self.refused.note(&refused) {
             self.push_popup(PopupKind::Error(trf("{} is taken by another app. Pick other keys in Settings, Tabs.", &[&key])));
         }

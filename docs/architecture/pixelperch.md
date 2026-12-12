@@ -34,12 +34,25 @@ Windows 11 written in Rust. Helios ships it as the middle of its top bar, and it
 - The shell starts it once its window is up, with `PIXELPERCH_DATA_DIR=<Helios data>\PixelPerch` and
   `HELIOS_SHELL_PID`, inside a job object that ends it with the shell (also after a shell crash: the restarted shell
   starts a new one).
-- A crash is restarted after 1, 2, 4, 8 and 16 s; after five quick failures the bar keeps its clock. An exit with code
-  0 after 10 s is the user's Quit (PixelPerch's tray menu) and is respected until the island is switched on again.
+- **Started is not ready.** The bar keeps its clock until this instance's own window is up and it has written its
+  look (`helios-look.json` newer than the start, so an earlier run's file or window does not count). That is looked
+  for every 100 ms for at most 10 s after a start, and not otherwise; once ready, its window is checked every 20 s
+  (a vanished window is the clock again, and the process is ended and restarted if it does not return in 10 s).
+- **Fallback.** A start that sticks or crashes before the island shows is tried three times (waits of 1 and 2 s); a
+  crash after it was up is restarted after 1, 2, 4, 8 and 16 s. Then the bar keeps its clock, and the shell's notice
+  line says why: hiding and showing the island in the Helios menu tries again. An exit with code 0 after 10 s is the
+  user's Quit (PixelPerch's tray menu) and is respected until the island is switched on again.
+- **The job.** A process Windows will not put in the shell's job object (which is what ends it after a shell crash) is
+  closed and waited for, not kept, and the bar keeps its clock.
 - Switching the island off, or quitting the shell, asks PixelPerch to quit as its own Quit and its updater do
   (`WM_APP_QUIT` to its window, so it takes its tray icon away and keeps its files), and the job ends what is left
   after 3 s (400 ms when the shell quits). The bar has its clock back at once. Each start is numbered, so a report
   from the previous run's supervisor (switched off and on quickly) is ignored.
+- **Helios's keys stay Helios's.** The shell hands the island `HELIOS_RESERVED_KEYS`: Quick Access as configured in
+  `shell-state.json` (Alt+Space unless the user chose another), the shell's own shortcuts (Ctrl+Space, Ctrl+Shift+F,
+  F11, Shift+F10, Return to Windows), the in-window fallbacks and the tiler's chords. The island does not register
+  these, whatever its saved `config.toml` says (it is read on every start and every reload, and left as the user wrote
+  it); it tells the user once. A PixelPerch installed on its own has no such list and is unchanged.
 - The island's events change only how the bar is composed (`views::recompose_theme`): theme.json is read again only
   when it changes on disk.
 - `HELIOS_PIXELPERCH=off` stops the shell from starting it; `HELIOS_PIXELPERCH=<path>` uses another build.

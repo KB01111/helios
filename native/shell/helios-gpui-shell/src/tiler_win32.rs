@@ -126,7 +126,7 @@ impl Drop for TilerThread {
 }
 
 /// The chords, as `RegisterHotKey` takes them, with the command each runs and its label.
-fn shortcuts() -> Vec<(u32, u32, Command, &'static str)> {
+pub(crate) fn shortcuts() -> Vec<(u32, u32, Command, &'static str)> {
     let base = (MOD_CONTROL | MOD_ALT | MOD_WIN).0;
     let shift = base | MOD_SHIFT.0;
     let arrows = [

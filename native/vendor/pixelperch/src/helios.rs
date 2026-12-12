@@ -51,6 +51,32 @@ pub fn is_shell_window(hwnd: HWND) -> bool {
     pid == shell
 }
 
+/// The chords Helios owns, from `HELIOS_RESERVED_KEYS`: `modifiers:key` pairs in hex (the numbers `RegisterHotKey`
+/// takes), comma separated, e.g. `1:20` for Alt+Space. Helios sets it when it starts the island, from its own
+/// settings, so it holds after a restart as well. Pairs that do not parse are left out.
+pub fn parse_reserved(text: &str) -> Vec<(u32, u16)> {
+    text.split(',')
+        .filter_map(|pair| {
+            let (mods, vk) = pair.trim().split_once(':')?;
+            Some((u32::from_str_radix(mods, 16).ok()?, u16::from_str_radix(vk, 16).ok()?))
+        })
+        .collect()
+}
+
+fn reserved() -> &'static [(u32, u16)] {
+    static KEYS: OnceLock<Vec<(u32, u16)>> = OnceLock::new();
+    KEYS.get_or_init(|| if HELIOS { std::env::var("HELIOS_RESERVED_KEYS").map(|v| parse_reserved(&v)).unwrap_or_default() } else { Vec::new() })
+}
+
+/// Whether Helios owns `key`. The user's `config.toml` is not touched: the key is only not registered.
+pub fn owns(key: crate::window::hotkeys::Hotkey) -> bool {
+    is_reserved(reserved(), key)
+}
+
+fn is_reserved(list: &[(u32, u16)], key: crate::window::hotkeys::Hotkey) -> bool {
+    key.chord().is_some_and(|chord| list.contains(&chord))
+}
+
 fn hex(c: Rgba) -> String {
     format!("#{:02X}{:02X}{:02X}{:02X}", c.0, c.1, c.2, c.3)
 }
@@ -127,6 +153,39 @@ mod tests {
     fn the_search_key_leaves_helios_its_alt_space() {
         let cfg = crate::config::parse("").unwrap();
         assert_eq!(cfg.search.key == crate::window::hotkeys::Hotkey::parse("off").unwrap(), HELIOS);
+    }
+
+    #[test]
+    fn reserved_keys_are_read_as_helios_writes_them() {
+        use crate::window::hotkeys::Hotkey;
+        let reserved = parse_reserved("1:20, 2:20,F:5A,nonsense,1:,:20");
+        assert_eq!(reserved, [(1, 0x20), (2, 0x20), (0xF, 0x5A)]);
+        // The chord of a key is what Windows is asked for: Alt+Space is `1:20`, Ctrl+Space `2:20`.
+        assert_eq!(Hotkey::parse("alt+space").unwrap().chord(), Some((1, 0x20)));
+        assert_eq!(Hotkey::parse("ctrl+space").unwrap().chord(), Some((2, 0x20)));
+        assert_eq!(Hotkey::parse("off").unwrap().chord(), None);
+    }
+
+    #[test]
+    fn a_saved_config_cannot_take_a_key_helios_owns() {
+        // An older config.toml, or one a user edited: its search key is Alt+Space, which Helios owns.
+        let cfg = crate::config::parse("[search]\nkey = \"alt+space\"\n[screenshots]\nkey = \"ctrl+printscreen\"\n").unwrap();
+        let reserved = parse_reserved("1:20,2:20");
+        assert!(is_reserved(&reserved, cfg.search.key));
+        // Its other keys, and keys Helios does not list, are the user's.
+        assert!(!is_reserved(&reserved, cfg.screenshots.key));
+        assert!(!is_reserved(&reserved, crate::window::hotkeys::Hotkey::parse("ctrl+shift+x").unwrap()));
+        assert!(!is_reserved(&reserved, crate::window::hotkeys::Hotkey::default()));
+        // Nothing is listed (standalone): nothing is owned.
+        assert!(!is_reserved(&[], cfg.search.key));
+    }
+
+    #[test]
+    fn standalone_and_unset_leave_every_key_alone() {
+        use crate::window::hotkeys::Hotkey;
+        // No `HELIOS_RESERVED_KEYS` here, and without the feature there never is one.
+        assert!(!owns(Hotkey::parse("alt+space").unwrap()));
+        assert!(!owns(Hotkey::default()));
     }
 
     #[test]
