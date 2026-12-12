@@ -2469,10 +2469,11 @@ impl Render for ControlCenter {
                         .when(has_sliders, |this| this.child(sliders))
                         .child(div().h(px(1.)).bg(hsla(t.color.divider)))
                         .child(links)
-                        // Drops in from the status cluster: a short fade and an 8 px slide, once per opening.
+                        // Drops in from the status cluster: a short fade and an 8 px slide, once per opening. Focus
+                        // and keys work from the first frame; only the panel's paint is eased.
                         .with_animation(
                             ElementId::NamedInteger("control-center-enter".into(), self.opened),
-                            Animation::new(Duration::from_millis(if win32::animations_enabled() { 180 } else { 1 }))
+                            Animation::new(Duration::from_millis(if win32::animations_enabled() { 150 } else { 1 }))
                                 .with_easing(ease_out_quint()),
                             |panel, delta| panel.opacity(delta).mt(px(-8. * (1. - delta))),
                         ),

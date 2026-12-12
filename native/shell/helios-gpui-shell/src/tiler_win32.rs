@@ -12,6 +12,10 @@
 //!   and focus is never stolen. Each move is checked 250 ms later.
 //!
 //! Hooks and hot keys exist only while tiling is on; turned off, the thread sleeps in `MsgWaitForMultipleObjects`.
+//!
+//! The overlay (`tile_overlay.rs`) lives on this thread too. While it glides or fades, the wait's timeout is one
+//! frame; at rest it adds nothing to the wait. Window moves during a drag are watched only for the dragged window's
+//! process, and only until the drag ends.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -44,20 +48,21 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::{ASSOCF_IS_PROTOCOL, ASSOCSTR_EXECUTABLE, AssocQueryStringW};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY,
-    EVENT_OBJECT_HIDE, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
-    EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW,
-    GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, GetWindowTextLengthW,
-    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, MSG, MsgWaitForMultipleObjects,
-    OBJID_WINDOW, PM_NOREMOVE, PM_REMOVE, PeekMessageW, PostThreadMessageW, QS_ALLINPUT, RegisterClassW,
-    SPI_SETWORKAREA, SW_RESTORE, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
-    SWP_NOOWNERZORDER, SWP_NOZORDER, SetForegroundWindow, SetWindowPlacement, SetWindowPos, ShowWindowAsync,
-    TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WINDOWPLACEMENT, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
-    WM_APP, WM_DISPLAYCHANGE, WM_HOTKEY, WM_QUIT, WM_SETTINGCHANGE, WM_USER, WNDCLASSW, WPF_RESTORETOMAXIMIZED,
-    WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZEBOX,
-    WS_THICKFRAME,
+    EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND,
+    EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART,
+    EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
+    GetWindowPlacement, GetWindowRect, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindow,
+    IsWindowVisible, IsZoomed, MSG, MsgWaitForMultipleObjects, OBJID_WINDOW, PM_NOREMOVE, PM_REMOVE, PeekMessageW,
+    PostThreadMessageW, QS_ALLINPUT, RegisterClassW, SPI_SETWORKAREA, SW_RESTORE, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED,
+    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, SetForegroundWindow, SetWindowPlacement,
+    SetWindowPos, ShowWindowAsync, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WINDOWPLACEMENT,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_DISPLAYCHANGE, WM_HOTKEY, WM_QUIT, WM_SETTINGCHANGE,
+    WM_USER, WNDCLASSW, WPF_RESTORETOMAXIMIZED, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_THICKFRAME,
 };
 use windows::core::{BOOL, PCWSTR, PWSTR, w};
 
+use crate::tile_overlay::Overlay;
 use crate::tiler::{Command, Desk, Display, Event, Status, Tiler};
 
 /// The mutex both tilers take; whoever holds it tiles.
@@ -173,6 +178,8 @@ unsafe extern "system" fn on_win_event(
         EVENT_OBJECT_DESTROY | EVENT_OBJECT_HIDE | EVENT_OBJECT_CLOAKED => Event::Gone(window),
         EVENT_SYSTEM_MINIMIZESTART => Event::Minimized(window),
         EVENT_SYSTEM_FOREGROUND => Event::Foreground(window),
+        EVENT_SYSTEM_MOVESIZESTART => Event::MoveSizeStart(window),
+        EVENT_OBJECT_LOCATIONCHANGE => Event::Moving(window),
         EVENT_SYSTEM_MOVESIZEEND => Event::MoveSizeEnd(window),
         _ => return,
     };
@@ -516,6 +523,15 @@ pub fn default_browser() -> Option<String> {
     (ok && !text.is_empty()).then_some(text)
 }
 
+enum DragWatch {
+    Hook(HWINEVENTHOOK),
+    SampleAt(Instant),
+    Gone,
+}
+
+/// Fallback only if the dragged window's location hook could not be installed.
+const DRAG_SAMPLE: Duration = Duration::from_millis(32);
+
 struct Session {
     tiler: Tiler,
     desk: Win32Desk,
@@ -529,6 +545,9 @@ struct Session {
     /// Layouts not yet on disk: kept until a write and rename both succeed, and retried on the next pump.
     unsaved: Option<String>,
     reports: UnboundedSender<Report>,
+    overlay: Overlay,
+    /// Location changes of the dragged window's process, only while a tile is dragged.
+    drag_watch: Option<(WindowId, DragWatch)>,
 }
 
 impl Session {
@@ -541,7 +560,7 @@ impl Session {
         unsafe {
             for (min, max, flags) in [
                 (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS),
-                (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS),
+                (EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS),
                 (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS),
                 (EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS),
                 (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS),
@@ -571,6 +590,8 @@ impl Session {
         self.desk.recording = Some(Vec::new());
         self.tiler.disable(&mut self.desk);
         let restores = self.desk.recording.take().unwrap_or_default();
+        self.show_cues();
+        self.stop_drag_watch();
         // The restores are posted (SWP_ASYNCWINDOWPOS). Wait, briefly, until they land before the mutex goes to the
         // hub, or the hub could record a Helios tile as a window's original placement.
         let deadline = Instant::now() + RESTORE_SETTLE;
@@ -596,6 +617,70 @@ impl Session {
         self.rechecks.clear();
         self.save();
         self.publish_status();
+    }
+
+    /// Watches the dragged window's moves until the drag ends, sampling only if the hook fails.
+    fn sync_drag_watch(&mut self) -> Option<Instant> {
+        let dragging = self.tiler.dragging();
+        if self.drag_watch.as_ref().map(|(window, _)| *window) != dragging {
+            self.stop_drag_watch();
+            if let Some(window) = dragging {
+                let pid = process_of(hwnd(window));
+                if pid == 0 {
+                    self.drag_watch = Some((window, DragWatch::Gone));
+                    return None;
+                }
+                // SAFETY: an out-of-context hook bound to this thread, removed in `stop_drag_watch`.
+                let hook = unsafe {
+                    SetWinEventHook(
+                        EVENT_OBJECT_LOCATIONCHANGE,
+                        EVENT_OBJECT_LOCATIONCHANGE,
+                        None,
+                        Some(on_win_event),
+                        pid,
+                        0,
+                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                    )
+                };
+                // There need not be another location event after the hook is installed.
+                self.tiler.handle(Event::Moving(window), &mut self.desk);
+                let watch = if hook.is_invalid() {
+                    DragWatch::SampleAt(Instant::now() + DRAG_SAMPLE)
+                } else {
+                    DragWatch::Hook(hook)
+                };
+                self.drag_watch = Some((window, watch));
+            }
+        }
+        if let Some((window, DragWatch::SampleAt(at))) = &mut self.drag_watch {
+            if *at <= Instant::now() {
+                if process_of(hwnd(*window)) == 0 {
+                    self.drag_watch = Some((*window, DragWatch::Gone));
+                    return None;
+                }
+                self.tiler.handle(Event::Moving(*window), &mut self.desk);
+                *at = Instant::now() + DRAG_SAMPLE;
+            }
+            return Some(*at);
+        }
+        None
+    }
+
+    fn stop_drag_watch(&mut self) {
+        if let Some((_, DragWatch::Hook(hook))) = self.drag_watch.take() {
+            // SAFETY: removing the hook `sync_drag_watch` installed on this thread.
+            unsafe {
+                let _ = UnhookWinEvent(hook);
+            }
+        }
+    }
+
+    /// Hands the tiler's cues to the overlay and draws it; returns when the overlay next needs a frame.
+    fn show_cues(&mut self) -> Option<Duration> {
+        for cue in self.tiler.take_cues() {
+            self.overlay.cue(cue);
+        }
+        self.overlay.tick()
     }
 
     /// Tells the Store (and through it the hub) when the tiling status changed.
@@ -631,6 +716,13 @@ impl Session {
         while let Some(event) = EVENTS.with(|events| events.borrow_mut().pop_front()) {
             match event {
                 Event::DisplaysChanged => self.displays_at = Some(now + DISPLAYS_SETTLE),
+                Event::MoveSizeStart(window) => {
+                    self.tiler.handle(event, &mut self.desk);
+                    if self.tiler.dragging() == Some(window) {
+                        // A new drag on the same window can arrive in the same batch as the previous end.
+                        self.stop_drag_watch();
+                    }
+                }
                 Event::Shown(window) => {
                     self.tiler.handle(event, &mut self.desk);
                     if self.tiler.active() && !self.tiler.tiled(window) {
@@ -660,7 +752,9 @@ impl Session {
         }
         self.save();
         self.publish_status();
-        [self.verify_at, self.displays_at, self.rechecks.iter().map(|(at, _)| *at).min()]
+        let drag_sample = self.sync_drag_watch();
+        let overlay = self.show_cues().map(|wait| Instant::now() + wait);
+        [self.verify_at, self.displays_at, self.rechecks.iter().map(|(at, _)| *at).min(), overlay, drag_sample]
             .into_iter()
             .flatten()
             .min()
@@ -703,6 +797,8 @@ fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox:
         saved_path,
         unsaved: None,
         reports,
+        overlay: Overlay::new(),
+        drag_watch: None,
     };
     // SAFETY: a named mutex this thread owns while tiling and releases on this same thread, and a hidden window
     // that only receives broadcasts; both are released before the thread ends.

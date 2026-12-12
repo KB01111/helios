@@ -16,6 +16,7 @@ mod edge;
 mod file_search;
 mod focus;
 mod fonts;
+mod glide;
 mod hdr;
 mod hotkey;
 mod icons;
@@ -36,6 +37,7 @@ mod store;
 mod system_search;
 mod takeover;
 mod theme;
+mod tile_overlay;
 mod tiler;
 mod tiler_win32;
 mod touch;
@@ -413,8 +415,10 @@ fn main() {
         // The settings the first theme is adapted to: the watcher below compares against these, not against a later
         // read, so a change between here and the watcher's start is still noticed.
         let initial_access = access::system();
+        let adapted = access::adapt(base.clone(), &initial_access);
+        tile_overlay::set_accent(adapted.color.accent_bright.to_rgba_u32() >> 8);
         cx.set_global(ThemeGlobal {
-            theme: Arc::new(access::adapt(base.clone(), &initial_access)),
+            theme: Arc::new(adapted),
             base: Arc::new(base),
             installed_fonts,
             path: theme_path.clone(),

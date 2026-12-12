@@ -126,6 +126,16 @@ GPUI is the way in to what you do every day; only deep settings start the WinUI 
   Command items stay in the hub, but their plugins are listed in `plugins`. The dock shows a dot per workspace after
   its apps; choosing one swaps the desktop's tiles for the workspace's items (installed apps keep their Start entry)
   and is remembered as `workspace` in `shell-state.json`. Desktop goes back to the pins.
+- **Switching workspaces** (`glide.rs`, `views/dock.rs`, `views/apps.rs`). The tiles and the dock's label change at
+  once; focus and content never wait for motion. The selected desktop's capsule glides to its new dot and the grid
+  slides 24 px in from the side it moved toward, both in 160 ms on the dock's decelerating curve. A switch during
+  the motion continues from where it is (`Glide::retarget`, `Glide::kick`), so quick switches back and forth never
+  queue. With Animation effects off the state changes in place. The dots keep fixed 24 px targets and the label a
+  fixed width, so hovering or focusing a dot (which names it there) never moves the dock. The selected desktop is a
+  wider capsule with its name in semibold, readable without color. In the row, only the selected dot is a Tab stop;
+  the arrow keys, Home and End switch desktops.
+- **An empty desktop or workspace** says so in one line and offers **Open an app** (All apps) and **Open Code
+  workspace**, as small chips where the tiles would be.
 - **Plugin widgets** (`plugins.rs`, `views/plugin_surface.rs`). The shell is a Helios Core client
   (`helios-desktop`, the per-user pipe, a 4 s timeout per call). It draws the declarative node trees plugins return
   on three surfaces: `dynamic_bar` pills in the top bar before the tray; the `island`, which a click on a pill opens
@@ -222,7 +232,7 @@ Besides Wi-Fi, Bluetooth, sound and brightness, two tiles change system state:
     (`IPolicyConfig::SetDefaultEndpoint` for every role) and the brightness slider. Since Windows 11 24H2 the
     network list needs location access for desktop apps; without it the panel says so and still shows the connected
     network. `HELIOS_SHELL_OPEN=wifi` opens it with the Wi-Fi panel showing.
-  - The bar's status cluster opens the Helios Control Center (which drops in with a 180 ms fade and slide), not
+  - The bar's status cluster opens the Helios Control Center (which drops in with a 150 ms fade and slide), not
     Explorer's, which does not exist in Xbox mode.
 - **Window:**
   - As the desktop it is fullscreen, frameless, `WS_EX_TOOLWINDOW` (not in Alt+Tab or the taskbar), with no DWM border and square corners.
@@ -374,6 +384,16 @@ crate; `tiler.rs` is the controller and `tiler_win32.rs` runs it on its own thre
   refuses twice floats; there is no retry loop. If you move or resize a window yourself, Helios forgets its
   original placement; on Stop tiling it restores only the windows that are still where it put them.
 - **Drag:** dropping a tile on another swaps them, also across displays; dropping it anywhere else snaps it back.
+- **Overlay** (`tile_overlay.rs`, on the tiler thread). Helios animates its own layer, never the apps' windows: each
+  window is still placed once, when the layout is decided. After a tiling shortcut a 2 px accent frame glides to the
+  focused tile (150 ms), holds 650 ms and fades. While a tile is dragged, a 3 px marker with a faint fill shows the
+  tile it will swap with, or a quieter outline on its own tile where it will snap back; on the drop the frame takes
+  over from the marker. Window moves are watched only during a drag and only for the dragged window's process
+  (`EVENT_OBJECT_LOCATIONCHANGE`). The overlay is four click-through, topmost layered tool windows per marker: it
+  never takes focus or appears in Alt+Tab, and while it moves the thread's wait times out once a frame; at rest it
+  adds no wakeups. Animation effects off: it appears and disappears in place. A contrast theme draws it in the
+  system Highlight color without the fill; Transparency effects off drops the fill. A full-screen game clears it at
+  once, like it pauses tiling.
 - **Layouts persist** in `tiling-layouts.json`, keyed by workspace and display (the monitor's device interface name,
   not its position). Slots are app identities, never window handles. When a display disappears, its windows move to
   the primary display; when a saved display is missing, the workspace's most recent layout is used.
@@ -456,7 +476,7 @@ palette and Quick Access hand off to Windows-owned surfaces rather than imitatin
 - **Margins:** 24 px at the sides and 20 px at the top.
 - **Top bar:** one 32 px Layer 1 glass rail across the full width. Left: the Helios menu and the Work / Play / Games pills (the indicator slides in 180 ms). Center: the clock and date in mono figures. Right: the performance readout when shown, the status cluster (network, sound, battery) that opens the Control Center, and Power.
 - **Control Center** (`views/control_center.rs`, system side in `quick.rs`): Wi-Fi, a Bluetooth toggle (WinRT `Windows.Devices.Radios`), the Helios window mode and G-Helper on ASUS laptops (found running, from a Start menu shortcut or in the usual folders; opened from its own folder so a tray copy shows its window). Sound (Core Audio endpoint volume and mute) and brightness (WMI, built-in panels only) sliders, and links into Windows Settings. Values are read on worker threads each time it opens. Every tile, slider and link is a focus stop: Tab and Shift+Tab cycle inside the panel, arrows move between controls and change a focused slider by one 5 % segment (Page Up/Down four, Home/End off/full), Enter or Space presses a tile, and Escape closes it and returns focus to where it was (or to the app Quick Access was summoned from). Opened from the dock it focuses the first tile; from Quick Access's Sound command, the volume slider.
-- **Dock:** a floating Layer 1 glass pill with the popover radius (16 px), running dots under open apps (the focused one in the accent), and restrained magnification (at most 1.25× with a 4 px lift).
+- **Dock:** a floating Layer 1 glass pill with the popover radius (16 px), running dots under open apps (the focused one in the accent), and restrained magnification (at most 1.18× with a 3 px lift on the artwork, one shared 160 ms motion for the whole row, click targets fixed).
 - **Body:** the desktop icons on the left; the widget canvas on the right, as many whole 164 px cells (12 px gaps) as fit about a third of the width and the height above the dock.
 - **Dock clearance:** everything above the dock reserves `dockHeight + dockBottomMargin + dockClearance` (60 + 24 + 28 px), so no card or tile is ever drawn behind it. The grid scrolls inside that space; widgets that do not fit wait off the canvas (Edit mode names them) until there is room.
 - **Scaling:** all sizes are logical pixels, which GPUI scales by the monitor's DPI.
