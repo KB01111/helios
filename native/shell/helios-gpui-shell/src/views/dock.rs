@@ -489,6 +489,9 @@ impl Dock {
         let lit = hsla(t.color.text_primary);
         let dots = choices.into_iter().enumerate().map(|(index, (id, name))| {
             let selected = index == active;
+            if self.desktop_focus[index].tab_stop != selected {
+                self.desktop_focus[index] = self.desktop_focus[index].clone().tab_stop(selected);
+            }
             let select = self.store.clone();
             let group = SharedString::from(format!("desktop-dot-{index}"));
             div()
@@ -500,8 +503,6 @@ impl Dock {
                 .aria_position_in_set(index + 1)
                 .aria_size_of_set(count)
                 .track_focus(&self.desktop_focus[index])
-                .tab_index(0)
-                .tab_stop(selected)
                 // A 24 × 32 target around a 6 px mark: easy to hit, quiet to look at.
                 .h(px(32.))
                 .w(px(DESKTOP_SLOT))

@@ -523,6 +523,15 @@ pub fn default_browser() -> Option<String> {
     (ok && !text.is_empty()).then_some(text)
 }
 
+enum DragWatch {
+    Hook(HWINEVENTHOOK),
+    SampleAt(Instant),
+    Gone,
+}
+
+/// Fallback only if the dragged window's location hook could not be installed.
+const DRAG_SAMPLE: Duration = Duration::from_millis(32);
+
 struct Session {
     tiler: Tiler,
     desk: Win32Desk,
@@ -538,7 +547,7 @@ struct Session {
     reports: UnboundedSender<Report>,
     overlay: Overlay,
     /// Location changes of the dragged window's process, only while a tile is dragged.
-    drag_hook: Option<HWINEVENTHOOK>,
+    drag_watch: Option<(WindowId, DragWatch)>,
 }
 
 impl Session {
@@ -581,6 +590,8 @@ impl Session {
         self.desk.recording = Some(Vec::new());
         self.tiler.disable(&mut self.desk);
         let restores = self.desk.recording.take().unwrap_or_default();
+        self.show_cues();
+        self.stop_drag_watch();
         // The restores are posted (SWP_ASYNCWINDOWPOS). Wait, briefly, until they land before the mutex goes to the
         // hub, or the hub could record a Helios tile as a window's original placement.
         let deadline = Instant::now() + RESTORE_SETTLE;
@@ -600,8 +611,6 @@ impl Session {
                 let _ = UnregisterHotKey(None, id);
             }
         }
-        self.unhook_drag();
-        self.show_cues();
         EVENTS.with(|events| events.borrow_mut().clear());
         self.verify_at = None;
         self.displays_at = None;
@@ -610,35 +619,56 @@ impl Session {
         self.publish_status();
     }
 
-    /// Watches the dragged window's moves while a tile is dragged, and stops when the drag ends.
-    fn sync_drag_hook(&mut self) {
-        match (self.tiler.dragging(), self.drag_hook) {
-            (Some(window), None) => {
+    /// Watches the dragged window's moves until the drag ends, sampling only if the hook fails.
+    fn sync_drag_watch(&mut self) -> Option<Instant> {
+        let dragging = self.tiler.dragging();
+        if self.drag_watch.as_ref().map(|(window, _)| *window) != dragging {
+            self.stop_drag_watch();
+            if let Some(window) = dragging {
                 let pid = process_of(hwnd(window));
-                if pid != 0 {
-                    // SAFETY: an out-of-context hook bound to this thread, removed in `unhook_drag`.
-                    let hook = unsafe {
-                        SetWinEventHook(
-                            EVENT_OBJECT_LOCATIONCHANGE,
-                            EVENT_OBJECT_LOCATIONCHANGE,
-                            None,
-                            Some(on_win_event),
-                            pid,
-                            0,
-                            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
-                        )
-                    };
-                    self.drag_hook = (!hook.is_invalid()).then_some(hook);
+                if pid == 0 {
+                    self.drag_watch = Some((window, DragWatch::Gone));
+                    return None;
                 }
+                // SAFETY: an out-of-context hook bound to this thread, removed in `stop_drag_watch`.
+                let hook = unsafe {
+                    SetWinEventHook(
+                        EVENT_OBJECT_LOCATIONCHANGE,
+                        EVENT_OBJECT_LOCATIONCHANGE,
+                        None,
+                        Some(on_win_event),
+                        pid,
+                        0,
+                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                    )
+                };
+                // There need not be another location event after the hook is installed.
+                self.tiler.handle(Event::Moving(window), &mut self.desk);
+                let watch = if hook.is_invalid() {
+                    DragWatch::SampleAt(Instant::now() + DRAG_SAMPLE)
+                } else {
+                    DragWatch::Hook(hook)
+                };
+                self.drag_watch = Some((window, watch));
             }
-            (None, Some(_)) => self.unhook_drag(),
-            _ => {}
         }
+        if let Some((window, DragWatch::SampleAt(at))) = &mut self.drag_watch {
+            if *at <= Instant::now() {
+                if process_of(hwnd(*window)) == 0 {
+                    self.drag_watch = Some((*window, DragWatch::Gone));
+                    return None;
+                }
+                self.tiler.handle(Event::Moving(*window), &mut self.desk);
+                *at = Instant::now() + DRAG_SAMPLE;
+            }
+            return Some(*at);
+        }
+        None
     }
 
-    fn unhook_drag(&mut self) {
-        if let Some(hook) = self.drag_hook.take() {
-            // SAFETY: removing the hook `sync_drag_hook` installed on this thread.
+    fn stop_drag_watch(&mut self) {
+        if let Some((_, DragWatch::Hook(hook))) = self.drag_watch.take() {
+            // SAFETY: removing the hook `sync_drag_watch` installed on this thread.
             unsafe {
                 let _ = UnhookWinEvent(hook);
             }
@@ -686,6 +716,13 @@ impl Session {
         while let Some(event) = EVENTS.with(|events| events.borrow_mut().pop_front()) {
             match event {
                 Event::DisplaysChanged => self.displays_at = Some(now + DISPLAYS_SETTLE),
+                Event::MoveSizeStart(window) => {
+                    self.tiler.handle(event, &mut self.desk);
+                    if self.tiler.dragging() == Some(window) {
+                        // A new drag on the same window can arrive in the same batch as the previous end.
+                        self.stop_drag_watch();
+                    }
+                }
                 Event::Shown(window) => {
                     self.tiler.handle(event, &mut self.desk);
                     if self.tiler.active() && !self.tiler.tiled(window) {
@@ -715,9 +752,9 @@ impl Session {
         }
         self.save();
         self.publish_status();
-        self.sync_drag_hook();
+        let drag_sample = self.sync_drag_watch();
         let overlay = self.show_cues().map(|wait| Instant::now() + wait);
-        [self.verify_at, self.displays_at, self.rechecks.iter().map(|(at, _)| *at).min(), overlay]
+        [self.verify_at, self.displays_at, self.rechecks.iter().map(|(at, _)| *at).min(), overlay, drag_sample]
             .into_iter()
             .flatten()
             .min()
@@ -761,7 +798,7 @@ fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox:
         unsaved: None,
         reports,
         overlay: Overlay::new(),
-        drag_hook: None,
+        drag_watch: None,
     };
     // SAFETY: a named mutex this thread owns while tiling and releases on this same thread, and a hidden window
     // that only receives broadcasts; both are released before the thread ends.

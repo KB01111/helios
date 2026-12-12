@@ -115,11 +115,13 @@ struct Space {
     /// The saved-layout name: `desktop`, or a template id once one is applied.
     name: String,
     dirty: bool,
+    /// The display geometry used to arrange the current tiles.
+    display: Option<Display>,
 }
 
 impl Space {
     fn new() -> Self {
-        Self { tiles: Workspace::new(Layout::Master), name: DEFAULT_WORKSPACE.into(), dirty: true }
+        Self { tiles: Workspace::new(Layout::Master), name: DEFAULT_WORKSPACE.into(), dirty: true, display: None }
     }
 }
 
@@ -145,7 +147,7 @@ pub struct Tiler {
     pub roles: Vec<(Role, Option<String>)>,
     /// The tile being dragged, and the last drop target shown for it.
     dragging: Option<WindowId>,
-    drag_target: Option<(Rect, bool)>,
+    drag_target: Option<Cue>,
     /// What the overlay should show next; drained by the Win32 side.
     cues: Vec<Cue>,
 }
@@ -192,7 +194,7 @@ impl Tiler {
     }
 
     /// Flashes the focus frame on `window`'s tile, where the last arrange put it. Never while paused.
-    fn cue_focus(&mut self, window: WindowId, desk: &impl Desk) {
+    fn cue_focus(&mut self, window: WindowId, desk: &impl Desk, dropped: bool) {
         if self.paused {
             return;
         }
@@ -201,7 +203,7 @@ impl Tiler {
             return;
         };
         let scale = desk.displays().into_iter().find(|d| d.key == key).map_or(1., |d| d.scale);
-        self.cues.push(Cue::Focus { rect, scale });
+        self.cues.push(if dropped { Cue::Drop { rect, scale } } else { Cue::Focus { rect, scale } });
     }
 
     /// Where the dragged window would land now: the tile under its center (a swap) or its own tile (back).
@@ -210,21 +212,50 @@ impl Tiler {
             return;
         }
         let Some(frame) = desk.frame(window) else { return };
-        let (x, y) = (frame.x + frame.width / 2, frame.y + frame.height / 2);
-        let over = self.spaces.iter().find_map(|(key, s)| {
-            let other = s.tiles.window_at(x, y, Some(window))?;
-            Some((key.clone(), s.tiles.tile(other)?, true))
-        });
-        let target = over.or_else(|| {
-            self.spaces.iter().find_map(|(key, s)| s.tiles.tile(window).map(|rect| (key.clone(), rect, false)))
-        });
-        let Some((key, rect, swap)) = target else { return };
-        if self.drag_target == Some((rect, swap)) {
-            return;
+        let Some(from) = self.space_of(window) else { return };
+        let target = self.drop_target(window, frame);
+        let (rect, scale, swap) = if let Some((to, other)) = target {
+            let space = &self.spaces[to];
+            let Some(display) = &space.display else { return };
+            let tiles = &space.tiles;
+            let rect = if tiles.fullscreen().is_none() {
+                // Without fullscreen, the swap simply replaces the occupant of the same slot.
+                tiles.tile(other)
+            } else {
+                // Fullscreen belongs to a window, not its slot. Run the same swap and placement rules as the drop.
+                let mut tiles = tiles.clone();
+                if from == to {
+                    tiles.swap(window, other);
+                } else {
+                    Self::replace_tile(&mut tiles, other, window);
+                }
+                let (inner, outer) = policy::gap_pixels(&self.gaps, display.scale);
+                tiles.arrange(display.work_area, inner, outer);
+                tiles.tile(window)
+            };
+            let Some(rect) = rect else { return };
+            (rect, display.scale, true)
+        } else {
+            let space = &self.spaces[from];
+            let Some(rect) = space.tiles.tile(window) else { return };
+            (rect, space.display.as_ref().map_or(1., |d| d.scale), false)
+        };
+        let cue = Cue::Target { rect, scale, swap };
+        if self.drag_target != Some(cue) {
+            self.drag_target = Some(cue);
+            self.cues.push(cue);
         }
-        self.drag_target = Some((rect, swap));
-        let scale = desk.displays().into_iter().find(|d| d.key == key).map_or(1., |d| d.scale);
-        self.cues.push(Cue::Target { rect, scale, swap });
+    }
+
+    fn drop_target(&self, window: WindowId, frame: Rect) -> Option<(&str, WindowId)> {
+        let (x, y) = (frame.x + frame.width / 2, frame.y + frame.height / 2);
+        self.spaces.iter().find_map(|(key, s)| s.tiles.window_at(x, y, Some(window)).map(|other| (key.as_str(), other)))
+    }
+
+    fn replace_tile(tiles: &mut Workspace, outgoing: WindowId, incoming: WindowId) {
+        tiles.add(incoming);
+        tiles.swap(outgoing, incoming);
+        tiles.remove(outgoing);
     }
 
     fn end_drag(&mut self) {
@@ -363,6 +394,9 @@ impl Tiler {
                 removed = true;
             }
         }
+        if removed && self.dragging == Some(window) {
+            self.end_drag();
+        }
         removed
     }
 
@@ -390,9 +424,6 @@ impl Tiler {
                 }
             }
             Event::Gone(window) => {
-                if self.dragging == Some(window) {
-                    self.end_drag();
-                }
                 self.remove(window);
                 self.floating.remove(&window);
                 self.journal.forget(window);
@@ -431,17 +462,17 @@ impl Tiler {
             }
             Event::MoveSizeEnd(window) => {
                 let dragged = self.dragging == Some(window);
-                self.end_drag();
-                self.dropped(window, desk);
                 if dragged {
+                    self.end_drag();
                     refocus = Some(window);
                 }
+                self.dropped(window, desk);
             }
             Event::DisplaysChanged => self.displays_changed(desk),
         }
         self.arrange(desk);
         if let Some(window) = refocus {
-            self.cue_focus(window, desk);
+            self.cue_focus(window, desk, true);
         }
     }
 
@@ -457,11 +488,7 @@ impl Tiler {
             }
             return;
         };
-        let (x, y) = (frame.x + frame.width / 2, frame.y + frame.height / 2);
-        let target = self
-            .spaces
-            .iter()
-            .find_map(|(key, s)| s.tiles.window_at(x, y, Some(window)).map(|other| (key.clone(), other)));
+        let target = self.drop_target(window, frame).map(|(key, other)| (key.to_owned(), other));
         match target {
             Some((to, other)) if to == from => {
                 let space = self.spaces.get_mut(&from).expect("space");
@@ -473,14 +500,10 @@ impl Tiler {
             Some((to, other)) => {
                 // Across displays: each takes the other's place.
                 let a = self.spaces.get_mut(&from).expect("space");
-                a.tiles.add(other);
-                a.tiles.swap(window, other);
-                a.tiles.remove(window);
+                Self::replace_tile(&mut a.tiles, window, other);
                 a.dirty = true;
                 let b = self.spaces.get_mut(&to).expect("space");
-                b.tiles.add(window);
-                b.tiles.swap(other, window);
-                b.tiles.remove(other);
+                Self::replace_tile(&mut b.tiles, other, window);
                 b.dirty = true;
                 self.journal.unsettle(other);
             }
@@ -541,8 +564,8 @@ impl Tiler {
             Command::Focus(direction) => {
                 if let (Some(window), Some(key)) = (foreground, &key) {
                     let space = self.spaces.get_mut(key).expect("space");
-                    space.tiles.focus(window);
                     let fullscreen = space.tiles.fullscreen();
+                    space.tiles.focus(window);
                     let next = space.tiles.neighbor(direction);
                     if let Some(next) = next {
                         space.tiles.focus(next);
@@ -552,7 +575,7 @@ impl Tiler {
                         space.dirty = true;
                         self.arrange(desk);
                     }
-                    self.cue_focus(next.unwrap_or(window), desk);
+                    self.cue_focus(next.unwrap_or(window), desk, false);
                 }
                 return None;
             }
@@ -621,7 +644,7 @@ impl Tiler {
         self.arrange(desk);
         // The frame shows which tile the shortcut acted on, where it now is.
         if let Some(window) = foreground.filter(|&w| self.tiled(w)) {
-            self.cue_focus(window, desk);
+            self.cue_focus(window, desk, false);
         }
         notice
     }
@@ -663,6 +686,7 @@ impl Tiler {
         }
         let displays = desk.displays();
         let keys: Vec<String> = self.spaces.iter().filter(|(_, s)| s.dirty).map(|(k, _)| k.clone()).collect();
+        let mut arranged = false;
         for key in keys {
             let Some(display) = displays.iter().find(|d| d.key == key) else {
                 continue;
@@ -670,10 +694,13 @@ impl Tiler {
             let (inner, outer) = policy::gap_pixels(&self.gaps, display.scale);
             let space = self.spaces.get_mut(&key).expect("space");
             space.dirty = false;
+            space.display = Some(display.clone());
+            arranged = true;
             for placement in space.tiles.arrange(display.work_area, inner, outer) {
                 let window = placement.window;
                 // Already sent there and not checked yet: sending again would spend its retry before the first check.
-                if !self.journal.should_move(window, placement.rect)
+                if self.dragging == Some(window)
+                    || !self.journal.should_move(window, placement.rect)
                     || self.journal.outstanding(window) == Some(placement.rect)
                 {
                     continue;
@@ -695,6 +722,9 @@ impl Tiler {
                 }
             }
         }
+        if arranged && let Some(window) = self.dragging {
+            self.drag_moved(window, desk);
+        }
     }
 
     /// Checks windows sent somewhere since the last call: re-sends a move once to a window that missed it, and floats
@@ -706,6 +736,9 @@ impl Tiler {
         }
         let mut notice = None;
         for window in std::mem::take(&mut self.pending) {
+            if self.dragging == Some(window) {
+                continue;
+            }
             let Some(frame) = desk.frame(window) else {
                 continue;
             };
@@ -1125,8 +1158,67 @@ mod tests {
         // Dropped: they swap, and the frame lands on the dragged window's new tile.
         tiler.handle(Event::MoveSizeEnd(1), &mut desk);
         assert_eq!((desk.frame_of(1), desk.frame_of(2)), (right, left));
-        assert_eq!(tiler.take_cues(), vec![Cue::EndDrag, Cue::Focus { rect: right, scale: 1.0 }]);
+        assert_eq!(tiler.take_cues(), vec![Cue::EndDrag, Cue::Drop { rect: right, scale: 1.0 }]);
         assert_eq!(tiler.dragging(), None);
+    }
+
+    #[test]
+    fn fullscreen_drag_preview_matches_the_placement_after_a_swap() {
+        for fullscreen in [1, 2] {
+            let mut desk = FakeDesk::new();
+            desk.open(1, "a.exe");
+            desk.open(2, "b.exe");
+            let mut tiler = tiler();
+            tiler.enable(&mut desk);
+            tiler.verify(&mut desk);
+            let right_slot = desk.frame_of(2);
+            desk.foreground = Some(fullscreen);
+            tiler.command(Command::Fullscreen, &mut desk);
+            tiler.verify(&mut desk);
+            tiler.take_cues();
+
+            tiler.handle(Event::MoveSizeStart(1), &mut desk);
+            desk.frames.insert(1, right_slot);
+            tiler.handle(Event::Moving(1), &mut desk);
+            let expected = if fullscreen == 1 { MAIN } else { right_slot };
+            assert_eq!(tiler.take_cues(), vec![Cue::Target { rect: expected, scale: 1.0, swap: true }]);
+            tiler.handle(Event::MoveSizeEnd(1), &mut desk);
+            assert_eq!(desk.frame_of(1), expected);
+        }
+    }
+
+    #[test]
+    fn removing_another_tile_refreshes_the_preview_without_a_move_event() {
+        for toggle_float in [false, true] {
+            let mut desk = FakeDesk::new();
+            desk.open(1, "a.exe");
+            desk.open(2, "b.exe");
+            let mut tiler = tiler();
+            tiler.enable(&mut desk);
+            tiler.verify(&mut desk);
+            tiler.handle(Event::MoveSizeStart(1), &mut desk);
+            let dragged_frame = Rect::new(1200, 200, 640, 480);
+            desk.frames.insert(1, dragged_frame);
+            tiler.handle(Event::Moving(1), &mut desk);
+            assert!(matches!(tiler.take_cues().as_slice(), [Cue::Target { swap: true, .. }]));
+
+            if toggle_float {
+                desk.foreground = Some(2);
+                tiler.command(Command::ToggleFloat, &mut desk);
+            } else {
+                tiler.handle(Event::Gone(2), &mut desk);
+            }
+            assert_eq!(tiler.dragging(), Some(1));
+            assert_eq!(desk.frame_of(1), dragged_frame);
+            assert_eq!(tiler.take_cues(), vec![Cue::Target { rect: MAIN, scale: 1.0, swap: false }]);
+            tiler.handle(Event::Moving(1), &mut desk);
+            assert!(tiler.take_cues().is_empty());
+
+            desk.foreground = Some(1);
+            tiler.command(Command::ToggleFloat, &mut desk);
+            assert_eq!(tiler.dragging(), None);
+            assert_eq!(tiler.take_cues(), vec![Cue::EndDrag]);
+        }
     }
 
     #[test]
