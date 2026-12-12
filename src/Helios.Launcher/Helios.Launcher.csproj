@@ -50,6 +50,8 @@
     <HeliosPlugins>$(MSBuildThisFileDirectory)..\..\plugins\</HeliosPlugins>
     <HeliosDesktopExe Condition="'$(HeliosDesktopExe)' == ''">$(MSBuildThisFileDirectory)..\..\native\shell\target\release\helios-gpui-shell.exe</HeliosDesktopExe>
     <HeliosGuardExe Condition="'$(HeliosGuardExe)' == ''">$([System.IO.Path]::GetDirectoryName('$(HeliosDesktopExe)'))\helios-guard.exe</HeliosGuardExe>
+    <!-- PixelPerch, the top bar's dynamic island (native/vendor/pixelperch, copied there by Build-Native.ps1 -Desktop). -->
+    <HeliosPixelPerchExe Condition="'$(HeliosPixelPerchExe)' == ''">$([System.IO.Path]::GetDirectoryName('$(HeliosDesktopExe)'))\pixelperch.exe</HeliosPixelPerchExe>
   </PropertyGroup>
   <ItemGroup>
     <Content Include="$(HeliosNativeOut)helios-core.exe" Link="HeliosCore\helios-core.exe" CopyToOutputDirectory="PreserveNewest"
@@ -58,6 +60,8 @@
              Condition="Exists('$(HeliosDesktopExe)')" />
     <Content Include="$(HeliosGuardExe)" Link="HeliosDesktop\helios-guard.exe" CopyToOutputDirectory="PreserveNewest"
              Condition="Exists('$(HeliosGuardExe)')" />
+    <Content Include="$(HeliosPixelPerchExe)" Link="HeliosDesktop\pixelperch.exe" CopyToOutputDirectory="PreserveNewest"
+             Condition="Exists('$(HeliosPixelPerchExe)')" />
     <Content Include="$(HeliosPlugins)focus\plugin.wasm" Link="Plugins\focus\plugin.wasm" CopyToOutputDirectory="PreserveNewest"
              Condition="Exists('$(HeliosPlugins)focus\plugin.wasm')" />
     <Content Include="$(HeliosPlugins)focus\helios-plugin.toml" Link="Plugins\focus\helios-plugin.toml" CopyToOutputDirectory="PreserveNewest"

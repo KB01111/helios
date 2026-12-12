@@ -71,6 +71,8 @@ pub enum StoreEvent {
     Keyboard,
     /// The notification-area icons changed, or the Helios tray engaged or let go (see [`Store::tray`]).
     Tray,
+    /// The desktop switched to another workspace (emitted with `Apps`); [`Store::workspace_step`] says which way.
+    Workspace,
 }
 
 /// Where the Control Center puts keyboard focus when something else opens it.
@@ -148,6 +150,8 @@ pub struct Store {
     pub projects: Vec<Project>,
     /// The hub's workspaces, the desktops in the dock (empty without the hub's snapshot).
     pub workspaces: Vec<SharedWorkspace>,
+    /// The direction of the last workspace switch in the dock's order: -1 to the left, 1 to the right.
+    pub workspace_step: i8,
     project_read: u64,
     shared_projects_loaded: bool,
     pub coding_app: Option<CodingApp>,
@@ -370,6 +374,7 @@ impl Store {
             tiling_revision: 0,
             projects: Vec::new(),
             workspaces: Vec::new(),
+            workspace_step: 0,
             project_read: 0,
             shared_projects_loaded: false,
             coding_app: None,
@@ -511,10 +516,20 @@ impl Store {
     /// Shows a workspace's items on the desktop (`None`: the apps pinned to the desktop).
     pub fn set_workspace(&mut self, id: Option<String>, cx: &mut Context<Self>) {
         if self.state.workspace != id {
+            let from = self.workspace_index(self.active_workspace().map(|w| w.id.as_str()));
+            let to = self.workspace_index(id.as_deref());
+            self.workspace_step = if to >= from { 1 } else { -1 };
             self.state.workspace = id;
             self.save();
+            // The content changes now; the views only animate the change.
             cx.emit(StoreEvent::Apps);
+            cx.emit(StoreEvent::Workspace);
         }
+    }
+
+    /// Where a desktop sits in the dock's row: Desktop (`None`) first, then the hub's workspaces in order.
+    pub fn workspace_index(&self, id: Option<&str>) -> usize {
+        id.and_then(|id| self.workspaces.iter().position(|w| w.id == id)).map_or(0, |index| index + 1)
     }
 
     /// Apps for the Quick launch widget: the dock's pins first, then the desktop's, without repeats.
@@ -568,6 +583,14 @@ impl Store {
             cx.emit(StoreEvent::Hub);
         }
         self.set_mode(mode, cx);
+    }
+
+    /// Turns PixelPerch's island on or off; off, the bar shows its own clock again.
+    pub fn toggle_island(&mut self, cx: &mut Context<Self>) {
+        self.state.island = !self.state.island;
+        self.save();
+        crate::pixelperch::set_enabled(self.state.island, cx);
+        cx.emit(StoreEvent::Telemetry);
     }
 
     pub fn toggle_telemetry(&mut self, cx: &mut Context<Self>) {

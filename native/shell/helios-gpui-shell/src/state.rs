@@ -117,6 +117,8 @@ pub struct ShellState {
     /// Hide Explorer's taskbar and keep maximized apps between the Helios bar and dock while the shell is the
     /// full-screen desktop (see `takeover.rs`).
     pub replace_taskbar: bool,
+    /// PixelPerch's dynamic island in the middle of the top bar (`pixelperch.rs`). On by default.
+    pub island: bool,
     /// Failed takeover starts in a row; at `takeover::MAX_FAILED_STARTS` the takeover turns itself off.
     pub takeover_failures: u8,
     /// Helios Desktop tiles app windows itself (`tiler.rs`), with or without the hub. Off by default.
@@ -152,6 +154,7 @@ impl Default for ShellState {
             win_key: crate::winkey::WinKeyMode::default(),
             tray_icons: crate::tray::TrayMode::default(),
             replace_taskbar: false,
+            island: true,
             takeover_failures: 0,
             tiling: false,
             tiling_gaps: "small".into(),

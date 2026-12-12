@@ -75,6 +75,16 @@ jobs:
       - name: Release build
         working-directory: native/shell
         run: cargo build --release --locked
+      # PixelPerch, the top bar's dynamic island: its own crate (native/vendor/pixelperch), tested in both variants
+      # and built with --features helios beside the shell, where the shell and the package pick it up.
+      - name: PixelPerch tests and build
+        working-directory: native/vendor/pixelperch
+        shell: pwsh
+        run: |
+          cargo test --locked --features helios
+          cargo test --locked
+          cargo build --release --locked --features helios
+          Copy-Item target/release/pixelperch.exe ../../shell/target/release/pixelperch.exe -Force
       - name: Idle and start budgets
         shell: pwsh
         run: |

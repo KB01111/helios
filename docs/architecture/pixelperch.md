@@ -1,0 +1,108 @@
+# PixelPerch: the top bar's dynamic island, and the default look
+
+[PixelPerch](https://github.com/Rover1218/PixelPerch) (MIT, by Rover1218) is a Dynamic-Island-style notch for
+Windows 11 written in Rust. Helios ships it as the middle of its top bar, and its look is Helios's default theme.
+
+## What the user sees
+
+- **The bar.** While the Helios desktop fills the screen, the top bar is three pills of one family: the Helios menu and
+  Work / Play / Games on the left, PixelPerch's island in the middle (the closed island shows the time, so the bar's
+  own clock steps aside), and the tray, notifications, status cluster and Power on the right. The side pills take the
+  island's height, radius, shape (floating, or hanging from the top edge) and colours, and follow them live.
+- **The dock** takes PixelPerch's dock look: its glass and accent, its 14 px radius, and its shape: a floating pill
+  `gap` above the edge, or a notch standing on the bottom edge with only its top corners round.
+- **Volume and brightness** show in the island; Helios's own pill above the dock keeps power notices and the keyboard
+  layout.
+- **The Helios menu** has *Hide / Show the dynamic island* (`island` in `shell-state.json`, on by default). Off, or
+  when PixelPerch is missing or keeps crashing, the bar is the full-width rail with the clock again.
+- **The default theme** is the `PixelPerch` preset: liquid glass (below).
+
+## Pieces
+
+| Where | What |
+| --- | --- |
+| `native/vendor/pixelperch` | PixelPerch's source, vendored from upstream commit `abbf717f` (2026-12-11). Built with `--features helios`. `HELIOS.md` there lists every change. |
+| `native/shell/helios-gpui-shell/src/pixelperch.rs` | Starts and supervises `pixelperch.exe`, reads its look, fits the bar and dock to it. |
+| `theme.rs` (`compose`, `bar_theme`) | The shell's theme and the bar's: the bar, the dock and their popovers draw in the island's colours. |
+| `views/top_bar.rs`, `views/dock.rs` | The pills around the island; the dock's shape. |
+| `native/crates/helios-theme` | The `PixelPerch` preset, the default. |
+
+## The process
+
+- `pixelperch.exe` lives beside `helios-gpui-shell.exe` (`HeliosDesktop\` in the package). `scripts/Build-Native.ps1
+  -Desktop` and CI build it and copy it there; the launcher's csproj packs it; `Test-PackageContents.ps1` requires it.
+- The shell starts it once its window is up, with `PIXELPERCH_DATA_DIR=<Helios data>\PixelPerch` and
+  `HELIOS_SHELL_PID`, inside a job object that ends it with the shell (also after a shell crash: the restarted shell
+  starts a new one).
+- A crash is restarted after 1, 2, 4, 8 and 16 s; after five quick failures the bar keeps its clock. An exit with code
+  0 after 10 s is the user's Quit (PixelPerch's tray menu) and is respected until the island is switched on again.
+- `HELIOS_PIXELPERCH=off` stops the shell from starting it; `HELIOS_PIXELPERCH=<path>` uses another build.
+- It runs in the Helios package, so it has the package identity its notifications tab needs (Helios declares
+  `userNotificationListener`).
+
+### The `helios` feature
+
+It builds on PixelPerch's Store variant (no setup, no updater, no certificate, registry through reg.exe, files outside
+its read-only folder) and adds:
+
+- **Files** in `PIXELPERCH_DATA_DIR`. The first start writes a `config.toml` for Helios: a floating island on the
+  primary screen, no Run entry, its own dock off (Helios has one). The user's later choices in PixelPerch's Settings
+  stay.
+- **The desktop.** Windows of `HELIOS_SHELL_PID` count as the desktop, so the full-screen Helios window is not taken
+  for a game (which would hide the island).
+- **Its own single-instance name**, so it runs beside a PixelPerch installed on its own.
+- **No startup task and no restart registration**: Helios starts it.
+- **`helios-look.json`** in its data folder, written whole and only when it changes: the island's colours as on screen
+  (its theme, the wallpaper's colours for the *wallpaper* theme, the music's tint), its closed size, radius, shape and
+  offset, and the dock's shape and gap. Version 1:
+
+```json
+{
+  "version": 1, "theme": "glass", "glass": true,
+  "fill": "#1C1C1EAC", "text": "#FFFFFFFF", "subtext": "#FFFFFF99", "accent": "#2BE4EAFF",
+  "island": { "shape": "floating", "width": 200.0, "height": 34.0, "radius": 17.0, "top": 8.0 },
+  "dock": { "shape": "island", "gap": 8.0, "zoom": true }
+}
+```
+
+`fill` is the tint PixelPerch itself uses where it cannot blur, since Helios draws over its own wallpaper and cannot
+blur either. A file of another version, or one that does not parse, keeps the last good look.
+
+## Fitting the bar
+
+- `top_bar_height` becomes the island's lower edge (`top + height` floating, `height` hanging), so the pills line up
+  with the island and the takeover's work area and every popover anchor follow by themselves.
+- The middle of the bar stays free for the closed island: its width, its shoulders when hanging (12 px each side) and
+  10 px on each side.
+- Only while the island is in the bar: the shell fills the screen and PixelPerch runs. In a window the island stays at
+  the top of the monitor, not in Helios's window, so the bar keeps its own clock.
+- A Windows contrast theme wins over the island's colours (the bar is tinted before it is adapted).
+
+## PixelPerch, the default theme: liquid glass
+
+The `PixelPerch` preset (`Colors::pixelperch`, `DesktopPalette.PixelPerch`, the schema's defaults) makes the whole
+desktop the island's material:
+
+| Token | PixelPerch |
+| --- | --- |
+| Layer 1 / Layer 2 glass | `#1C1C1E` at 55 % / 90 %: see-through, the island's graphite |
+| Catchlight | white at 25 %: a bright specular rim; the shell adds a fainter lower-edge reflection and a lit upper glass in proportion to it (`glass_shadow`, `glass_fill`) |
+| Hairline / hover | white at 12 % / 24 % |
+| Text primary / body / secondary | `#FFFFFF` / `#E5E5EA` / `#A1A1A8` |
+| Accent | PixelPerch's cyan `#2BE4EA` (bright `#6FF3F6`) |
+| Sky | deep graphite `#15171C` → `#07080A` with a faint cyan falloff, no stars |
+| Face | Segoe UI Variable Text (Inter where it is missing); JetBrains Mono for figures |
+
+GPUI cannot blur what is behind a surface, so the glass is clear against what Helios paints under it. Against the Windows
+wallpaper (right-click the widget area, **Use the Windows wallpaper**) it reads most like PixelPerch over the desktop.
+The sky stays the default background because the crash restart's safe start falls back to it.
+
+**Upgrade.** A theme.json that is still an untouched full copy of an older default (Ink, or Blue Space from before
+Ink) moves to PixelPerch once at startup (`Theme::adopt_default`). An accent someone picked stays; the old default blue
+gives way to the cyan. A file that names a preset on its own, or changed any other token, is left alone.
+
+## Checks
+
+`HELIOS_SHELL_ISLAND=preview` draws the bar and dock as if the island ran (its look file, or PixelPerch's default
+glass), in a window too, without starting PixelPerch: launch with `--windowed --data-dir <scratch>` and capture the
+shell's own window.

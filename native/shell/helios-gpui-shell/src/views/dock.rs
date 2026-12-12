@@ -1,6 +1,10 @@
 //! The dock: one matte slab holding the Helios mark (All apps), the pinned and running apps, and the desktops as a
 //! row of dots. Only the app artwork moves, so pointer targets stay fixed. Status and system controls live in the
 //! top bar, so the dock carries nothing that repeats them.
+//!
+//! The selected desktop is a capsule that glides to the next dot when the workspace changes (`glide.rs`): its name
+//! changes at once, and a quick switch back bends the glide from where it is. Hovering or focusing a dot names it in
+//! the fixed-width label beside the row, so nothing in the dock shifts.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -9,15 +13,17 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Bounds, Context, Entity, FontWeight, ImageSource, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, Point, Render, RenderImage, Role, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Task, Window, WindowVisibility, anchored, deferred, div, img, point, px, size,
+    AnyElement, Bounds, Context, Entity, FocusHandle, FontWeight, ImageSource, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, RenderImage, Role, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, WindowVisibility, anchored, deferred, div, img,
+    point, px, size,
 };
 
 use super::dock_preview::LiveThumbnail;
-use super::widgets::{MenuItem, MenuState, render_menu, tooltip};
+use super::widgets::{MenuItem, MenuState, render_menu, tab_key, tooltip};
+use crate::glide::{self, Glide};
 use crate::store::{DockApp, Store, StoreEvent};
-use crate::theme::{ThemeGlobal, glass_fill, glass_shadow, glyph, hsla, icon, theme};
+use crate::theme::{ThemeGlobal, bar_theme, glass_fill, glass_shadow, glyph, hsla, icon};
 use crate::win32;
 
 /// One app's slot, and the artwork inside it at rest.
@@ -29,6 +35,17 @@ const WAVE_DURATION: Duration = Duration::from_millis(160);
 const PREVIEW_ENTER: Duration = Duration::from_millis(180);
 const PREVIEW_EXIT: Duration = Duration::from_millis(140);
 const MAX_PRESENT_FAILURES: u8 = 3;
+/// One desktop's target in the row (it never changes width, so the row never reflows).
+const DESKTOP_SLOT: f32 = 24.;
+/// The selected desktop's capsule; the others are 6 px dots.
+const MARKER: f32 = 18.;
+/// The name beside the row: a fixed width, so naming another desktop on hover never moves the dock.
+const DESKTOP_NAME: f32 = 96.;
+
+/// Where the capsule sits for the desktop at `index`.
+fn marker_x(index: usize) -> f32 {
+    index as f32 * DESKTOP_SLOT + (DESKTOP_SLOT - MARKER) / 2.
+}
 
 #[derive(Clone, Copy, Default)]
 struct Wave {
@@ -166,6 +183,12 @@ pub struct Dock {
     preview: Option<Preview>,
     show_card: Option<Task<()>>,
     motion: Motion,
+    /// The selected desktop's capsule, and the desktop it was last placed for.
+    marker: Glide,
+    marker_at: Option<usize>,
+    /// The desktop under the pointer, named in the label while hovered.
+    peek: Option<usize>,
+    desktop_focus: Vec<FocusHandle>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -204,7 +227,14 @@ impl Dock {
                         this.dismiss(cx);
                     }
                 }
-                if matches!(event, StoreEvent::Running | StoreEvent::Icons | StoreEvent::Drawer | StoreEvent::Apps) {
+                if matches!(
+                    event,
+                    StoreEvent::Running
+                        | StoreEvent::Icons
+                        | StoreEvent::Drawer
+                        | StoreEvent::Apps
+                        | StoreEvent::Workspace
+                ) {
                     cx.notify();
                 }
             }),
@@ -222,6 +252,10 @@ impl Dock {
                 started: Instant::now() - WAVE_DURATION,
                 enabled: true,
             },
+            marker: Glide::at(0., Instant::now()),
+            marker_at: None,
+            peek: None,
+            desktop_focus: Vec::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -404,6 +438,9 @@ fn divider(t: &helios_theme::Theme) -> impl IntoElement {
     div().flex_none().mx(px(6.)).w(px(1.)).h(px(20.)).bg(hsla(t.color.divider))
 }
 
+/// PixelPerch's dock radius (`DOCK_RADIUS` in its `taskbar/bar.rs`).
+const PERCH_DOCK_RADIUS: f32 = 14.;
+
 /// The dock's corner radius: a little rounder than popovers, so the 56 px bar reads as one soft slab.
 fn dock_radius(t: &helios_theme::Theme) -> f32 {
     (t.metrics.popover_radius + 4.).min(t.metrics.dock_height / 2.)
@@ -411,23 +448,50 @@ fn dock_radius(t: &helios_theme::Theme) -> f32 {
 
 impl Dock {
     /// The hub's workspaces as desktops: Desktop (the apps pinned to it) and one per workspace, drawn as a row of
-    /// quiet dots. The selected one stretches into an accent capsule and its name sits beside the row; the others
-    /// name themselves in a tooltip. `None` without workspaces.
-    fn desktops(&self, t: &helios_theme::Theme, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
-        let store = self.store.read(cx);
-        if store.workspaces.is_empty() {
-            return None;
-        }
-        let active = store.active_workspace().map(|workspace| workspace.id.clone());
-        let mut choices: Vec<(Option<String>, String)> = vec![(None, "Desktop".to_string())];
-        choices.extend(store.workspaces.iter().map(|w| (Some(w.id.clone()), w.name.clone())));
+    /// quiet dots in fixed 24 px targets. The selected one is a capsule (wider, not only colored) that glides between
+    /// them; the label names it, or the dot under the pointer or keyboard focus. Arrow keys, Home and End switch
+    /// desktops, and only the selected dot is a Tab stop (a radio group). Returns the row and whether the capsule is
+    /// still moving; `None` without workspaces.
+    fn desktops(
+        &mut self,
+        t: &helios_theme::Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(gpui::Stateful<gpui::Div>, bool)> {
+        let (choices, active) = {
+            let store = self.store.read(cx);
+            if store.workspaces.is_empty() {
+                self.marker_at = None;
+                return None;
+            }
+            let mut choices: Vec<(Option<String>, String)> = vec![(None, "Desktop".to_string())];
+            choices.extend(store.workspaces.iter().map(|w| (Some(w.id.clone()), w.name.clone())));
+            (choices, store.workspace_index(store.active_workspace().map(|w| w.id.as_str())))
+        };
         let count = choices.len();
-        let selected_name = choices.iter().find(|(id, _)| *id == active).map(|(_, name)| name.clone());
+        while self.desktop_focus.len() < count {
+            self.desktop_focus.push(cx.focus_handle());
+        }
+        self.desktop_focus.truncate(count);
+
+        // The capsule continues from where it is on a quick switch back; the content changed already.
+        let now = Instant::now();
+        match self.marker_at {
+            Some(at) if at == active => {}
+            Some(_) => self.marker.retarget(marker_x(active), glide::WORKSPACE, win32::animations_enabled(), now),
+            None => self.marker = Glide::at(marker_x(active), now),
+        }
+        self.marker_at = Some(active);
+        let (x, moving) = self.marker.sample(now);
+
+        let focused = self.desktop_focus.iter().position(|focus| focus.is_focused(window));
+        let named = self.peek.or(focused).filter(|&index| index < count).unwrap_or(active);
+        let label = choices[named].1.clone();
         let accent_bright = hsla(t.color.accent_bright);
         let idle = hsla(t.color.text_secondary);
         let lit = hsla(t.color.text_primary);
         let dots = choices.into_iter().enumerate().map(|(index, (id, name))| {
-            let selected = id == active;
+            let selected = index == active;
             let select = self.store.clone();
             let group = SharedString::from(format!("desktop-dot-{index}"));
             div()
@@ -438,10 +502,12 @@ impl Dock {
                 .aria_toggled(if selected { gpui::Toggled::True } else { gpui::Toggled::False })
                 .aria_position_in_set(index + 1)
                 .aria_size_of_set(count)
+                .track_focus(&self.desktop_focus[index])
                 .tab_index(0)
+                .tab_stop(selected)
                 // A 24 × 32 target around a 6 px mark: easy to hit, quiet to look at.
                 .h(px(32.))
-                .w(px(if selected { 30. } else { 24. }))
+                .w(px(DESKTOP_SLOT))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -450,37 +516,70 @@ impl Dock {
                 .border_color(gpui::transparent_black())
                 .focus_visible(move |s| s.border_color(accent_bright))
                 .cursor_pointer()
-                .tooltip(tooltip(name.clone()))
+                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                    let peek = if *hovered {
+                        Some(index)
+                    } else if this.peek == Some(index) {
+                        None
+                    } else {
+                        this.peek
+                    };
+                    if peek != this.peek {
+                        this.peek = peek;
+                        cx.notify();
+                    }
+                }))
                 .on_click(move |_, _, cx| select.update(cx, |store, cx| store.set_workspace(id.clone(), cx)))
-                .child(
-                    div()
-                        .h(px(6.))
-                        .w(px(if selected { 18. } else { 6. }))
-                        .rounded_full()
-                        .bg(if selected { accent_bright } else { idle })
-                        .when(!selected, |dot| dot.group_hover(group, move |s| s.bg(lit))),
-                )
+                .child(div().size(px(6.)).rounded_full().bg(idle).group_hover(group, move |s| s.bg(lit)))
         });
-        Some(
-            div()
-                .id("desktops")
-                .role(Role::RadioGroup)
-                .aria_label("Desktops")
-                .flex()
-                .items_center()
-                .children(dots)
-                .children(selected_name.map(|name| {
-                    div()
-                        .pl(px(6.))
-                        .pr(px(4.))
-                        .max_w(px(120.))
-                        .truncate()
-                        .text_size(px(t.type_scale.label))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(hsla(t.color.text_body))
-                        .child(name)
-                })),
-        )
+        let row = div()
+            .id("desktops")
+            .role(Role::RadioGroup)
+            .aria_label("Desktops")
+            .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                if let Some(next) = tab_key(&event.keystroke, active, count) {
+                    this.store.update(cx, |store, cx| {
+                        let id = next.checked_sub(1).and_then(|i| store.workspaces.get(i)).map(|w| w.id.clone());
+                        store.set_workspace(id, cx);
+                    });
+                    if let Some(focus) = this.desktop_focus.get(next) {
+                        window.focus(focus, cx);
+                    }
+                    cx.stop_propagation();
+                }
+            }))
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .children(dots)
+                    // The capsule over the selected dot: shape and width mark it, not only the accent.
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(13.))
+                            .left(px(x))
+                            .w(px(MARKER))
+                            .h(px(6.))
+                            .rounded_full()
+                            .bg(accent_bright),
+                    ),
+            )
+            .child(
+                div()
+                    .w(px(DESKTOP_NAME))
+                    .flex_none()
+                    .pl(px(6.))
+                    .truncate()
+                    .text_size(px(t.type_scale.label))
+                    .font_weight(if named == active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                    .text_color(if named == active { hsla(t.color.text_body) } else { idle })
+                    .child(label),
+            );
+        Some((row, moving))
     }
 }
 
@@ -497,10 +596,7 @@ impl Render for Dock {
             self.preview = None;
         }
         self.refresh_card(window, cx);
-        if animating || preview_animating {
-            cx.on_next_frame(window, |_, _, cx| cx.notify());
-        }
-        let t = theme(cx);
+        let t = bar_theme(cx);
         let accent_bright = hsla(t.color.accent_bright);
         let drawer_open = self.store.read(cx).drawer.is_some();
         let entries = self.store.read(cx).dock.clone();
@@ -549,7 +645,12 @@ impl Render for Dock {
             })
             .child(icon(glyph::LOGO, 20., if drawer_open { accent_bright } else { rest_mark }));
 
-        let desktops = self.desktops(&t, cx);
+        let (desktops, marker_moving) =
+            self.desktops(&t, window, cx).map_or((None, false), |(row, moving)| (Some(row), moving));
+        // Frames only while something moves: the magnification, the preview card or the desktop capsule.
+        if animating || preview_animating || marker_moving {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
 
         let apps = entries
             .iter()
@@ -748,6 +849,10 @@ impl Render for Dock {
                     .on_children_prepainted(move |bounds, _, _| *slots.borrow_mut() = bounds),
             );
         let card = self.render_card(window, &t, reveal, cx);
+        // With PixelPerch's island in the bar, the dock takes its dock's shape too: PixelPerch's 14 px radius, and as
+        // a notch it stands on the bottom edge with only its top corners round (the gap is in `dock_bottom_margin`).
+        let perch_notch = crate::pixelperch::active(cx).map(|look| look.dock.notch);
+        let radius = if perch_notch.is_some() { PERCH_DOCK_RADIUS } else { dock_radius(&t) };
         div()
             .relative()
             .flex()
@@ -758,11 +863,13 @@ impl Render for Dock {
             .pr(px(10.))
             .gap(px(2.))
             // One floating Layer 1 slab: the launcher, the apps, then the desktops.
-            .rounded(px(dock_radius(&t)))
             .bg(glass_fill(&t))
-            .border_1()
             .border_color(hsla(t.color.hairline))
             .shadow(glass_shadow(&t))
+            .map(|slab| match perch_notch {
+                Some(true) => slab.rounded_tl(px(radius)).rounded_tr(px(radius)).border_t_1().border_l_1().border_r_1(),
+                _ => slab.rounded(px(radius)).border_1(),
+            })
             .child(launcher)
             .child(divider(&t))
             .when(!entries.is_empty(), |this| this.child(rail))

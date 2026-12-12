@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-exclude = ["shell"]
+exclude = ["shell", "vendor"]
 members = [
     "crates/helios-ipc",
     "crates/helios-theme",
