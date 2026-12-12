@@ -192,13 +192,16 @@ fn start_quick_access(store: &gpui::Entity<store::Store>, cx: &mut App) {
                     }
                     Err(error) => {
                         let taken = hotkey::keystroke(&spec);
+                        // A PixelPerch installed on its own may be the one that holds it (Alt+Space is its default).
+                        let hint =
+                            if pixelperch::separate_copy_running() { pixelperch::SEPARATE_COPY_HINT } else { "" };
                         match bind_local_fallback(taken.as_deref(), store, cx) {
                             Some(fallback) => format!(
-                                "{} is unavailable system-wide ({error}); use {fallback} while Helios is in front, or change quickAccessShortcut in shell-state.json.",
+                                "{} is unavailable system-wide ({error}); use {fallback} while Helios is in front, or change quickAccessShortcut in shell-state.json.{hint}",
                                 hotkey::label(&spec),
                             ),
                             None => format!(
-                                "{} is unavailable system-wide ({error}) and fallback shortcuts are also owned by other apps; open Quick Access from the Helios menu or change quickAccessShortcut in shell-state.json.",
+                                "{} is unavailable system-wide ({error}) and fallback shortcuts are also owned by other apps; open Quick Access from the Helios menu or change quickAccessShortcut in shell-state.json.{hint}",
                                 hotkey::label(&spec),
                             ),
                         }
@@ -435,7 +438,9 @@ fn main() {
 
         // PixelPerch's island: its supervisor's reports and its look file both arrive here.
         let (perch_tx, mut perch_events) = unbounded::<pixelperch::Event>();
-        let perch_global = pixelperch::PerchGlobal::new(&data_dir, !windowed, perch_tx);
+        // Helios's own shortcuts, from its settings: the island leaves them alone (also after a restart).
+        let reserved = pixelperch::reserved_keys(&store.read(cx).state.quick_access_shortcut);
+        let perch_global = pixelperch::PerchGlobal::new(&data_dir, !windowed, reserved, perch_tx);
         let (look_changes_tx, mut look_changes) = unbounded::<()>();
         let _ = std::fs::create_dir_all(perch_global.look_path().parent().unwrap_or(&data_dir));
         let look_watcher = theme::watch(perch_global.look_path(), look_changes_tx).ok();
@@ -452,9 +457,16 @@ fn main() {
             }
         })
         .detach();
+        // An island that was given up says so in the notice line, and the bar keeps its clock.
+        let perch_store = store.downgrade();
         cx.spawn(async move |cx| {
             while let Some(event) = perch_events.next().await {
-                cx.update(|cx| pixelperch::apply(event, cx));
+                if let Some(notice) = cx.update(|cx| pixelperch::apply(event, cx)) {
+                    let _ = perch_store.update(cx, |store, cx| {
+                        store.notice = Some(notice.to_string());
+                        cx.emit(store::StoreEvent::Hub);
+                    });
+                }
             }
         })
         .detach();

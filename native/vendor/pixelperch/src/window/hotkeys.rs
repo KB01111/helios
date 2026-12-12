@@ -78,6 +78,11 @@ impl Hotkey {
     pub fn is(&self, s: &str) -> bool {
         Hotkey::parse(s) == Some(*self)
     }
+
+    /// The modifiers (as `RegisterHotKey` takes them) and the key; none for "off".
+    pub fn chord(&self) -> Option<(u32, u16)> {
+        self.0
+    }
 }
 
 /// "Alt+Space", as people write it.

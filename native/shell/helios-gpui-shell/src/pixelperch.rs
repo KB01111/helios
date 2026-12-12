@@ -2,8 +2,13 @@
 //! `--features helios`). See docs/architecture/pixelperch.md.
 //!
 //! - **Its process.** `pixelperch.exe` beside the shell is started once the window is up, inside a job object that
-//!   ends it with the shell, and started again after a crash (a few times, then the bar keeps its own clock). Its
-//!   own Quit is respected: an exit with code 0 after it has run a while is not restarted.
+//!   ends it with the shell. A started process is not a ready island: the bar keeps its clock until this instance's
+//!   own window is up and it has written its look. A start that sticks or crashes is tried three times, a crash
+//!   later on five (a few seconds apart), then the bar keeps its own clock and the shell's notice line says so. A
+//!   process that cannot be put in the job is closed and waited for. Its own Quit is respected: an exit with code 0
+//!   after it has run a while is not restarted.
+//! - **Its keys.** Helios owns its shortcuts (`reserved_keys`, handed over as `HELIOS_RESERVED_KEYS`): the island does
+//!   not register them, whatever its saved settings say, and its settings file is left as the user wrote it.
 //! - **Its files** live in `<Helios data>\PixelPerch` (`PIXELPERCH_DATA_DIR`). The first start writes a
 //!   `config.toml` that fits Helios: a floating island on the primary screen, no Run entry, its dock off (Helios has
 //!   one).
@@ -16,7 +21,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use futures::channel::mpsc::UnboundedSender;
 use gpui::{App, Global};
@@ -45,6 +50,12 @@ const WM_APP_QUIT: u32 = 0x8000 + 11;
 /// its quit observers), before the job ends it.
 const QUIT_WAIT: Duration = Duration::from_secs(3);
 const EXIT_WAIT: Duration = Duration::from_millis(400);
+/// Tries in a row for a start that never showed its island (stuck, or crashed while starting).
+const MAX_UNREADY: u32 = 3;
+/// How long a process that never showed its island may take to quit when it is ended.
+const STUCK_QUIT_WAIT: Duration = Duration::from_secs(1);
+/// How long a start waits for the previous process to end (it is asked to quit for `QUIT_WAIT`, then ended).
+const PREVIOUS_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {
@@ -177,14 +188,83 @@ pub fn tint(mut theme: Theme, look: &Look) -> Theme {
     theme
 }
 
+/// Why the bar keeps its clock and not the island.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+    /// `pixelperch.exe` is missing or would not start.
+    Missing,
+    /// It started but did not show its island, in three tries.
+    NotReady,
+    /// It keeps ending.
+    KeepsEnding,
+    /// It could not be put in the shell's job object, so a shell crash could have left it running. It was closed.
+    NotTied,
+}
+
+impl Reason {
+    fn notice(self) -> &'static str {
+        match self {
+            Reason::Missing => "PixelPerch could not be started; the top bar keeps its clock.",
+            Reason::NotReady => {
+                "PixelPerch did not show its island; the top bar keeps its clock. Hide and show the dynamic island in the Helios menu to try again."
+            }
+            Reason::KeepsEnding => {
+                "PixelPerch keeps ending; the top bar keeps its clock. Hide and show the dynamic island in the Helios menu to try again."
+            }
+            Reason::NotTied => {
+                "PixelPerch could not be tied to Helios, so it was closed; the top bar keeps its clock. Hide and show the dynamic island in the Helios menu to try again."
+            }
+        }
+    }
+}
+
+/// Where the island is. Only `Ready` puts it in the bar; in every other phase the bar has its clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// Switched off, or quit by the user (until it is switched on again).
+    Off,
+    /// Its process was started, or is being started again, and has not shown its island: a started process is not
+    /// a ready island.
+    Starting,
+    /// This instance's window is up and it has written its look.
+    Ready,
+    /// Given up for now. Switching the island off and on tries again.
+    Fallback(Reason),
+}
+
+/// What a supervisor tells the UI thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Report {
+    /// The island of the process just started is up.
+    Ready,
+    /// The process ended, or its window went away: the clock is back, and a restart may follow.
+    Down,
+    /// An exit with code 0 after a while is the user's own Quit.
+    Quit,
+    GaveUp(Reason),
+}
+
+impl Phase {
+    fn after(self, report: Report) -> Phase {
+        match report {
+            Report::Ready => Phase::Ready,
+            Report::Down => Phase::Starting,
+            Report::Quit => Phase::Off,
+            Report::GaveUp(reason) => Phase::Fallback(reason),
+        }
+    }
+}
+
 /// The island's state as the views see it.
 pub struct PerchGlobal {
     pub look: Option<Arc<Look>>,
-    pub running: bool,
+    pub phase: Phase,
     /// The shell fills the screen: the island sits in its bar. In a window it does not.
     pub presented: bool,
     look_path: PathBuf,
     data_dir: PathBuf,
+    /// The chords Helios owns, as `reserved_keys` writes them, so the island leaves them alone.
+    reserved: String,
     events: UnboundedSender<Event>,
     host: Option<Host>,
     /// Counts starts and stops, so a report from an earlier run's supervisor (still ending) is ignored.
@@ -203,17 +283,18 @@ const DEFAULT_LOOK: &str = r##"{
 impl Global for PerchGlobal {}
 
 impl PerchGlobal {
-    pub fn new(data_dir: &Path, presented: bool, events: UnboundedSender<Event>) -> Self {
+    pub fn new(data_dir: &Path, presented: bool, reserved: String, events: UnboundedSender<Event>) -> Self {
         let look_path = data_dir.join(FOLDER).join(LOOK_FILE);
         let preview = std::env::var("HELIOS_SHELL_ISLAND").is_ok_and(|v| v == "preview");
         let look = read_look(&look_path).or_else(|| if preview { parse(DEFAULT_LOOK) } else { None });
         Self {
             look: look.map(Arc::new),
             preview,
-            running: false,
+            phase: Phase::Off,
             presented,
             look_path,
             data_dir: data_dir.to_path_buf(),
+            reserved,
             events,
             host: None,
             run: 0,
@@ -226,12 +307,19 @@ impl PerchGlobal {
 
     /// The look to draw with, while the island is on screen in the bar.
     pub fn active(&self) -> Option<&Look> {
-        if self.preview || (self.running && self.presented) { self.look.as_deref() } else { None }
+        if self.preview || (self.phase == Phase::Ready && self.presented) { self.look.as_deref() } else { None }
     }
 
-    /// A supervisor's report; true when it changed what is drawn. Only the current run's count.
-    fn note_running(&mut self, run: u64, running: bool) -> bool {
-        run == self.run && std::mem::replace(&mut self.running, running) != running
+    /// A supervisor's report: whether the island is ready now when it was not (or the other way round), and the
+    /// reason when it gave up. Only the current run's reports count.
+    fn note(&mut self, run: u64, report: Report) -> (bool, Option<Reason>) {
+        if run != self.run {
+            return (false, None);
+        }
+        let was = self.phase == Phase::Ready;
+        self.phase = self.phase.after(report);
+        let gave_up = if let Report::GaveUp(reason) = report { Some(reason) } else { None };
+        (was != (self.phase == Phase::Ready), gave_up)
     }
 }
 
@@ -242,10 +330,10 @@ pub fn active(cx: &App) -> Option<Arc<Look>> {
 /// What the supervisor and the look file's watcher report to the UI thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
-    /// The process of start number `run` began or ended.
-    Running {
+    /// The supervisor of start number `run` reports.
+    Island {
         run: u64,
-        running: bool,
+        report: Report,
     },
     Look,
 }
@@ -253,13 +341,26 @@ pub enum Event {
 /// Starts or stops the island. Stopping ends its process (through the job object).
 pub fn set_enabled(on: bool, cx: &mut App) {
     let global = cx.global_mut::<PerchGlobal>();
-    if global.preview || on == global.host.is_some() {
+    // Nothing to do when it is wanted and has a supervisor (which may have given up: off and on tries again), or
+    // not wanted and already off.
+    if global.preview || (on && global.host.is_some()) || (!on && global.host.is_none() && global.phase == Phase::Off) {
         return;
     }
     global.run += 1;
-    global.host = if on { Host::start(&global.data_dir, global.run, global.events.clone()) } else { None };
+    let (host, phase) = if !on {
+        (None, Phase::Off)
+    } else {
+        // A start right after a stop waits for the old process to end: it still holds the single-instance name.
+        let previous = global.host.as_ref().map(|host| host.job.clone());
+        match Host::start(&global.data_dir, &global.reserved, global.run, global.events.clone(), previous) {
+            Ok(host) => (Some(host), Phase::Starting),
+            Err(reason) => (None, Phase::Fallback(reason)),
+        }
+    };
+    // The old host is dropped here, which ends its process; the new one has started already.
+    global.host = host;
     // Stopped (or not started): the bar has its clock back now, not when the old supervisor gets round to it.
-    if global.host.is_none() && std::mem::replace(&mut global.running, false) {
+    if std::mem::replace(&mut global.phase, phase) == Phase::Ready {
         crate::views::recompose_theme(cx);
     }
 }
@@ -275,20 +376,29 @@ pub fn shutdown(cx: &mut App) {
     Host::end(&host.job, host.pid.swap(0, Ordering::SeqCst), EXIT_WAIT);
 }
 
-/// Applies what the supervisor or the look file's watcher reported; the theme follows.
-pub fn apply(event: Event, cx: &mut App) {
+/// Applies what the supervisor or the look file's watcher reported; the theme follows. When the island was given
+/// up, says so for the shell's notice line.
+pub fn apply(event: Event, cx: &mut App) -> Option<&'static str> {
     let global = cx.global_mut::<PerchGlobal>();
-    let changed = match event {
-        Event::Running { run, running } => global.note_running(run, running),
+    let (changed, notice) = match event {
+        Event::Island { run, report } => {
+            let before = global.phase;
+            let (changed, gave_up) = global.note(run, report);
+            if run == global.run && before != global.phase {
+                eprintln!("helios-gpui-shell: PixelPerch island: {:?}.", global.phase);
+            }
+            (changed, gave_up.map(Reason::notice))
+        }
         Event::Look => {
             let look = read_look(&global.look_path).map(Arc::new);
             // A broken or half-written file keeps the last good look.
-            look.is_some() && std::mem::replace(&mut global.look, look.clone()) != look
+            (look.is_some() && std::mem::replace(&mut global.look, look.clone()) != look, None)
         }
     };
     if changed {
         crate::views::recompose_theme(cx);
     }
+    notice
 }
 
 /// The shell went to a window or back to the whole screen.
@@ -296,6 +406,63 @@ pub fn set_presented(presented: bool, cx: &mut App) {
     if std::mem::replace(&mut cx.global_mut::<PerchGlobal>().presented, presented) != presented {
         crate::views::recompose_theme(cx);
     }
+}
+
+/// What the Quick Access notice adds when a PixelPerch of its own is running.
+pub const SEPARATE_COPY_HINT: &str =
+    " A PixelPerch installed on its own is running and may hold it: set its search key to Off in its Settings.";
+
+/// A process that is a PixelPerch Helios did not start.
+fn is_separate_copy(exe: &str, parent: u32, shell: u32) -> bool {
+    exe.eq_ignore_ascii_case(EXE) && parent != shell
+}
+
+/// Whether a PixelPerch that is not the island's is running (one installed on its own). A system-wide shortcut cannot
+/// be shared with it, and its search key is Alt+Space unless changed, so Helios's Quick Access is often what it holds.
+pub fn separate_copy_running() -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    };
+    let shell = std::process::id();
+    // SAFETY: a process snapshot walked with a correctly sized entry; the handle is closed.
+    unsafe {
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return false };
+        let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut found = false;
+        let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
+        while more && !found {
+            let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+            found =
+                is_separate_copy(&String::from_utf16_lossy(&entry.szExeFile[..len]), entry.th32ParentProcessID, shell);
+            more = Process32NextW(snapshot, &mut entry).is_ok();
+        }
+        let _ = CloseHandle(snapshot);
+        found
+    }
+}
+
+/// The chords Helios owns, for the island's `HELIOS_RESERVED_KEYS`: Quick Access as configured (Alt+Space unless the
+/// user chose another), the shell's own shortcuts, the in-window fallbacks and the tiler's. `modifiers:key` in hex
+/// (what `RegisterHotKey` takes), comma separated. The island does not register these, whatever its saved settings say.
+pub fn reserved_keys(quick_access: &str) -> String {
+    use crate::hotkey;
+    let mut chords: Vec<(u32, u32)> = Vec::new();
+    let mut add = |modifiers: u32, vk: u32| {
+        if !chords.contains(&(modifiers, vk)) {
+            chords.push((modifiers, vk));
+        }
+    };
+    let specs = std::iter::once(quick_access)
+        .chain(hotkey::SHELL_BINDINGS.iter().map(|&(spec, _)| spec))
+        .chain([hotkey::LOCAL_FALLBACK, hotkey::ALT_LOCAL_FALLBACK]);
+    for key in specs.filter_map(|spec| hotkey::parse(spec).ok()) {
+        add(key.modifiers, key.vk);
+    }
+    for (modifiers, vk, ..) in crate::tiler_win32::shortcuts() {
+        add(modifiers, vk);
+    }
+    chords.iter().map(|(modifiers, vk)| format!("{modifiers:x}:{vk:x}")).collect::<Vec<_>>().join(",")
 }
 
 /// `pixelperch.exe` beside the shell, unless `HELIOS_PIXELPERCH=off` (or a path to use instead).
@@ -337,6 +504,295 @@ fn seed_config(dir: &Path) {
     }
 }
 
+/// What the supervisor asks of Windows and of the island. Tests give it stand-ins.
+trait Platform: Send + Sync {
+    /// Puts `child` in the shell's job; false when Windows refuses.
+    fn assign(&self, job: &Job, child: &std::process::Child) -> bool;
+    /// The island of process `pid` is up: its window exists and it has written its look since `since`. A window or a
+    /// look file left by an earlier instance does not count.
+    fn ready(&self, pid: u32, dir: &Path, since: SystemTime) -> bool;
+    /// Its window still exists.
+    fn window_up(&self, pid: u32) -> bool;
+}
+
+struct Live;
+
+impl Platform for Live {
+    fn assign(&self, job: &Job, child: &std::process::Child) -> bool {
+        job.assign(child)
+    }
+
+    fn ready(&self, pid: u32, dir: &Path, since: SystemTime) -> bool {
+        let written = std::fs::metadata(dir.join(LOOK_FILE)).and_then(|meta| meta.modified()).ok();
+        look_is_new(written, since) && overlay_of(pid).is_some()
+    }
+
+    fn window_up(&self, pid: u32) -> bool {
+        overlay_of(pid).is_some()
+    }
+}
+
+/// A look file written at or after `since` is this instance's own.
+fn look_is_new(written: Option<SystemTime>, since: SystemTime) -> bool {
+    written.is_some_and(|written| written >= since)
+}
+
+/// How long things may take. The island is looked for only while it starts (every `ready_step` for up to
+/// `ready_within`); once up, its window is checked every `health_every` and the supervisor sleeps in between.
+#[derive(Clone, Copy)]
+struct Timing {
+    ready_within: Duration,
+    ready_step: Duration,
+    health_every: Duration,
+    /// One step of the wait before a restart: 1, 2, 4... steps.
+    unit: Duration,
+}
+
+impl Timing {
+    const LIVE: Timing = Timing {
+        ready_within: Duration::from_secs(10),
+        ready_step: Duration::from_millis(100),
+        health_every: Duration::from_secs(20),
+        unit: Duration::from_secs(1),
+    };
+}
+
+/// What to start, and where.
+struct Launch {
+    exe: PathBuf,
+    args: Vec<String>,
+    /// `PIXELPERCH_DATA_DIR`.
+    dir: PathBuf,
+    /// `HELIOS_RESERVED_KEYS`.
+    reserved: String,
+}
+
+/// How one process ran.
+struct Outcome {
+    ran: Duration,
+    /// Its island was up at some point.
+    became_ready: bool,
+    /// It was ended for not showing its island in time.
+    stuck: bool,
+    /// It exited with code 0.
+    clean_exit: bool,
+}
+
+/// What the supervisor does next.
+#[derive(Debug, PartialEq, Eq)]
+enum Next {
+    /// The user's Quit.
+    Quit,
+    /// Start again after this many backoff steps.
+    Retry(u32),
+    GiveUp(Reason),
+}
+
+/// The attempts so far, which decide between another start and the clock.
+#[derive(Default)]
+struct Tally {
+    /// Runs that ended after their island was up, in a row (a long run starts the count again).
+    restarts: u32,
+    /// Runs in a row that never showed their island: it was stuck, or crashed while it started.
+    unready: u32,
+}
+
+impl Tally {
+    fn after(&mut self, outcome: &Outcome) -> Next {
+        if outcome.became_ready {
+            self.unready = 0;
+            if outcome.clean_exit && outcome.ran >= QUIT_AFTER {
+                return Next::Quit;
+            }
+            self.restarts = if outcome.ran >= Duration::from_secs(120) { 1 } else { self.restarts + 1 };
+            if self.restarts > MAX_RESTARTS {
+                return Next::GiveUp(Reason::KeepsEnding);
+            }
+            // 1, 2, 4, 8, 16 steps.
+            return Next::Retry(1 << (self.restarts - 1).min(4));
+        }
+        // An exit with code 0 that early is another copy holding the single instance (or a quick off and on).
+        self.unready += 1;
+        if self.unready >= MAX_UNREADY {
+            return Next::GiveUp(if outcome.stuck { Reason::NotReady } else { Reason::KeepsEnding });
+        }
+        Next::Retry(1 << (self.unready - 1))
+    }
+}
+
+/// How one start ended.
+enum Run {
+    Ended(Outcome),
+    /// The island was switched off or the shell is quitting.
+    Stopped,
+    Failed(Reason),
+}
+
+/// One island's process, over and over until it is stopped or given up.
+struct Supervisor {
+    launch: Launch,
+    platform: Arc<dyn Platform>,
+    timing: Timing,
+    job: Arc<Job>,
+    stop: Arc<AtomicBool>,
+    /// The running process, 0 between runs.
+    pid: Arc<AtomicU32>,
+    run: u64,
+    events: UnboundedSender<Event>,
+    /// The job of the island this one replaces, which may still be ending.
+    after: Option<Arc<Job>>,
+}
+
+impl Supervisor {
+    fn report(&self, report: Report) {
+        let _ = self.events.unbounded_send(Event::Island { run: self.run, report });
+    }
+
+    fn stopping(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+
+    fn supervise(&self) {
+        // Switched off and on at once: the old process holds PixelPerch's single-instance name until it is gone, and
+        // a second one started now would exit at once and cost a retry.
+        if let Some(job) = &self.after {
+            job.wait_empty(PREVIOUS_WAIT);
+        }
+        let mut tally = Tally::default();
+        while !self.stopping() {
+            let outcome = match self.once() {
+                Run::Ended(outcome) => outcome,
+                Run::Stopped => return,
+                Run::Failed(reason) => return self.report(Report::GaveUp(reason)),
+            };
+            match tally.after(&outcome) {
+                Next::Quit => return self.report(Report::Quit),
+                Next::GiveUp(reason) => {
+                    eprintln!("helios-gpui-shell: PixelPerch is given up ({reason:?}); the bar keeps its clock.");
+                    return self.report(Report::GaveUp(reason));
+                }
+                Next::Retry(steps) => self.pause(self.timing.unit * steps),
+            }
+        }
+    }
+
+    /// Waits, in short steps so that a stop is noticed.
+    fn pause(&self, total: Duration) {
+        let until = Instant::now() + total;
+        while !self.stopping() {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            std::thread::sleep(left.min(Duration::from_millis(200)));
+        }
+    }
+
+    /// Starts the process and watches it until it ends.
+    fn once(&self) -> Run {
+        let started = Instant::now();
+        let since = SystemTime::now();
+        let child = {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            std::process::Command::new(&self.launch.exe)
+                .args(&self.launch.args)
+                .env("PIXELPERCH_DATA_DIR", &self.launch.dir)
+                .env("HELIOS_SHELL_PID", std::process::id().to_string())
+                .env("HELIOS_RESERVED_KEYS", &self.launch.reserved)
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+        };
+        let Ok(mut child) = child else {
+            eprintln!("helios-gpui-shell: {} did not start; the bar keeps its clock.", self.launch.exe.display());
+            return Run::Failed(Reason::Missing);
+        };
+        // A process that is not in the job could outlive a shell crash: close it and wait for it, and keep the clock.
+        if !self.platform.assign(&self.job, &child) {
+            eprintln!(
+                "helios-gpui-shell: PixelPerch could not be tied to the shell; it is closed and the bar keeps its clock."
+            );
+            end_child(&mut child);
+            return Run::Failed(Reason::NotTied);
+        }
+        let id = child.id();
+        self.pid.store(id, Ordering::SeqCst);
+        // Stopped while it started: the job may have ended before this process was in it.
+        if self.stopping() {
+            end_child(&mut child);
+            self.pid.store(0, Ordering::SeqCst);
+            return Run::Stopped;
+        }
+        let (mut ready, mut was_ready, mut stuck) = (false, false, false);
+        let mut deadline = started + self.timing.ready_within;
+        let mut next_check = started;
+        let status = loop {
+            // Not ready: look every step, until the deadline. Ready: sleep until the next check of its window.
+            let wait = if ready && !self.stopping() {
+                next_check.saturating_duration_since(Instant::now())
+            } else {
+                self.timing.ready_step
+            };
+            if let Some(status) = wait_exit(&mut child, wait) {
+                break Some(status);
+            }
+            if self.stopping() {
+                continue;
+            }
+            let now = Instant::now();
+            if !ready {
+                if self.platform.ready(id, &self.launch.dir, since) {
+                    (ready, was_ready) = (true, true);
+                    next_check = now + self.timing.health_every;
+                    self.report(Report::Ready);
+                } else if now >= deadline {
+                    // Stuck, or its island went away and did not come back: ask it to quit, then end it.
+                    stuck = true;
+                    Host::end(&self.job, id, STUCK_QUIT_WAIT);
+                    break child.wait().ok();
+                }
+            } else if now >= next_check {
+                if self.platform.window_up(id) {
+                    next_check = now + self.timing.health_every;
+                } else {
+                    // Gone while the process lives: the clock is back and it has the start's time to return.
+                    ready = false;
+                    deadline = now + self.timing.ready_within;
+                    self.report(Report::Down);
+                }
+            }
+        };
+        self.pid.store(0, Ordering::SeqCst);
+        self.report(Report::Down);
+        if self.stopping() {
+            return Run::Stopped;
+        }
+        Run::Ended(Outcome {
+            ran: started.elapsed(),
+            became_ready: was_ready,
+            stuck,
+            clean_exit: status.is_some_and(|status| status.success()),
+        })
+    }
+}
+
+/// Waits up to `wait` for `child` to end: its status when it has.
+fn wait_exit(child: &mut std::process::Child, wait: Duration) -> Option<std::process::ExitStatus> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Threading::WaitForSingleObject;
+    let millis = wait.as_millis().min(u128::from(u32::MAX - 1)) as u32;
+    // SAFETY: the handle is open while `child` is.
+    unsafe { WaitForSingleObject(HANDLE(child.as_raw_handle()), millis) };
+    child.try_wait().unwrap_or(None)
+}
+
+/// Ends `child` now and waits for it, so none is left.
+fn end_child(child: &mut std::process::Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 /// The running island: the job object its process is in, shared with the supervisor so the handle stays open while
 /// either uses it, and the supervisor's stop flag.
 struct Host {
@@ -347,20 +803,43 @@ struct Host {
 }
 
 impl Host {
-    fn start(data_dir: &Path, run: u64, events: UnboundedSender<Event>) -> Option<Self> {
-        let exe = exe_path()?;
+    fn start(
+        data_dir: &Path,
+        reserved: &str,
+        run: u64,
+        events: UnboundedSender<Event>,
+        after: Option<Arc<Job>>,
+    ) -> Result<Self, Reason> {
+        let exe = exe_path().ok_or(Reason::Missing)?;
         let dir = data_dir.join(FOLDER);
-        std::fs::create_dir_all(&dir).ok()?;
+        std::fs::create_dir_all(&dir).map_err(|_| Reason::Missing)?;
         seed_config(&dir);
-        let job = Arc::new(Job::new()?);
-        let stop = Arc::new(AtomicBool::new(false));
-        let pid = Arc::new(AtomicU32::new(0));
-        let (flag, shared, current) = (stop.clone(), job.clone(), pid.clone());
-        std::thread::Builder::new()
-            .name("helios-pixelperch".into())
-            .spawn(move || supervise(&exe, &dir, &shared, &flag, &current, run, &events))
-            .ok()?;
-        Some(Self { stop, job, pid })
+        let launch = Launch { exe, args: Vec::new(), dir, reserved: reserved.to_string() };
+        Self::spawn(launch, Arc::new(Live), Timing::LIVE, run, events, after).ok_or(Reason::Missing)
+    }
+
+    fn spawn(
+        launch: Launch,
+        platform: Arc<dyn Platform>,
+        timing: Timing,
+        run: u64,
+        events: UnboundedSender<Event>,
+        after: Option<Arc<Job>>,
+    ) -> Option<Self> {
+        let supervisor = Supervisor {
+            launch,
+            platform,
+            timing,
+            job: Arc::new(Job::new()?),
+            stop: Arc::new(AtomicBool::new(false)),
+            pid: Arc::new(AtomicU32::new(0)),
+            run,
+            events,
+            after,
+        };
+        let host = Self { stop: supervisor.stop.clone(), job: supervisor.job.clone(), pid: supervisor.pid.clone() };
+        std::thread::Builder::new().name("helios-pixelperch".into()).spawn(move || supervisor.supervise()).ok()?;
+        Some(host)
     }
 
     /// Asks process `pid` to quit, waits up to `wait` for it, then ends whatever is left in the job.
@@ -392,84 +871,30 @@ impl Drop for Host {
     }
 }
 
-/// Posts PixelPerch's quit to its window in process `pid`; false when it has none (yet).
-fn post_quit(pid: u32) -> bool {
-    use windows::Win32::Foundation::{LPARAM, WPARAM};
-    use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId, PostMessageW};
+/// PixelPerch's window in process `pid`. A PixelPerch installed on its own has the same class: only this process's.
+fn overlay_of(pid: u32) -> Option<windows::Win32::Foundation::HWND> {
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId};
     let mut after = None;
     // SAFETY: plain window queries; a window that closes meanwhile only makes a call fail.
     unsafe {
-        // A PixelPerch installed on its own has the same class: only this process's window.
         while let Ok(hwnd) = FindWindowExW(None, after, OVERLAY_CLASS, None) {
             let mut owner = 0;
             GetWindowThreadProcessId(hwnd, Some(&mut owner));
             if owner == pid {
-                return PostMessageW(Some(hwnd), WM_APP_QUIT, WPARAM(0), LPARAM(0)).is_ok();
+                return Some(hwnd);
             }
             after = Some(hwnd);
         }
     }
-    false
+    None
 }
 
-fn supervise(
-    exe: &Path,
-    dir: &Path,
-    job: &Job,
-    stop: &AtomicBool,
-    pid: &AtomicU32,
-    run: u64,
-    events: &UnboundedSender<Event>,
-) {
-    let report = |running| {
-        let _ = events.unbounded_send(Event::Running { run, running });
-    };
-    let mut restarts = 0;
-    while !stop.load(Ordering::SeqCst) {
-        let started = Instant::now();
-        let child = {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            std::process::Command::new(exe)
-                .env("PIXELPERCH_DATA_DIR", dir)
-                .env("HELIOS_SHELL_PID", std::process::id().to_string())
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn()
-        };
-        let Ok(mut child) = child else {
-            eprintln!("helios-gpui-shell: {} did not start; the bar keeps its clock.", exe.display());
-            break;
-        };
-        job.assign(&child);
-        pid.store(child.id(), Ordering::SeqCst);
-        // Stopped while it started: the job may have ended before this process was in it.
-        if stop.load(Ordering::SeqCst) {
-            let _ = child.kill();
-            let _ = child.wait();
-            break;
-        }
-        report(true);
-        let status = child.wait();
-        pid.store(0, Ordering::SeqCst);
-        report(false);
-        if stop.load(Ordering::SeqCst) {
-            break;
-        }
-        let ran = started.elapsed();
-        if status.is_ok_and(|s| s.success()) && ran >= QUIT_AFTER {
-            break;
-        }
-        restarts = if ran >= Duration::from_secs(120) { 1 } else { restarts + 1 };
-        if restarts > MAX_RESTARTS {
-            eprintln!("helios-gpui-shell: PixelPerch keeps ending; the bar keeps its clock.");
-            break;
-        }
-        // 1, 2, 4, 8, 16 s, checking for a stop in between.
-        let until = Instant::now() + Duration::from_secs(1 << (restarts - 1).min(4));
-        while Instant::now() < until && !stop.load(Ordering::SeqCst) {
-            std::thread::sleep(Duration::from_millis(200));
-        }
-    }
+/// Posts PixelPerch's quit to its window in process `pid`; false when it has none (yet).
+fn post_quit(pid: u32) -> bool {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+    // SAFETY: as in `overlay_of`.
+    overlay_of(pid).is_some_and(|hwnd| unsafe { PostMessageW(Some(hwnd), WM_APP_QUIT, WPARAM(0), LPARAM(0)) }.is_ok())
 }
 
 /// A job object that ends its processes when it is terminated, or when its last handle closes (the shell exits or
@@ -504,14 +929,13 @@ impl Job {
         windows::Win32::Foundation::HANDLE(self.0 as _)
     }
 
-    fn assign(&self, child: &std::process::Child) {
+    /// Puts `child` in the job; false when Windows refuses.
+    fn assign(&self, child: &std::process::Child) -> bool {
         use std::os::windows::io::AsRawHandle;
         use windows::Win32::Foundation::HANDLE;
         let process = HANDLE(child.as_raw_handle());
         // SAFETY: the job's handle is open while `self` lives, the process's while `child` does.
-        if unsafe { windows::Win32::System::JobObjects::AssignProcessToJobObject(self.handle(), process) }.is_err() {
-            eprintln!("helios-gpui-shell: PixelPerch is not tied to the shell; it may outlive a crash.");
-        }
+        unsafe { windows::Win32::System::JobObjects::AssignProcessToJobObject(self.handle(), process) }.is_ok()
     }
 
     /// Waits up to `wait` for the job's processes to end.
@@ -556,6 +980,7 @@ impl Drop for Job {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hotkey;
 
     const SAMPLE: &str = r##"{
         "version": 1, "theme": "ocean", "glass": true,
@@ -605,28 +1030,162 @@ mod tests {
         assert_eq!(bar.color.good, base.color.good);
     }
 
-    #[test]
-    fn the_island_draws_only_while_it_runs_in_the_full_screen_desktop() {
+    fn global(run: u64) -> PerchGlobal {
         let (events, _) = futures::channel::mpsc::unbounded();
-        let mut global = PerchGlobal::new(Path::new("does-not-exist"), true, events);
+        let mut global = PerchGlobal::new(Path::new("does-not-exist"), true, String::new(), events);
+        global.run = run;
         global.look = parse(SAMPLE).map(Arc::new);
+        global
+    }
+
+    #[test]
+    fn the_island_draws_only_when_it_is_ready_in_the_full_screen_desktop() {
+        let mut global = global(1);
         assert!(global.active().is_none());
-        global.running = true;
+        // A process that is started is not a ready island: the bar keeps its clock until the island is up.
+        global.phase = Phase::Starting;
+        assert!(global.active().is_none());
+        global.phase = Phase::Ready;
         assert!(global.active().is_some());
         global.presented = false;
+        assert!(global.active().is_none());
+        global.presented = true;
+        global.phase = Phase::Fallback(Reason::NotReady);
         assert!(global.active().is_none());
     }
 
     #[test]
     fn an_earlier_runs_report_is_ignored() {
-        let (events, _) = futures::channel::mpsc::unbounded();
-        let mut global = PerchGlobal::new(Path::new("does-not-exist"), true, events);
-        // Switched off and on again: run 1's process ends after run 2's has begun.
-        global.run = 2;
-        assert!(global.note_running(2, true));
-        assert!(!global.note_running(1, false));
-        assert!(global.running);
-        assert!(global.note_running(2, false));
+        let mut global = global(2);
+        global.phase = Phase::Starting;
+        // Switched off and on again: run 1's process ends after run 2's has begun, and run 1's late Ready (or
+        // give-up) must not change what run 2 shows.
+        assert_eq!(global.note(2, Report::Ready), (true, None));
+        assert_eq!(global.note(1, Report::Down), (false, None));
+        assert_eq!(global.note(1, Report::GaveUp(Reason::NotReady)), (false, None));
+        assert_eq!(global.phase, Phase::Ready);
+        assert_eq!(global.note(2, Report::Down), (true, None));
+        assert_eq!(global.phase, Phase::Starting);
+    }
+
+    #[test]
+    fn the_phases_follow_the_reports() {
+        let mut global = global(3);
+        global.phase = Phase::Starting;
+        // Up, gone (the clock is back), up again after the restart.
+        assert_eq!(global.note(3, Report::Ready), (true, None));
+        assert_eq!(global.note(3, Report::Down), (true, None));
+        assert_eq!(global.note(3, Report::Ready), (true, None));
+        // Another Ready changes nothing on screen.
+        assert_eq!(global.note(3, Report::Ready), (false, None));
+        // Given up: the reason comes out once, and the island does not draw.
+        assert_eq!(global.note(3, Report::GaveUp(Reason::KeepsEnding)), (true, Some(Reason::KeepsEnding)));
+        assert_eq!(global.phase, Phase::Fallback(Reason::KeepsEnding));
+        assert!(global.active().is_none());
+        // The user's Quit is respected: no island, no fallback notice.
+        global.run = 4;
+        global.phase = Phase::Ready;
+        assert_eq!(global.note(4, Report::Quit), (true, None));
+        assert_eq!(global.phase, Phase::Off);
+    }
+
+    #[test]
+    fn a_look_left_by_an_earlier_instance_is_not_this_ones() {
+        let start = SystemTime::now();
+        assert!(!look_is_new(None, start));
+        assert!(!look_is_new(Some(start - Duration::from_secs(60)), start));
+        assert!(look_is_new(Some(start), start));
+        assert!(look_is_new(Some(start + Duration::from_millis(300)), start));
+    }
+
+    fn crashed(ran: u64, became_ready: bool, stuck: bool, clean_exit: bool) -> Outcome {
+        Outcome { ran: Duration::from_secs(ran), became_ready, stuck, clean_exit }
+    }
+
+    #[test]
+    fn a_start_that_sticks_gets_two_more_tries_then_the_clock() {
+        let mut tally = Tally::default();
+        let stuck = crashed(10, false, true, false);
+        assert_eq!(tally.after(&stuck), Next::Retry(1));
+        assert_eq!(tally.after(&stuck), Next::Retry(2));
+        assert_eq!(tally.after(&stuck), Next::GiveUp(Reason::NotReady));
+    }
+
+    #[test]
+    fn a_crash_while_it_starts_gets_two_more_tries_then_the_clock() {
+        let mut tally = Tally::default();
+        let crash = crashed(1, false, false, false);
+        assert_eq!(tally.after(&crash), Next::Retry(1));
+        // Exit code 0 before it was up is another copy holding the single instance, not a Quit.
+        assert_eq!(tally.after(&crashed(20, false, false, true)), Next::Retry(2));
+        assert_eq!(tally.after(&crash), Next::GiveUp(Reason::KeepsEnding));
+    }
+
+    #[test]
+    fn a_crash_after_it_was_up_is_restarted_with_backoff_five_times() {
+        let mut tally = Tally::default();
+        let crash = crashed(30, true, false, false);
+        let waits: Vec<Next> = (0..5).map(|_| tally.after(&crash)).collect();
+        assert_eq!(waits, [Next::Retry(1), Next::Retry(2), Next::Retry(4), Next::Retry(8), Next::Retry(16)]);
+        assert_eq!(tally.after(&crash), Next::GiveUp(Reason::KeepsEnding));
+    }
+
+    #[test]
+    fn a_long_run_starts_the_count_again_and_a_start_that_works_forgives_the_stuck_ones() {
+        let mut tally = Tally::default();
+        for _ in 0..4 {
+            tally.after(&crashed(30, true, false, false));
+        }
+        assert_eq!(tally.after(&crashed(300, true, false, false)), Next::Retry(1));
+        let mut tally = Tally::default();
+        tally.after(&crashed(10, false, true, false));
+        tally.after(&crashed(10, false, true, false));
+        assert_eq!(tally.after(&crashed(30, true, false, false)), Next::Retry(1));
+        assert_eq!(tally.unready, 0);
+    }
+
+    #[test]
+    fn exit_code_zero_after_a_while_is_the_users_quit() {
+        let mut tally = Tally::default();
+        assert_eq!(tally.after(&crashed(11, true, false, true)), Next::Quit);
+        // Earlier than that it was ready but short-lived: restarted.
+        assert_eq!(Tally::default().after(&crashed(3, true, false, true)), Next::Retry(1));
+    }
+
+    #[test]
+    fn only_a_pixelperch_helios_did_not_start_counts_as_a_separate_copy() {
+        assert!(is_separate_copy("pixelperch.exe", 4, 100));
+        assert!(is_separate_copy("PixelPerch.EXE", 4, 100));
+        // The island's own process has the shell as its parent.
+        assert!(!is_separate_copy("pixelperch.exe", 100, 100));
+        assert!(!is_separate_copy("explorer.exe", 4, 100));
+    }
+
+    #[test]
+    fn helios_reserves_alt_space_and_its_own_shortcuts() {
+        let keys = reserved_keys("alt-space");
+        let listed = |modifiers: u32, vk: u32| keys.split(',').any(|pair| pair == format!("{modifiers:x}:{vk:x}"));
+        assert!(listed(hotkey::MOD_ALT, 0x20), "Quick Access: {keys}");
+        assert!(listed(hotkey::MOD_CONTROL, 0x20), "the apps drawer: {keys}");
+        assert!(
+            listed(hotkey::MOD_CONTROL | hotkey::MOD_ALT | hotkey::MOD_SHIFT, u32::from(b'W')),
+            "Return to Windows"
+        );
+        // The tiler's chords, e.g. Ctrl+Alt+Win+C.
+        assert!(listed(hotkey::MOD_CONTROL | hotkey::MOD_ALT | hotkey::MOD_WIN, u32::from(b'C')));
+        // Each chord once.
+        let all: Vec<&str> = keys.split(',').collect();
+        assert_eq!(all.len(), all.iter().collect::<std::collections::HashSet<_>>().len());
+    }
+
+    #[test]
+    fn a_quick_access_key_the_user_chose_is_reserved_instead_of_alt_space() {
+        let keys = reserved_keys("ctrl-alt-j");
+        let listed = |modifiers: u32, vk: u32| keys.split(',').any(|pair| pair == format!("{modifiers:x}:{vk:x}"));
+        assert!(listed(hotkey::MOD_CONTROL | hotkey::MOD_ALT, u32::from(b'J')));
+        assert!(!listed(hotkey::MOD_ALT, 0x20), "Alt+Space is not Helios's any more: {keys}");
+        // A shortcut that is off or invalid reserves nothing of its own.
+        assert_eq!(reserved_keys(""), reserved_keys("not-a-key"));
     }
 
     #[test]
@@ -638,5 +1197,266 @@ mod tests {
     #[test]
     fn the_first_config_is_one_pixelperch_reads() {
         assert!(FIRST_CONFIG.contains("enabled = false") && FIRST_CONFIG.contains("start_with_windows = false"));
+    }
+
+    // The supervisor with real processes (`ping` and `cmd` stand in for the island) and a stand-in for the parts
+    // that need the real PixelPerch: its window and its look file.
+    use std::sync::Mutex;
+
+    const FAST: Timing = Timing {
+        ready_within: Duration::from_millis(400),
+        ready_step: Duration::from_millis(20),
+        health_every: Duration::from_millis(60),
+        unit: Duration::from_millis(5),
+    };
+
+    struct Fake {
+        tied: bool,
+        ready: AtomicBool,
+        window: AtomicBool,
+        pids: Mutex<Vec<u32>>,
+        /// A process that should have ended before this one starts (0: none), and what was seen when it did.
+        previous: u32,
+        previous_gone_at_start: Mutex<Option<bool>>,
+    }
+
+    impl Fake {
+        fn new(tied: bool, ready: bool) -> Arc<Self> {
+            Arc::new(Self {
+                tied,
+                ready: AtomicBool::new(ready),
+                window: AtomicBool::new(ready),
+                pids: Mutex::new(Vec::new()),
+                previous: 0,
+                previous_gone_at_start: Mutex::new(None),
+            })
+        }
+
+        fn after(previous: u32) -> Arc<Self> {
+            Arc::new(Self {
+                tied: true,
+                ready: AtomicBool::new(true),
+                window: AtomicBool::new(true),
+                pids: Mutex::new(Vec::new()),
+                previous,
+                previous_gone_at_start: Mutex::new(None),
+            })
+        }
+
+        fn pids(&self) -> Vec<u32> {
+            self.pids.lock().unwrap().clone()
+        }
+    }
+
+    impl Platform for Fake {
+        fn assign(&self, job: &Job, child: &std::process::Child) -> bool {
+            self.pids.lock().unwrap().push(child.id());
+            if self.previous != 0 {
+                *self.previous_gone_at_start.lock().unwrap() = Some(gone(self.previous));
+            }
+            self.tied && job.assign(child)
+        }
+
+        fn ready(&self, _: u32, _: &Path, _: SystemTime) -> bool {
+            self.ready.load(Ordering::SeqCst) && self.window.load(Ordering::SeqCst)
+        }
+
+        fn window_up(&self, _: u32) -> bool {
+            self.window.load(Ordering::SeqCst)
+        }
+    }
+
+    fn sleeper() -> Launch {
+        let args = ["-n", "60", "127.0.0.1"].map(String::from).to_vec();
+        Launch { exe: "ping.exe".into(), args, dir: std::env::temp_dir(), reserved: String::new() }
+    }
+
+    fn crasher() -> Launch {
+        let args = ["/c", "exit", "1"].map(String::from).to_vec();
+        Launch { exe: "cmd.exe".into(), args, dir: std::env::temp_dir(), reserved: String::new() }
+    }
+
+    /// Whether process `pid` has ended (or never was).
+    fn gone(pid: u32) -> bool {
+        use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+        use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+        // SAFETY: a query on a process id, with the handle closed again.
+        unsafe {
+            match OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+                Err(_) => true,
+                Ok(handle) => {
+                    let ended = WaitForSingleObject(handle, 0) == WAIT_OBJECT_0;
+                    let _ = CloseHandle(handle);
+                    ended
+                }
+            }
+        }
+    }
+
+    /// Calls `check` until it holds, for at most 10 s.
+    fn until(mut check: impl FnMut() -> bool) -> bool {
+        let limit = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < limit {
+            if check() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+
+    /// The reports of a supervisor, as they arrive.
+    struct Reports(futures::channel::mpsc::UnboundedReceiver<Event>, Vec<(u64, Report)>);
+
+    impl Reports {
+        fn drain(&mut self) -> &[(u64, Report)] {
+            loop {
+                match self.0.try_recv() {
+                    Ok(Event::Island { run, report }) => self.1.push((run, report)),
+                    Ok(Event::Look) => {}
+                    Err(_) => return &self.1,
+                }
+            }
+        }
+
+        fn seen(&mut self, wanted: Report) -> bool {
+            self.drain().iter().any(|(_, report)| *report == wanted)
+        }
+    }
+
+    fn bridge() -> (UnboundedSender<Event>, Reports) {
+        let (events, inbox) = futures::channel::mpsc::unbounded();
+        (events, Reports(inbox, Vec::new()))
+    }
+
+    #[test]
+    fn a_start_that_never_shows_its_island_is_tried_three_times_then_closed_and_left_to_the_clock() {
+        let fake = Fake::new(true, false);
+        let (events, mut reports) = bridge();
+        let host = Host::spawn(sleeper(), fake.clone(), FAST, 7, events, None).unwrap();
+        assert!(until(|| reports.seen(Report::GaveUp(Reason::NotReady))));
+        let all: Vec<Report> = reports.drain().iter().map(|(_, report)| *report).collect();
+        // The clock all the time: never Ready, and every ended try said so.
+        assert!(!all.contains(&Report::Ready), "{all:?}");
+        assert_eq!(all.iter().filter(|r| **r == Report::Down).count(), 3, "{all:?}");
+        assert_eq!(fake.pids().len(), 3);
+        assert!(until(|| fake.pids().iter().all(|pid| gone(*pid))), "a stuck process was left running");
+        drop(host);
+    }
+
+    #[test]
+    fn a_crash_while_it_starts_is_tried_three_times_then_left_to_the_clock() {
+        let fake = Fake::new(true, false);
+        let (events, mut reports) = bridge();
+        // `cmd /c exit 1` ends at once, before any island.
+        let host = Host::spawn(crasher(), fake.clone(), FAST, 7, events, None).unwrap();
+        assert!(until(|| reports.seen(Report::GaveUp(Reason::KeepsEnding))));
+        assert_eq!(fake.pids().len(), 3);
+        assert!(!reports.seen(Report::Ready));
+        drop(host);
+    }
+
+    #[test]
+    fn a_process_that_cannot_be_tied_to_the_job_is_closed_and_waited_for_and_the_clock_stays() {
+        let fake = Fake::new(false, true);
+        let (events, mut reports) = bridge();
+        let host = Host::spawn(sleeper(), fake.clone(), FAST, 7, events, None).unwrap();
+        assert!(until(|| reports.seen(Report::GaveUp(Reason::NotTied))));
+        // It does not carry on with a process that could outlive a shell crash: closed, not retried, never Ready.
+        let pids = fake.pids();
+        assert_eq!(pids.len(), 1);
+        assert!(gone(pids[0]), "the untied process is still running");
+        assert!(!reports.seen(Report::Ready));
+        drop(host);
+    }
+
+    #[test]
+    fn a_ready_island_is_reported_and_normal_stop_ends_its_process_without_a_give_up() {
+        let fake = Fake::new(true, true);
+        let (events, mut reports) = bridge();
+        let host = Host::spawn(sleeper(), fake.clone(), FAST, 7, events, None).unwrap();
+        assert!(until(|| reports.seen(Report::Ready)));
+        let pid = fake.pids()[0];
+        assert!(!gone(pid));
+        drop(host);
+        assert!(until(|| gone(pid)), "the process outlived its host");
+        assert!(until(|| reports.seen(Report::Down)));
+        let all: Vec<Report> = reports.drain().iter().map(|(_, report)| *report).collect();
+        assert!(!all.iter().any(|r| matches!(r, Report::GaveUp(_) | Report::Quit)), "{all:?}");
+        // One process, never restarted after the stop.
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(fake.pids().len(), 1);
+    }
+
+    #[test]
+    fn off_and_on_again_at_once_leaves_one_island_and_ignores_the_first_ones_late_reports() {
+        let (events, mut reports) = bridge();
+        let first = Fake::new(true, true);
+        let second = Fake::new(true, true);
+        let host_one = Host::spawn(sleeper(), first.clone(), FAST, 1, events.clone(), None).unwrap();
+        // Off and on before the first has even been seen ready.
+        drop(host_one);
+        let host_two = Host::spawn(sleeper(), second.clone(), FAST, 2, events, None).unwrap();
+        assert!(until(|| reports.drain().contains(&(2, Report::Ready))));
+        assert!(until(|| first.pids().iter().all(|pid| gone(*pid))), "the first island's process is still running");
+        // What the UI makes of the interleaved reports: only run 2's count.
+        let mut ui = global(2);
+        ui.phase = Phase::Starting;
+        for (run, report) in reports.drain().to_vec() {
+            ui.note(run, report);
+        }
+        assert_eq!(ui.phase, Phase::Ready);
+        let pid = second.pids()[0];
+        assert!(!gone(pid));
+        drop(host_two);
+        assert!(until(|| gone(pid)));
+    }
+
+    #[test]
+    fn a_start_right_after_a_stop_waits_for_the_old_process_to_end() {
+        let (events, mut reports) = bridge();
+        let first = Fake::new(true, true);
+        let host_one = Host::spawn(sleeper(), first.clone(), FAST, 1, events.clone(), None).unwrap();
+        assert!(until(|| reports.seen(Report::Ready)));
+        let old = first.pids()[0];
+        // Off, as `Host::drop` does it, but the old process takes its time to end (400 ms).
+        host_one.stop.store(true, Ordering::SeqCst);
+        let old_job = host_one.job.clone();
+        let ending = old_job.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            ending.terminate();
+        });
+        // On again at once: the new island must not start until the old process is gone.
+        let second = Fake::after(old);
+        let host_two = Host::spawn(sleeper(), second.clone(), FAST, 2, events, Some(old_job)).unwrap();
+        assert!(until(|| reports.drain().contains(&(2, Report::Ready))));
+        assert_eq!(
+            *second.previous_gone_at_start.lock().unwrap(),
+            Some(true),
+            "it started before the old one had ended"
+        );
+        drop((host_one, host_two));
+        assert!(until(|| second.pids().iter().all(|pid| gone(*pid))));
+    }
+
+    #[test]
+    fn an_island_that_vanishes_while_its_process_lives_is_closed_and_started_again() {
+        let fake = Fake::new(true, true);
+        let (events, mut reports) = bridge();
+        let host = Host::spawn(sleeper(), fake.clone(), FAST, 7, events, None).unwrap();
+        assert!(until(|| reports.seen(Report::Ready)));
+        let first = fake.pids()[0];
+        // Its window goes and does not come back: the clock at once, then the process is ended and restarted.
+        fake.window.store(false, Ordering::SeqCst);
+        assert!(until(|| reports.drain().iter().filter(|(_, r)| *r == Report::Down).count() >= 1));
+        assert!(until(|| fake.pids().len() >= 2), "no second start");
+        assert!(until(|| gone(first)), "the island's old process was left running");
+        // The new one shows its island: Ready again.
+        let ready_before = reports.drain().iter().filter(|(_, r)| *r == Report::Ready).count();
+        fake.window.store(true, Ordering::SeqCst);
+        assert!(until(|| reports.drain().iter().filter(|(_, r)| *r == Report::Ready).count() > ready_before));
+        drop(host);
+        assert!(until(|| fake.pids().iter().all(|pid| gone(*pid))));
     }
 }
