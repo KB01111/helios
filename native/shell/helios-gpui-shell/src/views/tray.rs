@@ -17,7 +17,7 @@ use gpui::{
 
 use super::widgets::tooltip;
 use crate::store::{Store, StoreEvent};
-use crate::theme::{ThemeGlobal, glyph, hsla, icon, popover_surface, theme};
+use crate::theme::{ThemeGlobal, bar_theme, glyph, hsla, icon, popover_surface};
 use crate::tray::{self, Click, TrayItem};
 
 /// At most this many icons sit in the bar; any more go to the overflow.
@@ -174,7 +174,7 @@ impl Render for TrayIsland {
         if !store.tray_engaged {
             return div().into_any_element();
         }
-        let t = theme(cx);
+        let t = bar_theme(cx);
         let items = store.tray.clone();
         let (mut bar, mut overflow) = tray::split(&items);
         if bar.len() > MAX_IN_BAR {

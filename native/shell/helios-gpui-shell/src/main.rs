@@ -27,6 +27,7 @@ mod mixer;
 mod notifications;
 mod occlusion;
 mod palette;
+mod pixelperch;
 mod plugins;
 mod power;
 mod power_mode;
@@ -101,8 +102,8 @@ fn load_theme(path: &std::path::Path) -> (Theme, Option<String>) {
     if let Err(error) = Theme::ensure_file(path) {
         return (Theme::default(), Some(error.to_string()));
     }
-    // A Blue Space file nobody edited was only ever the old default: it moves to Ink, keeping its accent.
-    if let Err(error) = Theme::adopt_ink_default(path) {
+    // An Ink or Blue Space file nobody edited was only ever an old default: it moves to PixelPerch.
+    if let Err(error) = Theme::adopt_default(path) {
         eprintln!("helios-gpui-shell: theme.json stays as it is: {error}");
     }
     match Theme::load(path) {
@@ -415,10 +416,12 @@ fn main() {
         // The settings the first theme is adapted to: the watcher below compares against these, not against a later
         // read, so a change between here and the watcher's start is still noticed.
         let initial_access = access::system();
-        let adapted = access::adapt(base.clone(), &initial_access);
+        // The island is not running yet: the first theme is Helios's own, and it is fitted to the island once it is.
+        let adapted = Arc::new(access::adapt(base.clone(), &initial_access));
         tile_overlay::set_accent(adapted.color.accent_bright.to_rgba_u32() >> 8);
         cx.set_global(ThemeGlobal {
-            theme: Arc::new(adapted),
+            theme: adapted.clone(),
+            bar: adapted,
             base: Arc::new(base),
             installed_fonts,
             path: theme_path.clone(),
@@ -429,6 +432,32 @@ fn main() {
         let windowed = args.windowed.unwrap_or(store.read(cx).state.windowed);
         store.update(cx, |store, _| store.state.windowed = windowed);
         crash::set_presentation(windowed);
+
+        // PixelPerch's island: its supervisor's reports and its look file both arrive here.
+        let (perch_tx, mut perch_events) = unbounded::<pixelperch::Event>();
+        let perch_global = pixelperch::PerchGlobal::new(&data_dir, !windowed, perch_tx);
+        let (look_changes_tx, mut look_changes) = unbounded::<()>();
+        let _ = std::fs::create_dir_all(perch_global.look_path().parent().unwrap_or(&data_dir));
+        let look_watcher = theme::watch(perch_global.look_path(), look_changes_tx).ok();
+        cx.set_global(perch_global);
+        // The first theme was composed before the island's state was known (it matters for the preview).
+        views::recompose_theme(cx);
+        // The look file, debounced like theme.json: one write can be reported more than once.
+        cx.spawn(async move |cx| {
+            let _watcher = look_watcher;
+            while look_changes.next().await.is_some() {
+                cx.background_executor().timer(Duration::from_millis(120)).await;
+                while look_changes.try_recv().is_ok() {}
+                cx.update(|cx| pixelperch::apply(pixelperch::Event::Look, cx));
+            }
+        })
+        .detach();
+        cx.spawn(async move |cx| {
+            while let Some(event) = perch_events.next().await {
+                cx.update(|cx| pixelperch::apply(event, cx));
+            }
+        })
+        .detach();
 
         // Hub messages.
         let weak = store.downgrade();
@@ -469,7 +498,7 @@ fn main() {
                 let now = access::system();
                 if now != last {
                     last = now;
-                    cx.update(views::reload_theme);
+                    cx.update(views::recompose_theme);
                 }
             }
         })
@@ -541,6 +570,15 @@ fn main() {
         };
         // Keep the WinEvent hooks alive for the life of the app.
         std::mem::forget(window_events);
+        // The island starts once the desktop is up, so the bar has its room ready when it appears.
+        if store.read(cx).state.island {
+            pixelperch::set_enabled(true, cx);
+        }
+        cx.on_app_quit(|cx| {
+            pixelperch::shutdown(cx);
+            async {}
+        })
+        .detach();
         start_quick_access(&store, cx);
         start_win_key(&store, cx);
         start_return_to_windows(&store, cx);

@@ -18,7 +18,7 @@ use gpui::{
 use super::widgets::tooltip;
 use crate::notifications::{self, Access, Toast};
 use crate::store::{Store, StoreEvent};
-use crate::theme::{ThemeGlobal, glyph, hsla, icon, popover_surface, theme};
+use crate::theme::{ThemeGlobal, bar_theme, glyph, hsla, icon, popover_surface};
 use crate::win32;
 
 const BUTTON: f32 = 26.;
@@ -482,7 +482,7 @@ fn link(
 
 impl Render for NotificationBell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme(cx);
+        let t = bar_theme(cx);
         let entity = cx.entity();
         let count = self.badge();
         let access = self.access;

@@ -26,7 +26,7 @@ use helios_ipc::{Emphasis, NodeKind, Widget};
 use super::widgets::tooltip;
 use crate::plugins::{self, PluginWidget};
 use crate::store::{Store, StoreEvent};
-use crate::theme::{ThemeGlobal, glyph, hsla, icon, popover_surface, theme, widget_surface};
+use crate::theme::{ThemeGlobal, bar_theme, glyph, hsla, icon, popover_surface, widget_surface};
 
 /// How often a surface looks for widgets while none show.
 const IDLE: Duration = Duration::from_secs(20);
@@ -456,7 +456,7 @@ fn plugin_glyph(name: &str) -> Option<&'static str> {
 
 impl Render for PluginSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme(cx);
+        let t = bar_theme(cx);
         let entity = cx.entity();
         let compact = self.compact;
         let island = self.island_view(&t, window, cx);

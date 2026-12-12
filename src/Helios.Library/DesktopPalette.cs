@@ -1,10 +1,11 @@
 namespace Helios.Library;
 
 /// <summary>
-/// The desktop theme presets as the WinUI hub paints them: Ink (the default) and Blue Space. The preset is the
-/// <c>name</c> in <c>theme.json</c>; native/crates/helios-theme owns the full token set, and
-/// <c>sdk/schemas/helios-theme.schema.json</c> documents Ink as the defaults and Blue Space under <c>x-presets</c>.
-/// <c>DesktopPaletteTests</c> checks both presets here, and App.xaml's dark brushes (Ink), against that schema.
+/// The desktop theme presets as the WinUI hub paints them: PixelPerch (the default), Ink and Blue Space. The preset is
+/// the <c>name</c> in <c>theme.json</c>; native/crates/helios-theme owns the full token set, and
+/// <c>sdk/schemas/helios-theme.schema.json</c> documents PixelPerch as the defaults and the others under
+/// <c>x-presets</c>. <c>DesktopPaletteTests</c> checks every preset here, and App.xaml's dark brushes (PixelPerch),
+/// against that schema.
 /// Colors are <c>#RRGGBB</c> or <c>#RRGGBBAA</c>, as in theme.json.
 /// </summary>
 /// <param name="GlassLifted">A hovered widget's glass: Layer 1 lifted a shade (the hub's own token).</param>
@@ -28,8 +29,33 @@ public sealed record DesktopPalette(
     string Nebula,
     IReadOnlyList<(byte R, byte G, byte B)> Ambient)
 {
+    public const string PixelPerchName = "PixelPerch";
     public const string InkName = "Ink";
     public const string BlueSpaceName = BlueSpaceTokens.ThemeName;
+
+    /// <summary>
+    /// Liquid glass, as PixelPerch's island in the top bar: a see-through graphite tint with a bright specular rim and
+    /// white hairlines, white type, and PixelPerch's cyan for state.
+    /// </summary>
+    public static DesktopPalette PixelPerch { get; } = new(
+        PixelPerchName,
+        GlassBase: "#1C1C1E8C",
+        GlassElevated: "#1C1C1EE6",
+        GlassLifted: "#2A2A2EA6",
+        TileRest: "#2C2C3080",
+        Hairline: "#FFFFFF1F",
+        HairlineHover: "#FFFFFF3D",
+        Divider: "#FFFFFF14",
+        Catchlight: "#FFFFFF40",
+        Shadow: "#00000080",
+        TextPrimary: "#FFFFFF",
+        TextSecondary: "#A1A1A8",
+        TextBody: "#E5E5EA",
+        WallpaperTop: "#15171C",
+        WallpaperBottom: "#07080A",
+        Nebula: "#2BE4EA14",
+        // A deep cyan, graphite and ink: PixelPerch's accent kept dim, so the glass stays the subject.
+        Ambient: [(0x1E, 0x50, 0x56), (0x2A, 0x2C, 0x34), (0x1C, 0x1D, 0x22)]);
 
     /// <summary>Matte near-black surfaces, warm bone type and hairlines; the Helios blue only marks state.</summary>
     public static DesktopPalette Ink { get; } = new(
@@ -73,17 +99,17 @@ public sealed record DesktopPalette(
         BlueSpaceTokens.AmbientPalette);
 
     /// <summary>Every preset, in the order a picker lists them.</summary>
-    public static IReadOnlyList<DesktopPalette> Presets { get; } = [Ink, BlueSpace];
+    public static IReadOnlyList<DesktopPalette> Presets { get; } = [PixelPerch, Ink, BlueSpace];
 
     /// <summary>
-    /// The preset theme.json names. Blue Space by name (case and surrounding space ignored); anything else, including
-    /// a missing file or a custom name, paints with Ink's surfaces, as the shell does.
+    /// The preset theme.json names, by name (case and surrounding space ignored); anything else, including a missing
+    /// file or a custom name, paints with PixelPerch's surfaces, as the shell does.
     /// </summary>
     public static DesktopPalette For(string? name) =>
-        string.Equals(name?.Trim(), BlueSpaceName, StringComparison.OrdinalIgnoreCase) ? BlueSpace : Ink;
+        Presets.FirstOrDefault(preset => string.Equals(name?.Trim(), preset.Name, StringComparison.OrdinalIgnoreCase)) ?? PixelPerch;
 
     /// <summary>The palette the hub is painting with now. Set by the hub when theme.json loads or changes.</summary>
-    public static DesktopPalette Current { get; set; } = Ink;
+    public static DesktopPalette Current { get; set; } = PixelPerch;
 
     /// <summary>
     /// The colors the ambient light and particles take. Artwork color extraction stays local to media and game

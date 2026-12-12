@@ -1,0 +1,8 @@
+# Helios's audit of PixelPerch's dependencies (CI's rust-audit job: cargo deny check advisories sources). Not upstream.
+[advisories]
+ignore = [
+    # Unmaintained (not a known vulnerability), with no successor yet. PixelPerch's clock and calendars use them.
+    # Look again when a successor exists.
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained; no successor yet" },
+    { id = "RUSTSEC-2026-0555", reason = "chrono-tz is unmaintained; no successor yet" },
+]

@@ -18,8 +18,8 @@
     "name": {
       "type": "string",
       "maxLength": 64,
-      "default": "Ink",
-      "description": "\"Ink\" or \"Blue Space\" picks the preset every token left out comes from; any other name keeps Ink's defaults."
+      "default": "PixelPerch",
+      "description": "\"PixelPerch\" (the default), \"Ink\" or \"Blue Space\" picks the preset every token left out comes from; any other name keeps PixelPerch's defaults."
     },
     "font": {
       "type": "object",
@@ -28,7 +28,7 @@
       "properties": {
         "ui": {
           "type": "string",
-          "default": "Inter"
+          "default": "Segoe UI Variable Text"
         },
         "mono": {
           "type": "string",
@@ -43,79 +43,79 @@
     "color": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Palette. Defaults come from the preset `name` picks. Ink (the default): matte near-black surfaces, warm bone type and hairlines, no stars, accent #3B82F6 kept for interactive state. Blue Space (see x-presets): obsidian-navy glass with an ice-blue hairline and a starfield.",
+      "description": "Palette. Defaults come from the preset `name` picks. PixelPerch (the default): liquid glass, a see-through graphite tint with a bright specular rim and white hairlines, white type, and PixelPerch's cyan accent #2BE4EA, matching the PixelPerch island in the top bar. Ink (see x-presets): matte near-black surfaces, warm bone type and hairlines, accent #3B82F6 kept for interactive state. Blue Space (see x-presets): obsidian-navy glass with an ice-blue hairline and a starfield.",
       "properties": {
         "accent": {
           "$ref": "#/$defs/color",
-          "default": "#3B82F6",
+          "default": "#2BE4EA",
           "description": "Interactive accent: focus rings, the selected workspace pill, primary buttons. Never an idle glow."
         },
         "accentBright": {
           "$ref": "#/$defs/color",
-          "default": "#60A5FA"
+          "default": "#6FF3F6"
         },
         "accentGlow": {
           "$ref": "#/$defs/color",
-          "default": "#3B82F647",
+          "default": "#2BE4EA47",
           "description": "The focus halo, shown only while something has keyboard focus."
         },
         "glassBase": {
           "$ref": "#/$defs/color",
-          "default": "#111111DB",
+          "default": "#1C1C1E8C",
           "description": "Layer 1 glass: desktop widgets, the top bar and the dock."
         },
         "glassElevated": {
           "$ref": "#/$defs/color",
-          "default": "#161616F5",
+          "default": "#1C1C1EE6",
           "description": "Layer 2 glass: popovers, menus, dock previews, the command palette and Control Center."
         },
         "tileRest": {
           "$ref": "#/$defs/color",
-          "default": "#1C1C1C80"
+          "default": "#2C2C3080"
         },
         "hairline": {
           "$ref": "#/$defs/color",
-          "default": "#EDE6D814",
+          "default": "#FFFFFF1F",
           "description": "The 1px hairline around glass."
         },
         "hairlineHover": {
           "$ref": "#/$defs/color",
-          "default": "#EDE6D82E",
+          "default": "#FFFFFF3D",
           "description": "The hairline of a hovered widget or control."
         },
         "divider": {
           "$ref": "#/$defs/color",
-          "default": "#EDE6D812"
+          "default": "#FFFFFF14"
         },
         "catchlight": {
           "$ref": "#/$defs/color",
-          "default": "#FFFFFF0A",
+          "default": "#FFFFFF40",
           "description": "The 1px inner top-edge highlight."
         },
         "shadow": {
           "$ref": "#/$defs/color",
-          "default": "#00000099",
+          "default": "#00000080",
           "description": "The drop shadow under Layer 2 surfaces."
         },
         "textPrimary": {
           "$ref": "#/$defs/color",
-          "default": "#EDE6D8"
+          "default": "#FFFFFF"
         },
         "textSecondary": {
           "$ref": "#/$defs/color",
-          "default": "#8E887D"
+          "default": "#A1A1A8"
         },
         "textBody": {
           "$ref": "#/$defs/color",
-          "default": "#CEC7BA"
+          "default": "#E5E5EA"
         },
         "textDate": {
           "$ref": "#/$defs/color",
-          "default": "#DDD6C9"
+          "default": "#F2F2F7"
         },
         "eyebrow": {
           "$ref": "#/$defs/color",
-          "default": "#8E887D"
+          "default": "#A1A1A8"
         },
         "good": {
           "$ref": "#/$defs/color",
@@ -132,11 +132,11 @@
         },
         "buttonFrom": {
           "$ref": "#/$defs/color",
-          "default": "#2563EB"
+          "default": "#0E9FAE"
         },
         "buttonTo": {
           "$ref": "#/$defs/color",
-          "default": "#3B82F6"
+          "default": "#14C4D0"
         },
         "sleep": {
           "$ref": "#/$defs/color",
@@ -144,22 +144,22 @@
         },
         "wallpaperTop": {
           "$ref": "#/$defs/color",
-          "default": "#0C0C0D",
+          "default": "#15171C",
           "description": "The upper sky and the canvas behind everything."
         },
         "wallpaperBottom": {
           "$ref": "#/$defs/color",
-          "default": "#060606",
+          "default": "#07080A",
           "description": "The lower sky, the darkest point (kept above the HDR black floor)."
         },
         "nebula": {
           "$ref": "#/$defs/color",
-          "default": "#EDE6D809",
+          "default": "#2BE4EA14",
           "description": "The single restrained luminance falloff along the upper horizon."
         },
         "star": {
           "$ref": "#/$defs/color",
-          "default": "#EDE6D800",
+          "default": "#FFFFFF00",
           "description": "The wallpaper's sparse stars at their brightest. Fully transparent draws none."
         }
       }
@@ -314,7 +314,47 @@
     }
   },
   "x-presets": {
+    "Ink": {
+      "font": {
+        "ui": "Inter",
+        "mono": "JetBrains Mono",
+        "monoFallback": "Cascadia Code"
+      },
+      "color": {
+        "accent": "#3B82F6",
+        "accentBright": "#60A5FA",
+        "accentGlow": "#3B82F647",
+        "glassBase": "#111111DB",
+        "glassElevated": "#161616F5",
+        "tileRest": "#1C1C1C80",
+        "hairline": "#EDE6D814",
+        "hairlineHover": "#EDE6D82E",
+        "divider": "#EDE6D812",
+        "catchlight": "#FFFFFF0A",
+        "shadow": "#00000099",
+        "textPrimary": "#EDE6D8",
+        "textSecondary": "#8E887D",
+        "textBody": "#CEC7BA",
+        "textDate": "#DDD6C9",
+        "eyebrow": "#8E887D",
+        "good": "#22D3EE",
+        "warn": "#F59E0B",
+        "bad": "#EF4444",
+        "buttonFrom": "#2563EB",
+        "buttonTo": "#3B82F6",
+        "sleep": "#6366F1",
+        "wallpaperTop": "#0C0C0D",
+        "wallpaperBottom": "#060606",
+        "nebula": "#EDE6D809",
+        "star": "#EDE6D800"
+      }
+    },
     "Blue Space": {
+      "font": {
+        "ui": "Inter",
+        "mono": "JetBrains Mono",
+        "monoFallback": "Cascadia Code"
+      },
       "color": {
         "accent": "#3B82F6",
         "accentBright": "#60A5FA",

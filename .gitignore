@@ -7,3 +7,6 @@ artifacts/
 *.pfx
 *.snk
 *.cer
+
+# PixelPerch embeds the public certificate of its notification package (its key was destroyed after signing).
+!native/vendor/pixelperch/package/pixelperch.cer

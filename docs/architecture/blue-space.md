@@ -1,7 +1,8 @@
 # Blue Space and Ink: the desktop look, and who draws what
 
-> **Ink is now the default (December 2026).** Blue Space stays as a preset. Both share every rule below (layers,
-> accent discipline, radii, type); Ink changes only the colors. See [Ink](#ink-the-default-preset) at the end.
+> **PixelPerch is now the default (December 2026):** liquid glass matching the PixelPerch island in the top bar; see
+> [pixelperch.md](pixelperch.md). Ink and Blue Space stay as presets. All three share every rule below (layers, accent
+> discipline, radii, type); they change the colors, and PixelPerch the interface face. See [Ink](#ink-the-default-preset) at the end.
 
 This note is the audit that preceded the Blue Space overhaul (December 2026). It maps the rendering owner of
 every surface, records where the two shells' tokens disagreed, and states the rules both shells follow now.
@@ -127,7 +128,7 @@ The hero banner and the scrolling card rail are gone. The right-hand side of the
   previews. The orb is a flat accent disc with no idle glow.
 - **Desktop icons:** hover brightens the hairline and lifts the glass a shade; the accent ring marks selection only.
 
-## Ink, the default preset
+## Ink, the default preset (before PixelPerch)
 
 Ink is Blue Space refined toward a calmer, Ryoku-like desk: one continuous matte surface, warm bone type on near-black,
 and nothing tinted that is not state.
@@ -142,16 +143,18 @@ and nothing tinted that is not state.
 | Accent | `#3B82F6`, state only | `#3B82F6` |
 
 - **Presets by name.** theme.json's `name` picks the preset every missing token comes from, so `{ "name": "Blue Space" }`
-  is the whole Blue Space theme. Any other name keeps Ink's defaults. The schema documents Ink as the defaults and Blue
-  Space under `x-presets`; both crates' tests and `DesktopPaletteTests` check them.
+  is the whole Blue Space theme. Any other name keeps the default's (PixelPerch's) tokens. The schema documents
+  PixelPerch as the defaults and Ink and Blue Space under `x-presets`; both crates' tests and `DesktopPaletteTests`
+  check them.
 - **Switching** (Settings → Appearance → Desktop theme in the hub, or the desktop's right-click menu in the shell) writes
   the name and drops every color token except `accent`, `accentBright` and `accentGlow`, so the preset's surfaces show
   through and the accent, fonts and sizes stay (`Theme::write_preset`, `ShellThemeFile.WritePreset`).
-- **Upgrade.** A theme.json that is still the full Blue Space file the shell wrote before Ink, with nothing changed but
-  the accent, moves to Ink once at startup (`Theme::adopt_ink_default`). A file that names Blue Space on its own, or
-  that changed any other token, stays Blue Space.
-- **The hub** paints App.xaml's dark brushes as Ink and retints its surface brushes, the app switcher ring and the Work
-  desktop's ambient light for Blue Space when theme.json names it (`Dashboard.DesktopPalette`, `DesktopPalette.Current`).
+- **Upgrade.** A theme.json that is still an untouched full copy of an older default (Ink, or Blue Space from before
+  Ink), with nothing changed but the accent, moves to PixelPerch once at startup (`Theme::adopt_default`). A file that
+  names a preset on its own, or that changed any other token, stays as it is.
+- **The hub** paints App.xaml's dark brushes as PixelPerch and retints its surface brushes, the app switcher ring and
+  the Work desktop's ambient light for Ink or Blue Space when theme.json names them (`Dashboard.DesktopPalette`,
+  `DesktopPalette.Current`).
 
 ## The dock
 

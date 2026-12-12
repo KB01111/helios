@@ -1,7 +1,8 @@
 //! `theme.json`: the one design token file the Helios desktop shell (GPUI) and the hub (WinUI 3) both read.
 //!
 //! Every field has a default, so a file that sets only `color.accent` is complete. The defaults come from the preset
-//! the file's `name` picks (Ink, or Blue Space), so `{ "name": "Blue Space" }` is the whole Blue Space theme. Colors
+//! the file's `name` picks (PixelPerch, Ink or Blue Space), so `{ "name": "Blue Space" }` is the whole Blue Space
+//! theme. Colors
 //! are `#RRGGBB` or `#RRGGBBAA` strings. A file that does not parse leaves the previous theme in place and reports
 //! why; the shell never paints with half a theme. `sdk/schemas/helios-theme.schema.json` documents the same shape for
 //! editors, and `Helios.Library/ShellThemeFile.cs` reads and writes the accent and the preset from C#.
@@ -20,12 +21,18 @@ pub const THEME_VERSION: u32 = 1;
 pub const FILE_NAME: &str = "theme.json";
 /// Larger files are refused before parsing; a theme is a few kilobytes.
 pub const MAX_FILE_BYTES: u64 = 64 * 1024;
-/// The default theme: matte ink surfaces, warm bone type and the Helios blue kept for state.
-pub const DEFAULT_NAME: &str = "Ink";
+/// The default theme: PixelPerch's see-through liquid glass, white type and its cyan accent, so the desktop, the top
+/// bar and PixelPerch's island (native/vendor/pixelperch) read as one surface family.
+pub const PIXELPERCH: &str = "PixelPerch";
+/// Matte ink surfaces, warm bone type and the Helios blue kept for state (the default before PixelPerch).
+pub const INK: &str = "Ink";
 /// The original theme: obsidian-navy glass with an ice-blue hairline and a starfield sky.
 pub const BLUE_SPACE: &str = "Blue Space";
+pub const DEFAULT_NAME: &str = PIXELPERCH;
 /// Every preset, in the order a picker lists them.
-pub const PRESETS: [&str; 2] = [DEFAULT_NAME, BLUE_SPACE];
+pub const PRESETS: [&str; 3] = [PIXELPERCH, INK, BLUE_SPACE];
+/// The accent Ink and Blue Space start with. An untouched default file still holding it takes PixelPerch's accent.
+const OLD_DEFAULT_ACCENT: Color = Color::rgb(0x3B82F6);
 /// The color tokens a preset switch keeps: the accent someone picked survives a change of surfaces.
 pub const ACCENT_TOKENS: [&str; 3] = ["accent", "accentBright", "accentGlow"];
 
@@ -130,14 +137,7 @@ pub struct Theme {
 
 impl Default for Theme {
     fn default() -> Self {
-        Self {
-            version: THEME_VERSION,
-            name: DEFAULT_NAME.into(),
-            font: Fonts::default(),
-            color: Colors::default(),
-            metrics: Metrics::default(),
-            type_scale: TypeScale::default(),
-        }
+        Self::preset(DEFAULT_NAME).expect("the default is a preset")
     }
 }
 
@@ -153,7 +153,19 @@ pub struct Fonts {
 
 impl Default for Fonts {
     fn default() -> Self {
+        Self::pixelperch()
+    }
+}
+
+impl Fonts {
+    /// Ink and Blue Space: Inter for the interface.
+    pub fn inter() -> Self {
         Self { ui: "Inter".into(), mono: "JetBrains Mono".into(), mono_fallback: "Cascadia Code".into() }
+    }
+
+    /// PixelPerch: the island's own face, Windows 11's Segoe UI Variable (Inter where it is missing).
+    pub fn pixelperch() -> Self {
+        Self { ui: "Segoe UI Variable Text".into(), ..Self::inter() }
     }
 }
 
@@ -204,11 +216,45 @@ pub struct Colors {
 
 impl Default for Colors {
     fn default() -> Self {
-        Self::ink()
+        Self::pixelperch()
     }
 }
 
 impl Colors {
+    /// PixelPerch: liquid glass. A graphite tint the picture shows through, a bright specular rim (the catchlight)
+    /// and white hairlines, white type, and PixelPerch's cyan for state. The sky behind is a deep graphite with a faint
+    /// cyan falloff, so the glass has something to be clear against.
+    pub fn pixelperch() -> Self {
+        Self {
+            accent: Color::rgb(0x2BE4EA),
+            accent_bright: Color::rgb(0x6FF3F6),
+            accent_glow: Color::rgba(0x2BE4EA47),
+            glass_base: Color::rgba(0x1C1C1E8C),
+            glass_elevated: Color::rgba(0x1C1C1EE6),
+            tile_rest: Color::rgba(0x2C2C3080),
+            hairline: Color::rgba(0xFFFFFF1F),
+            hairline_hover: Color::rgba(0xFFFFFF3D),
+            divider: Color::rgba(0xFFFFFF14),
+            catchlight: Color::rgba(0xFFFFFF40),
+            shadow: Color::rgba(0x00000080),
+            text_primary: Color::rgb(0xFFFFFF),
+            text_secondary: Color::rgb(0xA1A1A8),
+            text_body: Color::rgb(0xE5E5EA),
+            text_date: Color::rgb(0xF2F2F7),
+            eyebrow: Color::rgb(0xA1A1A8),
+            good: Color::rgb(0x22D3EE),
+            warn: Color::rgb(0xF59E0B),
+            bad: Color::rgb(0xEF4444),
+            button_from: Color::rgb(0x0E9FAE),
+            button_to: Color::rgb(0x14C4D0),
+            sleep: Color::rgb(0x6366F1),
+            wallpaper_top: Color::rgb(0x15171C),
+            wallpaper_bottom: Color::rgb(0x07080A),
+            nebula: Color::rgba(0x2BE4EA14),
+            star: Color::rgba(0xFFFFFF00),
+        }
+    }
+
     /// Ink: one continuous matte surface on near-black, warm bone type, and nothing tinted that is not state. The
     /// glass is nearly opaque so it reads as material rather than effect; hairlines are bone at a whisper; the sky
     /// is a plain ink gradient with no stars and the faintest warm falloff along the top.
@@ -390,14 +436,23 @@ impl Theme {
     /// The preset called `name` (case and surrounding space ignored), or `None` for any other name.
     pub fn preset(name: &str) -> Option<Self> {
         let name = name.trim();
-        let (name, color) = if name.eq_ignore_ascii_case(DEFAULT_NAME) {
-            (DEFAULT_NAME, Colors::ink())
+        let (name, color, font) = if name.eq_ignore_ascii_case(PIXELPERCH) {
+            (PIXELPERCH, Colors::pixelperch(), Fonts::pixelperch())
+        } else if name.eq_ignore_ascii_case(INK) {
+            (INK, Colors::ink(), Fonts::inter())
         } else if name.eq_ignore_ascii_case(BLUE_SPACE) {
-            (BLUE_SPACE, Colors::blue_space())
+            (BLUE_SPACE, Colors::blue_space(), Fonts::inter())
         } else {
             return None;
         };
-        Some(Self { name: name.into(), color, ..Self::default() })
+        Some(Self {
+            version: THEME_VERSION,
+            name: name.into(),
+            font,
+            color,
+            metrics: Metrics::default(),
+            type_scale: TypeScale::default(),
+        })
     }
 
     /// The preset this theme is named after, if any: the one a picker shows as chosen.
@@ -411,7 +466,7 @@ impl Theme {
             if fields.remove("$schema").is_some_and(|schema| !schema.is_string()) {
                 return Err(ThemeError::Json(<serde_json::Error as de::Error>::custom("$schema must be a string")));
             }
-            // Every token the file leaves out comes from the preset its name picks (Ink for any other name).
+            // Every token the file leaves out comes from the preset its name picks (PixelPerch for any other name).
             let base = fields.get("name").and_then(Value::as_str).and_then(Theme::preset).unwrap_or_default();
             let mut merged = serde_json::to_value(&base)?;
             overlay(&mut merged, document);
@@ -461,6 +516,12 @@ impl Theme {
 
     /// [`Theme::write_preset`] for a caller that already holds the file's [`lock`].
     fn write_preset_locked(path: &Path, name: &str) -> Result<Self, ThemeError> {
+        Theme::switch_locked(path, name, true, true)
+    }
+
+    /// The switch itself. `keep_accent` false drops the accent tokens too, so the preset's own accent shows;
+    /// `keep_fonts` false drops the fonts, so the preset's own faces show.
+    fn switch_locked(path: &Path, name: &str, keep_accent: bool, keep_fonts: bool) -> Result<Self, ThemeError> {
         let preset = Theme::preset(name)
             .ok_or_else(|| ThemeError::Json(<serde_json::Error as de::Error>::custom(format!("no preset {name:?}"))))?;
         let mut document = match std::fs::metadata(path) {
@@ -474,7 +535,10 @@ impl Theme {
         };
         fields.insert("name".into(), Value::String(preset.name.clone()));
         if let Some(Value::Object(color)) = fields.get_mut("color") {
-            color.retain(|token, _| ACCENT_TOKENS.contains(&token.as_str()));
+            color.retain(|token, _| keep_accent && ACCENT_TOKENS.contains(&token.as_str()));
+        }
+        if !keep_fonts {
+            fields.remove("font");
         }
         let text = serde_json::to_string_pretty(&document)?;
         // The file the shell and the hub read back is limited, and the switch adds a name and formatting: a result
@@ -487,10 +551,12 @@ impl Theme {
         Ok(theme)
     }
 
-    /// theme.json files written before Ink became the default hold a full copy of the Blue Space tokens that nobody
-    /// picked. Such a file, with no token changed but the accent, moves to Ink (keeping the accent). A file that
-    /// chose Blue Space by name alone, or that changed any other token, is left alone. Returns whether it moved.
-    pub fn adopt_ink_default(path: &Path) -> Result<bool, ThemeError> {
+    /// theme.json files from before PixelPerch became the default hold a full copy of the then-default tokens that
+    /// nobody picked: Ink's (what `ensure_file` wrote), or Blue Space's (before Ink). Such a file, with no token changed
+    /// but the accent, moves to PixelPerch. An accent someone picked stays; the old default blue gives way to
+    /// PixelPerch's cyan. A file that chose a preset by name alone, or that changed any other token, is left alone.
+    /// Returns whether it moved.
+    pub fn adopt_default(path: &Path) -> Result<bool, ThemeError> {
         match std::fs::metadata(path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
             _ => {}
@@ -504,7 +570,10 @@ impl Theme {
         }
         let text = std::fs::read_to_string(path)?;
         let Ok(theme) = Theme::from_json(&text) else { return Ok(false) };
-        let defaults = Theme::preset(BLUE_SPACE).expect("Blue Space is a preset");
+        let Some(defaults) = [INK, BLUE_SPACE].into_iter().filter_map(Theme::preset).find(|p| p.name == theme.name)
+        else {
+            return Ok(false);
+        };
         // The old file spelled out every token (all but `star`, which is newer). A partial file is a choice.
         let written_in_full = serde_json::from_str::<Value>(&text).is_ok_and(|document| {
             let full: Value = serde_json::to_value(&defaults).expect("a theme always serializes");
@@ -517,8 +586,7 @@ impl Theme {
         let mut surfaces = theme.color.clone();
         (surfaces.accent, surfaces.accent_bright, surfaces.accent_glow) =
             (defaults.color.accent, defaults.color.accent_bright, defaults.color.accent_glow);
-        let untouched = theme.name == BLUE_SPACE
-            && written_in_full
+        let untouched = written_in_full
             && surfaces == defaults.color
             && theme.font == defaults.font
             && theme.metrics == defaults.metrics
@@ -526,7 +594,8 @@ impl Theme {
         if !untouched {
             return Ok(false);
         }
-        Theme::write_preset_locked(path, DEFAULT_NAME)?;
+        // Untouched fonts were the old preset's: the new one's take over.
+        Theme::switch_locked(path, DEFAULT_NAME, theme.color.accent != OLD_DEFAULT_ACCENT, false)?;
         Ok(true)
     }
 
@@ -694,8 +763,22 @@ mod tests {
     }
 
     #[test]
-    fn the_default_theme_is_ink() {
+    fn the_default_theme_is_pixelperchs_liquid_glass() {
         let theme = Theme::default();
+        assert_eq!((theme.name.as_str(), theme.preset_name()), ("PixelPerch", Some(PIXELPERCH)));
+        assert_eq!(theme.color, Colors::pixelperch());
+        // See-through glass: well under Ink's near-opaque matte, with a bright specular rim and PixelPerch's cyan.
+        assert!(theme.color.glass_base.alpha() < 0.6 && theme.color.glass_base.alpha() > 0.45);
+        assert!(theme.color.catchlight.alpha() >= 0.25);
+        assert_eq!(theme.color.accent, Color::rgb(0x2BE4EA));
+        assert_eq!(theme.font.ui, "Segoe UI Variable Text");
+        assert_eq!(theme.metrics, Metrics::default());
+        assert_eq!(Theme::preset("pixelperch").unwrap(), theme);
+    }
+
+    #[test]
+    fn ink_is_still_a_preset() {
+        let theme = Theme::preset(" ink ").unwrap();
         assert_eq!(theme.name, "Ink");
         assert_eq!(theme.color, Colors::ink());
         assert_eq!(theme.color.glass_base, Color::rgba(0x111111DB));
@@ -704,6 +787,7 @@ mod tests {
         assert_eq!(theme.color.star.a, 0);
         // The Helios blue stays the accent, for state only.
         assert_eq!(theme.color.accent, Color::rgb(0x3B82F6));
+        assert_eq!(theme.font, Fonts::inter());
         assert_eq!(theme.metrics.dock_reserve(), 56.0 + 12.0 + 16.0);
         assert_eq!(theme.type_scale.clock, 34.0);
     }
@@ -730,15 +814,15 @@ mod tests {
         let tuned = Theme::from_json(r##"{ "name": "Blue Space", "color": { "accent": "#22C55E" } }"##).unwrap();
         assert_eq!(tuned.color.accent, Color::rgb(0x22C55E));
         assert_eq!(tuned.color.glass_base, Colors::blue_space().glass_base);
-        // Any other name keeps Ink's defaults, and is kept as written.
+        // Any other name keeps the default's tokens, and is kept as written.
         let custom = Theme::from_json(r#"{ "name": "Mine" }"#).unwrap();
-        assert_eq!((custom.name.as_str(), custom.color.clone()), ("Mine", Colors::ink()));
+        assert_eq!((custom.name.as_str(), custom.color.clone()), ("Mine", Colors::pixelperch()));
         assert_eq!(custom.preset_name(), None);
     }
 
     #[test]
     fn layer_two_glass_is_denser_than_layer_one() {
-        for c in [Colors::ink(), Colors::blue_space()] {
+        for c in [Colors::pixelperch(), Colors::ink(), Colors::blue_space()] {
             assert!(c.glass_elevated.alpha() > c.glass_base.alpha());
             assert!(c.hairline_hover.alpha() > c.hairline.alpha());
             // The hover hairline is the same tint, only brighter.
@@ -759,8 +843,13 @@ mod tests {
     }
 
     #[test]
-    fn ink_text_reads_on_ink_glass() {
-        let c = Colors::ink();
+    fn every_presets_text_reads_on_its_glass() {
+        for c in [Colors::pixelperch(), Colors::ink(), Colors::blue_space()] {
+            text_reads_on_glass(&c);
+        }
+    }
+
+    fn text_reads_on_glass(c: &Colors) {
         // The glass over the darkest sky, flattened.
         let a = c.glass_base.alpha();
         let mixed = |g: u8, w: u8| (f32::from(g) * a + f32::from(w) * (1.0 - a)).round() as u8;
@@ -798,10 +887,10 @@ mod tests {
         assert_eq!(blue.color.accent, Color::rgb(0x22C55E));
         assert_eq!(blue.color.glass_base, Colors::blue_space().glass_base);
         assert_eq!(blue.metrics.dock_height, 64.0);
-        // Choosing Blue Space by name is a choice: the Ink upgrade leaves it alone.
-        assert!(!Theme::adopt_ink_default(&path).unwrap());
+        // Choosing Blue Space by name is a choice: the PixelPerch upgrade leaves it alone.
+        assert!(!Theme::adopt_default(&path).unwrap());
 
-        let ink = Theme::write_preset(&path, DEFAULT_NAME).unwrap();
+        let ink = Theme::write_preset(&path, INK).unwrap();
         assert_eq!((ink.name.as_str(), ink.color.glass_base), ("Ink", Colors::ink().glass_base));
         assert!(Theme::write_preset(&path, "Nebula").is_err());
         std::fs::write(&path, "{ not json").unwrap();
@@ -818,7 +907,7 @@ mod tests {
         let held = lock(&path).unwrap();
         let switch = {
             let path = path.clone();
-            std::thread::spawn(move || Theme::write_preset(&path, DEFAULT_NAME))
+            std::thread::spawn(move || Theme::write_preset(&path, INK))
         };
         std::thread::sleep(std::time::Duration::from_millis(150));
         assert!(!switch.is_finished(), "the switch must wait for the lock");
@@ -847,32 +936,39 @@ mod tests {
     }
 
     #[test]
-    fn an_untouched_blue_space_file_moves_to_ink() {
+    fn an_untouched_old_default_moves_to_pixelperch() {
         let path = scratch("adopt");
         // What ensure_file wrote before Ink: every Blue Space token (no star yet), and the hub's accent.
         let mut legacy: Value = serde_json::from_str(&Theme::preset(BLUE_SPACE).unwrap().to_json()).unwrap();
         legacy["color"].as_object_mut().unwrap().remove("star");
         legacy["color"]["accent"] = "#FF7A9C".into();
         std::fs::write(&path, legacy.to_string()).unwrap();
-        assert!(Theme::adopt_ink_default(&path).unwrap());
+        assert!(Theme::adopt_default(&path).unwrap());
         let theme = Theme::load(&path).unwrap();
-        assert_eq!((theme.name.as_str(), theme.color.glass_base), ("Ink", Colors::ink().glass_base));
+        assert_eq!((theme.name.as_str(), theme.color.glass_base), ("PixelPerch", Colors::pixelperch().glass_base));
+        // A picked accent stays.
         assert_eq!(theme.color.accent, Color::rgb(0xFF7A9C));
-        assert!(!Theme::adopt_ink_default(&path).unwrap());
+        assert!(!Theme::adopt_default(&path).unwrap());
+
+        // What ensure_file wrote while Ink was the default, still with its blue: PixelPerch's cyan takes over.
+        std::fs::write(&path, Theme::preset(INK).unwrap().to_json()).unwrap();
+        assert!(Theme::adopt_default(&path).unwrap());
+        let theme = Theme::load(&path).unwrap();
+        assert_eq!(theme, Theme::default());
 
         // A hand-tuned Blue Space stays Blue Space.
         legacy["color"]["glassBase"] = "#000000AA".into();
         std::fs::write(&path, legacy.to_string()).unwrap();
-        assert!(!Theme::adopt_ink_default(&path).unwrap());
+        assert!(!Theme::adopt_default(&path).unwrap());
         assert_eq!(Theme::load(&path).unwrap().name, BLUE_SPACE);
 
-        // So does a partial file that happens to repeat a default: it chose Blue Space by name.
-        std::fs::write(&path, r##"{ "name": "Blue Space", "color": { "glassBase": "#0A1224A8" } }"##).unwrap();
-        assert!(!Theme::adopt_ink_default(&path).unwrap());
+        // So does a partial file that happens to repeat a default: it chose its preset by name.
+        std::fs::write(&path, r##"{ "name": "Ink", "color": { "glassBase": "#111111DB" } }"##).unwrap();
+        assert!(!Theme::adopt_default(&path).unwrap());
 
         // An oversized file is refused before it is read.
         std::fs::write(&path, " ".repeat(MAX_FILE_BYTES as usize + 1)).unwrap();
-        assert!(matches!(Theme::adopt_ink_default(&path), Err(ThemeError::TooLarge(_))));
+        assert!(matches!(Theme::adopt_default(&path), Err(ThemeError::TooLarge(_))));
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
@@ -915,10 +1011,13 @@ mod tests {
         }
         // The other presets are documented under x-presets, every color token with its value.
         let presets = schema["x-presets"].as_object().unwrap();
-        assert_eq!(presets.keys().collect::<Vec<_>>(), [BLUE_SPACE]);
+        let mut names: Vec<_> = presets.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        assert_eq!(names, [BLUE_SPACE, INK]);
         for (name, documented) in presets {
             let preset: Value = serde_json::from_str(&Theme::preset(name).unwrap().to_json()).unwrap();
             assert_eq!(documented["color"], preset["color"], "x-presets.{name}.color");
+            assert_eq!(documented["font"], preset["font"], "x-presets.{name}.font");
         }
     }
 
@@ -936,8 +1035,8 @@ mod tests {
         assert_eq!(Theme::from_json(&theme.to_json()).unwrap(), theme);
         let json: serde_json::Value = serde_json::from_str(&theme.to_json()).unwrap();
         // The C# side reads and writes exactly these paths.
-        assert_eq!(json["color"]["accent"], "#3B82F6");
-        assert_eq!(json["color"]["accentBright"], "#60A5FA");
+        assert_eq!(json["color"]["accent"], "#2BE4EA");
+        assert_eq!(json["color"]["accentBright"], "#6FF3F6");
         assert_eq!(json["type"]["clock"], 34.0);
         assert_eq!(json["metrics"]["dockHeight"], 56.0);
         assert_eq!(json["metrics"]["controlRadius"], 8.0);

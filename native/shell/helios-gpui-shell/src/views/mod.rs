@@ -84,7 +84,6 @@ pub fn apply_hub_message(store: &mut Store, session: u64, message: ShellMessage,
 /// Re-reads theme.json. A bad edit keeps the current theme and shows why; the next good edit clears it.
 pub fn reload_theme(cx: &mut App) {
     let path = cx.global::<ThemeGlobal>().path.clone();
-    let system = crate::access::system();
     let global = cx.global_mut::<ThemeGlobal>();
     match Theme::load(&path) {
         Ok(theme) => {
@@ -94,10 +93,30 @@ pub fn reload_theme(cx: &mut App) {
         // Keep the last good theme.json, and still follow the Windows settings that may have changed.
         Err(error) => global.error = Some(SharedString::from(error.to_string())),
     }
-    let theme = crate::access::adapt((*global.base).clone(), &system);
+    recompose_theme(cx);
+}
+
+/// Composes the drawn themes again from the loaded theme.json, without reading it: for a change in Windows'
+/// accessibility settings or in the island, which leave the file as it is.
+pub fn recompose_theme(cx: &mut App) {
+    let island = crate::pixelperch::active(cx);
+    let system = crate::access::system();
+    let global = cx.global::<ThemeGlobal>();
+    let (theme, bar) = crate::theme::compose(&global.base, &global.installed_fonts, &system, island.as_deref());
     crate::tile_overlay::set_accent(theme.color.accent_bright.to_rgba_u32() >> 8);
-    if *global.theme != theme {
+    let theme_changed = *global.theme != theme;
+    // Without the island the bar draws with the shell's own theme: one Arc, not a copy.
+    let bar_changed =
+        bar.as_ref().map_or(!Arc::ptr_eq(&global.bar, &global.theme) || theme_changed, |bar| *global.bar != *bar);
+    if !theme_changed && !bar_changed {
+        return;
+    }
+    let global = cx.global_mut::<ThemeGlobal>();
+    if theme_changed {
         global.theme = Arc::new(theme);
+    }
+    if bar_changed {
+        global.bar = bar.map_or_else(|| global.theme.clone(), Arc::new);
     }
 }
 
@@ -270,7 +289,12 @@ impl HomeView {
                     this.store.update(cx, |store, cx| store.set_windowed(true, window, cx));
                     window.minimize_window();
                 }
-                StoreEvent::Windowed => cx.notify(),
+                StoreEvent::Windowed => {
+                    // The island sits in the bar only while the desktop fills the screen.
+                    let presented = !this.store.read(cx).state.windowed;
+                    crate::pixelperch::set_presented(presented, cx);
+                    cx.notify();
+                }
                 _ => {}
             }),
             // The reserved app-bar space follows the bar and dock sizes: a theme edit or a display-scale change moves it.

@@ -3,6 +3,10 @@
 //! Left: the Helios menu (the mark) and the Work / Play / Games pills. Center: the clock and date in mono figures.
 //! Right: the performance readout (when shown), the status cluster that opens the Control Center (network, sound,
 //! battery), and Power.
+//!
+//! With PixelPerch's island running (`crate::pixelperch`), the rail gives way to three pills of one family: the left
+//! and right clusters each on a pill of the island's glass, height, radius and shape, and the island itself in the
+//! middle where the clock was (the closed island shows the time).
 
 use std::time::Duration;
 
@@ -22,9 +26,12 @@ use super::tray::TrayIsland;
 use super::widgets::{MenuItem, MenuState, render_menu, tab_key, tooltip};
 use super::{now_minute, until_next_minute};
 use crate::clock::{self, Minute};
+use crate::pixelperch::{self, Shape};
 use crate::quick::{self, Battery};
 use crate::store::{Store, StoreEvent};
-use crate::theme::{ThemeGlobal, active_pill, glass_fill, glyph, hsla, icon, inset_line, mono, theme};
+use crate::theme::{
+    ThemeGlobal, active_pill, bar_theme, glass_fill, glass_shadow, glyph, hsla, icon, inset_line, mono,
+};
 use crate::win32;
 
 const SEGMENT_WIDTH: f32 = 64.;
@@ -139,7 +146,7 @@ impl TopBar {
     }
 
     fn modes(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme(cx);
+        let t = bar_theme(cx);
         let mode = self.store.read(cx).state.mode;
         let to = index_of(mode);
         let from = std::mem::replace(&mut self.from_index, to);
@@ -201,7 +208,7 @@ impl TopBar {
     }
 
     fn clock(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme(cx);
+        let t = bar_theme(cx);
         div()
             .id("bar-clock")
             .role(Role::Button)
@@ -245,7 +252,7 @@ impl TopBar {
 
     /// Network, sound and battery as one button: the Control Center trigger.
     fn status(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme(cx);
+        let t = bar_theme(cx);
         let open = self.control_center.read(cx).is_open();
         let tint = hsla(t.color.text_body);
         div()
@@ -342,10 +349,11 @@ impl TopBar {
         let store = self.store.clone();
         match kind {
             BarMenu::Helios => {
-                let (windowed, telemetry) = {
+                let (windowed, telemetry, island) = {
                     let state = &store.read(cx).state;
-                    (state.windowed, state.telemetry_visible)
+                    (state.windowed, state.telemetry_visible, state.island)
                 };
+                let perch = store.clone();
                 let settings = store.clone();
                 let window_mode = store.clone();
                 let readout = store.clone();
@@ -369,6 +377,10 @@ impl TopBar {
                     MenuItem::new(
                         if telemetry { "Hide performance readout" } else { "Show performance readout" },
                         move |_, cx| readout.update(cx, |store, cx| store.toggle_telemetry(cx)),
+                    ),
+                    MenuItem::new(
+                        if island { "Hide the dynamic island" } else { "Show the dynamic island" },
+                        move |_, cx| perch.update(cx, |store, cx| store.toggle_island(cx)),
                     ),
                     MenuItem::new(
                         if windowed { "Fill the screen (F11)" } else { "Show in a window (F11)" },
@@ -414,7 +426,7 @@ impl TopBar {
 
 impl Render for TopBar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme(cx);
+        let t = bar_theme(cx);
         let telemetry_visible = self.store.read(cx).state.telemetry_visible;
         let notice = self.store.read(cx).notice.clone();
         let menu = self.menu.as_ref().map(|(menu, kind)| {
@@ -444,8 +456,77 @@ impl Render for TopBar {
             hsla(t.color.text_body),
         ));
         let modes = self.modes(cx).into_any_element();
-        let clock = self.clock(cx).into_any_element();
         let status = self.status(cx).into_any_element();
+        let right = div()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .children(notice.map(|message| {
+                div()
+                    .id("shell-notice")
+                    .role(Role::Status)
+                    .aria_label(message.clone())
+                    .max_w(px(190.))
+                    .truncate()
+                    .text_size(px(t.type_scale.label))
+                    .text_color(hsla(t.color.text_body))
+                    .tooltip(tooltip(message.clone()))
+                    .child(message)
+            }))
+            .when(telemetry_visible, |this| {
+                this.child(
+                    AnyView::from(self.telemetry.clone())
+                        .cached(StyleRefinement::default().w(px(telemetry::WIDTH)).h(px(26.))),
+                )
+            })
+            .child(self.plugins.clone())
+            .child(self.tray.clone())
+            .child(self.bell.clone())
+            .child(status)
+            .child(power);
+        let left = div().flex().items_center().gap(px(6.)).child(helios).child(modes);
+        if let Some(look) = pixelperch::active(cx) {
+            let island = &look.island;
+            // One pill of the island's glass: floating at its offset, or hanging from the top edge like it.
+            let pill = |content: gpui::Div| {
+                let pill = div()
+                    .flex_none()
+                    .h(px(island.height))
+                    .px(px(6.))
+                    .flex()
+                    .items_center()
+                    .bg(glass_fill(&t))
+                    .border_color(hsla(t.color.hairline))
+                    .child(content);
+                match island.shape {
+                    Shape::Floating => {
+                        pill.mt(px(island.top)).rounded(px(island.radius)).border_1().shadow(glass_shadow(&t))
+                    }
+                    Shape::Hanging => pill
+                        .rounded_bl(px(island.radius))
+                        .rounded_br(px(island.radius))
+                        .border_b_1()
+                        .border_l_1()
+                        .border_r_1()
+                        .shadow(vec![inset_line(hsla(t.color.catchlight), -1.)]),
+                }
+            };
+            return div()
+                .id(SharedString::from("top-bar"))
+                .role(Role::Toolbar)
+                .aria_label("Helios bar")
+                .size_full()
+                .px(px(t.metrics.margin_x - 8.))
+                .flex()
+                .items_start()
+                .child(div().flex_1().min_w_0().flex().child(pill(left)))
+                // The island's own room: PixelPerch draws there, over this window.
+                .child(div().flex_none().w(px(pixelperch::island_room(island))))
+                .child(div().flex_1().min_w_0().flex().justify_end().child(pill(right)))
+                .child(self.control_center.clone())
+                .children(menu);
+        }
+        let clock = self.clock(cx).into_any_element();
         div()
             .id(SharedString::from("top-bar"))
             .role(Role::Toolbar)
@@ -459,39 +540,9 @@ impl Render for TopBar {
             .border_b_1()
             .border_color(hsla(t.color.hairline))
             .shadow(vec![inset_line(hsla(t.color.catchlight), 1.)])
-            .child(div().flex_1().flex().items_center().gap(px(6.)).child(helios).child(modes))
+            .child(div().flex_1().flex().items_center().child(left))
             .child(div().flex_none().child(clock))
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(4.))
-                    .children(notice.map(|message| {
-                        div()
-                            .id("shell-notice")
-                            .role(Role::Status)
-                            .aria_label(message.clone())
-                            .max_w(px(190.))
-                            .truncate()
-                            .text_size(px(t.type_scale.label))
-                            .text_color(hsla(t.color.text_body))
-                            .tooltip(tooltip(message.clone()))
-                            .child(message)
-                    }))
-                    .when(telemetry_visible, |this| {
-                        this.child(
-                            AnyView::from(self.telemetry.clone())
-                                .cached(StyleRefinement::default().w(px(telemetry::WIDTH)).h(px(26.))),
-                        )
-                    })
-                    .child(self.plugins.clone())
-                    .child(self.tray.clone())
-                    .child(self.bell.clone())
-                    .child(status)
-                    .child(power),
-            )
+            .child(div().flex_1().flex().items_center().justify_end().child(right))
             .child(self.control_center.clone())
             .children(menu)
     }

@@ -25,7 +25,7 @@ use gpui::{
 use super::widgets::tooltip;
 use crate::quick::{self, Audio, Battery, SEGMENTS, VolumeChange};
 use crate::store::{ControlCenterFocus, Store, StoreEvent};
-use crate::theme::{ThemeGlobal, chip_hover, glyph, hsla, icon, mono, popover_surface, theme};
+use crate::theme::{ThemeGlobal, bar_theme, chip_hover, glyph, hsla, icon, mono, popover_surface};
 use crate::win32;
 
 /// One keyboard stop in the panel, in Tab order.
@@ -1947,7 +1947,7 @@ impl Render for ControlCenter {
             // The control is not on screen yet (the first audio read is still running): hold the panel itself.
             window.focus(&self.focus, cx);
         }
-        let t = theme(cx);
+        let t = bar_theme(cx);
         let ring = hsla(t.color.accent_bright);
         let windowed = self.store.read(cx).state.windowed;
         let entity = cx.entity();

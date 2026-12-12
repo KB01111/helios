@@ -69,8 +69,9 @@ public sealed class BlueSpaceTokensTests
         Assert.Equal(BlueSpaceTokens.TypeLabel, MetricDefault("type", "label"));
         Assert.Equal(BlueSpaceTokens.TypeHeadline, MetricDefault("type", "headline"));
         Assert.Equal(BlueSpaceTokens.TypeClock, MetricDefault("type", "clock"));
+        // Blue Space keeps Inter; PixelPerch, the default, uses Segoe UI Variable. The mono face is shared.
         var fonts = Schema()["properties"]!["font"]!["properties"]!;
-        Assert.Equal(BlueSpaceTokens.FontUi, (string)fonts["ui"]!["default"]!);
+        Assert.Equal(BlueSpaceTokens.FontUi, (string)Schema()["x-presets"]![BlueSpaceTokens.ThemeName]!["font"]!["ui"]!);
         Assert.Equal(BlueSpaceTokens.FontMono, (string)fonts["mono"]!["default"]!);
         Assert.NotNull(Schema()["x-presets"]![BlueSpaceTokens.ThemeName]);
     }

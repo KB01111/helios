@@ -3,8 +3,9 @@ using System.Text.Json.Nodes;
 namespace Helios.Library.Tests;
 
 /// <summary>
-/// Ink (the default) and Blue Space as the hub paints them must match the schema the Rust theme crate checks, and
-/// App.xaml's dark surface brushes must be Ink, so the hub and the GPUI shell agree before any theme.json loads.
+/// PixelPerch (the default), Ink and Blue Space as the hub paints them must match the schema the Rust theme crate
+/// checks, and App.xaml's dark surface brushes must be PixelPerch, so the hub and the GPUI shell agree before any
+/// theme.json loads.
 /// </summary>
 public sealed class DesktopPaletteTests
 {
@@ -20,12 +21,21 @@ public sealed class DesktopPaletteTests
     ];
 
     [Fact]
-    public void Ink_IsTheSchemaDefault()
+    public void PixelPerch_IsTheSchemaDefault()
     {
         var schema = Schema();
-        Assert.Equal(DesktopPalette.InkName, (string)schema["properties"]!["name"]!["default"]!);
+        Assert.Equal(DesktopPalette.PixelPerchName, (string)schema["properties"]!["name"]!["default"]!);
         foreach (var (token, read) in Tokens())
-            Assert.Equal((string)schema["properties"]!["color"]!["properties"]![token]!["default"]!, read(DesktopPalette.Ink));
+            Assert.Equal((string)schema["properties"]!["color"]!["properties"]![token]!["default"]!, read(DesktopPalette.PixelPerch));
+    }
+
+    [Fact]
+    public void Ink_MatchesTheSchemaPreset()
+    {
+        var preset = Schema()["x-presets"]!["Ink"]!["color"]!;
+        foreach (var (token, read) in Tokens())
+            Assert.Equal((string)preset[token]!, read(DesktopPalette.Ink));
+        Assert.Equal("#1A1A1AE6", DesktopPalette.Ink.GlassLifted);
     }
 
     [Fact]
@@ -39,10 +49,10 @@ public sealed class DesktopPaletteTests
     }
 
     [Fact]
-    public void AppXamlDarkBrushes_AreInk()
+    public void AppXamlDarkBrushes_ArePixelPerch()
     {
         var dark = BlueSpaceTokensTests.DarkDictionary(BlueSpaceTokensTests.AppXaml());
-        var ink = DesktopPalette.Ink;
+        var ink = DesktopPalette.PixelPerch;
         (string Key, string Token)[] brushes =
         [
             ("HeliosBase", ink.WallpaperTop), ("HeliosIslandFill", ink.GlassBase), ("HeliosWidgetFill", ink.GlassBase),
@@ -56,11 +66,12 @@ public sealed class DesktopPaletteTests
     }
 
     [Theory]
-    [InlineData(null, DesktopPalette.InkName)]
+    [InlineData(null, DesktopPalette.PixelPerchName)]
+    [InlineData(" pixelperch ", DesktopPalette.PixelPerchName)]
     [InlineData("Ink", DesktopPalette.InkName)]
     [InlineData(" blue space ", DesktopPalette.BlueSpaceName)]
     [InlineData("Blue Space", DesktopPalette.BlueSpaceName)]
-    [InlineData("Mine", DesktopPalette.InkName)]
+    [InlineData("Mine", DesktopPalette.PixelPerchName)]
     public void For_FollowsTheShellsPresetRule(string? name, string expected) =>
         Assert.Equal(expected, DesktopPalette.For(name).Name);
 

@@ -75,6 +75,16 @@ jobs:
       - name: Release build
         working-directory: native/shell
         run: cargo build --release --locked
+      # PixelPerch, the top bar's dynamic island: its own crate (native/vendor/pixelperch), tested in both variants
+      # and built with --features helios beside the shell, where the shell and the package pick it up.
+      - name: PixelPerch tests and build
+        working-directory: native/vendor/pixelperch
+        shell: pwsh
+        run: |
+          cargo test --locked --features helios
+          cargo test --locked
+          cargo build --release --locked --features helios
+          Copy-Item target/release/pixelperch.exe ../../shell/target/release/pixelperch.exe -Force
       - name: Idle and start budgets
         shell: pwsh
         run: |
@@ -142,6 +152,10 @@ jobs:
         run: |
           cargo install cargo-deny --locked
           cargo deny check advisories sources
+      # PixelPerch ships in the package with its own lockfile (native/vendor/pixelperch/deny.toml says what it lets by).
+      - name: PixelPerch dependency audit
+        working-directory: native/vendor/pixelperch
+        run: cargo deny check advisories sources
 
   # Native AOT is a validation target, not yet the shipping configuration: ReadyToRun stays the release build until
   # the AOT package passes the acceptance checks on a physical Xbox mode PC (docs/architecture/native-aot.md).

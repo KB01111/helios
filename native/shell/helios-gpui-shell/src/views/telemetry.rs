@@ -11,7 +11,7 @@ use hdrhistogram::Histogram;
 use helios_theme::FrameHealth;
 
 use crate::store::{Store, StoreEvent};
-use crate::theme::{ThemeGlobal, hsla, mono, theme};
+use crate::theme::{ThemeGlobal, bar_theme, hsla, mono};
 
 /// Fixed, so a changing number never re-lays out the bar.
 pub const WIDTH: f32 = 236.;
@@ -138,7 +138,7 @@ fn format(reading: &Reading) -> String {
 
 impl Render for Telemetry {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme(cx);
+        let t = bar_theme(cx);
         let error = cx.global::<ThemeGlobal>().error.clone();
         let reading = self.reading.clone().unwrap_or(Reading { fps: 0, max_ms: 0.0, hz: None });
         let health = if reading.fps == 0 { FrameHealth::Good } else { FrameHealth::classify(reading.max_ms) };

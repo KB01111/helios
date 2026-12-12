@@ -3,7 +3,7 @@
 Checks a built Helios Launcher MSIX: Helios Desktop, the taskbar guard, Helios Recovery and the channel's capabilities.
 
 .DESCRIPTION
-Both channels carry the hub, Helios Desktop (helios-gpui-shell.exe), the taskbar guard, the opt-in sign-in startup
+Both channels carry the hub, Helios Desktop (helios-gpui-shell.exe), the taskbar guard, PixelPerch (the bar's island), the opt-in sign-in startup
 task, the Helios Recovery Start entry and its helios-recover alias. The Xbox channel adds the gaming home custom
 capability, the windows.gamingApp extension and CustomCapability.SCCD; the Desktop channel must have none of them,
 or a standard user could not install it with Developer Mode off. Throws on the first problem.
@@ -21,7 +21,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $Package).Path)
 try {
-    foreach ($file in 'HeliosDesktop/helios-gpui-shell.exe', 'HeliosDesktop/helios-guard.exe') {
+    foreach ($file in 'HeliosDesktop/helios-gpui-shell.exe', 'HeliosDesktop/helios-guard.exe', 'HeliosDesktop/pixelperch.exe') {
         $entry = $archive.GetEntry($file)
         if (-not $entry -or $entry.Length -eq 0) { throw "$file is missing from $Package." }
     }

@@ -585,6 +585,14 @@ impl Store {
         self.set_mode(mode, cx);
     }
 
+    /// Turns PixelPerch's island on or off; off, the bar shows its own clock again.
+    pub fn toggle_island(&mut self, cx: &mut Context<Self>) {
+        self.state.island = !self.state.island;
+        self.save();
+        crate::pixelperch::set_enabled(self.state.island, cx);
+        cx.emit(StoreEvent::Telemetry);
+    }
+
     pub fn toggle_telemetry(&mut self, cx: &mut Context<Self>) {
         self.state.telemetry_visible = !self.state.telemetry_visible;
         self.save();
