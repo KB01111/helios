@@ -1,12 +1,13 @@
 //! PixelPerch, the dynamic island in the middle of the top bar (`native/vendor/pixelperch`, built with
 //! `--features helios`). See docs/architecture/pixelperch.md.
 //!
-//! - **Its process.** `pixelperch.exe` beside the shell is started once the window is up, inside a job object that
-//!   ends it with the shell. A started process is not a ready island: the bar keeps its clock until this instance's
-//!   own window is up and it has written its look. A start that sticks or crashes is tried three times, a crash
-//!   later on five (a few seconds apart), then the bar keeps its own clock and the shell's notice line says so. A
-//!   process that cannot be put in the job is closed and waited for. Its own Quit is respected: an exit with code 0
-//!   after it has run a while is not restarted.
+//! - **Its process.** `pixelperch.exe` beside the shell is started once the window is up, created inside a job object
+//!   that ends it with the shell (`PROC_THREAD_ATTRIBUTE_JOB_LIST`: it is never outside the job, so a shell crash at
+//!   any moment takes it along; when Windows refuses, nothing is started). A started process is not a ready island:
+//!   the bar keeps its clock until this instance's own window is up and it has written its look. A start that sticks
+//!   or crashes is tried three times, a crash later on five (a few seconds apart), then the bar keeps its own clock
+//!   and the shell's notice line says so. Its own Quit is respected: an exit with code 0 after it has run a while is
+//!   not restarted. An island that was switched off is remembered until it is gone, and the next start waits for it.
 //! - **Its keys.** Helios owns its shortcuts (`reserved_keys`, handed over as `HELIOS_RESERVED_KEYS`): the island does
 //!   not register them, whatever its saved settings say, and its settings file is left as the user wrote it.
 //! - **Its files** live in `<Helios data>\PixelPerch` (`PIXELPERCH_DATA_DIR`). The first start writes a
@@ -197,8 +198,11 @@ pub enum Reason {
     NotReady,
     /// It keeps ending.
     KeepsEnding,
-    /// It could not be put in the shell's job object, so a shell crash could have left it running. It was closed.
+    /// Windows would not start it inside the shell's job object (which ends it after a shell crash), so it was not
+    /// started.
     NotTied,
+    /// The island that was switched off would not end, so a second one was not started beside it.
+    StillEnding,
 }
 
 impl Reason {
@@ -212,7 +216,10 @@ impl Reason {
                 "PixelPerch keeps ending; the top bar keeps its clock. Hide and show the dynamic island in the Helios menu to try again."
             }
             Reason::NotTied => {
-                "PixelPerch could not be tied to Helios, so it was closed; the top bar keeps its clock. Hide and show the dynamic island in the Helios menu to try again."
+                "PixelPerch could not be tied to Helios, so it was not started; the top bar keeps its clock. Hide and show the dynamic island in the Helios menu to try again."
+            }
+            Reason::StillEnding => {
+                "The previous PixelPerch did not end; the top bar keeps its clock. Hide and show the dynamic island in the Helios menu to try again."
             }
         }
     }
@@ -267,6 +274,9 @@ pub struct PerchGlobal {
     reserved: String,
     events: UnboundedSender<Event>,
     host: Option<Host>,
+    /// Islands switched off that may still be ending: each start waits for all of them, since one still holds
+    /// PixelPerch's single-instance name. Kept until its supervisor and its process are gone.
+    ending: Vec<Ending>,
     /// Counts starts and stops, so a report from an earlier run's supervisor (still ending) is ignored.
     run: u64,
     /// `HELIOS_SHELL_ISLAND=preview`.
@@ -297,8 +307,37 @@ impl PerchGlobal {
             reserved,
             events,
             host: None,
+            ending: Vec::new(),
             run: 0,
         }
+    }
+
+    /// Switches the island on (`start` is given the run's number and the islands still ending) or off. Returns
+    /// whether the island was in the bar, so the bar's theme goes back to the clock's. Never waits: an island
+    /// switched off ends on its own thread, and a new one waits for it on its supervisor's.
+    fn toggle(&mut self, on: bool, start: impl FnOnce(u64, Vec<Ending>) -> Result<Host, Reason>) -> bool {
+        // Nothing to do when it is wanted and has a supervisor (which may have given up: off and on tries again), or
+        // not wanted and already off.
+        if self.preview || (on && self.host.is_some()) || (!on && self.host.is_none() && self.phase == Phase::Off) {
+            return false;
+        }
+        self.run += 1;
+        // The island going away is remembered until it is gone; dropping its host below only asks it to end.
+        if let Some(host) = &self.host {
+            self.ending.push(host.ending());
+        }
+        self.ending.retain(|ending| !ending.gone());
+        let (host, phase) = if !on {
+            (None, Phase::Off)
+        } else {
+            match start(self.run, self.ending.clone()) {
+                Ok(host) => (Some(host), Phase::Starting),
+                Err(reason) => (None, Phase::Fallback(reason)),
+            }
+        };
+        self.host = host;
+        // Stopped (or not started): the bar has its clock back now, not when the old supervisor gets round to it.
+        std::mem::replace(&mut self.phase, phase) == Phase::Ready
     }
 
     pub fn look_path(&self) -> &Path {
@@ -341,39 +380,25 @@ pub enum Event {
 /// Starts or stops the island. Stopping ends its process (through the job object).
 pub fn set_enabled(on: bool, cx: &mut App) {
     let global = cx.global_mut::<PerchGlobal>();
-    // Nothing to do when it is wanted and has a supervisor (which may have given up: off and on tries again), or
-    // not wanted and already off.
-    if global.preview || (on && global.host.is_some()) || (!on && global.host.is_none() && global.phase == Phase::Off) {
-        return;
-    }
-    global.run += 1;
-    let (host, phase) = if !on {
-        (None, Phase::Off)
-    } else {
-        // A start right after a stop waits for the old process to end: it still holds the single-instance name.
-        let previous = global.host.as_ref().map(|host| host.job.clone());
-        match Host::start(&global.data_dir, &global.reserved, global.run, global.events.clone(), previous) {
-            Ok(host) => (Some(host), Phase::Starting),
-            Err(reason) => (None, Phase::Fallback(reason)),
-        }
-    };
-    // The old host is dropped here, which ends its process; the new one has started already.
-    global.host = host;
-    // Stopped (or not started): the bar has its clock back now, not when the old supervisor gets round to it.
-    if std::mem::replace(&mut global.phase, phase) == Phase::Ready {
+    let (dir, reserved, events) = (global.data_dir.clone(), global.reserved.clone(), global.events.clone());
+    if global.toggle(on, |run, after| Host::start(&dir, &reserved, run, events, after)) {
         crate::views::recompose_theme(cx);
     }
 }
 
 /// The shell is quitting: the island quits too, as its own Quit does (it takes its tray icon away and keeps its
-/// files), and is ended by the job if it takes longer than a moment.
+/// files), and is ended by the job if it takes longer than a moment. Islands still ending from a stop end now.
 pub fn shutdown(cx: &mut App) {
     if !cx.has_global::<PerchGlobal>() {
         return;
     }
-    let Some(host) = cx.global_mut::<PerchGlobal>().host.take() else { return };
+    let global = cx.global_mut::<PerchGlobal>();
+    for ending in global.ending.drain(..) {
+        ending.job.terminate();
+    }
+    let Some(host) = global.host.take() else { return };
     host.stop.store(true, Ordering::SeqCst);
-    Host::end(&host.job, host.pid.swap(0, Ordering::SeqCst), EXIT_WAIT);
+    Host::end(&*host.platform, &host.job, host.pid.swap(0, Ordering::SeqCst), EXIT_WAIT);
 }
 
 /// Applies what the supervisor or the look file's watcher reported; the theme follows. When the island was given
@@ -506,8 +531,11 @@ fn seed_config(dir: &Path) {
 
 /// What the supervisor asks of Windows and of the island. Tests give it stand-ins.
 trait Platform: Send + Sync {
-    /// Puts `child` in the shell's job; false when Windows refuses.
-    fn assign(&self, job: &Job, child: &std::process::Child) -> bool;
+    /// Starts the island's process inside `job`, so it is never outside it; an error and no process when Windows
+    /// refuses.
+    fn start(&self, launch: &Launch, job: &Job) -> std::io::Result<Proc>;
+    /// Asks process `pid` to quit as its own Quit does; false when it cannot be asked (it has no window yet).
+    fn quit(&self, pid: u32) -> bool;
     /// The island of process `pid` is up: its window exists and it has written its look since `since`. A window or a
     /// look file left by an earlier instance does not count.
     fn ready(&self, pid: u32, dir: &Path, since: SystemTime) -> bool;
@@ -518,8 +546,12 @@ trait Platform: Send + Sync {
 struct Live;
 
 impl Platform for Live {
-    fn assign(&self, job: &Job, child: &std::process::Child) -> bool {
-        job.assign(child)
+    fn start(&self, launch: &Launch, job: &Job) -> std::io::Result<Proc> {
+        spawn_in_job(launch, job)
+    }
+
+    fn quit(&self, pid: u32) -> bool {
+        post_quit(pid)
     }
 
     fn ready(&self, pid: u32, dir: &Path, since: SystemTime) -> bool {
@@ -546,6 +578,10 @@ struct Timing {
     health_every: Duration,
     /// One step of the wait before a restart: 1, 2, 4... steps.
     unit: Duration,
+    /// How long an island switched off may take to quit before its job ends it.
+    quit_wait: Duration,
+    /// How long a start waits for the islands switched off before it to end, before it ends them.
+    previous_wait: Duration,
 }
 
 impl Timing {
@@ -554,6 +590,8 @@ impl Timing {
         ready_step: Duration::from_millis(100),
         health_every: Duration::from_secs(20),
         unit: Duration::from_secs(1),
+        quit_wait: QUIT_WAIT,
+        previous_wait: PREVIOUS_WAIT,
     };
 }
 
@@ -639,8 +677,8 @@ struct Supervisor {
     pid: Arc<AtomicU32>,
     run: u64,
     events: UnboundedSender<Event>,
-    /// The job of the island this one replaces, which may still be ending.
-    after: Option<Arc<Job>>,
+    /// The islands switched off before this one, which may still be ending.
+    after: Vec<Ending>,
 }
 
 impl Supervisor {
@@ -654,9 +692,13 @@ impl Supervisor {
 
     fn supervise(&self) {
         // Switched off and on at once: the old process holds PixelPerch's single-instance name until it is gone, and
-        // a second one started now would exit at once and cost a retry.
-        if let Some(job) = &self.after {
-            job.wait_empty(PREVIOUS_WAIT);
+        // two islands must never run side by side.
+        if !self.previous_gone() {
+            if !self.stopping() {
+                eprintln!("helios-gpui-shell: the previous PixelPerch did not end; the bar keeps its clock.");
+                self.report(Report::GaveUp(Reason::StillEnding));
+            }
+            return;
         }
         let mut tally = Tally::default();
         while !self.stopping() {
@@ -676,6 +718,32 @@ impl Supervisor {
         }
     }
 
+    /// Waits until the islands switched off before this one are gone (their supervisors done, their jobs empty). They
+    /// were asked to quit; after `previous_wait` they are ended, and given a moment more. False when this one is
+    /// stopped meanwhile, or one would not end.
+    fn previous_gone(&self) -> bool {
+        let mut until = Instant::now() + self.timing.previous_wait;
+        let mut ended = false;
+        loop {
+            if self.after.iter().all(Ending::gone) {
+                return true;
+            }
+            if self.stopping() {
+                return false;
+            }
+            if Instant::now() >= until {
+                if ended {
+                    return false;
+                }
+                for ending in &self.after {
+                    ending.job.terminate();
+                }
+                (ended, until) = (true, Instant::now() + STUCK_QUIT_WAIT);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// Waits, in short steps so that a stop is noticed.
     fn pause(&self, total: Duration) {
         let until = Instant::now() + total;
@@ -692,34 +760,29 @@ impl Supervisor {
     fn once(&self) -> Run {
         let started = Instant::now();
         let since = SystemTime::now();
-        let child = {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            std::process::Command::new(&self.launch.exe)
-                .args(&self.launch.args)
-                .env("PIXELPERCH_DATA_DIR", &self.launch.dir)
-                .env("HELIOS_SHELL_PID", std::process::id().to_string())
-                .env("HELIOS_RESERVED_KEYS", &self.launch.reserved)
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn()
-        };
-        let Ok(mut child) = child else {
-            eprintln!("helios-gpui-shell: {} did not start; the bar keeps its clock.", self.launch.exe.display());
-            return Run::Failed(Reason::Missing);
-        };
-        // A process that is not in the job could outlive a shell crash: close it and wait for it, and keep the clock.
-        if !self.platform.assign(&self.job, &child) {
-            eprintln!(
-                "helios-gpui-shell: PixelPerch could not be tied to the shell; it is closed and the bar keeps its clock."
-            );
-            end_child(&mut child);
+        // A job no start has been ended in: the one from the previous try had `terminate` called on it.
+        if !self.job.renew() {
+            eprintln!("helios-gpui-shell: no job object for PixelPerch; the bar keeps its clock.");
             return Run::Failed(Reason::NotTied);
         }
+        // Created inside the job, or not at all: a process outside it could outlive a shell crash.
+        let child = match self.platform.start(&self.launch, &self.job) {
+            Ok(child) => child,
+            Err(error) => {
+                let missing = is_launch_failure(&error);
+                eprintln!(
+                    "helios-gpui-shell: {} was not started{} ({error}); the bar keeps its clock.",
+                    self.launch.exe.display(),
+                    if missing { "" } else { " inside the shell's job" },
+                );
+                return Run::Failed(if missing { Reason::Missing } else { Reason::NotTied });
+            }
+        };
         let id = child.id();
         self.pid.store(id, Ordering::SeqCst);
-        // Stopped while it started: the job may have ended before this process was in it.
+        // Stopped while it started: the job may have been ended before this process was in it.
         if self.stopping() {
-            end_child(&mut child);
+            child.end();
             self.pid.store(0, Ordering::SeqCst);
             return Run::Stopped;
         }
@@ -733,8 +796,8 @@ impl Supervisor {
             } else {
                 self.timing.ready_step
             };
-            if let Some(status) = wait_exit(&mut child, wait) {
-                break Some(status);
+            if let Some(code) = child.wait(wait) {
+                break Some(code);
             }
             if self.stopping() {
                 continue;
@@ -748,8 +811,8 @@ impl Supervisor {
                 } else if now >= deadline {
                     // Stuck, or its island went away and did not come back: ask it to quit, then end it.
                     stuck = true;
-                    Host::end(&self.job, id, STUCK_QUIT_WAIT);
-                    break child.wait().ok();
+                    Host::end(&*self.platform, &self.job, id, STUCK_QUIT_WAIT);
+                    break child.wait(Duration::MAX);
                 }
             } else if now >= next_check {
                 if self.platform.window_up(id) {
@@ -767,30 +830,202 @@ impl Supervisor {
         if self.stopping() {
             return Run::Stopped;
         }
-        Run::Ended(Outcome {
-            ran: started.elapsed(),
-            became_ready: was_ready,
-            stuck,
-            clean_exit: status.is_some_and(|status| status.success()),
-        })
+        Run::Ended(Outcome { ran: started.elapsed(), became_ready: was_ready, stuck, clean_exit: status == Some(0) })
     }
 }
 
-/// Waits up to `wait` for `child` to end: its status when it has.
-fn wait_exit(child: &mut std::process::Child, wait: Duration) -> Option<std::process::ExitStatus> {
-    use std::os::windows::io::AsRawHandle;
-    use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::System::Threading::WaitForSingleObject;
-    let millis = wait.as_millis().min(u128::from(u32::MAX - 1)) as u32;
-    // SAFETY: the handle is open while `child` is.
-    unsafe { WaitForSingleObject(HANDLE(child.as_raw_handle()), millis) };
-    child.try_wait().unwrap_or(None)
+/// A process the shell started, by its handle (closed when this is dropped).
+struct Proc {
+    handle: isize,
+    id: u32,
 }
 
-/// Ends `child` now and waits for it, so none is left.
-fn end_child(child: &mut std::process::Child) {
-    let _ = child.kill();
-    let _ = child.wait();
+impl Proc {
+    fn id(&self) -> u32 {
+        self.id
+    }
+
+    fn handle(&self) -> windows::Win32::Foundation::HANDLE {
+        windows::Win32::Foundation::HANDLE(self.handle as _)
+    }
+
+    /// Waits up to `wait` for it to end: its exit code when it has.
+    fn wait(&self, wait: Duration) -> Option<u32> {
+        use windows::Win32::Foundation::WAIT_OBJECT_0;
+        use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+        let millis = wait.as_millis().min(u128::from(u32::MAX - 1)) as u32;
+        let mut code = 0;
+        // SAFETY: the handle is open while `self` lives.
+        unsafe {
+            if WaitForSingleObject(self.handle(), millis) != WAIT_OBJECT_0 {
+                return None;
+            }
+            GetExitCodeProcess(self.handle(), &mut code).ok()?;
+        }
+        Some(code)
+    }
+
+    /// Ends it now and waits for it, so none is left.
+    fn end(&self) {
+        // SAFETY: the handle is open while `self` lives.
+        let _ = unsafe { windows::Win32::System::Threading::TerminateProcess(self.handle(), 1) };
+        self.wait(Duration::MAX);
+    }
+}
+
+impl Drop for Proc {
+    fn drop(&mut self) {
+        // SAFETY: the handle came from CreateProcessW and is closed once.
+        let _ = unsafe { windows::Win32::Foundation::CloseHandle(self.handle()) };
+    }
+}
+
+/// Whether `error` says the program itself would not start (missing, not an executable, blocked by policy), as
+/// opposed to Windows refusing to create it inside the job. Only the latter is `Reason::NotTied`.
+fn is_launch_failure(error: &std::io::Error) -> bool {
+    // 2 file not found, 3 path not found, 193 bad exe format, 216 wrong machine type, 1260 blocked by group policy,
+    // 4551 blocked by an application control policy.
+    matches!(error.raw_os_error(), Some(2 | 3 | 193 | 216 | 1260 | 4551))
+}
+
+/// `launch` as one command line, quoted as the C runtime splits it again.
+fn command_line(launch: &Launch) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    let mut line = Vec::new();
+    let args = std::iter::once(launch.exe.as_os_str()).chain(launch.args.iter().map(std::ffi::OsStr::new));
+    for (i, arg) in args.enumerate() {
+        if i > 0 {
+            line.push(u16::from(b' '));
+        }
+        let arg: Vec<u16> = arg.encode_wide().collect();
+        let plain = !arg.is_empty() && !arg.iter().any(|&c| c == 0x20 || c == 0x09 || c == 0x22);
+        if plain {
+            line.extend(arg);
+            continue;
+        }
+        line.push(0x22);
+        let mut backslashes = 0;
+        for c in arg {
+            if c == 0x5C {
+                backslashes += 1;
+            } else {
+                // Backslashes before a quote are doubled, and the quote escaped.
+                if c == 0x22 {
+                    line.extend(std::iter::repeat_n(0x5C, backslashes + 1));
+                }
+                backslashes = 0;
+            }
+            line.push(c);
+        }
+        // Backslashes before the closing quote are doubled.
+        line.extend(std::iter::repeat_n(0x5C, backslashes));
+        line.push(0x22);
+    }
+    line.push(0);
+    line
+}
+
+/// The shell's environment with `extra` set, as a sorted Unicode environment block.
+fn environment(extra: &[(&str, &std::ffi::OsStr)]) -> Vec<u16> {
+    use std::collections::BTreeMap;
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStrExt;
+    // Names are case-insensitive in Windows; the block is sorted by them.
+    let mut vars: BTreeMap<String, (OsString, OsString)> =
+        std::env::vars_os().map(|(name, value)| (name.to_string_lossy().to_uppercase(), (name, value))).collect();
+    for (name, value) in extra {
+        vars.insert(name.to_uppercase(), ((*name).into(), (*value).into()));
+    }
+    let mut block = Vec::new();
+    for (name, value) in vars.values() {
+        block.extend(name.encode_wide());
+        block.push(u16::from(b'='));
+        block.extend(value.encode_wide());
+        block.push(0);
+    }
+    block.push(0);
+    block
+}
+
+/// Starts `launch` inside `job` with `PROC_THREAD_ATTRIBUTE_JOB_LIST`: Windows puts the process in the job as it
+/// creates it, so there is no moment in which a shell crash could leave it outside (and running). When Windows
+/// refuses, no process exists and the error says why.
+fn spawn_in_job(launch: &Launch, job: &Job) -> std::io::Result<Proc> {
+    job.with(|handle| spawn_with_job_handle(launch, handle))
+}
+
+fn spawn_with_job_handle(launch: &Launch, job: windows::Win32::Foundation::HANDLE) -> std::io::Result<Proc> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
+        EXTENDED_STARTUPINFO_PRESENT, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
+        PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION, STARTUPINFOEXW, UpdateProcThreadAttribute,
+    };
+    let shell = std::process::id().to_string();
+    let env = environment(&[
+        ("PIXELPERCH_DATA_DIR", launch.dir.as_os_str()),
+        ("HELIOS_SHELL_PID", shell.as_ref()),
+        ("HELIOS_RESERVED_KEYS", launch.reserved.as_ref()),
+    ]);
+    let mut line = command_line(launch);
+    let jobs = [job];
+    // SAFETY: the attribute list is sized as Windows asks, lives (with `jobs`, which it points to) until
+    // CreateProcessW has returned, and is deleted once; the handles CreateProcessW returns are closed or owned.
+    unsafe {
+        let mut size = 0;
+        let _ = InitializeProcThreadAttributeList(None, 1, None, &mut size);
+        // usize-aligned storage for the opaque list.
+        let mut storage = vec![0usize; size.div_ceil(size_of::<usize>())];
+        let list = LPPROC_THREAD_ATTRIBUTE_LIST(storage.as_mut_ptr().cast());
+        InitializeProcThreadAttributeList(Some(list), 1, None, &mut size)?;
+        let created = UpdateProcThreadAttribute(
+            list,
+            0,
+            PROC_THREAD_ATTRIBUTE_JOB_LIST as usize,
+            Some(jobs.as_ptr().cast()),
+            size_of_val(&jobs),
+            None,
+            None,
+        )
+        .and_then(|()| {
+            let mut startup = STARTUPINFOEXW::default();
+            startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+            startup.lpAttributeList = list;
+            let mut info = PROCESS_INFORMATION::default();
+            CreateProcessW(
+                None,
+                Some(windows::core::PWSTR(line.as_mut_ptr())),
+                None,
+                None,
+                false,
+                EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
+                Some(env.as_ptr().cast()),
+                None,
+                &startup.StartupInfo,
+                &mut info,
+            )
+            .map(|()| info)
+        });
+        DeleteProcThreadAttributeList(list);
+        let info = created.map_err(|error| std::io::Error::from_raw_os_error(error.code().0 & 0xFFFF))?;
+        let _ = CloseHandle(info.hThread);
+        Ok(Proc { handle: info.hProcess.0 as isize, id: info.dwProcessId })
+    }
+}
+
+/// An island that was switched off: its job, and whether its supervisor thread has finished (which happens only after
+/// its process has ended or been given up on).
+#[derive(Clone)]
+struct Ending {
+    job: Arc<Job>,
+    done: Arc<AtomicBool>,
+}
+
+impl Ending {
+    /// Its supervisor is done and nothing is left in its job.
+    fn gone(&self) -> bool {
+        self.done.load(Ordering::SeqCst) && self.job.idle()
+    }
 }
 
 /// The running island: the job object its process is in, shared with the supervisor so the handle stays open while
@@ -800,6 +1035,10 @@ struct Host {
     job: Arc<Job>,
     /// The running process, 0 between runs.
     pid: Arc<AtomicU32>,
+    /// Set when the supervisor's thread is done.
+    done: Arc<AtomicBool>,
+    platform: Arc<dyn Platform>,
+    quit_wait: Duration,
 }
 
 impl Host {
@@ -808,7 +1047,7 @@ impl Host {
         reserved: &str,
         run: u64,
         events: UnboundedSender<Event>,
-        after: Option<Arc<Job>>,
+        after: Vec<Ending>,
     ) -> Result<Self, Reason> {
         let exe = exe_path().ok_or(Reason::Missing)?;
         let dir = data_dir.join(FOLDER);
@@ -824,7 +1063,7 @@ impl Host {
         timing: Timing,
         run: u64,
         events: UnboundedSender<Event>,
-        after: Option<Arc<Job>>,
+        after: Vec<Ending>,
     ) -> Option<Self> {
         let supervisor = Supervisor {
             launch,
@@ -837,14 +1076,40 @@ impl Host {
             events,
             after,
         };
-        let host = Self { stop: supervisor.stop.clone(), job: supervisor.job.clone(), pid: supervisor.pid.clone() };
-        std::thread::Builder::new().name("helios-pixelperch".into()).spawn(move || supervisor.supervise()).ok()?;
+        let host = Self {
+            stop: supervisor.stop.clone(),
+            job: supervisor.job.clone(),
+            pid: supervisor.pid.clone(),
+            done: Arc::new(AtomicBool::new(false)),
+            platform: supervisor.platform.clone(),
+            quit_wait: timing.quit_wait,
+        };
+        /// Says the supervisor is done however it returns: its process has ended by then.
+        struct Done(Arc<AtomicBool>);
+        impl Drop for Done {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let done = Done(host.done.clone());
+        std::thread::Builder::new()
+            .name("helios-pixelperch".into())
+            .spawn(move || {
+                let _done = done;
+                supervisor.supervise();
+            })
+            .ok()?;
         Some(host)
     }
 
+    /// What is remembered of this island once it is switched off.
+    fn ending(&self) -> Ending {
+        Ending { job: self.job.clone(), done: self.done.clone() }
+    }
+
     /// Asks process `pid` to quit, waits up to `wait` for it, then ends whatever is left in the job.
-    fn end(job: &Job, pid: u32, wait: Duration) {
-        if pid != 0 && post_quit(pid) {
+    fn end(platform: &dyn Platform, job: &Job, pid: u32, wait: Duration) {
+        if pid != 0 && platform.quit(pid) {
             job.wait_empty(wait);
         }
         job.terminate();
@@ -861,10 +1126,10 @@ impl Drop for Host {
             return;
         }
         // Off the UI thread: quitting takes PixelPerch a moment.
-        let job = self.job.clone();
+        let (job, platform, wait) = (self.job.clone(), self.platform.clone(), self.quit_wait);
         let quit = std::thread::Builder::new()
             .name("helios-pixelperch-quit".into())
-            .spawn(move || Host::end(&job, pid, QUIT_WAIT));
+            .spawn(move || Host::end(&*platform, &job, pid, wait));
         if quit.is_err() {
             self.job.terminate();
         }
@@ -899,10 +1164,14 @@ fn post_quit(pid: u32) -> bool {
 
 /// A job object that ends its processes when it is terminated, or when its last handle closes (the shell exits or
 /// crashes).
-struct Job(isize);
+struct Job(std::sync::Mutex<isize>);
 
 impl Job {
     fn new() -> Option<Self> {
+        Some(Self(std::sync::Mutex::new(Self::create()?)))
+    }
+
+    fn create() -> Option<isize> {
         use windows::Win32::System::JobObjects::{
             CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
             JobObjectExtendedLimitInformation, SetInformationJobObject,
@@ -921,44 +1190,49 @@ impl Job {
                 let _ = windows::Win32::Foundation::CloseHandle(job);
                 return None;
             }
-            Some(Self(job.0 as isize))
+            Some(job.0 as isize)
         }
     }
 
-    fn handle(&self) -> windows::Win32::Foundation::HANDLE {
-        windows::Win32::Foundation::HANDLE(self.0 as _)
+    /// Runs `f` with the job's handle, which stays open meanwhile (`renew` waits for it).
+    fn with<R>(&self, f: impl FnOnce(windows::Win32::Foundation::HANDLE) -> R) -> R {
+        let handle = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        f(windows::Win32::Foundation::HANDLE(*handle as _))
     }
 
-    /// Puts `child` in the job; false when Windows refuses.
-    fn assign(&self, child: &std::process::Child) -> bool {
-        use std::os::windows::io::AsRawHandle;
-        use windows::Win32::Foundation::HANDLE;
-        let process = HANDLE(child.as_raw_handle());
-        // SAFETY: the job's handle is open while `self` lives, the process's while `child` does.
-        unsafe { windows::Win32::System::JobObjects::AssignProcessToJobObject(self.handle(), process) }.is_ok()
+    /// Puts a fresh job in place of the old one, which is closed (ending anything left in it): each start gets a job
+    /// that has never been ended, not one that `terminate` was called on. False when Windows would not make one.
+    fn renew(&self) -> bool {
+        let Some(fresh) = Self::create() else { return false };
+        let old = std::mem::replace(&mut *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner), fresh);
+        // SAFETY: the handle came from CreateJobObjectW and is closed once, here.
+        let _ = unsafe { windows::Win32::Foundation::CloseHandle(windows::Win32::Foundation::HANDLE(old as _)) };
+        true
+    }
+
+    /// No process is left in the job (or it cannot be asked).
+    fn idle(&self) -> bool {
+        use windows::Win32::System::JobObjects::{
+            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation, QueryInformationJobObject,
+        };
+        let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        // SAFETY: the handle is open while `self` lives; `info` is sized for the class asked for.
+        let read = self.with(|handle| unsafe {
+            QueryInformationJobObject(
+                Some(handle),
+                JobObjectBasicAccountingInformation,
+                (&raw mut info).cast(),
+                size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+                None,
+            )
+        });
+        read.is_err() || info.ActiveProcesses == 0
     }
 
     /// Waits up to `wait` for the job's processes to end.
     fn wait_empty(&self, wait: Duration) {
-        use windows::Win32::System::JobObjects::{
-            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation, QueryInformationJobObject,
-        };
         let until = Instant::now() + wait;
-        while Instant::now() < until {
-            let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
-            // SAFETY: the handle is open while `self` lives; `info` is sized for the class asked for.
-            let read = unsafe {
-                QueryInformationJobObject(
-                    Some(self.handle()),
-                    JobObjectBasicAccountingInformation,
-                    (&raw mut info).cast(),
-                    size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
-                    None,
-                )
-            };
-            if read.is_err() || info.ActiveProcesses == 0 {
-                return;
-            }
+        while Instant::now() < until && !self.idle() {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -966,14 +1240,17 @@ impl Job {
     /// Ends the processes in the job now.
     fn terminate(&self) {
         // SAFETY: the handle is open while `self` lives.
-        let _ = unsafe { windows::Win32::System::JobObjects::TerminateJobObject(self.handle(), 1) };
+        self.with(|handle| {
+            let _ = unsafe { windows::Win32::System::JobObjects::TerminateJobObject(handle, 1) };
+        });
     }
 }
 
 impl Drop for Job {
     fn drop(&mut self) {
         // SAFETY: the handle came from CreateJobObjectW and is closed once, by the last owner.
-        let _ = unsafe { windows::Win32::Foundation::CloseHandle(self.handle()) };
+        let handle = *self.0.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _ = unsafe { windows::Win32::Foundation::CloseHandle(windows::Win32::Foundation::HANDLE(handle as _)) };
     }
 }
 
@@ -1195,6 +1472,30 @@ mod tests {
     }
 
     #[test]
+    fn the_command_line_quotes_as_the_c_runtime_splits() {
+        let args = ["plain", "a b", "", "say \"hi\"", r"dir\ x\"].map(String::from).to_vec();
+        let launch = Launch {
+            exe: r"C:\Program Files\Helios\pixelperch.exe".into(),
+            args,
+            dir: PathBuf::new(),
+            reserved: String::new(),
+        };
+        let line = String::from_utf16(&command_line(&launch)).unwrap();
+        assert_eq!(
+            line,
+            r#""C:\Program Files\Helios\pixelperch.exe" plain "a b" "" "say \"hi\"" "dir\ x\\""#.to_owned() + "\0"
+        );
+    }
+
+    #[test]
+    fn only_a_program_that_would_not_start_is_not_a_job_refusal() {
+        let os = std::io::Error::from_raw_os_error;
+        assert!([2, 3, 193, 216, 1260, 4551].into_iter().all(|code| is_launch_failure(&os(code))));
+        // Invalid parameter or handle, access denied: what a job Windows will not use looks like.
+        assert!(![87, 6, 5].into_iter().any(|code| is_launch_failure(&os(code))));
+    }
+
+    #[test]
     fn the_first_config_is_one_pixelperch_reads() {
         assert!(FIRST_CONFIG.contains("enabled = false") && FIRST_CONFIG.contains("start_with_windows = false"));
     }
@@ -1208,38 +1509,51 @@ mod tests {
         ready_step: Duration::from_millis(20),
         health_every: Duration::from_millis(60),
         unit: Duration::from_millis(5),
+        quit_wait: Duration::from_millis(400),
+        previous_wait: Duration::from_secs(3),
     };
 
+    /// An island that takes its time to quit when switched off: only its job ends it, after 800 ms.
+    const SLOW_QUIT: Timing = Timing { quit_wait: Duration::from_millis(800), ..FAST };
+
+    #[derive(Default)]
     struct Fake {
-        tied: bool,
+        /// Started outside a job Windows accepts: Windows refuses the start.
+        refused: bool,
         ready: AtomicBool,
         window: AtomicBool,
+        /// Asked to quit, it says yes and then takes its time.
+        slow_quit: bool,
+        /// Starts, including refused ones.
+        tries: AtomicU32,
         pids: Mutex<Vec<u32>>,
-        /// A process that should have ended before this one starts (0: none), and what was seen when it did.
-        previous: u32,
+        /// Whether each process was in its job as soon as it existed.
+        in_job_at_start: Mutex<Vec<bool>>,
+        /// Processes that must have ended before this one starts, and whether they had when it did.
+        previous: Vec<u32>,
         previous_gone_at_start: Mutex<Option<bool>>,
+        /// The stand-in shell crashes right after the start, writing the process's id here first.
+        crash_after_start: Option<PathBuf>,
     }
 
     impl Fake {
         fn new(tied: bool, ready: bool) -> Arc<Self> {
             Arc::new(Self {
-                tied,
+                refused: !tied,
                 ready: AtomicBool::new(ready),
                 window: AtomicBool::new(ready),
-                pids: Mutex::new(Vec::new()),
-                previous: 0,
-                previous_gone_at_start: Mutex::new(None),
+                ..Self::default()
             })
         }
 
-        fn after(previous: u32) -> Arc<Self> {
+        /// A ready island, slow to quit, that must start only once `previous` have ended.
+        fn after(previous: Vec<u32>) -> Arc<Self> {
             Arc::new(Self {
-                tied: true,
                 ready: AtomicBool::new(true),
                 window: AtomicBool::new(true),
-                pids: Mutex::new(Vec::new()),
+                slow_quit: true,
                 previous,
-                previous_gone_at_start: Mutex::new(None),
+                ..Self::default()
             })
         }
 
@@ -1249,12 +1563,26 @@ mod tests {
     }
 
     impl Platform for Fake {
-        fn assign(&self, job: &Job, child: &std::process::Child) -> bool {
-            self.pids.lock().unwrap().push(child.id());
-            if self.previous != 0 {
-                *self.previous_gone_at_start.lock().unwrap() = Some(gone(self.previous));
+        fn start(&self, launch: &Launch, job: &Job) -> std::io::Result<Proc> {
+            self.tries.fetch_add(1, Ordering::SeqCst);
+            if !self.previous.is_empty() {
+                let mut seen = self.previous_gone_at_start.lock().unwrap();
+                seen.get_or_insert(self.previous.iter().all(|pid| gone(*pid)));
             }
-            self.tied && job.assign(child)
+            // Not a job: Windows refuses to create the process in it.
+            let not_a_job = Job(std::sync::Mutex::new(0));
+            let child = spawn_in_job(launch, if self.refused { &not_a_job } else { job })?;
+            if let Some(file) = &self.crash_after_start {
+                std::fs::write(file, child.id().to_string()).unwrap();
+                std::process::abort();
+            }
+            self.in_job_at_start.lock().unwrap().push(in_job(&child, job));
+            self.pids.lock().unwrap().push(child.id());
+            Ok(child)
+        }
+
+        fn quit(&self, _: u32) -> bool {
+            self.slow_quit
         }
 
         fn ready(&self, _: u32, _: &Path, _: SystemTime) -> bool {
@@ -1291,6 +1619,40 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Whether `child` is in `job`.
+    fn in_job(child: &Proc, job: &Job) -> bool {
+        let mut inside = windows::core::BOOL(0);
+        // SAFETY: both handles are open while their owners live.
+        let asked = job.with(|handle| unsafe {
+            windows::Win32::System::JobObjects::IsProcessInJob(child.handle(), Some(handle), &mut inside)
+        });
+        asked.is_ok() && inside.as_bool()
+    }
+
+    /// The running processes named `exe` that this test process started.
+    fn children(exe: &str) -> usize {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+        };
+        let me = std::process::id();
+        let mut count = 0;
+        // SAFETY: as in `separate_copy_running`.
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).unwrap();
+            let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+            let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
+            while more {
+                let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+                let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
+                count += usize::from(entry.th32ParentProcessID == me && name.eq_ignore_ascii_case(exe));
+                more = Process32NextW(snapshot, &mut entry).is_ok();
+            }
+            let _ = CloseHandle(snapshot);
+        }
+        count
     }
 
     /// Calls `check` until it holds, for at most 10 s.
@@ -1333,8 +1695,8 @@ mod tests {
     fn a_start_that_never_shows_its_island_is_tried_three_times_then_closed_and_left_to_the_clock() {
         let fake = Fake::new(true, false);
         let (events, mut reports) = bridge();
-        let host = Host::spawn(sleeper(), fake.clone(), FAST, 7, events, None).unwrap();
-        assert!(until(|| reports.seen(Report::GaveUp(Reason::NotReady))));
+        let host = Host::spawn(sleeper(), fake.clone(), FAST, 7, events, Vec::new()).unwrap();
+        assert!(until(|| reports.seen(Report::GaveUp(Reason::NotReady))), "{:?}", reports.drain());
         let all: Vec<Report> = reports.drain().iter().map(|(_, report)| *report).collect();
         // The clock all the time: never Ready, and every ended try said so.
         assert!(!all.contains(&Report::Ready), "{all:?}");
@@ -1349,7 +1711,7 @@ mod tests {
         let fake = Fake::new(true, false);
         let (events, mut reports) = bridge();
         // `cmd /c exit 1` ends at once, before any island.
-        let host = Host::spawn(crasher(), fake.clone(), FAST, 7, events, None).unwrap();
+        let host = Host::spawn(crasher(), fake.clone(), FAST, 7, events, Vec::new()).unwrap();
         assert!(until(|| reports.seen(Report::GaveUp(Reason::KeepsEnding))));
         assert_eq!(fake.pids().len(), 3);
         assert!(!reports.seen(Report::Ready));
@@ -1357,27 +1719,87 @@ mod tests {
     }
 
     #[test]
-    fn a_process_that_cannot_be_tied_to_the_job_is_closed_and_waited_for_and_the_clock_stays() {
+    fn a_start_windows_refuses_in_the_job_leaves_no_process_and_the_clock_stays() {
         let fake = Fake::new(false, true);
         let (events, mut reports) = bridge();
-        let host = Host::spawn(sleeper(), fake.clone(), FAST, 7, events, None).unwrap();
+        // A launch no other test uses, so its processes can be counted.
+        let args = ["/T", "60", "/D", "Y"].map(String::from).to_vec();
+        let launch = Launch { exe: "choice.exe".into(), args, dir: std::env::temp_dir(), reserved: String::new() };
+        let host = Host::spawn(launch, fake.clone(), FAST, 7, events, Vec::new()).unwrap();
         assert!(until(|| reports.seen(Report::GaveUp(Reason::NotTied))));
-        // It does not carry on with a process that could outlive a shell crash: closed, not retried, never Ready.
-        let pids = fake.pids();
-        assert_eq!(pids.len(), 1);
-        assert!(gone(pids[0]), "the untied process is still running");
+        // Refused at creation: no process ever existed, it was not retried, and it was never Ready.
+        assert_eq!(fake.tries.load(Ordering::SeqCst), 1);
+        assert!(fake.pids().is_empty());
+        assert_eq!(children("choice.exe"), 0, "a process outside the job was left running");
         assert!(!reports.seen(Report::Ready));
         drop(host);
+    }
+
+    #[test]
+    fn every_try_gets_a_job_that_was_not_ended_and_what_is_left_in_the_old_one_ends() {
+        let job = Job::new().unwrap();
+        let first = spawn_in_job(&sleeper(), &job).unwrap();
+        job.terminate();
+        assert!(first.wait(Duration::from_secs(10)).is_some());
+        // The try after an ended one: a fresh job that takes a process and has it in it.
+        assert!(job.renew());
+        let second = spawn_in_job(&sleeper(), &job).unwrap();
+        assert!(in_job(&second, &job));
+        // A job renewed with a process still in it closes the old one, which ends that process.
+        assert!(job.renew());
+        assert!(second.wait(Duration::from_secs(10)).is_some(), "a process was left in the replaced job");
+        let third = spawn_in_job(&sleeper(), &job).unwrap();
+        assert!(in_job(&third, &job));
+    }
+
+    #[test]
+    fn a_process_is_in_its_job_from_the_start_and_ends_when_the_job_closes() {
+        let job = Job::new().unwrap();
+        let child = spawn_in_job(&sleeper(), &job).unwrap();
+        assert!(in_job(&child, &job));
+        assert!(child.wait(Duration::ZERO).is_none());
+        // What a shell crash does to the job: its last handle closes.
+        drop(job);
+        assert!(child.wait(Duration::from_secs(10)).is_some(), "the island outlived the shell's job");
+    }
+
+    #[test]
+    fn a_shell_crash_while_the_island_starts_leaves_no_island() {
+        let file = std::env::temp_dir().join(format!("helios-pixelperch-crash-{}.pid", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        // This test binary again, as a stand-in shell that crashes right after the island's process is created.
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "pixelperch::tests::crashing_shell", "--ignored", "--test-threads=1", "--nocapture"])
+            .env("HELIOS_TEST_CRASH_PID_FILE", &file)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(!status.success(), "the stand-in shell did not crash: {status:?}");
+        let pid: u32 = std::fs::read_to_string(&file).unwrap().trim().parse().unwrap();
+        let _ = std::fs::remove_file(&file);
+        assert!(until(|| gone(pid)), "the island's process {pid} outlived the crashed shell");
+    }
+
+    #[test]
+    #[ignore = "a stand-in shell that crashes; run by a_shell_crash_while_the_island_starts_leaves_no_island"]
+    fn crashing_shell() {
+        let Some(file) = std::env::var_os("HELIOS_TEST_CRASH_PID_FILE") else { return };
+        let fake = Arc::new(Fake { crash_after_start: Some(file.into()), ..Fake::default() });
+        let (events, _reports) = bridge();
+        let _host = Host::spawn(sleeper(), fake, FAST, 1, events, Vec::new()).unwrap();
+        std::thread::sleep(Duration::from_secs(10));
     }
 
     #[test]
     fn a_ready_island_is_reported_and_normal_stop_ends_its_process_without_a_give_up() {
         let fake = Fake::new(true, true);
         let (events, mut reports) = bridge();
-        let host = Host::spawn(sleeper(), fake.clone(), FAST, 7, events, None).unwrap();
+        let host = Host::spawn(sleeper(), fake.clone(), FAST, 7, events, Vec::new()).unwrap();
         assert!(until(|| reports.seen(Report::Ready)));
         let pid = fake.pids()[0];
         assert!(!gone(pid));
+        assert_eq!(*fake.in_job_at_start.lock().unwrap(), [true], "the process was not in the job from the start");
         drop(host);
         assert!(until(|| gone(pid)), "the process outlived its host");
         assert!(until(|| reports.seen(Report::Down)));
@@ -1388,63 +1810,132 @@ mod tests {
         assert_eq!(fake.pids().len(), 1);
     }
 
-    #[test]
-    fn off_and_on_again_at_once_leaves_one_island_and_ignores_the_first_ones_late_reports() {
-        let (events, mut reports) = bridge();
-        let first = Fake::new(true, true);
-        let second = Fake::new(true, true);
-        let host_one = Host::spawn(sleeper(), first.clone(), FAST, 1, events.clone(), None).unwrap();
-        // Off and on before the first has even been seen ready.
-        drop(host_one);
-        let host_two = Host::spawn(sleeper(), second.clone(), FAST, 2, events, None).unwrap();
-        assert!(until(|| reports.drain().contains(&(2, Report::Ready))));
-        assert!(until(|| first.pids().iter().all(|pid| gone(*pid))), "the first island's process is still running");
-        // What the UI makes of the interleaved reports: only run 2's count.
-        let mut ui = global(2);
-        ui.phase = Phase::Starting;
-        for (run, report) in reports.drain().to_vec() {
-            ui.note(run, report);
+    /// The menu's switch as `set_enabled` works it (`PerchGlobal::toggle`), with stand-in islands that are slow to
+    /// quit: the n-th start gets `fakes[n]`. Reports reach the UI as `apply` hands them over.
+    struct Switch {
+        ui: PerchGlobal,
+        events: UnboundedSender<Event>,
+        reports: Reports,
+        fed: usize,
+        fakes: Vec<Arc<Fake>>,
+        starts: usize,
+    }
+
+    impl Switch {
+        fn new(first: Arc<Fake>) -> Self {
+            let (events, reports) = bridge();
+            let mut ui = global(0);
+            ui.phase = Phase::Off;
+            Self { ui, events, reports, fed: 0, fakes: vec![first], starts: 0 }
         }
-        assert_eq!(ui.phase, Phase::Ready);
-        let pid = second.pids()[0];
-        assert!(!gone(pid));
-        drop(host_two);
-        assert!(until(|| gone(pid)));
+
+        /// Flips the switch: whether the bar went back to its clock, and how long the UI thread was held.
+        fn flip(&mut self, on: bool) -> (bool, Duration) {
+            let (fake, events) = (self.fakes.get(self.starts).cloned(), self.events.clone());
+            let mut started = false;
+            let held = Instant::now();
+            let back = self.ui.toggle(on, |run, after| {
+                started = true;
+                Host::spawn(sleeper(), fake.expect("a fake per start"), SLOW_QUIT, run, events, after)
+                    .ok_or(Reason::Missing)
+            });
+            let held = held.elapsed();
+            self.starts += usize::from(started);
+            (back, held)
+        }
+
+        /// Hands the reports so far to the UI; those of earlier runs must change nothing.
+        fn settle(&mut self) -> Phase {
+            let all = self.reports.drain().to_vec();
+            for &(run, report) in &all[self.fed..] {
+                let current = run == self.ui.run;
+                let before = self.ui.phase;
+                let changed = self.ui.note(run, report);
+                if !current {
+                    assert_eq!((changed, self.ui.phase), ((false, None), before), "run {run}'s late {report:?}");
+                }
+            }
+            self.fed = all.len();
+            self.ui.phase
+        }
+
+        fn seen(&mut self, wanted: (u64, Report)) -> bool {
+            self.reports.drain().contains(&wanted)
+        }
+    }
+
+    const HELD: Duration = Duration::from_millis(100);
+
+    #[test]
+    fn off_and_on_at_once_waits_for_the_old_island_without_holding_the_ui_and_ignores_its_late_reports() {
+        let first = Arc::new(Fake { ready: true.into(), window: true.into(), slow_quit: true, ..Fake::default() });
+        let mut switch = Switch::new(first.clone());
+        switch.flip(true);
+        assert!(until(|| switch.settle() == Phase::Ready));
+        let old = first.pids()[0];
+        // Off: the clock is back at once, while the old island is still quitting.
+        let (back, held) = switch.flip(false);
+        assert!(back && switch.ui.phase == Phase::Off, "the clock did not come back at once");
+        assert!(held < HELD, "switching off held the UI thread for {held:?}");
+        assert!(!gone(old), "the old island must still be ending for this test");
+        // On again at once, through the same switch: nothing handed over by hand.
+        let second = Fake::after(vec![old]);
+        switch.fakes.push(second.clone());
+        let (_, held) = switch.flip(true);
+        assert!(held < HELD, "switching on held the UI thread for {held:?}");
+        assert_eq!(switch.ui.phase, Phase::Starting);
+        assert!(until(|| switch.settle() == Phase::Ready));
+        assert_eq!(*second.previous_gone_at_start.lock().unwrap(), Some(true), "two islands ran side by side");
+        // Run 1's Down came after run 3 had begun, and changed nothing (`settle` checks every late report).
+        assert!(switch.seen((1, Report::Down)));
+        assert_eq!(switch.settle(), Phase::Ready);
+        assert!(gone(old));
+        let new = second.pids();
+        assert_eq!(new.len(), 1);
+        assert!(!gone(new[0]));
+        switch.flip(false);
+        assert!(until(|| gone(new[0])));
     }
 
     #[test]
-    fn a_start_right_after_a_stop_waits_for_the_old_process_to_end() {
-        let (events, mut reports) = bridge();
-        let first = Fake::new(true, true);
-        let host_one = Host::spawn(sleeper(), first.clone(), FAST, 1, events.clone(), None).unwrap();
-        assert!(until(|| reports.seen(Report::Ready)));
+    fn off_on_off_on_never_runs_two_islands_and_leaves_none_when_switched_off() {
+        let first = Arc::new(Fake { ready: true.into(), window: true.into(), slow_quit: true, ..Fake::default() });
+        let mut switch = Switch::new(first.clone());
+        switch.flip(true);
+        assert!(until(|| switch.settle() == Phase::Ready));
         let old = first.pids()[0];
-        // Off, as `Host::drop` does it, but the old process takes its time to end (400 ms).
-        host_one.stop.store(true, Ordering::SeqCst);
-        let old_job = host_one.job.clone();
-        let ending = old_job.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(400));
-            ending.terminate();
-        });
-        // On again at once: the new island must not start until the old process is gone.
-        let second = Fake::after(old);
-        let host_two = Host::spawn(sleeper(), second.clone(), FAST, 2, events, Some(old_job)).unwrap();
-        assert!(until(|| reports.drain().contains(&(2, Report::Ready))));
-        assert_eq!(
-            *second.previous_gone_at_start.lock().unwrap(),
-            Some(true),
-            "it started before the old one had ended"
-        );
-        drop((host_one, host_two));
-        assert!(until(|| second.pids().iter().all(|pid| gone(*pid))));
+        switch.flip(false);
+        // On and off again while the first is still quitting: the second never starts a process.
+        let second = Fake::after(vec![old]);
+        switch.fakes.push(second.clone());
+        switch.flip(true);
+        let (back, held) = switch.flip(false);
+        assert!(!back && held < HELD && switch.ui.phase == Phase::Off);
+        assert!(!gone(old), "the first island must still be ending for this test");
+        // And on once more: it waits for the first, which the second no longer stands for.
+        let third = Fake::after(vec![old]);
+        switch.fakes.push(third.clone());
+        switch.flip(true);
+        assert!(until(|| switch.settle() == Phase::Ready));
+        assert_eq!(second.tries.load(Ordering::SeqCst), 0, "the island switched off while it waited still started");
+        assert_eq!(*third.previous_gone_at_start.lock().unwrap(), Some(true), "two islands ran side by side");
+        assert_eq!(switch.ui.run, 5);
+        // Off for good: the clock, and no island left.
+        let (back, _) = switch.flip(false);
+        assert!(back && switch.ui.phase == Phase::Off);
+        let all: Vec<u32> = [&first, &second, &third].iter().flat_map(|fake| fake.pids()).collect();
+        assert_eq!(all.len(), 2);
+        assert!(until(|| all.iter().all(|pid| gone(*pid))), "an island was left running");
+        // Late reports of every earlier run changed nothing.
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(switch.settle(), Phase::Off);
     }
 
     #[test]
     fn an_island_that_vanishes_while_its_process_lives_is_closed_and_started_again() {
         let fake = Fake::new(true, true);
         let (events, mut reports) = bridge();
-        let host = Host::spawn(sleeper(), fake.clone(), FAST, 7, events, None).unwrap();
+        let host = Host::spawn(sleeper(), fake.clone(), FAST, 7, events, Vec::new()).unwrap();
         assert!(until(|| reports.seen(Report::Ready)));
         let first = fake.pids()[0];
         // Its window goes and does not come back: the clock at once, then the process is ended and restarted.

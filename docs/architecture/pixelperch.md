@@ -45,10 +45,15 @@ Windows 11 written in Rust. Helios ships it as the middle of its top bar, and it
 - **A build that never signals.** The island counts as ready only when it writes its look at start (this build does).
   Another `pixelperch.exe` through `HELIOS_PIXELPERCH` that does not ends in the fallback after about 33 s, with the
   notice; that is intended, since a started process alone says nothing about the island.
-- **Off and on at once.** A start right after a stop waits (up to 5 s) for the old process to end, since it still holds
-  PixelPerch's single-instance name; a second one started meanwhile would exit at once and cost a retry.
-- **The job.** A process Windows will not put in the shell's job object (which is what ends it after a shell crash) is
-  closed and waited for, not kept, and the bar keeps its clock.
+- **Off and on at once.** An island switched off is remembered (its job, and whether its supervisor is done) until
+  its process is gone, however often the island is switched off and on meanwhile. A start waits for every one of them,
+  since one still holds PixelPerch's single-instance name and two islands must never run side by side: up to 5 s,
+  then it ends them and waits a moment more; if one still will not end, the bar keeps its clock and the notice says
+  so. The waiting is on the supervisor's thread, never the UI thread, and the clock is back as soon as the island is
+  switched off.
+- **The job.** The process is created inside the shell's job object (`PROC_THREAD_ATTRIBUTE_JOB_LIST` with
+  `CreateProcessW`), so there is no moment between its start and the job in which a shell crash could leave it
+  running. When Windows refuses that, no process is created: the bar keeps its clock and the notice says so.
 - Switching the island off, or quitting the shell, asks PixelPerch to quit as its own Quit and its updater do
   (`WM_APP_QUIT` to its window, so it takes its tray icon away and keeps its files), and the job ends what is left
   after 3 s (400 ms when the shell quits). The bar has its clock back at once. Each start is numbered, so a report
