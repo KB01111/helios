@@ -1004,8 +1004,8 @@ fn spawn_in_job(launch: &Launch, job: &Job) -> std::io::Result<Proc> {
     }
 }
 
-/// An island that was switched off: its job, and whether its supervisor is done (which it is only once its process
-/// has ended).
+/// An island that was switched off: its job, and whether its supervisor thread has finished (which happens only after
+/// its process has ended or been given up on).
 #[derive(Clone)]
 struct Ending {
     job: Arc<Job>,
