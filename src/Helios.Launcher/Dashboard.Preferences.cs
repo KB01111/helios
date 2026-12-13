@@ -220,10 +220,9 @@ public sealed partial class Dashboard
         if (!changed || !animate)
             return;
         var card = SettingsCard(page);
-        // The page rises from the direction you moved through the list.
-        Motion.Enter(card, _settingsNarrow ? new Vector3(28 * direction, 0, 0) : new Vector3(0, 22 * direction, 0), 420, fromOpacity: 0);
-        if (card.Child is Panel panel)
-            Motion.Stagger(panel.Children, new Vector3(0, 10, 0), stepMs: 22, durationMs: 380, startMs: 40, limit: 10);
+        // Keep the navigation rail fixed and follow its orientation with the incoming page.
+        float travel = _preferences.Transition == TransitionStyle.Fade ? 0 : 8 * direction;
+        Motion.Enter(card, _settingsNarrow ? new Vector3(travel, 0, 0) : new Vector3(0, travel, 0), 160);
         if (page is SettingsPage.XboxMode or SettingsPage.Display)
             _ = RefreshStartupAsync();
         if (page == SettingsPage.Plugins)

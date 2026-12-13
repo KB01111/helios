@@ -63,20 +63,14 @@ public sealed partial class Dashboard
     }
 
     /// <summary>The Work desktop arriving from another screen: its parts rise in, the container stays put.</summary>
-    private void AnimateDesktopEntrance(Screen from)
+    private void AnimateDesktopEntrance(Vector3 offset, float scale, int duration)
     {
-        var (offset, scale) = _preferences.Transition switch
-        {
-            TransitionStyle.Fade => (Vector3.Zero, 1f),
-            TransitionStyle.Slide => (new Vector3(TabOrder(from) > TabOrder(Screen.Home) ? -40 : 40, 0, 0), 1f),
-            _ => (new Vector3(0, 10, 0), from == Screen.Details ? 1.02f : .975f),
-        };
         void Enter(FrameworkElement element)
         {
             if (element.Visibility != Visibility.Visible)
                 return;
             element.CenterPoint = new Vector3((float)element.ActualWidth / 2, (float)element.ActualHeight / 3, 0);
-            Motion.Enter(element, offset, 300, fromOpacity: 0, fromScale: scale);
+            Motion.Enter(element, offset, duration, fromOpacity: 0, fromScale: scale);
         }
         Enter(WallClock);
         Enter(DesktopSurface);
@@ -92,10 +86,10 @@ public sealed partial class Dashboard
         var (offset, scale) = _preferences.Transition switch
         {
             TransitionStyle.Fade => (Vector3.Zero, 1f),
-            TransitionStyle.Slide => (new Vector3(work ? -18 : 18, 0, 0), 1f),
+            TransitionStyle.Slide => (new Vector3(work ? -12 : 12, 0, 0), 1f),
             _ => (new Vector3(0, 6, 0), .988f),
         };
-        void Enter(UIElement element) => Motion.Enter(element, offset, 240, fromOpacity: .72f, fromScale: scale);
+        void Enter(UIElement element) => Motion.Enter(element, offset, 180, fromOpacity: .72f, fromScale: scale);
 
         // The desktop container's opacity and scale also respond to overlays. Keep the entrance on its contents.
         if (work)
@@ -111,8 +105,8 @@ public sealed partial class Dashboard
 
         var dock = work ? Dock : XboxDock;
         if (dock.Visibility == Visibility.Visible)
-            Motion.Enter(dock, _preferences.Transition == TransitionStyle.Fade ? Vector3.Zero : new Vector3(0, 8, 0),
-                220, fromOpacity: .72f);
+            Motion.Enter(dock, _preferences.Transition == TransitionStyle.Fade ? Vector3.Zero : new Vector3(0, 4, 0),
+                160, fromOpacity: .72f);
     }
 
     // ---- Settings > Motion: the curve preview ----

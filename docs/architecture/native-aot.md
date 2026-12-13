@@ -54,11 +54,10 @@ g
 ```powershell
 # vswhere.exe must be on PATH for the ILCompiler's linker lookup.
 $env:PATH = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer;$env:PATH"
-# Start from a clean Release output: a resources.pri left by a packaged build is reused and breaks theme resources.
-Remove-Item -Recurse -Force src/Helios.Launcher/obj/x64/Release, src/Helios.Launcher/bin/x64/Release -ErrorAction SilentlyContinue
+# The launcher isolates unpackaged self-contained outputs and merges WinUI into resources.pri.
 dotnet publish src/Helios.Launcher/Helios.Launcher.csproj -c Release -r win-x64 -p:Platform=x64 `
   -p:WindowsPackageType=None -p:SelfContained=true -p:WindowsAppSDKSelfContained=true `
-  -p:EnableWinAppRunSupport=false -p:ProjectPriFileName=resources.pri `
+  -p:EnableWinAppRunSupport=false `
   -p:PublishAot=true -p:PublishReadyToRun=false -o artifacts/aot
 ```
 
