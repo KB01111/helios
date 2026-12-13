@@ -3,6 +3,27 @@ namespace Helios.Library.Tests;
 public sealed class DesktopFeelTests
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ViewEntrance_RespectsStyleAndMirrorsBackNavigation(bool details)
+    {
+        foreach (bool forward in new[] { true, false })
+        {
+            int sign = forward ? 1 : -1;
+            var fade = DesktopFeel.ViewEntrance(TransitionStyle.Fade, forward, details);
+            Assert.Equal((0f, 0f, 1f, 150), fade);
+            var slide = DesktopFeel.ViewEntrance(TransitionStyle.Slide, forward, details);
+            Assert.Equal(details ? 0f : sign * 12f, slide.X);
+            Assert.Equal(details ? sign * 10f : 0f, slide.Y);
+            Assert.Equal(1f, slide.Scale);
+            var zoom = DesktopFeel.ViewEntrance(TransitionStyle.Zoom, forward, details);
+            Assert.InRange((1f - zoom.Scale) * sign, .005f, .013f);
+            Assert.Equal(sign * 5f, zoom.Y);
+            Assert.InRange(zoom.DurationMs, 120, 220);
+        }
+    }
+
+    [Theory]
     [InlineData(GraphicsQuality.Performance)]
     [InlineData(GraphicsQuality.Balanced)]
     [InlineData(GraphicsQuality.Ultra)]

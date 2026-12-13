@@ -128,7 +128,7 @@ GPUI is the way in to what you do every day; only deep settings start the WinUI 
   and is remembered as `workspace` in `shell-state.json`. Desktop goes back to the pins.
 - **Switching workspaces** (`glide.rs`, `views/dock.rs`, `views/apps.rs`). The tiles and the dock's label change at
   once; focus and content never wait for motion. The selected desktop's capsule glides to its new dot and the grid
-  slides 24 px in from the side it moved toward, both in 160 ms on the dock's decelerating curve. A switch during
+  slides 12 px in from the side it moved toward, both in 160 ms on the dock's decelerating curve. A switch during
   the motion continues from where it is (`Glide::retarget`, `Glide::kick`), so quick switches back and forth never
   queue. With Animation effects off the state changes in place. The dots keep fixed 24 px targets and the label a
   fixed width, so hovering or focusing a dot (which names it there) never moves the dock. The selected desktop is a

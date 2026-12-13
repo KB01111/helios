@@ -1,6 +1,6 @@
 //! The desktop app grid and All apps drawer. Each icon sits directly on its glass tile.
 //!
-//! Switching workspace swaps the tiles at once; the grid then slides in from the side it moved toward (24 px,
+//! Switching workspace swaps the tiles at once; the grid then slides in from the side it moved toward (12 px,
 //! 160 ms, `glide.rs`), continuing from where it is on a quick switch back. An empty desktop or workspace offers
 //! what to do next (open an app, the Code workspace) instead of a decorative panel.
 
@@ -385,7 +385,7 @@ impl Render for AppGrid {
             // The workspace slide: offset toward where it came from, a little faded, settling in place.
             .relative()
             .left(px(shift))
-            .opacity(1. - 0.5 * (shift.abs() / glide::WORKSPACE_SHIFT))
+            .opacity(1. - 0.22 * (shift.abs() / glide::WORKSPACE_SHIFT))
             .children(tiles)
             .when(empty, |this| this.child(self.empty_state(&t, in_workspace)))
             .children(menu);
