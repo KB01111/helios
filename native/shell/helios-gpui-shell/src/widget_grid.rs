@@ -531,13 +531,15 @@ mod tests {
         older.automatic = None;
         // An earlier build's sanitize added the missing kind hidden, at the end.
         let sanitized_once = older.clone().sanitized();
-        assert_eq!(sanitized_once.get(WidgetKind::Media).map(|widget| (widget.hidden, widget.row)), Some((true, u8::MAX)));
+        assert_eq!(
+            sanitized_once.get(WidgetKind::Media).map(|widget| (widget.hidden, widget.row)),
+            Some((true, u8::MAX))
+        );
         let mut saved = sanitized_once;
         saved.automatic = None;
         assert!(saved.sanitized().automatic());
 
-        let mut edited = WidgetLayout::default();
-        edited.automatic = None;
+        let mut edited = WidgetLayout { automatic: None, ..WidgetLayout::default() };
         edited.get_mut(WidgetKind::Clock).unwrap().column = 2;
         assert!(!edited.sanitized().automatic());
     }
