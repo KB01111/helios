@@ -59,10 +59,15 @@
           "default": "#2BE4EA47",
           "description": "The focus halo, shown only while something has keyboard focus."
         },
+        "surfaceMatte": {
+          "$ref": "#/$defs/color",
+          "default": "#1C1D21",
+          "description": "The matte fill for persistent desktop panels and widgets. Rendered opaque."
+        },
         "glassBase": {
           "$ref": "#/$defs/color",
           "default": "#1C1C1E8C",
-          "description": "Layer 1 glass: desktop widgets, the top bar and the dock."
+          "description": "Light glass for the dock and floating bars."
         },
         "glassElevated": {
           "$ref": "#/$defs/color",
@@ -90,7 +95,7 @@
         "catchlight": {
           "$ref": "#/$defs/color",
           "default": "#FFFFFF40",
-          "description": "The 1px inner top-edge highlight."
+          "description": "The thin upper-left highlight on raised glass."
         },
         "shadow": {
           "$ref": "#/$defs/color",
@@ -324,6 +329,7 @@
         "accent": "#3B82F6",
         "accentBright": "#60A5FA",
         "accentGlow": "#3B82F647",
+        "surfaceMatte": "#191817",
         "glassBase": "#111111DB",
         "glassElevated": "#161616F5",
         "tileRest": "#1C1C1C80",
@@ -359,6 +365,7 @@
         "accent": "#3B82F6",
         "accentBright": "#60A5FA",
         "accentGlow": "#3B82F647",
+        "surfaceMatte": "#141C2A",
         "glassBase": "#0A1224A8",
         "glassElevated": "#0E172BEB",
         "tileRest": "#0F19306B",

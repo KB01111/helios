@@ -13,7 +13,8 @@ public sealed class DesktopPaletteTests
 
     private static IEnumerable<(string Token, Func<DesktopPalette, string> Read)> Tokens() =>
     [
-        ("glassBase", p => p.GlassBase), ("glassElevated", p => p.GlassElevated), ("tileRest", p => p.TileRest),
+        ("surfaceMatte", p => p.SurfaceMatte), ("glassBase", p => p.GlassBase),
+        ("glassElevated", p => p.GlassElevated), ("tileRest", p => p.TileRest),
         ("hairline", p => p.Hairline), ("hairlineHover", p => p.HairlineHover), ("divider", p => p.Divider),
         ("catchlight", p => p.Catchlight), ("shadow", p => p.Shadow), ("textPrimary", p => p.TextPrimary),
         ("textSecondary", p => p.TextSecondary), ("textBody", p => p.TextBody), ("wallpaperTop", p => p.WallpaperTop),
@@ -55,11 +56,12 @@ public sealed class DesktopPaletteTests
         var ink = DesktopPalette.PixelPerch;
         (string Key, string Token)[] brushes =
         [
-            ("HeliosBase", ink.WallpaperTop), ("HeliosIslandFill", ink.GlassBase), ("HeliosWidgetFill", ink.GlassBase),
-            ("HeliosCard", ink.GlassBase), ("HeliosNightFill", ink.GlassBase), ("HeliosPanel", ink.GlassElevated),
+            ("HeliosBase", ink.WallpaperTop), ("HeliosIslandFill", ink.GlassBase), ("HeliosWidgetFill", ink.SurfaceMatte),
+            ("HeliosCard", ink.SurfaceMatte), ("HeliosNightFill", ink.SurfaceMatte), ("HeliosPanel", ink.GlassElevated),
             ("HeliosWidgetEdge", ink.Hairline), ("HeliosShellEdge", ink.Hairline), ("HeliosWidgetEdgeHover", ink.HairlineHover),
             ("HeliosShellOutline", ink.HairlineHover), ("HeliosChip", ink.Divider), ("HeliosMuted", ink.TextSecondary),
-            ("HeliosWidgetFillHover", ink.GlassLifted), ("HeliosArtwork", ink.TileRest[..7]),
+            ("HeliosTextPrimary", ink.TextPrimary), ("HeliosTextBody", ink.TextBody),
+            ("HeliosWidgetFillHover", ink.MatteHover), ("HeliosArtwork", ink.TileRest[..7]),
         ];
         foreach (var (key, token) in brushes)
             Assert.Equal(BlueSpaceTokens.ToXaml(token), BlueSpaceTokensTests.Brush(dark, key), ignoreCase: true);

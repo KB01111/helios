@@ -327,7 +327,7 @@ public sealed partial class Dashboard
                 Text = day.Date.Day.ToString(culture),
                 FontSize = 13,
                 FontWeight = day.IsToday ? Microsoft.UI.Text.FontWeights.Bold : Microsoft.UI.Text.FontWeights.Normal,
-                Foreground = day.IsToday ? ThemeBrush("HeliosOnAccent") : day.InMonth ? ThemeBrush("TextFillColorPrimaryBrush") : ThemeBrush("HeliosMuted"),
+                Foreground = day.IsToday ? ThemeBrush("HeliosOnAccent") : day.InMonth ? ThemeBrush("HeliosTextPrimary") : ThemeBrush("HeliosMuted"),
                 Opacity = day.InMonth ? 1 : .45,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,

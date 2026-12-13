@@ -566,11 +566,10 @@ impl Render for TopBar {
             .px(px(t.metrics.margin_x - 8.))
             .flex()
             .items_center()
-            // Layer 1 glass edge to edge: the hairline sits along the bottom, the catchlight along the top.
-            .bg(glass_fill(&t))
+            // The full-width rail is part of the desktop plane.
+            .bg(hsla(t.color.surface_matte.with_alpha(1.)))
             .border_b_1()
             .border_color(hsla(t.color.hairline))
-            .shadow(vec![inset_line(hsla(t.color.catchlight), 1.)])
             .child(div().flex_1().flex().items_center().child(left))
             .child(div().flex_none().child(clock))
             .child(div().flex_1().flex().items_center().justify_end().child(right))

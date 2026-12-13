@@ -49,9 +49,10 @@ For each row: top bar and clock, Quick Access, no extra `pixelperch.exe` left (`
 
 ## 4. Environment
 
-- [ ] High contrast (Aquatic and Night sky), reduced motion, transparency effects off.
+- [ ] High contrast (Aquatic and Night sky), larger text, reduced motion and transparency effects off. Check the dock,
+      Quick Access and Desktop Alt+Tab. Compare before and after at the same DPI and wallpaper.
 - [ ] Mixed DPI: two displays at 100 % and 150 %; the bar, the island and the dock line up on each.
 - [ ] Idle, 60 s, island on versus off (`Measure-ShellIdle.ps1` for the shell; `Get-Process` CPU time for `pixelperch`):
       no new recurring cost, no frames while hidden.
 - [ ] A full-screen game, if the machine allows it: the island hides, the game's frame rate is unchanged, and the
-      desktop is back after quitting it. Record what Alt+Space does over the game.
+      desktop is back after quitting it. Record what Alt+Space and Alt+Tab do over the game.

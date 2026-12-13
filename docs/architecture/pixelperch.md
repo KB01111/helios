@@ -110,15 +110,16 @@ blur either. A file of another version, or one that does not parse, keeps the la
   the top of the monitor, not in Helios's window, so the bar keeps its own clock.
 - A Windows contrast theme wins over the island's colours (the bar is tinted before it is adapted).
 
-## PixelPerch, the default theme: liquid glass
+## PixelPerch, the default theme: Liquid Glass v2
 
-The `PixelPerch` preset (`Colors::pixelperch`, `DesktopPalette.PixelPerch`, the schema's defaults) makes the whole
-desktop the island's material:
+The `PixelPerch` preset defines the desktop's matte plane and the glass above it. GPUI draws tints and gradients.
+WinUI reads the palette from the same file and uses native brushes.
 
 | Token | PixelPerch |
 | --- | --- |
-| Layer 1 / Layer 2 glass | `#1C1C1E` at 55 % / 90 %: see-through, the island's graphite |
-| Catchlight | white at 25 %: a bright specular rim; the shell adds a fainter lower-edge reflection and a lit upper glass in proportion to it (`glass_shadow`, `glass_fill`) |
+| Matte | `#1C1D21` at full opacity for widgets and the full-width rail |
+| Light / raised glass | `#1C1C1E` at 55 % / 90 %, for the dock and floating controls |
+| Catchlight | white at 25 %, tapered along the upper and left edges |
 | Hairline / hover | white at 12 % / 24 % |
 | Text primary / body / secondary | `#FFFFFF` / `#E5E5EA` / `#A1A1A8` |
 | Accent | PixelPerch's cyan `#2BE4EA` (bright `#6FF3F6`) |
@@ -128,6 +129,7 @@ desktop the island's material:
 GPUI cannot blur what is behind a surface, so the glass is clear against what Helios paints under it. Against the Windows
 wallpaper (right-click the widget area, **Use the Windows wallpaper**) it reads most like PixelPerch over the desktop.
 The sky stays the default background because the crash restart's safe start falls back to it.
+Windows Transparency effects off makes the GPUI glass fills solid. A contrast theme uses the Windows system colors.
 
 **Upgrade.** A theme.json that is still an untouched full copy of an older default (Ink, or Blue Space from before
 Ink) moves to PixelPerch once at startup (`Theme::adopt_default`). An accent someone picked stays; the old default blue

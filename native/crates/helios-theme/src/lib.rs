@@ -177,7 +177,9 @@ pub struct Colors {
     pub accent_bright: Color,
     /// The focus halo. Used only while something has keyboard focus.
     pub accent_glow: Color,
-    /// Layer 1 glass: persistent desktop widgets, the top bar and the dock.
+    /// Opaque matte surface for large, persistent panels and widgets.
+    pub surface_matte: Color,
+    /// Light glass for the dock and floating bars.
     pub glass_base: Color,
     /// Layer 2 glass: transient popovers, menus, dock previews, the command palette and Control Center.
     pub glass_elevated: Color,
@@ -229,6 +231,7 @@ impl Colors {
             accent: Color::rgb(0x2BE4EA),
             accent_bright: Color::rgb(0x6FF3F6),
             accent_glow: Color::rgba(0x2BE4EA47),
+            surface_matte: Color::rgb(0x1C1D21),
             glass_base: Color::rgba(0x1C1C1E8C),
             glass_elevated: Color::rgba(0x1C1C1EE6),
             tile_rest: Color::rgba(0x2C2C3080),
@@ -263,6 +266,7 @@ impl Colors {
             accent: Color::rgb(0x3B82F6),
             accent_bright: Color::rgb(0x60A5FA),
             accent_glow: Color::rgba(0x3B82F647),
+            surface_matte: Color::rgb(0x191817),
             glass_base: Color::rgba(0x111111DB),
             glass_elevated: Color::rgba(0x161616F5),
             tile_rest: Color::rgba(0x1C1C1C80),
@@ -295,6 +299,7 @@ impl Colors {
             accent: Color::rgb(0x3B82F6),
             accent_bright: Color::rgb(0x60A5FA),
             accent_glow: Color::rgb(0x3B82F6).with_alpha(0.28),
+            surface_matte: Color::rgb(0x141C2A),
             glass_base: Color::rgb(0x0A1224).with_alpha(0.66),
             glass_elevated: Color::rgb(0x0E172B).with_alpha(0.92),
             tile_rest: Color::rgb(0x0F1930).with_alpha(0.42),
@@ -574,12 +579,15 @@ impl Theme {
         else {
             return Ok(false);
         };
-        // The old file spelled out every token (all but `star`, which is newer). A partial file is a choice.
+        // A partial file is a choice. Tokens added after the old defaults shipped are optional here.
         let written_in_full = serde_json::from_str::<Value>(&text).is_ok_and(|document| {
             let full: Value = serde_json::to_value(&defaults).expect("a theme always serializes");
             ["font", "color", "metrics", "type"].into_iter().all(|group| {
                 full[group].as_object().is_some_and(|tokens| {
-                    tokens.keys().filter(|token| *token != "star").all(|token| document[group].get(token).is_some())
+                    tokens
+                        .keys()
+                        .filter(|token| !matches!(token.as_str(), "star" | "surfaceMatte"))
+                        .all(|token| document[group].get(token).is_some())
                 })
             })
         });
@@ -941,6 +949,7 @@ mod tests {
         // What ensure_file wrote before Ink: every Blue Space token (no star yet), and the hub's accent.
         let mut legacy: Value = serde_json::from_str(&Theme::preset(BLUE_SPACE).unwrap().to_json()).unwrap();
         legacy["color"].as_object_mut().unwrap().remove("star");
+        legacy["color"].as_object_mut().unwrap().remove("surfaceMatte");
         legacy["color"]["accent"] = "#FF7A9C".into();
         std::fs::write(&path, legacy.to_string()).unwrap();
         assert!(Theme::adopt_default(&path).unwrap());
@@ -951,7 +960,9 @@ mod tests {
         assert!(!Theme::adopt_default(&path).unwrap());
 
         // What ensure_file wrote while Ink was the default, still with its blue: PixelPerch's cyan takes over.
-        std::fs::write(&path, Theme::preset(INK).unwrap().to_json()).unwrap();
+        let mut ink: Value = serde_json::to_value(Theme::preset(INK).unwrap()).unwrap();
+        ink["color"].as_object_mut().unwrap().remove("surfaceMatte");
+        std::fs::write(&path, ink.to_string()).unwrap();
         assert!(Theme::adopt_default(&path).unwrap());
         let theme = Theme::load(&path).unwrap();
         assert_eq!(theme, Theme::default());

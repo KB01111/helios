@@ -24,7 +24,7 @@ use super::dock_preview::LiveThumbnail;
 use super::widgets::{MenuItem, MenuState, render_menu, tab_key, tooltip};
 use crate::glide::{self, Glide};
 use crate::store::{DockApp, Store, StoreEvent};
-use crate::theme::{ThemeGlobal, bar_theme, glass_fill, glass_shadow, glyph, hsla, icon};
+use crate::theme::{ThemeGlobal, glass_fill, glass_shadow, glyph, hsla, icon, theme};
 use crate::win32;
 
 /// One app's slot, and the artwork inside it at rest.
@@ -240,7 +240,7 @@ struct PinGhost(String);
 
 impl Render for PinGhost {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = bar_theme(cx);
+        let theme = theme(cx);
         crate::theme::popover_surface(&theme)
             .px(px(10.))
             .py(px(6.))
@@ -697,7 +697,7 @@ impl Render for Dock {
             self.preview = None;
         }
         self.refresh_card(window, cx);
-        let t = bar_theme(cx);
+        let t = theme(cx);
         let accent_bright = hsla(t.color.accent_bright);
         let drawer_open = self.store.read(cx).drawer.is_some();
         let entries = self.store.read(cx).dock.clone();
@@ -990,7 +990,7 @@ impl Render for Dock {
             .pl(px(8.))
             .pr(px(10.))
             .gap(px(2.))
-            // One floating Layer 1 slab: the launcher, the apps, then the desktops.
+            // A single glass surface for the launcher, apps and desktops.
             .bg(glass_fill(&t))
             .border_color(hsla(t.color.hairline))
             .shadow(glass_shadow(&t))
@@ -1001,6 +1001,8 @@ impl Render for Dock {
                     slab.rounded(px(radius)).border_1()
                 }
             })
+            .child(crate::theme::edge_reflex(&t, radius))
+            .child(crate::theme::left_reflex(&t, radius))
             .child(launcher)
             .child(divider(&t))
             .when(!entries.is_empty(), |this| this.child(rail))

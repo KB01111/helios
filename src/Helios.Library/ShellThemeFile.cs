@@ -6,14 +6,20 @@ namespace Helios.Library;
 
 /// <summary>
 /// The hub's side of <c>theme.json</c>, the design-token file the GPUI desktop shell watches (native/crates/helios-theme
-/// owns the full schema). The hub reads and writes only the preset <c>name</c> and the accent tokens and leaves
-/// everything else in the file, so hand edits and tokens this version does not know survive a round trip. Uses <see cref="JsonNode"/>, which needs no
+/// owns the full schema). The hub reads the shared palette and writes only the preset and accent settings.
+/// Uses <see cref="JsonNode"/>, which needs no
 /// reflection, so it stays Native AOT safe.
 /// </summary>
 public static class ShellThemeFile
 {
     public const string FileName = "theme.json";
     private const int MaxBytes = 64 * 1024;
+    private static readonly Lazy<JsonElement> ThemeRules = new(() =>
+    {
+        using var schema = typeof(ShellThemeFile).Assembly.GetManifestResourceStream("Helios.ThemeSchema")!;
+        using var document = JsonDocument.Parse(schema);
+        return document.RootElement.GetProperty("properties").Clone();
+    });
 
     /// <summary>The accent the shell writes into a new theme.json (helios-theme's <c>Colors::default</c>).</summary>
     public const string ShellDefaultAccent = "#3B82F6";
@@ -109,6 +115,98 @@ public static class ShellThemeFile
         return true;
     }
 
+    /// <summary>Reads the preset and its color overrides. An unreadable or invalid palette leaves the last good one in use.</summary>
+    public static bool TryReadDesktopTheme(string path, out DesktopPalette palette, out string? accent)
+    {
+        palette = DesktopPalette.PixelPerch;
+        accent = null;
+        try
+        {
+            using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            byte[] bytes = new byte[MaxBytes + 1];
+            int length = file.ReadAtLeast(bytes, bytes.Length, false);
+            if (length > MaxBytes)
+                return false;
+            using var document = JsonDocument.Parse(bytes.AsMemory(0, length));
+            var root = document.RootElement;
+            if (!ValidObject(root, ThemeRules.Value))
+                return false;
+            var defaults = DesktopPalette.For(root.TryGetProperty("name", out var name) ? name.GetString() : null);
+            if (!root.TryGetProperty("color", out var colors))
+            {
+                palette = defaults;
+                return true;
+            }
+            if (colors.TryGetProperty("accent", out var value))
+                accent = value.GetString()![..7].ToUpperInvariant();
+            string Token(string key, string fallback) =>
+                colors.TryGetProperty(key, out var token) ? token.GetString()!.ToUpperInvariant() : fallback;
+            palette = defaults with
+            {
+                SurfaceMatte = Token("surfaceMatte", defaults.SurfaceMatte),
+                GlassBase = Token("glassBase", defaults.GlassBase),
+                GlassElevated = Token("glassElevated", defaults.GlassElevated),
+                TileRest = Token("tileRest", defaults.TileRest),
+                Hairline = Token("hairline", defaults.Hairline),
+                HairlineHover = Token("hairlineHover", defaults.HairlineHover),
+                Divider = Token("divider", defaults.Divider),
+                Catchlight = Token("catchlight", defaults.Catchlight),
+                Shadow = Token("shadow", defaults.Shadow),
+                TextPrimary = Token("textPrimary", defaults.TextPrimary),
+                TextSecondary = Token("textSecondary", defaults.TextSecondary),
+                TextBody = Token("textBody", defaults.TextBody),
+                WallpaperTop = Token("wallpaperTop", defaults.WallpaperTop),
+                WallpaperBottom = Token("wallpaperBottom", defaults.WallpaperBottom),
+                Nebula = Token("nebula", defaults.Nebula),
+            };
+            return true;
+        }
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return false;
+        }
+    }
+
+    // Use the shared schema for names and types. Like helios-theme, omitted tokens inherit from the preset
+    // and numeric sizes outside the layout ranges remain valid (the Rust renderer clamps them).
+    private static bool ValidObject(JsonElement value, JsonElement rules)
+    {
+        if (value.ValueKind != JsonValueKind.Object)
+            return false;
+        foreach (var field in value.EnumerateObject())
+        {
+            if (!rules.TryGetProperty(field.Name, out var rule) || !ValidValue(field.Value, rule))
+                return false;
+        }
+        return true;
+    }
+
+    private static bool ValidValue(JsonElement value, JsonElement rule)
+    {
+        if (rule.TryGetProperty("$ref", out var reference))
+            return reference.GetString() switch
+            {
+                "#/$defs/color" => value.ValueKind == JsonValueKind.String && IsColorText(value.GetString()),
+                "#/$defs/size" => FiniteNumber(value),
+                _ => false,
+            };
+        return rule.GetProperty("type").GetString() switch
+        {
+            "object" => ValidObject(value, rule.GetProperty("properties")),
+            "string" => value.ValueKind == JsonValueKind.String,
+            "number" => FiniteNumber(value),
+            "integer" => value.ValueKind == JsonValueKind.Number && value.TryGetUInt32(out uint version)
+                && version <= rule.GetProperty("default").GetUInt32(),
+            _ => false,
+        };
+    }
+
+    private static bool FiniteNumber(JsonElement value) =>
+        value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out double number) && double.IsFinite(number);
     /// <summary>What <see cref="WritePreset"/> did.</summary>
     public enum PresetWrite
     {
@@ -159,8 +257,10 @@ public static class ShellThemeFile
 
     /// <summary>A color theme.json accepts: <c>#RRGGBB</c> or <c>#RRGGBBAA</c>.</summary>
     private static bool IsColorToken(JsonNode node) =>
-        node is JsonValue value && value.TryGetValue(out string? text) && text is { Length: 7 or 9 } && text[0] == '#'
-        && text.AsSpan(1).IndexOfAnyExcept("0123456789abcdefABCDEF".AsSpan()) < 0;
+        node is JsonValue value && value.TryGetValue(out string? text) && IsColorText(text);
+
+    private static bool IsColorText(string? text) =>
+        text is { Length: 7 or 9 } && text[0] == '#' && text.AsSpan(1).IndexOfAnyExcept("0123456789abcdefABCDEF".AsSpan()) < 0;
 
     /// <summary>
     /// Opens <c>theme.json.lock</c> for exclusive use while the file is read, changed and written back. The shell's
