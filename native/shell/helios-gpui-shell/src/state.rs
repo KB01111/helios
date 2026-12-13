@@ -101,6 +101,7 @@ pub struct ShellState {
     pub pinned_folders: Vec<String>,
     /// App ids pinned to the dock, before the apps that only have windows open.
     pub dock_apps: Vec<String>,
+    pub dock: DockPreferences,
     /// `HH:MM`, the end of the Good night timeline.
     pub wake: String,
     /// The desktop widgets: which show, where, and at what footprint.
@@ -119,6 +120,8 @@ pub struct ShellState {
     pub replace_taskbar: bool,
     /// PixelPerch's dynamic island in the middle of the top bar (`pixelperch.rs`). On by default.
     pub island: bool,
+    /// Take Alt+Tab while the full-screen GPUI Work desktop is active.
+    pub desktop_alt_tab: bool,
     /// Failed takeover starts in a row; at `takeover::MAX_FAILED_STARTS` the takeover turns itself off.
     pub takeover_failures: u8,
     /// Helios Desktop tiles app windows itself (`tiler.rs`), with or without the hub. Off by default.
@@ -138,6 +141,21 @@ pub struct ShellState {
     pub workspace: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DockShape {
+    Floating,
+    Anchored,
+}
+
+/// Unset values follow the last PixelPerch look, with Helios defaults if there has been no island.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DockPreferences {
+    pub shape: Option<DockShape>,
+    pub zoom: Option<bool>,
+}
+
 impl Default for ShellState {
     fn default() -> Self {
         Self {
@@ -147,6 +165,7 @@ impl Default for ShellState {
             pinned_apps: None,
             pinned_folders: Vec::new(),
             dock_apps: Vec::new(),
+            dock: DockPreferences::default(),
             wake: "07:00".into(),
             widgets: WidgetLayout::default(),
             wallpaper: WallpaperSource::default(),
@@ -155,6 +174,7 @@ impl Default for ShellState {
             tray_icons: crate::tray::TrayMode::default(),
             replace_taskbar: false,
             island: true,
+            desktop_alt_tab: true,
             takeover_failures: 0,
             tiling: false,
             tiling_gaps: "small".into(),
@@ -167,6 +187,19 @@ impl Default for ShellState {
 }
 
 impl ShellState {
+    pub fn move_dock_pin(&mut self, dragged: &str, target: &str) -> bool {
+        let Some(from) = self.dock_apps.iter().position(|pin| pin == dragged) else { return false };
+        let Some(to) = self.dock_apps.iter().position(|pin| pin == target) else { return false };
+        if from == to {
+            return false;
+        }
+        // The pin lands on the target's old index, whichever side it came from: `to` is deliberately the position
+        // before the removal, so a pin dropped on a pin takes that pin's slot and the others shift around it.
+        let pin = self.dock_apps.remove(from);
+        self.dock_apps.insert(to, pin);
+        true
+    }
+
     #[cfg(test)]
     pub fn load(path: &Path) -> Self {
         Self::load_checked(path).0
@@ -354,6 +387,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_dragged_pin_takes_the_slot_of_the_pin_it_is_dropped_on() {
+        let pins = |order: &[&str]| ShellState {
+            dock_apps: order.iter().map(|pin| (*pin).to_string()).collect(),
+            ..ShellState::default()
+        };
+        // Forward and backward drops both end with the dragged pin where the target was.
+        let mut forward = pins(&["a", "b", "c", "d"]);
+        assert!(forward.move_dock_pin("a", "c"));
+        assert_eq!(forward.dock_apps, ["b", "c", "a", "d"]);
+        let mut backward = pins(&["a", "b", "c", "d"]);
+        assert!(backward.move_dock_pin("d", "b"));
+        assert_eq!(backward.dock_apps, ["a", "d", "b", "c"]);
+        let mut same = pins(&["a", "b"]);
+        assert!(!same.move_dock_pin("a", "a"));
+        assert!(!same.move_dock_pin("a", "missing"));
     }
 
     #[test]

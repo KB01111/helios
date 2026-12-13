@@ -133,21 +133,22 @@ public static class InkGlass
         var text = GlassColor.From(palette.TextPrimary, 0xFF);
         var hairline = GlassColor.From(palette.Hairline);
         var hairlineHover = GlassColor.From(palette.HairlineHover);
+        byte light = Math.Min(GlassColor.From(palette.Catchlight).A, (byte)0x3D);
         return new SwitcherSurface(
             PlateLit: elevated.WithAlpha(Fill(0xEE)),
             PlateBody: baseGlass.WithAlpha(Fill(0xE8)),
             PlateEdge: canvas.WithAlpha(Fill(0xE2)),
             // The reflex takes the type's warm white: bone on Ink, ice on Blue Space. Never the accent.
-            ReflexLit: text.WithAlpha(0x52),
-            ReflexBody: hairline.WithAlpha(0x1E),
-            ReflexFade: hairline.WithAlpha(0x08),
+            ReflexLit: text.WithAlpha(light),
+            ReflexBody: hairline.WithAlpha((byte)(light * .45)),
+            ReflexFade: hairline.WithAlpha((byte)(light * .16)),
             Hub: GlassColor.From(palette.Divider).WithAlpha(0x1E),
             Track: hairline.WithAlpha(0x26),
             Detent: accent.WithAlpha(0xE0),
             DetentTrack: accent.WithAlpha(0x5C),
             Halo: accent,
             HaloRest: 0,
-            HaloStep: glow ? .42f : 0,
+            HaloStep: glow ? .18f : 0,
             Shadow: GlassColor.From(palette.Shadow).WithAlpha(0xB4),
             CastsShadow: shadows,
             ChipRest: baseGlass.WithAlpha(Fill(0xCC)),

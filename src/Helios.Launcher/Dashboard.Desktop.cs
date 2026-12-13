@@ -6,6 +6,7 @@ using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using WinRT.Interop;
 
@@ -287,13 +288,13 @@ public sealed partial class Dashboard
     private void DesktopCalendarFocused(object sender, RoutedEventArgs args) =>
         DesktopCalendarCard.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = AnimationsEnabled });
 
-    /// <summary>The month grid, rebuilt only when the day changes.</summary>
-    private void RenderCalendar(DateTime now)
+    /// <summary>The month grid, rebuilt when the day or contrast theme changes.</summary>
+    private void RenderCalendar(DateTime now, bool rebuild = false)
     {
         var today = DateOnly.FromDateTime(now);
         double left = 1 - ShellWidgets.DayProgress(now);
         _dayRing.Set(left, $"{left * 24:0.#}h");
-        if (today == _calendarDay)
+        if (!rebuild && today == _calendarDay)
             return;
         _calendarDay = today;
         var culture = System.Globalization.CultureInfo.CurrentCulture;
@@ -311,11 +312,15 @@ public sealed partial class Dashboard
             CalendarGrid.ColumnDefinitions.Add(new ColumnDefinition());
         for (int row = 0; row < 7; row++)
             CalendarGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(row == 0 ? 22 : 30) });
+        var contrast = _highContrast
+            && Application.Current.Resources.ThemeDictionaries.TryGetValue("HighContrast", out var dictionary)
+            ? dictionary as ResourceDictionary : null;
+        Brush CalendarBrush(string key) => contrast is null ? ThemeBrush(key) : AppResources.Get<Brush>(contrast, key);
         var headings = ShellWidgets.WeekdayHeadings(firstDay, culture);
         for (int column = 0; column < 7; column++)
             CalendarGrid.Children.Add(Cell(new TextBlock
             {
-                Text = headings[column], FontSize = 11, Foreground = ThemeBrush("HeliosMuted"),
+                Text = headings[column], FontSize = 11, Foreground = CalendarBrush("HeliosMuted"),
                 HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
             }, 0, column));
         var days = ShellWidgets.Month(today, firstDay);
@@ -327,13 +332,13 @@ public sealed partial class Dashboard
                 Text = day.Date.Day.ToString(culture),
                 FontSize = 13,
                 FontWeight = day.IsToday ? Microsoft.UI.Text.FontWeights.Bold : Microsoft.UI.Text.FontWeights.Normal,
-                Foreground = day.IsToday ? ThemeBrush("HeliosOnAccent") : day.InMonth ? ThemeBrush("TextFillColorPrimaryBrush") : ThemeBrush("HeliosMuted"),
+                Foreground = day.IsToday ? CalendarBrush("HeliosOnAccent") : day.InMonth ? CalendarBrush("HeliosTextPrimary") : CalendarBrush("HeliosMuted"),
                 Opacity = day.InMonth ? 1 : .45,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
             };
             UIElement cell = day.IsToday
-                ? new Border { Width = 28, Height = 28, CornerRadius = new CornerRadius(14), Background = ThemeBrush("HeliosAccent"), Child = label }
+                ? new Border { Width = 28, Height = 28, CornerRadius = new CornerRadius(14), Background = CalendarBrush("HeliosAccent"), Child = label }
                 : label;
             CalendarGrid.Children.Add(Cell(cell, 1 + index / 7, index % 7));
         }

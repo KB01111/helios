@@ -16,6 +16,12 @@ taskbar and work area were looked at, not only the log.
 
 ## 1. Hub closed
 
+- [ ] With Desktop Alt+Tab on, open three real apps. A quick Alt+Tab switches to the previous window immediately.
+      Hold Alt and cycle with Tab and Shift+Tab on the active display, then select with Alt-up and Enter in separate
+      attempts. Esc keeps the starting app focused. A fresh chord reopens immediately. Close a highlighted window
+      and switch to a minimized window. With only one app or the setting off, Windows handles the chord.
+- [ ] Repeat with the hub open, then close it during a held Desktop gesture. Enter and leave Gaming/Xbox mode.
+      Only WinUI handles the chord in Gaming. Windows handles it in a preview window and in other GPUI views.
 - [ ] Alt+Space opens Quick Access; choosing **Code** places the editor left, the browser top-right and the AI bottom-right.
 - [ ] Open three real apps; switch workspace; close one: the rest are placed again.
 - [ ] Drag a window: the drop marker matches where it lands, and the window moves only on release.
@@ -43,9 +49,10 @@ For each row: top bar and clock, Quick Access, no extra `pixelperch.exe` left (`
 
 ## 4. Environment
 
-- [ ] High contrast (Aquatic and Night sky), reduced motion, transparency effects off.
+- [ ] High contrast (Aquatic and Night sky), larger text, reduced motion and transparency effects off. Check the dock,
+      Quick Access and Desktop Alt+Tab. Compare before and after at the same DPI and wallpaper.
 - [ ] Mixed DPI: two displays at 100 % and 150 %; the bar, the island and the dock line up on each.
 - [ ] Idle, 60 s, island on versus off (`Measure-ShellIdle.ps1` for the shell; `Get-Process` CPU time for `pixelperch`):
       no new recurring cost, no frames while hidden.
 - [ ] A full-screen game, if the machine allows it: the island hides, the game's frame rate is unchanged, and the
-      desktop is back after quitting it. Record what Alt+Space does over the game.
+      desktop is back after quitting it. Record what Alt+Space and Alt+Tab do over the game.

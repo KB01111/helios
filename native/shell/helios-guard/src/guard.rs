@@ -171,6 +171,10 @@ pub fn run(args: Args) -> i32 {
         close(owner);
         return Exit::NoExplorer.code();
     }
+    if adopted.is_none() && !restore_legacy_pixelperch(&legacy_pixelperch_marker(&args.record), &log) {
+        close(owner);
+        return Exit::SetupFailed.code();
+    }
 
     let release_name = HSTRING::from(args.release.as_str());
     // SAFETY: a manual-reset named event; opens the owner's if it created it first.
@@ -831,6 +835,28 @@ pub fn recover(
         let result = recover_one(path, only_stale, only_kind, only_guard, &log);
         outcome = outcome.max(result);
     }
+    // The old island wrote a marker even when Helios itself never managed the taskbar.
+    // Keep recovery here so it also works with the island turned off.
+    if only_guard.is_none() && only_kind != Some(OwnerKind::Hub) {
+        for path in &records {
+            let legacy = legacy_pixelperch_marker(path);
+            if !legacy.exists() {
+                continue;
+            }
+            let log = |message: &str| log_to(path, message);
+            let Some(_ownership) = SessionMutex::acquire(0, &log) else {
+                outcome = outcome.max(Recovery::LeftLive);
+                continue;
+            };
+            if path.exists() {
+                outcome = outcome.max(Recovery::LeftLive);
+                continue;
+            }
+            let result =
+                if restore_legacy_pixelperch(&legacy, &log) { Recovery::Restored } else { Recovery::Incomplete };
+            outcome = outcome.max(result);
+        }
+    }
     if outcome == Recovery::NothingFound && !only_stale {
         // No journal anywhere: the safest thing that never guesses is to show every taskbar again, and say so only
         // once Windows shows them (no taskbar at all, while Explorer restarts, is not "back").
@@ -848,7 +874,7 @@ pub fn recover(
     if !quiet {
         let (text, icon) = match outcome {
             Recovery::Incomplete => (
-                "Helios could not fully restore the Windows taskbar because Explorer is not responding. Sign out and \
+                "Helios could not fully restore the Windows taskbar. Sign out and \
                  back in, or run Helios Recovery again in a moment."
                     .to_string(),
                 MB_ICONWARNING,
@@ -878,6 +904,39 @@ enum Recovery {
     LeftLive,
     Restored,
     Incomplete,
+}
+
+fn legacy_pixelperch_marker(record: &Path) -> PathBuf {
+    record.with_file_name("PixelPerch").join("taskbar-hidden.txt")
+}
+
+/// The caller owns the session mutex and has checked for a current Helios journal.
+fn restore_legacy_pixelperch(marker: &Path, log: &dyn Fn(&str)) -> bool {
+    let text = match std::fs::read_to_string(marker) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
+        Err(error) => {
+            log(&format!("cannot read the old PixelPerch taskbar marker: {error}"));
+            if show_taskbars() {
+                log("taskbars are visible; the original auto-hide state is unknown, so the marker was kept");
+            } else {
+                log("could not verify taskbar visibility; the marker was kept");
+            }
+            return false;
+        }
+    };
+    let Some(record) = plan::legacy_pixelperch_record(&text, taskbar_state()) else {
+        // Deleting the marker would leave auto-hide on with nothing left that knows to undo it.
+        log("the old PixelPerch taskbar marker is not recognised");
+        if show_taskbars() {
+            log("taskbars are visible; the original auto-hide state is unknown, so the marker was kept");
+        } else {
+            log("could not verify taskbar visibility; the marker was kept");
+        }
+        return false;
+    };
+    log("recovering the taskbar from an earlier Helios PixelPerch build");
+    restore_record(&record, marker, log, RestoreLimits::normal())
 }
 
 /// Shows every Explorer taskbar and waits (up to 2 s) until Windows reports them visible. False when there is no

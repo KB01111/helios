@@ -50,15 +50,19 @@
                          Dashboard.Theme.ApplyAccent every accent brush, at runtime. -->
                     <SolidColorBrush x:Key="HeliosBase" Color="#15171C" />
                     <SolidColorBrush x:Key="HeliosPanel" Color="#E61C1C1E" />
-                    <!-- Layer 2: matte acrylic for popovers, the palette and Control Center. Windows swaps in the
+                    <!-- Local acrylic for raised surfaces. Windows swaps in the
                          fallback colour when transparency effects are off. -->
-                    <AcrylicBrush x:Key="HeliosShellPanel" TintColor="#1C1C1E" TintOpacity=".62" TintLuminosityOpacity=".7" FallbackColor="#E61C1C1E" />
+                    <AcrylicBrush x:Key="HeliosShellPanel" TintColor="#1C1C1E" TintOpacity=".72" TintLuminosityOpacity=".8" FallbackColor="#1C1C1E" />
+                    <LinearGradientBrush x:Key="HeliosGlassRim" StartPoint="0,0" EndPoint="1,1">
+                        <GradientStop Color="#40FFFFFF" Offset="0" />
+                        <GradientStop Color="#1FFFFFFF" Offset=".72" />
+                    </LinearGradientBrush>
                     <SolidColorBrush x:Key="HeliosShellOutline" Color="#3DFFFFFF" />
                     <SolidColorBrush x:Key="HeliosShellEdge" Color="#1FFFFFFF" />
-                    <SolidColorBrush x:Key="HeliosCard" Color="#8C1C1C1E" />
+                    <SolidColorBrush x:Key="HeliosCard" Color="#1C1D21" />
                     <SolidColorBrush x:Key="HeliosChip" Color="#14FFFFFF" />
                     <SolidColorBrush x:Key="HeliosHover" Color="#12FFFFFF" />
-                    <!-- Layer 1: the top bar, the dock and desktop widgets. -->
+                    <!-- Floating bars and the dock. -->
                     <SolidColorBrush x:Key="HeliosIslandFill" Color="#8C1C1C1E" />
                     <SolidColorBrush x:Key="HeliosArtwork" Color="#2C2C30" />
                     <SolidColorBrush x:Key="HeliosAccent" Color="#3B82F6" />
@@ -70,14 +74,15 @@
                     <SolidColorBrush x:Key="HeliosAccentSoft" Color="#473B82F6" />
                     <SolidColorBrush x:Key="HeliosOnAccent" Color="#070D1C" />
                     <SolidColorBrush x:Key="HeliosMuted" Color="#A1A1A8" />
+                    <SolidColorBrush x:Key="HeliosTextPrimary" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="HeliosTextBody" Color="#E5E5EA" />
                     <!-- The 1px hairline around glass, and the brighter one of a hovered widget. -->
                     <SolidColorBrush x:Key="HeliosWidgetEdge" Color="#1FFFFFFF" />
                     <SolidColorBrush x:Key="HeliosWidgetEdgeHover" Color="#3DFFFFFF" />
-                    <!-- Layer 1 widget glass: neutral, never tinted by the accent or artwork. -->
-                    <SolidColorBrush x:Key="HeliosWidgetFill" Color="#8C1C1C1E" />
-                    <SolidColorBrush x:Key="HeliosWidgetFillHover" Color="#A62A2A2E" />
-                    <!-- Good night sits on the same glass; the indigo is kept for its timeline. -->
-                    <SolidColorBrush x:Key="HeliosNightFill" Color="#8C1C1C1E" />
+                    <!-- A shared matte fill for persistent desktop surfaces. -->
+                    <SolidColorBrush x:Key="HeliosWidgetFill" Color="#1C1D21" />
+                    <SolidColorBrush x:Key="HeliosWidgetFillHover" Color="#25262A" />
+                    <SolidColorBrush x:Key="HeliosNightFill" Color="#1C1D21" />
                     <SolidColorBrush x:Key="HeliosNightGlow" Color="#C4B5FD" />
                     <LinearGradientBrush x:Key="HeliosNightTrail" StartPoint="0,0" EndPoint="1,0">
                         <GradientStop Color="#A78BFA" Offset="0" />
@@ -85,14 +90,18 @@
                     </LinearGradientBrush>
                     <!-- Over the cover-art wash: dark at the bottom where the controls are, clearer at the top. -->
                     <LinearGradientBrush x:Key="HeliosMediaScrim" StartPoint="0,0" EndPoint="0,1">
-                        <GradientStop Color="#A6111111" Offset="0" />
-                        <GradientStop Color="#E0111111" Offset="1" />
+                        <GradientStop Color="#A61C1D21" Offset="0" />
+                        <GradientStop Color="#E01C1D21" Offset="1" />
                     </LinearGradientBrush>
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="Light">
                     <SolidColorBrush x:Key="HeliosBase" Color="#EEF2F8" />
                     <SolidColorBrush x:Key="HeliosPanel" Color="#EEF8FAFD" />
-                    <AcrylicBrush x:Key="HeliosShellPanel" TintColor="#F8FAFD" TintOpacity=".82" TintLuminosityOpacity=".92" FallbackColor="#F8F8FAFD" />
+                    <AcrylicBrush x:Key="HeliosShellPanel" TintColor="#F8FAFD" TintOpacity=".82" TintLuminosityOpacity=".92" FallbackColor="#F8FAFD" />
+                    <LinearGradientBrush x:Key="HeliosGlassRim" StartPoint="0,0" EndPoint="1,1">
+                        <GradientStop Color="#EBFCFFFF" Offset="0" />
+                        <GradientStop Color="#260B1A3A" Offset=".72" />
+                    </LinearGradientBrush>
                     <SolidColorBrush x:Key="HeliosShellOutline" Color="#5E6B85" />
                     <SolidColorBrush x:Key="HeliosShellEdge" Color="#260B1A3A" />
                     <SolidColorBrush x:Key="HeliosCard" Color="#CCFFFFFF" />
@@ -107,6 +116,8 @@
                     <SolidColorBrush x:Key="HeliosAccentSoft" Color="#331D4ED8" />
                     <SolidColorBrush x:Key="HeliosOnAccent" Color="#FFFFFF" />
                     <SolidColorBrush x:Key="HeliosMuted" Color="#B30F172A" />
+                    <SolidColorBrush x:Key="HeliosTextPrimary" Color="#0F172A" />
+                    <SolidColorBrush x:Key="HeliosTextBody" Color="#334155" />
                     <SolidColorBrush x:Key="HeliosWidgetEdge" Color="#1F0B1A3A" />
                     <SolidColorBrush x:Key="HeliosWidgetFill" Color="#D9F8FAFD" />
                     <SolidColorBrush x:Key="HeliosWidgetFillHover" Color="#E6FFFFFF" />
@@ -121,6 +132,7 @@
                     <SolidColorBrush x:Key="HeliosBase" Color="{ThemeResource SystemColorWindowColor}" />
                     <SolidColorBrush x:Key="HeliosPanel" Color="{ThemeResource SystemColorWindowColor}" />
                     <SolidColorBrush x:Key="HeliosShellPanel" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="HeliosGlassRim" Color="{ThemeResource SystemColorWindowTextColor}" />
                     <SolidColorBrush x:Key="HeliosShellOutline" Color="{ThemeResource SystemColorWindowTextColor}" />
                     <SolidColorBrush x:Key="HeliosShellEdge" Color="{ThemeResource SystemColorWindowTextColor}" />
                     <SolidColorBrush x:Key="HeliosCard" Color="{ThemeResource SystemColorWindowColor}" />
@@ -135,6 +147,8 @@
                     <SolidColorBrush x:Key="HeliosAccentText" Color="{ThemeResource SystemColorHighlightColor}" />
                     <SolidColorBrush x:Key="HeliosAccentSoft" Color="{ThemeResource SystemColorHighlightColor}" />
                     <SolidColorBrush x:Key="HeliosMuted" Color="{ThemeResource SystemColorWindowTextColor}" />
+                    <SolidColorBrush x:Key="HeliosTextPrimary" Color="{ThemeResource SystemColorWindowTextColor}" />
+                    <SolidColorBrush x:Key="HeliosTextBody" Color="{ThemeResource SystemColorWindowTextColor}" />
                     <SolidColorBrush x:Key="HeliosWidgetEdge" Color="{ThemeResource SystemColorWindowTextColor}" />
                     <SolidColorBrush x:Key="HeliosWidgetFill" Color="{ThemeResource SystemColorWindowColor}" />
                     <SolidColorBrush x:Key="HeliosWidgetFillHover" Color="{ThemeResource SystemColorWindowColor}" />
@@ -289,13 +303,14 @@
                 <Setter Property="FontFamily" Value="{StaticResource HeliosFontUiSemiBold}" />
                 <Setter Property="FontSize" Value="15" />
                 <Setter Property="FontWeight" Value="SemiBold" />
+                <Setter Property="Foreground" Value="{ThemeResource HeliosTextPrimary}" />
                 <Setter Property="TextWrapping" Value="Wrap" />
             </Style>
             <Style x:Key="HeliosWidgetBody" TargetType="TextBlock">
                 <Setter Property="FontFamily" Value="{StaticResource HeliosFontUi}" />
                 <Setter Property="FontSize" Value="13" />
                 <Setter Property="LineHeight" Value="18" />
-                <Setter Property="Foreground" Value="{ThemeResource HeliosMuted}" />
+                <Setter Property="Foreground" Value="{ThemeResource HeliosTextBody}" />
                 <Setter Property="TextWrapping" Value="Wrap" />
             </Style>
             <Style x:Key="HeliosWidgetRowLabel" TargetType="TextBlock">

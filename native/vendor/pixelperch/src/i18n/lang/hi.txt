@@ -59,6 +59,7 @@ Change	बदलें
 Changing…	बदला जा रहा है…
 Check for updates	अपडेट की जाँच करें
 Checking the link…	लिंक जाँचा जा रहा है…
+Choose dock shape and zoom in the Helios desktop menu. These settings are its defaults.	Helios के डेस्कटॉप मेनू में डॉक का आकार और ज़ूम चुनें। यहाँ उनकी डिफ़ॉल्ट सेटिंग हैं।
 Choose files	फ़ाइलें चुनें
 City	शहर
 Clear	साफ़ करें

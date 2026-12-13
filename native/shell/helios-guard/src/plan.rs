@@ -205,6 +205,23 @@ pub fn restore_state(original: Option<u32>, applied: Option<u32>, current: u32) 
     (current == ours && current != original).then_some(original)
 }
 
+/// Older Helios PixelPerch builds stored the original auto-hide bit in a separate marker.
+/// Preserve all other taskbar flags and leave a newer user choice alone. A marker that says nothing usable gives no
+/// record: the original auto-hide state is unknown, so the caller must keep the marker instead of treating it as done.
+pub fn legacy_pixelperch_record(marker: &str, current: u32) -> Option<Record> {
+    let taskbar_state = match marker.trim() {
+        "autohide_was=0" => current & !AUTOHIDE,
+        "autohide_was=1" => current | AUTOHIDE,
+        _ => return None,
+    };
+    Some(Record {
+        phase: Phase::Restoring,
+        taskbar_state: Some(taskbar_state),
+        applied_state: Some(taskbar_state | AUTOHIDE),
+        ..Record::default()
+    })
+}
+
 /// The user changed the taskbar's state while the takeover was live (the guard never fights that: it releases).
 /// A new Explorer (its taskbar is another window than the one the state was applied to) starts from its own saved
 /// settings, which need not be the state the guard set: that is Explorer's reset, not a user choice, and the guard
@@ -488,6 +505,24 @@ pub const RECOVERED_FILE_NAME: &str = "taskbar-recovered.json";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_pixelperch_marker_only_restores_an_auto_hide_bit_it_changed() {
+        for (marker, current, expected) in
+            [("autohide_was=0\n", 3, Some(2)), ("autohide_was=1\r\n", 3, None), ("autohide_was=1", 2, None)]
+        {
+            let record = legacy_pixelperch_record(marker, current).expect("a recognised marker");
+            assert_eq!(record.phase, Phase::Restoring);
+            assert_eq!(restore_state(record.taskbar_state, record.applied_state, current), expected);
+        }
+    }
+
+    #[test]
+    fn an_unrecognised_legacy_marker_gives_no_record_to_finish() {
+        for marker in ["invalid", "", "autohide_was=2", "autohide_was=0 extra"] {
+            assert!(legacy_pixelperch_record(marker, 3).is_none(), "{marker:?}");
+        }
+    }
 
     const PRIMARY: Rect = [0, 0, 2560, 1600];
 
