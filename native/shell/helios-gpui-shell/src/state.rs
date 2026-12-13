@@ -119,6 +119,8 @@ pub struct ShellState {
     pub replace_taskbar: bool,
     /// PixelPerch's dynamic island in the middle of the top bar (`pixelperch.rs`). On by default.
     pub island: bool,
+    /// Take Alt+Tab while the full-screen GPUI Work desktop is active.
+    pub desktop_alt_tab: bool,
     /// Failed takeover starts in a row; at `takeover::MAX_FAILED_STARTS` the takeover turns itself off.
     pub takeover_failures: u8,
     /// Helios Desktop tiles app windows itself (`tiler.rs`), with or without the hub. Off by default.
@@ -155,6 +157,7 @@ impl Default for ShellState {
             tray_icons: crate::tray::TrayMode::default(),
             replace_taskbar: false,
             island: true,
+            desktop_alt_tab: true,
             takeover_failures: 0,
             tiling: false,
             tiling_gaps: "small".into(),

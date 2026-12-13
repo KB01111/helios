@@ -31,6 +31,7 @@ use crate::win32::{self, AppEntry, TaskWindow};
 pub enum StoreEvent {
     Mode,
     Windowed,
+    Switcher,
     Telemetry,
     Apps,
     Icons,
@@ -559,6 +560,9 @@ impl Store {
         if self.state.mode == mode {
             return;
         }
+        if mode != ShellMode::Work {
+            crate::switcher::suspend(cx);
+        }
         self.state.mode = mode;
         self.save();
         self.send(ShellMessage::Mode { mode });
@@ -593,6 +597,15 @@ impl Store {
         cx.emit(StoreEvent::Telemetry);
     }
 
+    pub fn toggle_desktop_alt_tab(&mut self, cx: &mut Context<Self>) {
+        self.state.desktop_alt_tab = !self.state.desktop_alt_tab;
+        if !self.state.desktop_alt_tab {
+            crate::switcher::suspend(cx);
+        }
+        self.save();
+        cx.emit(StoreEvent::Switcher);
+    }
+
     pub fn toggle_telemetry(&mut self, cx: &mut Context<Self>) {
         self.state.telemetry_visible = !self.state.telemetry_visible;
         self.save();
@@ -607,6 +620,9 @@ impl Store {
     pub fn set_windowed(&mut self, windowed: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.windowed == windowed {
             return;
+        }
+        if windowed {
+            crate::switcher::suspend(cx);
         }
         self.state.windowed = windowed;
         self.save();
@@ -944,6 +960,7 @@ impl Store {
     /// window. The same as Helios Recovery, from inside the shell. Success is reported once the tiler confirms it
     /// handed every window back and let go of its shortcuts, so no app opened afterwards is moved.
     pub fn return_to_windows(&mut self, cx: &mut Context<Self>) {
+        crate::switcher::suspend(cx);
         self.state.replace_taskbar = false;
         self.state.tiling = false;
         self.save();
@@ -1722,6 +1739,20 @@ impl Store {
         self.apps
             .iter()
             .find(|app| app.target.as_deref().is_some_and(|target| target.eq_ignore_ascii_case(&window.exe)))
+    }
+
+    pub fn switcher_icon(&mut self, window: &TaskWindow) -> Option<Arc<RenderImage>> {
+        let key = window.app_id.as_deref().unwrap_or(&window.exe);
+        let source = self.app_for_window(window).map_or_else(
+            || {
+                window
+                    .app_id
+                    .as_ref()
+                    .map_or_else(|| window.exe.clone(), |app_id| format!(r"shell:AppsFolder\{app_id}"))
+            },
+            AppEntry::launch_uri,
+        );
+        self.icon(key, &source)
     }
 
     /// Pinned dock apps first (with their windows counted), then other running apps by first appearance.

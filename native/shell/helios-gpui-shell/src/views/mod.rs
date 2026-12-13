@@ -14,6 +14,7 @@ mod notifications;
 mod osd;
 mod palette;
 mod plugin_surface;
+pub(crate) mod switcher;
 mod telemetry;
 mod top_bar;
 mod tray;

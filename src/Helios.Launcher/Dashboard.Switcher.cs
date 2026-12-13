@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Security.Principal;
 using Helios.Library;
 using Helios_Launcher.Graphics;
 using Helios_Launcher.Windows;
@@ -19,6 +20,7 @@ public sealed partial class Dashboard
 {
     private SwitcherWindow? _switcher;
     private AltTabHook? _altTab;
+    private EventWaitHandle? _gamingSwitcherClaim;
     private long _switcherSession;
     private bool _altTabEnabled = true;
     private bool _updatingSwitcherSetting;
@@ -31,6 +33,8 @@ public sealed partial class Dashboard
         _window.Closed += (_, _) =>
         {
             _altTab.Dispose();
+            _gamingSwitcherClaim?.Dispose();
+            _gamingSwitcherClaim = null;
             _switcher?.Shutdown();
         };
         RenderSwitcherSetting();
@@ -38,6 +42,31 @@ public sealed partial class Dashboard
         // Hidden scrollbars: the mouse wheel scrolls a shelf sideways, eased.
         foreach (var shelf in new[] { ShelfScroll, AppsScroll, FavoritesScroll })
             shelf.AddHandler(PointerWheelChangedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler(ShelfWheel), true);
+    }
+
+    // The per-session marker gives Gaming priority over the separate GPUI process. Its lifetime follows this
+    // window, including a crash, and it also blocks the Desktop picker when the Gaming picker is turned off.
+    private void ClaimGamingSwitcher()
+    {
+        if (_gamingSwitcherClaim is not null)
+            return;
+        try
+        {
+            using var user = WindowsIdentity.GetCurrent();
+            if (user.User is { } sid)
+                _gamingSwitcherClaim = new EventWaitHandle(false, EventResetMode.ManualReset,
+                    $@"Local\HeliosGamingSwitcher-{sid.Value}");
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            System.Diagnostics.Debug.WriteLine($"Could not reserve Gaming Alt+Tab: {error.Message}");
+        }
+    }
+
+    private void ReleaseGamingSwitcher()
+    {
+        _gamingSwitcherClaim?.Dispose();
+        _gamingSwitcherClaim = null;
     }
 
     private void ShelfWheel(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs args)

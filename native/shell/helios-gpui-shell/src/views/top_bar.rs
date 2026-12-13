@@ -349,11 +349,12 @@ impl TopBar {
         let store = self.store.clone();
         match kind {
             BarMenu::Helios => {
-                let (windowed, telemetry, island) = {
+                let (windowed, telemetry, island, desktop_alt_tab) = {
                     let state = &store.read(cx).state;
-                    (state.windowed, state.telemetry_visible, state.island)
+                    (state.windowed, state.telemetry_visible, state.island, state.desktop_alt_tab)
                 };
                 let perch = store.clone();
+                let switcher = store.clone();
                 let settings = store.clone();
                 let window_mode = store.clone();
                 let readout = store.clone();
@@ -381,6 +382,14 @@ impl TopBar {
                     MenuItem::new(
                         if island { "Hide the dynamic island" } else { "Show the dynamic island" },
                         move |_, cx| perch.update(cx, |store, cx| store.toggle_island(cx)),
+                    ),
+                    MenuItem::new(
+                        if desktop_alt_tab {
+                            "Use Windows Alt+Tab on Desktop"
+                        } else {
+                            "Use Helios Alt+Tab on Desktop"
+                        },
+                        move |_, cx| switcher.update(cx, |store, cx| store.toggle_desktop_alt_tab(cx)),
                     ),
                     MenuItem::new(
                         if windowed { "Fill the screen (F11)" } else { "Show in a window (F11)" },

@@ -16,6 +16,12 @@ taskbar and work area were looked at, not only the log.
 
 ## 1. Hub closed
 
+- [ ] With Desktop Alt+Tab on, open three real apps. A quick Alt+Tab switches to the previous window immediately.
+      Hold Alt and cycle with Tab and Shift+Tab on the active display, then select with Alt-up and Enter in separate
+      attempts. Esc keeps the starting app focused. A fresh chord reopens immediately. Close a highlighted window
+      and switch to a minimized window. With only one app or the setting off, Windows handles the chord.
+- [ ] Repeat with the hub open, then close it during a held Desktop gesture. Enter and leave Gaming/Xbox mode.
+      Only WinUI handles the chord in Gaming. Windows handles it in a preview window and in other GPUI views.
 - [ ] Alt+Space opens Quick Access; choosing **Code** places the editor left, the browser top-right and the AI bottom-right.
 - [ ] Open three real apps; switch workspace; close one: the rest are placed again.
 - [ ] Drag a window: the drop marker matches where it lands, and the window moves only on release.

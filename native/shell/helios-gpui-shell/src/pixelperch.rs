@@ -478,9 +478,12 @@ pub fn reserved_keys(quick_access: &str) -> String {
             chords.push((modifiers, vk));
         }
     };
-    let specs = std::iter::once(quick_access)
-        .chain(hotkey::SHELL_BINDINGS.iter().map(|&(spec, _)| spec))
-        .chain([hotkey::LOCAL_FALLBACK, hotkey::ALT_LOCAL_FALLBACK]);
+    let specs = std::iter::once(quick_access).chain(hotkey::SHELL_BINDINGS.iter().map(|&(spec, _)| spec)).chain([
+        hotkey::LOCAL_FALLBACK,
+        hotkey::ALT_LOCAL_FALLBACK,
+        "alt-tab",
+        "alt-shift-tab",
+    ]);
     for key in specs.filter_map(|spec| hotkey::parse(spec).ok()) {
         add(key.modifiers, key.vk);
     }

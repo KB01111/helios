@@ -37,6 +37,14 @@ The compact ring (`SwitcherWindow`, `Graphics/AppRing.cs`) and the frames row (`
 - **Motion off** (Windows Animation effects off): every state is placed directly and the live preview
   appears without waiting.
 
+### Desktop Alt+Tab
+
+The GPUI Work desktop has its own icon-and-title picker, independent of the hub. Its picker requests frames while
+the entrance or selection marker moves. A held chord shows the picker after 100 ms. A tap applies the first
+selection immediately. The popup never takes the foreground. Windows keeps the chord in a preview window, outside
+Work, over full-screen apps, or when the Desktop picker is unavailable. The WinUI hub reserves Gaming/Xbox mode
+through a per-session named event whose lifetime follows the hub, independently of the hub pipe.
+
 ## Rules learned the hard way
 
 - **A handout visual and the XAML facades cannot share an element.** After `ElementCompositionPreview.GetElementVisual(element)`, setting `element.Scale` or `element.Translation` throws `UnauthorizedAccessException` ("Calling Scale API is not allowed on this object"). `Motion` uses the facades, so composition interop goes on a different element. Desktop icons get a wrapper `Grid` in `DesktopIconTemplate`: the slot's visual follows layout and the button inside keeps the facades for the arrival stagger. `DesktopIconButton()` gets from a slot to its button.

@@ -35,6 +35,8 @@ mod quick;
 mod session;
 mod state;
 mod store;
+mod switcher;
+mod switcher_keys;
 mod system_search;
 mod takeover;
 mod theme;
@@ -580,6 +582,16 @@ fn main() {
                 return;
             }
         };
+        // The switcher and secondary wallpaper windows can outlive a closed primary HWND. Quit when the
+        // desktop itself closes so no auxiliary window keeps the shell or its keyboard ownership alive.
+        let desktop = gpui::AnyWindowHandle::from(window).window_id();
+        cx.on_window_closed(move |cx, closed| {
+            if closed == desktop {
+                switcher::suspend(cx);
+                cx.quit();
+            }
+        })
+        .detach();
         // Keep the WinEvent hooks alive for the life of the app.
         std::mem::forget(window_events);
         // The island starts once the desktop is up, so the bar has its room ready when it appears.
@@ -599,6 +611,7 @@ fn main() {
         start_keyboard(&store, cx);
         start_controller(&store, window.into(), cx);
         displays::start(&store, cx);
+        switcher::start(&store, cx);
         // `HELIOS_SHELL_OPEN=quick-access` opens Quick Access at start, for screenshots and checks.
         if std::env::var("HELIOS_SHELL_OPEN").is_ok_and(|v| v == "quick-access") {
             store.update(cx, |store, cx| store.set_palette(true, cx));
