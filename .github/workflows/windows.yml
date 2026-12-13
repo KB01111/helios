@@ -173,13 +173,24 @@ jobs:
           dotnet build src/Helios.Library/Helios.Library.csproj -c Release
           dotnet build src/Helios.Plugin.Client/Helios.Plugin.Client.csproj -c Release
       - name: ReadyToRun publish (current release configuration)
-        run: dotnet publish src/Helios.Launcher/Helios.Launcher.csproj -c Release -r win-x64 -p:Platform=x64 -p:WindowsPackageType=None -p:SelfContained=true -p:WindowsAppSDKSelfContained=true -p:EnableWinAppRunSupport=false -p:ProjectPriFileName=resources.pri -o artifacts/r2r
+        run: dotnet publish src/Helios.Launcher/Helios.Launcher.csproj -c Release -r win-x64 -p:Platform=x64 -p:WindowsPackageType=None -p:SelfContained=true -p:WindowsAppSDKSelfContained=true -p:EnableWinAppRunSupport=false -o artifacts/r2r
+      - name: Verify the unpackaged WinUI theme resource
+        shell: pwsh
+        run: |
+          $makePri = Get-ChildItem "${env:ProgramFiles(x86)}/Windows Kits/10/bin/*/x64/makepri.exe" |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$makePri) { throw "Windows SDK MakePri.exe not found" }
+          & $makePri.FullName dump /if artifacts/r2r/resources.pri /of artifacts/r2r-pri.xml /o
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (!(Select-String -Quiet -SimpleMatch '/Files/Microsoft.UI.Xaml/Themes/themeresources.xbf"' -Path artifacts/r2r-pri.xml)) {
+            throw "The unpackaged resource index is missing the WinUI theme dictionary"
+          }
       - name: Native AOT publish with trim and AOT warnings reported
         shell: pwsh
         run: |
           dotnet publish src/Helios.Launcher/Helios.Launcher.csproj -c Release -r win-x64 -p:Platform=x64 `
             -p:WindowsPackageType=None -p:SelfContained=true -p:WindowsAppSDKSelfContained=true -p:EnableWinAppRunSupport=false `
-            -p:ProjectPriFileName=resources.pri -p:PublishAot=true -p:PublishReadyToRun=false -o artifacts/aot 2>&1 | Tee-Object aot.log
+            -p:PublishAot=true -p:PublishReadyToRun=false -o artifacts/aot 2>&1 | Tee-Object aot.log
           $publish = $LASTEXITCODE
           $warnings = Select-String -Path aot.log -Pattern 'warning (IL\d{4})' -AllMatches | ForEach-Object { $_.Matches.Groups[1].Value }
           "### Native AOT publish`n`nExit code: $publish`n" | Out-File $env:GITHUB_STEP_SUMMARY -Append
