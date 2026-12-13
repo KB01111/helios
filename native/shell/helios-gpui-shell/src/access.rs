@@ -37,7 +37,6 @@ pub struct System {
     pub transparency: bool,
     /// Settings > Accessibility > Text size, 1.0 to 2.25.
     pub text_scale: f32,
-    pub transparency: bool,
 }
 
 impl Default for System {
