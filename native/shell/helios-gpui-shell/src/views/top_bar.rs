@@ -539,7 +539,10 @@ impl Render for TopBar {
             .items_center()
             .child(div().flex_1().min_w_0().flex().child(left))
             .child(center)
-            .child(div().flex_1().flex().justify_end().child(right))
+            // Both wings share the space beside the centre equally and may shrink, so the island stays centred; a
+            // right wing that is too wide for its half clips (its far edge stays put) instead of pushing the centre
+            // aside or running into it.
+            .child(div().flex_1().min_w_0().overflow_hidden().flex().justify_end().child(right))
             .child(self.control_center.clone())
             .children(menu)
     }

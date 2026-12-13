@@ -217,10 +217,20 @@ impl WidgetLayout {
     pub fn sanitized(mut self) -> Self {
         if self.automatic.is_none() {
             let mut stock = Self::default();
-            let compact = self.widgets == stock.widgets;
+            // A stock file from before Media joined the defaults was sanitized with Media added hidden, at the end.
+            let unplaced_media = |layout: &Self| {
+                let mut layout = layout.clone();
+                let position = layout.widgets.iter().position(|widget| widget.kind == WidgetKind::Media).unwrap();
+                let mut media = layout.widgets.remove(position);
+                (media.hidden, media.column, media.row) = (true, 0, u8::MAX);
+                layout.widgets.push(media);
+                layout
+            };
+            let mut matches = vec![stock.clone(), unplaced_media(&stock)];
             stock.get_mut(WidgetKind::Projects).unwrap().size = Footprint::Large;
             stock.get_mut(WidgetKind::Media).unwrap().row = 4;
-            self.automatic = Some(compact || self.widgets == stock.widgets);
+            matches.extend([stock.clone(), unplaced_media(&stock)]);
+            self.automatic = Some(matches.iter().any(|layout| self.widgets == layout.widgets));
         }
         let mut seen = std::collections::BTreeSet::new();
         self.widgets.retain(|widget| seen.insert(widget.kind));
@@ -512,6 +522,24 @@ mod tests {
         let mut layout = WidgetLayout::default();
         layout.set_automatic(false);
         layout
+    }
+
+    #[test]
+    fn a_stock_file_from_before_media_was_a_default_still_opts_into_auto() {
+        let mut older = WidgetLayout::default();
+        older.widgets.retain(|widget| widget.kind != WidgetKind::Media);
+        older.automatic = None;
+        // An earlier build's sanitize added the missing kind hidden, at the end.
+        let sanitized_once = older.clone().sanitized();
+        assert_eq!(sanitized_once.get(WidgetKind::Media).map(|widget| (widget.hidden, widget.row)), Some((true, u8::MAX)));
+        let mut saved = sanitized_once;
+        saved.automatic = None;
+        assert!(saved.sanitized().automatic());
+
+        let mut edited = WidgetLayout::default();
+        edited.automatic = None;
+        edited.get_mut(WidgetKind::Clock).unwrap().column = 2;
+        assert!(!edited.sanitized().automatic());
     }
 
     #[test]

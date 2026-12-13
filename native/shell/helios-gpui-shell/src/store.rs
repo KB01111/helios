@@ -1644,6 +1644,8 @@ impl Store {
     }
 
     pub fn set_editing_widgets(&mut self, editing: bool, cx: &mut Context<Self>) {
+        // Editing happens on the canvas, which is hidden while the widgets are collapsed (Quick Access can ask anyway).
+        let editing = editing && !self.widgets_collapsed;
         if self.editing_widgets != editing {
             self.editing_widgets = editing;
             cx.emit(StoreEvent::Widgets);
