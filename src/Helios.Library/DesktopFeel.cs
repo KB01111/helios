@@ -6,6 +6,19 @@ namespace Helios.Library;
 /// </summary>
 public static class DesktopFeel
 {
+    /// <summary>Logical pixels and initial scale for a single incoming view. Back mirrors forward navigation.</summary>
+    public static (float X, float Y, float Scale, int DurationMs) ViewEntrance(TransitionStyle style, bool forward, bool details)
+    {
+        int sign = forward ? 1 : -1;
+        return style switch
+        {
+            TransitionStyle.Fade => (0, 0, 1, 150),
+            TransitionStyle.Slide when details => (0, 10 * sign, 1, 190),
+            TransitionStyle.Slide => (12 * sign, 0, 1, 180),
+            _ => (0, 5 * sign, 1f - sign * (details ? .012f : .006f), 200),
+        };
+    }
+
     /// <summary>Desktop transitions stay between these lengths, in milliseconds, after the motion-speed preference.</summary>
     public const double MinTransitionMs = 120;
     public const double MaxTransitionMs = 220;

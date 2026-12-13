@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 /// The workspace marker and content slide: inside the 140–180 ms range for a directed hint.
 pub const WORKSPACE: Duration = Duration::from_millis(160);
 /// How far the desktop's content travels when a workspace changes, in logical pixels.
-pub const WORKSPACE_SHIFT: f32 = 24.;
+pub const WORKSPACE_SHIFT: f32 = 12.;
 
 /// A value easing toward a target on a decelerating cubic curve (`1 - (1 - t)^3`, the dock's curve).
 #[derive(Clone, Copy, Debug, PartialEq)]

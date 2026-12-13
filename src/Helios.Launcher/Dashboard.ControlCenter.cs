@@ -142,12 +142,10 @@ public sealed partial class Dashboard
         _ = RefreshControlTilesAsync();
         ControlScroll.ChangeView(null, 0, null, disableAnimation: true);
         // The last close faded the whole layer out; bring the scrim back with the card, or it stays invisible.
-        Motion.Enter(ControlLayer, Vector3.Zero, 220);
+        Motion.Enter(ControlLayer, Vector3.Zero, 160);
         if (AnimationsEnabled)
         {
-            Motion.Enter(ControlCard, new Vector3(44, 0, 0), 380, fromOpacity: 0);
-            if (ControlScroll.Content is Panel panel)
-                Motion.Stagger(panel.Children, new Vector3(18, 0, 0), stepMs: 18, durationMs: 340, startMs: 40, limit: 12);
+            Motion.Enter(ControlCard, new Vector3(8, 0, 0), 170, fromOpacity: .5f);
         }
         UpdateHints();
         DispatcherQueue.TryEnqueue(() =>
@@ -177,8 +175,8 @@ public sealed partial class Dashboard
         }
         if (animate && AnimationsEnabled)
         {
-            Motion.Exit(ControlCard, new Vector3(44, 0, 0), 180, () => { });
-            Motion.Exit(ControlLayer, Vector3.Zero, 200, Hide);
+            Motion.Exit(ControlCard, new Vector3(6, 0, 0), 120, () => { });
+            Motion.Exit(ControlLayer, Vector3.Zero, 130, Hide);
         }
         else
         {
