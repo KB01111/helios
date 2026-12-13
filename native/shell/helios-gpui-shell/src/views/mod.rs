@@ -387,7 +387,8 @@ impl Render for HomeView {
         // The widget canvas takes whole cells of the right-hand column and of the height left between the top bar
         // and the dock; the store keeps its size so layout edits are checked against what is on screen.
         let body_top = m.top_bar_height + m.margin_top;
-        let body_height = f32::from(viewport.height) - body_top - m.dock_reserve();
+        let widget_lift = (m.margin_top - desktop::EDGE).max(0.);
+        let body_height = f32::from(viewport.height) - body_top + widget_lift - m.dock_reserve();
         let cells = desktop::canvas_cells(&t, desktop::canvas_budget(&t, f32::from(viewport.width)), body_height);
         if self.store.read(cx).widget_canvas != cells {
             self.store.update(cx, |store, _| store.widget_canvas = cells);
@@ -480,7 +481,8 @@ impl Render for HomeView {
                     .inset_0()
                     .flex()
                     .flex_col()
-                    .px(px(m.margin_x))
+                    .pl(px(m.margin_x))
+                    .pr(px(if collapsed { m.margin_x } else { m.margin_x.min(desktop::EDGE) }))
                     .pt(px(body_top))
                     // Explicit dock clearance: nothing in the body can reach under the dock.
                     .pb(px(m.dock_reserve()))
@@ -507,6 +509,7 @@ impl Render for HomeView {
                             .when(!collapsed, |row| {
                                 row.child(
                                     div()
+                                        .mt(px(-widget_lift))
                                         .w(px(canvas_width))
                                         .flex_none()
                                         .min_h_0()

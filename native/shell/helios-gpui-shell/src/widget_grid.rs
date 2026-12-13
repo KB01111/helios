@@ -176,6 +176,9 @@ impl Rect {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct WidgetLayout {
+    /// Absent in older files. Only an untouched stock layout opts in during migration.
+    #[serde(default)]
+    automatic: Option<bool>,
     pub widgets: Vec<PlacedWidget>,
 }
 
@@ -193,6 +196,7 @@ impl Default for WidgetLayout {
             hidden,
         };
         Self {
+            automatic: Some(true),
             widgets: vec![
                 place(WidgetKind::Clock, 0, 0, false),
                 place(WidgetKind::Workspace, 1, 0, false),
@@ -211,6 +215,13 @@ impl WidgetLayout {
     /// Repairs a layout read from disk: one entry per kind, supported footprints only, and every kind present
     /// (new kinds from a newer Helios arrive hidden, so an update never rearranges someone's desktop).
     pub fn sanitized(mut self) -> Self {
+        if self.automatic.is_none() {
+            let mut stock = Self::default();
+            let compact = self.widgets == stock.widgets;
+            stock.get_mut(WidgetKind::Projects).unwrap().size = Footprint::Large;
+            stock.get_mut(WidgetKind::Media).unwrap().row = 4;
+            self.automatic = Some(compact || self.widgets == stock.widgets);
+        }
         let mut seen = std::collections::BTreeSet::new();
         self.widgets.retain(|widget| seen.insert(widget.kind));
         for widget in &mut self.widgets {
@@ -246,11 +257,80 @@ impl WidgetLayout {
         self.widgets.iter().filter(|widget| widget.hidden).map(|widget| widget.kind).collect()
     }
 
-    /// Lays the visible widgets out on a `columns` × `rows` canvas. Widgets are placed in reading order of their
+    pub fn automatic(&self) -> bool {
+        self.automatic == Some(true)
+    }
+
+    /// Keep manual coordinates intact during automatic reflow, including screen changes.
+    pub fn set_automatic(&mut self, automatic: bool) -> bool {
+        if self.automatic() == automatic {
+            return false;
+        }
+        self.automatic = Some(automatic);
+        true
+    }
+
+    /// Compare a few bounded packings. A single greedy pass can strand a wide card
+    /// behind a row of small ones. Prefer more cards, then less distance from top right.
+    fn packed(&self, columns: u8, rows: u8) -> Vec<Slot> {
+        let mut order: Vec<_> = self.widgets.iter().filter(|w| !w.hidden).collect();
+        let mut best = Vec::new();
+        let mut best_score = (usize::MAX, usize::MAX, u32::MAX);
+        for wide_first in [true, false] {
+            order.sort_by_key(|w| {
+                let (width, height) = w.size.span();
+                let fits = Rect::new(w.column, w.row, w.size).inside(columns, rows);
+                (!w.pinned, w.pinned && !fits, (width == 2) != wide_first, std::cmp::Reverse(height), w.kind)
+            });
+            // Try a compact three-column block too, so ultrawide desktops don't spread
+            // the same six widgets into a single long strip.
+            for (vertical, start) in [(true, 0), (false, 0), (false, columns.saturating_sub(3))] {
+                let mut slots: Vec<Slot> = Vec::with_capacity(order.len());
+                let mut distance = 0u32;
+                for w in &order {
+                    let free = |&(column, row): &(u8, u8)| {
+                        let rect = Rect::new(column, row, w.size);
+                        rect.inside(columns, rows) && slots.iter().all(|s| !s.rect().overlaps(&rect))
+                    };
+                    let anchor = (w.column, w.row);
+                    let spot = if w.pinned && free(&anchor) {
+                        Some(anchor)
+                    } else if vertical {
+                        (start..columns).rev().flat_map(|x| (0..rows).map(move |y| (x, y))).find(free)
+                    } else {
+                        (0..rows).flat_map(|y| (start..columns).rev().map(move |x| (x, y))).find(free)
+                    };
+                    if let Some((column, row)) = spot {
+                        let (width, height) = w.size.span();
+                        for x in column..column + width {
+                            for y in row..row + height {
+                                distance += u32::from(columns - 1 - x).pow(2) + u32::from(y).pow(2);
+                            }
+                        }
+                        slots.push(Slot { kind: w.kind, size: w.size, column, row, pinned: w.pinned });
+                    }
+                }
+                let missing_pins =
+                    order.iter().filter(|w| w.pinned).count() - slots.iter().filter(|s| s.pinned).count();
+                let score = (missing_pins, order.len() - slots.len(), distance);
+                if score < best_score {
+                    best_score = score;
+                    best = slots;
+                }
+            }
+        }
+        best.sort_by_key(|slot| (slot.row, slot.column));
+        best
+    }
+
+    /// Auto packs toward the upper right. In manual mode widgets are placed in reading order of their
     /// remembered spots; each keeps its spot when that is inside the canvas and free, otherwise it takes the first
     /// free spot in reading order, and a widget with no room left is skipped. Every slot returned is inside the
     /// canvas and no two overlap.
     pub fn arrange(&self, columns: u8, rows: u8) -> Vec<Slot> {
+        if self.automatic() {
+            return self.packed(columns, rows);
+        }
         let mut order: Vec<&PlacedWidget> = self.widgets.iter().filter(|widget| !widget.hidden).collect();
         // Pinned widgets claim their spots first, so a moved neighbor can never push them away.
         order.sort_by_key(|widget| (!widget.pinned, widget.row, widget.column));
@@ -294,6 +374,7 @@ impl WidgetLayout {
             return false;
         }
         self.freeze(columns, rows);
+        self.set_automatic(false);
         let widget = self.get_mut(kind).expect("arranged widgets exist");
         widget.column = column;
         widget.row = row;
@@ -314,6 +395,17 @@ impl WidgetLayout {
         if current.size == size {
             return None;
         }
+        if self.automatic() {
+            let mut trial = self.clone();
+            trial.get_mut(kind)?.size = size;
+            let next = trial.arrange(columns, rows);
+            if slots.iter().any(|old| {
+                !next.iter().any(|s| s.kind == old.kind && (!old.pinned || (old.column, old.row) == (s.column, s.row)))
+            }) {
+                return None;
+            }
+            return next.iter().find(|s| s.kind == kind).map(|s| (s.column, s.row));
+        }
         let others: Vec<Slot> = slots.iter().filter(|slot| slot.kind != kind).copied().collect();
         let wanted = Rect::new(current.column, current.row, size);
         if wanted.inside(columns, rows) && others.iter().all(|slot| !slot.rect().overlaps(&wanted)) {
@@ -328,6 +420,10 @@ impl WidgetLayout {
     /// Resizes a widget in place when the new footprint fits there, otherwise moves an unpinned widget to the first spot that fits.
     pub fn resize(&mut self, kind: WidgetKind, size: Footprint, columns: u8, rows: u8) -> bool {
         let Some((column, row)) = self.resized_spot(kind, size, columns, rows) else { return false };
+        if self.automatic() {
+            self.get_mut(kind).unwrap().size = size;
+            return true;
+        }
         self.freeze(columns, rows);
         let widget = self.get_mut(kind).expect("arranged widgets exist");
         widget.size = size;
@@ -356,6 +452,22 @@ impl WidgetLayout {
         let slots = self.arrange(columns, rows);
         let preferred = self.get(kind).map(|widget| widget.size).unwrap_or(kind.default_footprint());
         let candidates = std::iter::once(preferred).chain(kind.footprints().iter().copied());
+        if self.automatic() {
+            for size in candidates {
+                let mut trial = self.clone();
+                let widget = trial.get_mut(kind).unwrap();
+                widget.hidden = false;
+                widget.size = size;
+                let next = trial.arrange(columns, rows);
+                if next.iter().any(|s| s.kind == kind)
+                    && slots.iter().all(|old| next.iter().any(|s| s.kind == old.kind))
+                {
+                    *self = trial;
+                    return true;
+                }
+            }
+            return false;
+        }
         let Some((size, (column, row))) =
             candidates.filter_map(|size| first_free(&slots, size, columns, rows).map(|spot| (size, spot))).next()
         else {
@@ -372,8 +484,12 @@ impl WidgetLayout {
             return false;
         }
         // Pin it where it is drawn now, not where it was once remembered.
-        self.freeze(columns, rows);
+        let Some(slot) = self.arrange(columns, rows).into_iter().find(|s| s.kind == kind) else {
+            return false;
+        };
         let widget = self.get_mut(kind).expect("checked above");
+        widget.column = slot.column;
+        widget.row = slot.row;
         widget.pinned = !widget.pinned;
         true
     }
@@ -389,6 +505,82 @@ fn first_free(slots: &[Slot], size: Footprint, columns: u8, rows: u8) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn manual() -> WidgetLayout {
+        let mut layout = WidgetLayout::default();
+        layout.set_automatic(false);
+        layout
+    }
+
+    #[test]
+    fn auto_packs_a_square_and_keeps_the_corner_on_resize() {
+        let layout = WidgetLayout::default();
+        for (columns, rows) in [(2, 5), (3, 3), (3, 6), (4, 4), (8, 8)] {
+            let slots = layout.arrange(columns, rows);
+            assert_valid(&slots, columns, rows);
+            assert_eq!(slots.len(), 6);
+            assert!(slots.iter().any(|s| s.row == 0 && s.column + s.size.span().0 == columns));
+            if columns >= 3 {
+                assert!(slots.iter().all(|s| s.row < 3 && s.column >= columns - 3));
+            }
+        }
+    }
+
+    #[test]
+    fn auto_preserves_manual_positions_and_drag_switches_to_manual() {
+        let mut layout = WidgetLayout::default();
+        assert!(layout.move_widget(WidgetKind::Clock, 0, 4, 3, 5));
+        assert!(!layout.automatic());
+        let positions = layout.arrange(3, 5);
+        assert!(layout.set_automatic(true));
+        assert_ne!(layout.arrange(3, 5), positions);
+        assert!(layout.set_automatic(false));
+        assert_eq!(layout.arrange(3, 5), positions);
+        layout.automatic = None;
+        assert!(!layout.sanitized().automatic());
+    }
+
+    #[test]
+    fn legacy_defaults_pack_but_custom_placements_stay_manual() {
+        let mut old = WidgetLayout::default();
+        old.get_mut(WidgetKind::Projects).unwrap().size = Footprint::Large;
+        old.get_mut(WidgetKind::Media).unwrap().row = 4;
+        let mut json = serde_json::to_value(&old).unwrap();
+        json.as_object_mut().unwrap().remove("automatic");
+        let load = |value| serde_json::from_value::<WidgetLayout>(value).unwrap().sanitized();
+        assert!(load(json.clone()).automatic());
+        json["widgets"][0]["row"] = 6.into();
+        let custom = load(json);
+        assert!(!custom.automatic());
+        assert_eq!(spot(&custom.arrange(3, 7), WidgetKind::Clock), Some((0, 6)));
+    }
+
+    #[test]
+    fn auto_arrangement_is_bounded_and_stable_for_all_canvas_sizes() {
+        let mut layout = WidgetLayout::default();
+        for w in &mut layout.widgets {
+            w.hidden = false;
+        }
+        for columns in 2..=8 {
+            for rows in 1..=12 {
+                let slots = layout.arrange(columns, rows);
+                assert_valid(&slots, columns, rows);
+                assert_eq!(layout.arrange(columns, rows), slots);
+            }
+        }
+    }
+
+    #[test]
+    fn auto_respects_locks_and_reflows_after_hiding() {
+        let mut layout = WidgetLayout::default();
+        let kind = WidgetKind::Clock;
+        let before = spot(&layout.arrange(3, 5), kind);
+        assert!(layout.toggle_pinned(kind, 3, 5));
+        assert!(layout.hide(WidgetKind::Workspace));
+        assert_eq!(spot(&layout.arrange(3, 5), kind), before);
+        assert!(layout.show(WidgetKind::Workspace, 3, 5));
+        assert_eq!(spot(&layout.arrange(3, 5), kind), before);
+    }
 
     fn assert_valid(slots: &[Slot], columns: u8, rows: u8) {
         for (i, a) in slots.iter().enumerate() {
@@ -416,8 +608,8 @@ mod tests {
     }
 
     #[test]
-    fn the_default_desktop_fits_three_columns_at_1080p() {
-        let layout = WidgetLayout::default().sanitized();
+    fn the_manual_desktop_fits_three_columns_at_1080p() {
+        let layout = manual().sanitized();
         let slots = layout.arrange(3, 5);
         assert_valid(&slots, 3, 5);
         assert_eq!(slots.len(), 6, "every visible default widget fits");
@@ -428,7 +620,7 @@ mod tests {
 
     #[test]
     fn compact_default_fits_four_rows_without_hiding_media() {
-        let slots = WidgetLayout::default().arrange(3, 4);
+        let slots = manual().arrange(3, 4);
         assert_valid(&slots, 3, 4);
         assert_eq!(slots.len(), 6);
         assert_eq!(spot(&slots, WidgetKind::Media), Some((0, 3)));
@@ -436,7 +628,7 @@ mod tests {
 
     #[test]
     fn widgets_flow_instead_of_clipping_on_small_canvases() {
-        let layout = WidgetLayout::default();
+        let layout = manual();
         for (columns, rows) in [(2, 3), (2, 4), (3, 4), (2, 8), (4, 7), (8, 8)] {
             let slots = layout.arrange(columns, rows);
             assert_valid(&slots, columns, rows);
@@ -449,7 +641,7 @@ mod tests {
 
     #[test]
     fn moves_snap_to_free_cells_only() {
-        let mut layout = WidgetLayout::default();
+        let mut layout = manual();
         // Onto the free cell beside the System strip.
         assert!(layout.move_widget(WidgetKind::Power, 2, 1, 3, 5));
         assert_eq!(spot(&layout.arrange(3, 5), WidgetKind::Power), Some((2, 1)));
@@ -461,7 +653,7 @@ mod tests {
 
     #[test]
     fn pinned_widgets_hold_their_place() {
-        let mut layout = WidgetLayout::default();
+        let mut layout = manual();
         assert!(layout.toggle_pinned(WidgetKind::Power, 3, 5));
         assert!(!layout.move_widget(WidgetKind::Power, 2, 1, 3, 5));
         assert!(layout.toggle_pinned(WidgetKind::Power, 3, 5));
@@ -470,7 +662,7 @@ mod tests {
 
     #[test]
     fn pinned_resize_fits_in_place_or_is_refused() {
-        let mut layout = WidgetLayout::default();
+        let mut layout = manual();
         let kind = WidgetKind::Telemetry;
         assert!(layout.toggle_pinned(kind, 3, 7));
         let before = *layout.get(kind).unwrap();
@@ -487,7 +679,7 @@ mod tests {
 
     #[test]
     fn resizing_grows_in_place_or_moves_to_room() {
-        let mut layout = WidgetLayout::default();
+        let mut layout = manual();
         // An existing desktop with a two-row Projects card must retain its old placement.
         layout.get_mut(WidgetKind::Projects).unwrap().size = Footprint::Large;
         layout.get_mut(WidgetKind::Media).unwrap().row = 4;
@@ -509,7 +701,7 @@ mod tests {
 
     #[test]
     fn hide_and_show_find_room() {
-        let mut layout = WidgetLayout::default();
+        let mut layout = manual();
         assert!(layout.hide(WidgetKind::Telemetry));
         assert!(!layout.hide(WidgetKind::Telemetry));
         assert!(layout.hidden().contains(&WidgetKind::Telemetry));
@@ -518,7 +710,7 @@ mod tests {
         assert_valid(&slots, 3, 6);
         assert!(spot(&slots, WidgetKind::QuickLaunch).is_some());
         // A full canvas has no room for another widget.
-        let mut full = WidgetLayout::default();
+        let mut full = manual();
         assert!(!full.show(WidgetKind::QuickLaunch, 2, 2));
     }
 

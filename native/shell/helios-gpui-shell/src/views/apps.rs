@@ -308,7 +308,8 @@ impl Render for AppGrid {
         let collapsed = self.store.read(cx).widgets_collapsed;
         // The grid's width is the window's minus the margins, the rail and the gap (HomeView's layout).
         let width = f32::from(window.viewport_size().width)
-            - 2. * m.margin_x
+            - m.margin_x
+            - if collapsed { m.margin_x } else { m.margin_x.min(super::desktop::EDGE) }
             - if collapsed { 0. } else { super::desktop::canvas_width(&t, self.store.read(cx).widget_canvas.0) + 32. };
         self.columns = (((width + TILE_GAP) / (m.tile_width + TILE_GAP)).floor() as usize).max(1);
         let apps = self.ordered_apps(cx);

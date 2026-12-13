@@ -29,8 +29,10 @@ use crate::wallpaper::WallpaperSource;
 use crate::widget_grid::{Footprint, Slot, WidgetKind};
 use crate::win32;
 
-/// Height of the strip above the grid: the Widgets label and Edit, or the Add widget chips and Done while editing.
+/// Height of the strip below the grid: the Widgets label and Edit, or the Add widget chips and Done while editing.
 pub const HEADER: f32 = 28.;
+/// Leave just enough room for the contact shadow at the edge.
+pub const EDGE: f32 = 6.;
 /// Space between the strip and the grid.
 pub const HEADER_GAP: f32 = 8.;
 
@@ -235,10 +237,10 @@ impl DesktopCanvas {
         let step = t.metrics.widget_cell + t.metrics.card_gap;
         let (columns, rows) = self.store.read(cx).widget_canvas;
         let dragged = event.drag(cx).clone();
-        let grid_top = event.bounds.origin.y + px(HEADER + HEADER_GAP);
+        let grid_top = event.bounds.origin.y;
         let x = f32::from(event.event.position.x - event.bounds.origin.x);
         let y = f32::from(event.event.position.y - grid_top);
-        let target = if x < 0. || y < 0. {
+        let target = if x < 0. || y < 0. || y >= f32::from(rows) * step - t.metrics.card_gap {
             None
         } else {
             let (span_c, span_r) = dragged.size.span();
@@ -267,6 +269,7 @@ impl DesktopCanvas {
         &self,
         t: &Theme,
         editing: bool,
+        automatic: bool,
         hidden: Vec<(WidgetKind, bool)>,
         unplaced: Vec<WidgetKind>,
     ) -> impl IntoElement {
@@ -305,6 +308,26 @@ impl DesktopCanvas {
                 .on_click(move |_, _, cx| store.update(cx, |store, cx| store.set_editing_widgets(true, cx)))
                 .child("Edit")
         };
+        let mode_store = self.store.clone();
+        let arrange = chip(t)
+            .id("widget-arrangement")
+            .role(Role::Button)
+            .tab_index(0)
+            .aria_label(if automatic { "Switch to manual placement" } else { "Arrange widgets automatically" })
+            .tooltip(tooltip(if automatic {
+                "Automatic placement. Click for manual layout or drag any unlocked widget."
+            } else {
+                "Manual placement. Click to pack toward the top right."
+            }))
+            .cursor_pointer()
+            .hover(chip_hover(t))
+            .focus_visible(|s| s.border_color(hsla(t.color.accent_bright)))
+            .on_click(move |_, _, cx| {
+                mode_store.update(cx, |store, cx| {
+                    store.edit_widgets(cx, |layout, _, _| layout.set_automatic(!automatic));
+                })
+            })
+            .child(if automatic { "Auto" } else { "Manual" });
         let collapse_store = self.store.clone();
         let collapse = icon_button(t, "collapse-widgets", glyph::CHEVRON, "Hide widgets", move |_, cx| {
             collapse_store.update(cx, |store, cx| store.collapse_widgets(true, cx));
@@ -350,7 +373,8 @@ impl DesktopCanvas {
             .items_center()
             .justify_between()
             .gap(px(8.))
-            .child(crate::theme::section_title(t, glyph::CONTROLS, if editing { "Edit widgets" } else { "Widgets" }))
+            .when(!editing, |row| row.child(div().flex_1()))
+            .child(arrange)
             .when(editing, |this| {
                 this.child(
                     div()
@@ -405,7 +429,8 @@ impl Render for DesktopCanvas {
         };
         let slots = layout.arrange(columns, rows);
         let step = m.widget_cell + m.card_gap;
-        let grid_height = f32::from(rows) * m.widget_cell + f32::from(rows.saturating_sub(1)) * m.card_gap;
+        let used_rows = if editing { rows } else { slots.iter().map(|s| s.row + s.size.span().1).max().unwrap_or(0) };
+        let grid_height = f32::from(used_rows) * m.widget_cell + f32::from(used_rows.saturating_sub(1)) * m.card_gap;
         let place = |slot: &Slot| {
             let (w, h) = slot.size.pixels(m.widget_cell, m.card_gap);
             div()
@@ -550,7 +575,7 @@ impl Render for DesktopCanvas {
         } else {
             Vec::new()
         };
-        let header = self.header(&t, editing, hidden, unplaced);
+        let header = self.header(&t, editing, layout.automatic(), hidden, unplaced);
         let _ = window;
         div()
             .id("widget-canvas")
@@ -566,7 +591,6 @@ impl Render for DesktopCanvas {
             )
             .on_drag_move(cx.listener(|this, event: &DragMoveEvent<DraggedWidget>, _, cx| this.drag_moved(event, cx)))
             .on_drop(cx.listener(|this, dragged: &DraggedWidget, _, cx| this.dropped(dragged, cx)))
-            .child(header)
             .child(
                 div()
                     .relative()
@@ -593,6 +617,7 @@ impl Render for DesktopCanvas {
                     .children(widgets)
                     .children(ghost),
             )
+            .child(header)
             .children(menu)
     }
 }
