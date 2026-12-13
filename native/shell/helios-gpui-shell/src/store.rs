@@ -76,6 +76,8 @@ pub enum StoreEvent {
     Tray,
     /// The desktop switched to another workspace (emitted with `Apps`); [`Store::workspace_step`] says which way.
     Workspace,
+    /// The selected workspace became available or disappeared in a hub snapshot.
+    WorkspaceAvailability,
 }
 
 /// Where the Control Center puts keyboard focus when something else opens it.
@@ -540,8 +542,11 @@ impl Store {
 
     /// The workspace the desktop shows, while the hub still has it.
     pub fn active_workspace(&self) -> Option<&SharedWorkspace> {
-        let id = self.state.workspace.as_deref()?;
-        self.workspaces.iter().find(|workspace| workspace.id == id)
+        self.state.active_workspace(&self.workspaces)
+    }
+
+    pub fn show_grid(&self) -> bool {
+        self.state.show_grid(&self.workspaces)
     }
 
     /// Shows a workspace's items on the desktop (`None`: the apps pinned to the desktop).
@@ -1376,9 +1381,13 @@ impl Store {
                     cx.emit(StoreEvent::Projects);
                 }
                 if store.workspaces != workspaces {
+                    let was_available = store.active_workspace().is_some();
                     store.workspaces = workspaces;
                     // The desktop shows the active workspace's items, and the dock its desktops.
                     cx.emit(StoreEvent::Apps);
+                    if was_available != store.active_workspace().is_some() {
+                        cx.emit(StoreEvent::WorkspaceAvailability);
+                    }
                 }
             });
         })

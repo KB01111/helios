@@ -307,7 +307,7 @@ impl HomeView {
         let focus = cx.focus_handle();
         let grid = cx.new(|cx| apps::AppGrid::new(store.clone(), window, cx));
         let dock = cx.new(|cx| dock::Dock::new(store.clone(), window, cx));
-        let initial = if store.read(cx).state.show_grid() {
+        let initial = if store.read(cx).show_grid() {
             grid.read(cx).focus_handle(cx)
         } else {
             dock.read(cx).launcher_focus.clone()
@@ -342,9 +342,12 @@ impl HomeView {
                     }
                     cx.notify();
                 }
-                StoreEvent::Mode | StoreEvent::ShortcutVisibility | StoreEvent::Workspace => {
+                StoreEvent::Mode
+                | StoreEvent::ShortcutVisibility
+                | StoreEvent::Workspace
+                | StoreEvent::WorkspaceAvailability => {
                     let grid = this.grid.read(cx).focus_handle(cx);
-                    if this.store.read(cx).state.show_grid() {
+                    if this.store.read(cx).show_grid() {
                         if *event == StoreEvent::ShortcutVisibility {
                             window.focus(&grid, cx);
                         }
@@ -437,7 +440,7 @@ impl Render for HomeView {
         }
         let canvas_width = desktop::canvas_width(&t, cells.0);
         let collapsed = self.store.read(cx).widgets_collapsed;
-        let show_grid = self.store.read(cx).state.show_grid();
+        let show_grid = self.store.read(cx).show_grid();
         let drawer_open = self.store.read(cx).drawer.is_some();
         let palette_open = self.store.read(cx).palette_open;
         let mut ui = div().font_family(SharedString::from(t.font.ui.clone())).font_features(crate::theme::tabular());

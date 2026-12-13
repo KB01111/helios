@@ -80,6 +80,7 @@ impl TopBar {
                 StoreEvent::Drawer if store.read(cx).drawer.is_some() && this.menu.take().is_some() => cx.notify(),
                 StoreEvent::Windowed | StoreEvent::Telemetry | StoreEvent::Hub => cx.notify(),
                 StoreEvent::Workspace
+                | StoreEvent::WorkspaceAvailability
                 | StoreEvent::Widgets
                 | StoreEvent::WidgetVisibility
                 | StoreEvent::ShortcutVisibility
@@ -384,7 +385,7 @@ impl TopBar {
                     MenuItem::new("Home", move |_, cx| home.update(cx, |store, cx| store.reset_view(cx))),
                 ];
                 let state = &store.read(cx).state;
-                if state.mode == ShellMode::Work && state.workspace.is_none() {
+                if state.mode == ShellMode::Work && store.read(cx).active_workspace().is_none() {
                     let shortcuts = store.clone();
                     items.push(MenuItem::new(
                         if state.hide_work_shortcuts { "Show desktop shortcuts" } else { "Hide desktop shortcuts" },
