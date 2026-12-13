@@ -11,12 +11,16 @@ use gpui::{
 };
 use helios_theme::{Color, Theme};
 
+use crate::state::{DockPreferences, DockShape};
+
 pub struct ThemeGlobal {
     /// What the views draw with: `base` adapted to Windows' accessibility settings.
     pub theme: Arc<Theme>,
     /// What the top bar and the dock draw with: `theme`, in the PixelPerch island's colours while it runs in the bar
     /// (`crate::pixelperch`).
     pub bar: Arc<Theme>,
+    pub dock_preferences: DockPreferences,
+    pub dock: DockAppearance,
     /// The last theme.json that loaded, fonts resolved, before the accessibility settings: a contrast or Text size
     /// change is applied to it even while theme.json is broken.
     pub base: Arc<Theme>,
@@ -28,6 +32,24 @@ pub struct ThemeGlobal {
 }
 
 impl Global for ThemeGlobal {}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct DockAppearance {
+    pub anchored: bool,
+    pub gap: f32,
+    pub zoom: bool,
+}
+
+impl DockAppearance {
+    pub fn resolve(preferences: DockPreferences, perch: Option<crate::pixelperch::Dock>, theme_gap: f32) -> Self {
+        let anchored = preferences
+            .shape
+            .map_or_else(|| perch.is_some_and(|dock| dock.notch), |shape| shape == DockShape::Anchored);
+        let gap = if anchored { 0. } else { perch.map_or(theme_gap, |dock| dock.gap) };
+        let zoom = preferences.zoom.unwrap_or_else(|| perch.is_none_or(|dock| dock.zoom));
+        Self { anchored, gap, zoom }
+    }
+}
 
 pub fn theme(cx: &App) -> Arc<Theme> {
     cx.global::<ThemeGlobal>().theme.clone()
@@ -154,44 +176,26 @@ pub fn inset_line(color: Hsla, y: f32) -> BoxShadow {
     BoxShadow { color, offset: point(px(0.), px(y)), blur_radius: px(0.), spread_radius: px(0.), inset: true }
 }
 
-/// Layer 1 (desktop widgets, the top bar, the dock): the 1px inner top catchlight and a short, soft contact shadow.
-/// Persistent surfaces sit on the wallpaper; they do not float above it.
+/// A short contact shadow under the floating bar and dock.
 pub fn glass_shadow(t: &Theme) -> Vec<BoxShadow> {
-    vec![
-        inset_line(hsla(t.color.catchlight), 1.),
-        // Liquid glass catches light on its lower edge too, much fainter: the glass has depth, not just a lit top. It
-        // follows the catchlight, so on matte presets (Ink's is nearly clear) it vanishes.
-        inset_line(hsla(t.color.catchlight).opacity(0.35), -1.),
-        BoxShadow {
-            color: hsla(t.color.shadow).opacity(0.45),
-            offset: point(px(0.), px(4.)),
-            blur_radius: px(14.),
-            spread_radius: px(-6.),
-            inset: false,
-        },
-    ]
+    vec![BoxShadow {
+        color: hsla(t.color.shadow).opacity(0.45),
+        offset: point(px(0.), px(4.)),
+        blur_radius: px(14.),
+        spread_radius: px(-6.),
+        inset: false,
+    }]
 }
 
-/// Layer 2 (popovers, menus, dock previews): the catchlight and a crisp drop shadow that separates the surface
-/// from whatever is under it.
+/// A compact shadow separates raised surfaces from what's underneath.
 pub fn popover_shadow(t: &Theme) -> Vec<BoxShadow> {
-    vec![
-        inset_line(hsla(t.color.catchlight), 1.),
-        BoxShadow {
-            color: hsla(t.color.shadow),
-            offset: point(px(0.), px(10.)),
-            blur_radius: px(28.),
-            spread_radius: px(-6.),
-            inset: false,
-        },
-        BoxShadow {
-            color: hsla(t.color.shadow).opacity(0.5),
-            offset: point(px(0.), px(1.)),
-            blur_radius: px(2.),
-            spread_radius: px(0.),
-            inset: false,
-        },
-    ]
+    vec![BoxShadow {
+        color: hsla(t.color.shadow),
+        offset: point(px(0.), px(7.)),
+        blur_radius: px(20.),
+        spread_radius: px(-5.),
+        inset: false,
+    }]
 }
 
 /// The focus halo: drawn only around the element that has keyboard focus, never on idle elements.
@@ -205,13 +209,15 @@ pub fn glow(t: &Theme) -> Vec<BoxShadow> {
     }]
 }
 
-/// Layer 1 glass: the base tint, a shade lighter at the top edge where the catchlight sits.
-/// The sheen grows with the catchlight: PixelPerch's bright rim comes with a lit upper glass, a matte preset's faint
-/// one with barely any.
+/// The dock and floating rail catch a small amount of light from the upper left.
 pub fn glass_fill(t: &Theme) -> gpui::Background {
     let base = hsla(t.color.glass_base);
-    let sheen = 0.035 + 0.12 * t.color.catchlight.alpha();
-    linear_gradient(180., linear_color_stop(mix(base, gpui::white(), sheen), 0.), linear_color_stop(base, 1.))
+    let light = hsla(t.color.catchlight);
+    linear_gradient(
+        135.,
+        linear_color_stop(mix(base, light, (light.a * 0.28).min(0.10)), 0.),
+        linear_color_stop(base, 1.),
+    )
 }
 
 /// Ink Glass (shared with the WinUI hub's `Helios.Library.InkGlass`): surfaces are lit from the upper left. Layer 2
@@ -222,7 +228,7 @@ pub fn elevated_stops(t: &Theme) -> (Hsla, Hsla) {
     let glass = hsla(t.color.glass_elevated);
     let catchlight = hsla(t.color.catchlight);
     // Keep the fill tint subtle even when the edge catchlight is opaque.
-    (mix(glass, catchlight, catchlight.a.min(0.12)), glass)
+    (mix(glass, catchlight, (catchlight.a * 0.24).min(0.10)), glass)
 }
 
 /// The Layer 2 fill: `elevated_stops` from the upper-left corner to the lower right.
@@ -234,7 +240,7 @@ pub fn elevated_fill(t: &Theme) -> gpui::Background {
 /// The edge reflex's brightest color: the type's warm white (bone on Ink, ice on Blue Space), never the accent, scaled
 /// from the theme's catchlight so a contrast theme (clear catchlight) has none.
 pub fn reflex_color(t: &Theme) -> Hsla {
-    hsla(t.color.text_primary).opacity((t.color.catchlight.alpha() * 6.).min(0.24))
+    hsla(t.color.text_primary).alpha((t.color.catchlight.alpha() * 0.85).min(0.20))
 }
 
 /// A thin directed reflex along a raised surface's top edge: brightest at the upper left, gone by two thirds of the
@@ -249,6 +255,15 @@ pub fn edge_reflex(t: &Theme, radius: f32) -> Div {
     ))
 }
 
+pub fn left_reflex(t: &Theme, radius: f32) -> Div {
+    let lit = reflex_color(t).opacity(0.65);
+    div().absolute().left_0().top(px(radius)).bottom(px(radius)).w(px(1.)).bg(linear_gradient(
+        180.,
+        linear_color_stop(lit, 0.),
+        linear_color_stop(lit.opacity(0.), 0.62),
+    ))
+}
+
 /// Layer 2 glass: dense, lit from the upper left with a directed edge reflex, on a crisp drop shadow, so it sits
 /// above the matte Layer 1 dock and bar and text over busy windows stays readable.
 pub fn popover_surface(t: &Theme) -> Div {
@@ -257,10 +272,11 @@ pub fn popover_surface(t: &Theme) -> Div {
         .relative()
         .bg(elevated_fill(t))
         .border_1()
-        .border_color(hsla(t.color.hairline_hover))
+        .border_color(hsla(t.color.hairline))
         .rounded(px(radius))
         .shadow(popover_shadow(t))
         .child(edge_reflex(t, radius))
+        .child(left_reflex(t, radius))
 }
 
 /// Floating Layer 1 glass for the dock: the popover radius, an ice hairline and the catchlight.
@@ -319,8 +335,7 @@ pub fn active_pill(t: &Theme) -> Div {
         .shadow(vec![inset_line(gpui::white().opacity(0.10), 1.)])
 }
 
-/// A desktop widget's surface: Layer 1 glass with the widget radius, a 1px ice hairline and the catchlight. Hover
-/// brightens the hairline and lifts the surface a shade; nothing scales or tilts.
+/// The common matte desktop surface. Hover brightens the hairline and lifts the surface a shade.
 pub fn widget_surface(t: &Theme) -> Div {
     div()
         .relative()
@@ -329,16 +344,16 @@ pub fn widget_surface(t: &Theme) -> Div {
         .rounded(px(t.metrics.card_radius))
         .p(px(t.metrics.card_padding))
         .gap(px(10.))
-        .bg(glass_fill(t))
+        .bg(hsla(t.color.surface_matte.with_alpha(1.)))
         .border_1()
         .border_color(hsla(t.color.hairline))
-        .shadow(glass_shadow(t))
 }
 
 /// The hover state of a widget: the hairline brightens and the glass lifts a shade.
 pub fn widget_hover(t: &Theme) -> impl Fn(gpui::StyleRefinement) -> gpui::StyleRefinement + 'static {
     let rim = hsla(t.color.hairline_hover);
-    let lifted = mix(hsla(t.color.glass_base), gpui::white(), 0.05);
+    let base = hsla(t.color.surface_matte.with_alpha(1.));
+    let lifted = if t.color.catchlight.alpha() > 0. { mix(base, gpui::white(), 0.04) } else { base };
     move |s| s.border_color(rim).bg(lifted)
 }
 
@@ -350,7 +365,7 @@ pub fn card(t: &Theme, _hue: Hue) -> Div {
 
 /// The shared widget header: the icon in a tinted well, the title, `trailing` on the right.
 pub fn card_header(t: &Theme, glyph: &'static str, title: &'static str, hue: Hue, trailing: impl IntoElement) -> Div {
-    let tint = hue.color(t);
+    let tint = if hue == Hue::Accent { hsla(t.color.text_secondary) } else { hue.color(t) };
     div()
         .flex()
         .flex_none()
@@ -578,7 +593,7 @@ mod tests {
         };
         let t = crate::access::adapt(
             Theme::default(),
-            &crate::access::System { contrast: Some(contrast), text_scale: 1.0 },
+            &crate::access::System { contrast: Some(contrast), ..Default::default() },
         );
         let (lit, body) = elevated_stops(&t);
         assert_eq!(lit, body);

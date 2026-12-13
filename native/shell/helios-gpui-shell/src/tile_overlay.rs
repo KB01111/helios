@@ -209,7 +209,6 @@ mod win {
     use windows::Win32::Graphics::Gdi::{
         BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, InvalidateRect, PAINTSTRUCT,
     };
-    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetClientRect, GetWindowLongPtrW, HWND_TOPMOST,
         LWA_ALPHA, RegisterClassW, SW_HIDE, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_SHOWWINDOW,
@@ -370,25 +369,6 @@ mod win {
         }
     }
 
-    /// Windows' Transparency effects (Settings > Personalization > Colors).
-    fn transparency_enabled() -> bool {
-        let mut value = 1u32;
-        let mut size = 4u32;
-        // SAFETY: reads one DWORD into a stack value of that size.
-        let found = unsafe {
-            RegGetValueW(
-                HKEY_CURRENT_USER,
-                w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
-                w!("EnableTransparency"),
-                RRF_RT_REG_DWORD,
-                None,
-                Some((&mut value as *mut u32).cast()),
-                Some(&mut size),
-            )
-        };
-        found.is_err() || value != 0
-    }
-
     /// The overlay's windows and plan; lives on the tiler thread.
     pub struct Overlay {
         plan: Plan,
@@ -428,7 +408,8 @@ mod win {
         pub fn cue(&mut self, cue: Cue) {
             if !matches!(cue, Cue::Clear | Cue::EndDrag) {
                 self.animate = crate::win32::animations_enabled();
-                self.paint = paint(crate::access::system().contrast, transparency_enabled());
+                let access = crate::access::system();
+                self.paint = paint(access.contrast, access.transparency);
             }
             self.retries = DRAW_RETRIES;
             self.plan.apply(cue, self.animate, Instant::now());

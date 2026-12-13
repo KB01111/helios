@@ -9,8 +9,9 @@ Windows 11 written in Rust. Helios ships it as the middle of its top bar, and it
   Work / Play / Games on the left, PixelPerch's island in the middle (the closed island shows the time, so the bar's
   own clock steps aside), and the tray, notifications, status cluster and Power on the right. The side pills take the
   island's height, radius, shape (floating, or hanging from the top edge) and colours, and follow them live.
-- **The dock** takes PixelPerch's dock look: its glass and accent, its 14 px radius, and its shape: a floating pill
-  `gap` above the edge, or a notch standing on the bottom edge with only its top corners round.
+- **The dock** uses the last PixelPerch look for the floating gap, shape and zoom by default. The Helios menu can
+  override shape and zoom, even with the island off. Helios keeps its own pinned order and groups the existing DWM
+  previews by app. Right-click or Shift+F10 lists every window in a group, including minimized windows.
 - **Volume and brightness** show in the island; Helios's own pill above the dock keeps power notices and the keyboard
   layout.
 - **The Helios menu** has *Hide / Show the dynamic island* (`island` in `shell-state.json`, on by default). Off, or
@@ -75,8 +76,8 @@ It builds on PixelPerch's Store variant (no setup, no updater, no certificate, r
 its read-only folder) and adds:
 
 - **Files** in `PIXELPERCH_DATA_DIR`. The first start writes a `config.toml` for Helios: a floating island on the
-  primary screen, no Run entry, its own dock off (Helios has one). The user's later choices in PixelPerch's Settings
-  stay.
+  primary screen, no Run entry, its own dock off. The Helios build leaves the dock host off even if its settings ask
+  for a dock or preview. The user's file stays intact. The dock lens attribution is in the packaged MIT notice.
 - **The desktop.** Windows of `HELIOS_SHELL_PID` count as the desktop, so the full-screen Helios window is not taken
   for a game (which would hide the island).
 - **Its own single-instance name**, so it runs beside a PixelPerch installed on its own.
@@ -109,15 +110,16 @@ blur either. A file of another version, or one that does not parse, keeps the la
   the top of the monitor, not in Helios's window, so the bar keeps its own clock.
 - A Windows contrast theme wins over the island's colours (the bar is tinted before it is adapted).
 
-## PixelPerch, the default theme: liquid glass
+## PixelPerch, the default theme: Liquid Glass v2
 
-The `PixelPerch` preset (`Colors::pixelperch`, `DesktopPalette.PixelPerch`, the schema's defaults) makes the whole
-desktop the island's material:
+The `PixelPerch` preset defines the desktop's matte plane and the glass above it. GPUI draws tints and gradients.
+WinUI reads the palette from the same file and uses native brushes.
 
 | Token | PixelPerch |
 | --- | --- |
-| Layer 1 / Layer 2 glass | `#1C1C1E` at 55 % / 90 %: see-through, the island's graphite |
-| Catchlight | white at 25 %: a bright specular rim; the shell adds a fainter lower-edge reflection and a lit upper glass in proportion to it (`glass_shadow`, `glass_fill`) |
+| Matte | `#1C1D21` at full opacity for widgets and the full-width rail |
+| Light / raised glass | `#1C1C1E` at 55 % / 90 %, for the dock and floating controls |
+| Catchlight | white at 25 %, tapered along the upper and left edges |
 | Hairline / hover | white at 12 % / 24 % |
 | Text primary / body / secondary | `#FFFFFF` / `#E5E5EA` / `#A1A1A8` |
 | Accent | PixelPerch's cyan `#2BE4EA` (bright `#6FF3F6`) |
@@ -127,6 +129,7 @@ desktop the island's material:
 GPUI cannot blur what is behind a surface, so the glass is clear against what Helios paints under it. Against the Windows
 wallpaper (right-click the widget area, **Use the Windows wallpaper**) it reads most like PixelPerch over the desktop.
 The sky stays the default background because the crash restart's safe start falls back to it.
+Windows Transparency effects off makes the GPUI glass fills solid. A contrast theme uses the Windows system colors.
 
 **Upgrade.** A theme.json that is still an untouched full copy of an older default (Ink, or Blue Space from before
 Ink) moves to PixelPerch once at startup (`Theme::adopt_default`). An accent someone picked stays; the old default blue

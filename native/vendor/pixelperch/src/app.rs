@@ -265,7 +265,7 @@ fn panel_ids(cfg: &Config) -> Vec<PanelId> {
 /// dock off there is no other menu, so the icon is the way to Settings,
 /// Pause, Restart and Quit. A preview dock counts as on: its menu is there.
 fn tray_visible(cfg: &Config) -> bool {
-    cfg.general.show_tray_icon || !(cfg.taskbar.enabled || cfg.taskbar.preview)
+    crate::helios::HELIOS || cfg.general.show_tray_icon || !(cfg.taskbar.enabled || cfg.taskbar.preview)
 }
 
 /// Builds panels in config order, reusing existing ones (they keep their
@@ -2054,10 +2054,10 @@ mod tests {
         cfg.general.show_tray_icon = false;
         assert!(tray_visible(&cfg), "dock off: the icon is the only way to Settings and Quit");
         cfg.taskbar.enabled = true;
-        assert!(!tray_visible(&cfg), "dock on: the switch decides");
+        assert_eq!(tray_visible(&cfg), crate::helios::HELIOS, "Helios keeps Settings and Quit in the tray");
         cfg.taskbar.enabled = false;
         cfg.taskbar.preview = true;
-        assert!(!tray_visible(&cfg), "a preview dock has its menu too");
+        assert_eq!(tray_visible(&cfg), crate::helios::HELIOS, "only the standalone build has a preview dock menu");
     }
 
     #[test]

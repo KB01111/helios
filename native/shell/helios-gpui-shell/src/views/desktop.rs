@@ -466,7 +466,7 @@ impl Render for DesktopCanvas {
                 MenuTarget::Widget(kind) => format!("{} widget options", kind.title()),
                 MenuTarget::Canvas => "Desktop options".to_string(),
             };
-            render_menu(&t, "widget-menu", label, menu, items, move |window, cx| {
+            render_menu(&t, "widget-menu", label, menu, items, window, move |window, cx| {
                 let _ = entity.update(cx, |this, cx| {
                     if let Some((menu, _)) = this.menu.take() {
                         menu.restore_focus(window, cx);

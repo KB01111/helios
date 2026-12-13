@@ -7,28 +7,25 @@ using Microsoft.UI.Xaml.Media;
 namespace Helios_Launcher;
 
 /// <summary>
-/// The desktop theme (Ink or Blue Space): the preset theme.json names, painted into the hub's surface brushes live.
-/// App.xaml's dark brushes are Ink; choosing Blue Space here or in the shell retints them in place, the same way
-/// <see cref="ApplyAccent"/> retints the accent brushes.
+/// The desktop palette from theme.json, painted into the hub's native brushes live.
 /// </summary>
 public sealed partial class Dashboard
 {
     private const string DesktopThemeLabel = "Desktop theme";
 
     /// <summary>Follows the preset theme.json names. Runs at startup and on every change on disk.</summary>
-    private void AdoptDesktopPalette()
+    private bool AdoptDesktopPalette(out string? accent)
     {
-        // A theme.json that cannot be read (mid-edit) is rejected by the shell, which keeps its theme: so does the hub.
-        if (!ShellThemeFile.TryReadPresetName(ShellThemePath, out string? name))
-            return;
-        var palette = DesktopPalette.For(name);
-        if (!ReferenceEquals(palette, DesktopPalette.Current))
+        if (!ShellThemeFile.TryReadDesktopTheme(ShellThemePath, out var palette, out accent))
+            return false;
+        if (palette != DesktopPalette.Current)
             ApplyDesktopPalette(palette);
+        return true;
     }
 
     private void ChooseDesktopPalette(DesktopPalette palette)
     {
-        if (ReferenceEquals(palette, DesktopPalette.Current))
+        if (ReferenceEquals(palette, DesktopPalette.For(DesktopPalette.Current.Name)))
             return;
         // The hub paints the preset only once theme.json holds it, so the hub and the shell never show different themes.
         if (ShellThemeFile.WritePreset(ShellThemePath, palette) == ShellThemeFile.PresetWrite.Failed)
@@ -36,7 +33,11 @@ public sealed partial class Dashboard
             Status.Text = $"Could not save {palette.Name} to theme.json; Helios Desktop and the hub keep their current theme.";
             return;
         }
-        ApplyDesktopPalette(palette);
+        if (!AdoptDesktopPalette(out _))
+        {
+            Status.Text = $"Could not load {palette.Name} from theme.json; the hub is keeping its current theme.";
+            return;
+        }
         PlayMenuSound(MenuCue.Confirm);
         if (_shellLink is { IsConnected: true } link)
             _ = SendToShellAsync(link.SendThemeChangedAsync);
@@ -51,27 +52,37 @@ public sealed partial class Dashboard
             SetBrush(dark, "HeliosPanel", palette.GlassElevated);
             SetBrush(dark, "HeliosShellOutline", palette.HairlineHover);
             SetBrush(dark, "HeliosShellEdge", palette.Hairline);
-            SetBrush(dark, "HeliosCard", palette.GlassBase);
+            SetBrush(dark, "HeliosCard", palette.SurfaceMatte[..7]);
             SetBrush(dark, "HeliosChip", palette.Divider);
             SetBrush(dark, "HeliosIslandFill", palette.GlassBase);
             SetBrush(dark, "HeliosArtwork", palette.TileRest[..7]);
             SetBrush(dark, "HeliosMuted", palette.TextSecondary);
+            SetBrush(dark, "HeliosTextPrimary", palette.TextPrimary);
+            SetBrush(dark, "HeliosTextBody", palette.TextBody);
             SetBrush(dark, "HeliosWidgetEdge", palette.Hairline);
             SetBrush(dark, "HeliosWidgetEdgeHover", palette.HairlineHover);
-            SetBrush(dark, "HeliosWidgetFill", palette.GlassBase);
-            SetBrush(dark, "HeliosWidgetFillHover", palette.GlassLifted);
-            SetBrush(dark, "HeliosNightFill", palette.GlassBase);
+            SetBrush(dark, "HeliosWidgetFill", palette.SurfaceMatte[..7]);
+            SetBrush(dark, "HeliosWidgetFillHover", palette.MatteHover);
+            SetBrush(dark, "HeliosNightFill", palette.SurfaceMatte[..7]);
             if (dark.TryGetValue("HeliosShellPanel", out object? shell) && shell is AcrylicBrush acrylic)
             {
+                // The token's alpha is the panel's configured transparency: it becomes the acrylic's tint opacity, and
+                // the fallback (transparency effects off) stays opaque.
                 acrylic.TintColor = TokenColor(palette.GlassElevated[..7]);
-                acrylic.FallbackColor = TokenColor(palette.GlassElevated);
+                acrylic.TintOpacity = TokenColor(palette.GlassElevated).A / 255d;
+                acrylic.FallbackColor = TokenColor(palette.GlassElevated[..7]);
+            }
+            if (dark.TryGetValue("HeliosGlassRim", out object? rim) && rim is LinearGradientBrush { GradientStops.Count: 2 } edge)
+            {
+                edge.GradientStops[0].Color = TokenColor(palette.Catchlight);
+                edge.GradientStops[1].Color = TokenColor(palette.Hairline);
             }
             if (dark.TryGetValue("HeliosMediaScrim", out object? scrim) && scrim is LinearGradientBrush { GradientStops.Count: 2 } gradient)
             {
-                // Over the cover-art wash: the glass, clearer at the top and dense where the controls are.
-                var glass = TokenColor(palette.GlassBase[..7]);
-                gradient.GradientStops[0].Color = ColorHelper.FromArgb(0xA6, glass.R, glass.G, glass.B);
-                gradient.GradientStops[1].Color = ColorHelper.FromArgb(0xE0, glass.R, glass.G, glass.B);
+                // Use the matte surface hue under the media text, with the cover art visible through it.
+                var matte = TokenColor(palette.SurfaceMatte[..7]);
+                gradient.GradientStops[0].Color = ColorHelper.FromArgb(0xA6, matte.R, matte.G, matte.B);
+                gradient.GradientStops[1].Color = ColorHelper.FromArgb(0xE0, matte.R, matte.G, matte.B);
             }
         }
         if (_ready)
@@ -112,7 +123,7 @@ public sealed partial class Dashboard
             buttons.Add((palette, button));
             row.Children.Add(button);
         }
-        _appearanceRenderers.Add(() => RenderOptions(DesktopThemeLabel, buttons, DesktopPalette.Current));
+        _appearanceRenderers.Add(() => RenderOptions(DesktopThemeLabel, buttons, DesktopPalette.For(DesktopPalette.Current.Name)));
         AppearanceRows.Children.Add(OptionGroup(DesktopThemeLabel, row));
     }
 }

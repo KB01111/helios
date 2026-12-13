@@ -463,6 +463,57 @@ pub struct TaskWindow {
     pub minimized: bool,
 }
 
+/// Cheap eligibility check shared by the dock's scan and the input hook's preflight.
+fn task_slot(hwnd: HWND, own_pid: u32) -> Option<(u32, String)> {
+    // SAFETY: all queries accept a stale handle; no application messages are sent to the candidate.
+    unsafe {
+        if hwnd == windows::Win32::UI::WindowsAndMessaging::GetShellWindow()
+            || !IsWindowVisible(hwnd).as_bool()
+            || GetWindow(hwnd, GW_OWNER).is_ok_and(|o| !o.is_invalid())
+        {
+            return None;
+        }
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        if ex & WS_EX_TOOLWINDOW.0 != 0 && ex & WS_EX_APPWINDOW.0 == 0 {
+            return None;
+        }
+        let mut cloaked = 0u32;
+        if DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&mut cloaked as *mut u32).cast(), 4).is_ok() && cloaked != 0 {
+            return None;
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 || pid == own_pid {
+            return None;
+        }
+        let mut title = [0u16; 256];
+        let length = GetWindowTextW(hwnd, &mut title);
+        (length > 0).then(|| (pid, String::from_utf16_lossy(&title[..length as usize])))
+    }
+}
+
+/// Stops at the first viable destination. The hook never resolves process identities, icons or GPUI state.
+pub fn has_switch_target(origin: HWND) -> bool {
+    struct Probe {
+        own_pid: u32,
+        origin: HWND,
+        found: bool,
+    }
+    unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> BOOL {
+        // SAFETY: EnumWindows runs synchronously with a pointer to this probe.
+        let probe = unsafe { &mut *(data.0 as *mut Probe) };
+        probe.found = hwnd != probe.origin && task_slot(hwnd, probe.own_pid).is_some();
+        BOOL(i32::from(!probe.found))
+    }
+    // SAFETY: the stack probe outlives the callback. Use the root owner if a dialog has keyboard focus.
+    unsafe {
+        let mut probe =
+            Probe { own_pid: GetCurrentProcessId(), origin: GetAncestor(origin, GA_ROOTOWNER), found: false };
+        let _ = EnumWindows(Some(visit), LPARAM(&mut probe as *mut Probe as isize));
+        probe.found
+    }
+}
+
 /// Visible, uncloaked, unowned windows with a title that are not tool windows, excluding this process. The shell cloaks
 /// windows that live on another virtual desktop, so the dock and the switcher follow the current desktop without asking
 /// `IVirtualDesktopManager`.
@@ -477,28 +528,7 @@ pub fn task_windows() -> Vec<TaskWindow> {
         let scan = unsafe { &mut *(lparam.0 as *mut Scan) };
         // SAFETY: read-only queries on a window handle Windows just gave us; a stale handle only fails them.
         unsafe {
-            if !IsWindowVisible(hwnd).as_bool() || GetWindow(hwnd, GW_OWNER).is_ok_and(|o| !o.is_invalid()) {
-                return BOOL(1);
-            }
-            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-            if ex & WS_EX_TOOLWINDOW.0 != 0 && ex & WS_EX_APPWINDOW.0 == 0 {
-                return BOOL(1);
-            }
-            let mut cloaked = 0u32;
-            if DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&mut cloaked as *mut u32).cast(), 4).is_ok() && cloaked != 0
-            {
-                return BOOL(1);
-            }
-            let mut pid = 0u32;
-            GetWindowThreadProcessId(hwnd, Some(&mut pid));
-            if pid == scan.own_pid {
-                return BOOL(1);
-            }
-            let mut title = [0u16; 256];
-            let length = GetWindowTextW(hwnd, &mut title);
-            if length <= 0 {
-                return BOOL(1);
-            }
+            let Some((pid, title)) = task_slot(hwnd, scan.own_pid) else { return BOOL(1) };
             let Some((exe, app_id)) = process_identity(pid) else { return BOOL(1) };
             let focused = GetAncestor(scan.foreground, GA_ROOTOWNER) == hwnd || scan.foreground == hwnd;
             scan.found.push(TaskWindow {
@@ -506,7 +536,7 @@ pub fn task_windows() -> Vec<TaskWindow> {
                 pid,
                 exe,
                 app_id,
-                title: String::from_utf16_lossy(&title[..length as usize]),
+                title,
                 focused,
                 minimized: IsIconic(hwnd).as_bool(),
             });
@@ -522,6 +552,12 @@ pub fn task_windows() -> Vec<TaskWindow> {
 }
 
 impl TaskWindow {
+    pub fn switchable(&self) -> bool {
+        let hwnd = HWND(self.hwnd as *mut c_void);
+        // SAFETY: no arguments or a window handle. Match the process as HWNDs can be reused.
+        task_slot(hwnd, unsafe { GetCurrentProcessId() }).is_some_and(|(pid, _)| pid == self.pid)
+    }
+
     /// Validate the stored HWND before using it, including after a coalesced window event.
     pub fn live_handle(&self) -> Option<HWND> {
         let hwnd = HWND(self.hwnd as *mut c_void);
@@ -894,6 +930,9 @@ impl WindowEvents {
         ) {
             if id_object != OBJID_WINDOW.0 || id_child != 0 {
                 return;
+            }
+            if event == EVENT_SYSTEM_FOREGROUND {
+                crate::switcher::record_foreground(hwnd);
             }
             if event == EVENT_OBJECT_LOCATIONCHANGE
                 && (!WINDOW_SCAN_SKIPPED.load(Ordering::Relaxed) || unsafe { GetForegroundWindow() } != hwnd)

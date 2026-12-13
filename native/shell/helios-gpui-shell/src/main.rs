@@ -35,6 +35,8 @@ mod quick;
 mod session;
 mod state;
 mod store;
+mod switcher;
+mod switcher_keys;
 mod system_search;
 mod takeover;
 mod theme;
@@ -424,6 +426,8 @@ fn main() {
         tile_overlay::set_accent(adapted.color.accent_bright.to_rgba_u32() >> 8);
         cx.set_global(ThemeGlobal {
             theme: adapted.clone(),
+            dock_preferences: Default::default(),
+            dock: theme::DockAppearance::resolve(Default::default(), None, adapted.metrics.dock_bottom_margin),
             bar: adapted,
             base: Arc::new(base),
             installed_fonts,
@@ -445,6 +449,7 @@ fn main() {
         let _ = std::fs::create_dir_all(perch_global.look_path().parent().unwrap_or(&data_dir));
         let look_watcher = theme::watch(perch_global.look_path(), look_changes_tx).ok();
         cx.set_global(perch_global);
+        cx.global_mut::<ThemeGlobal>().dock_preferences = store.read(cx).state.dock;
         // The first theme was composed before the island's state was known (it matters for the preview).
         views::recompose_theme(cx);
         // The look file, debounced like theme.json: one write can be reported more than once.
@@ -580,6 +585,16 @@ fn main() {
                 return;
             }
         };
+        // The switcher and secondary wallpaper windows can outlive a closed primary HWND. Quit when the
+        // desktop itself closes so no auxiliary window keeps the shell or its keyboard ownership alive.
+        let desktop = gpui::AnyWindowHandle::from(window).window_id();
+        cx.on_window_closed(move |cx, closed| {
+            if closed == desktop {
+                switcher::suspend(cx);
+                cx.quit();
+            }
+        })
+        .detach();
         // Keep the WinEvent hooks alive for the life of the app.
         std::mem::forget(window_events);
         // The island starts once the desktop is up, so the bar has its room ready when it appears.
@@ -599,6 +614,7 @@ fn main() {
         start_keyboard(&store, cx);
         start_controller(&store, window.into(), cx);
         displays::start(&store, cx);
+        switcher::start(&store, cx);
         // `HELIOS_SHELL_OPEN=quick-access` opens Quick Access at start, for screenshots and checks.
         if std::env::var("HELIOS_SHELL_OPEN").is_ok_and(|v| v == "quick-access") {
             store.update(cx, |store, cx| store.set_palette(true, cx));

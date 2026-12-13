@@ -12,6 +12,7 @@ namespace Helios.Library;
 /// <param name="Ambient">The still aurora pools and particles on the Work desktop.</param>
 public sealed record DesktopPalette(
     string Name,
+    string SurfaceMatte,
     string GlassBase,
     string GlassElevated,
     string GlassLifted,
@@ -39,6 +40,7 @@ public sealed record DesktopPalette(
     /// </summary>
     public static DesktopPalette PixelPerch { get; } = new(
         PixelPerchName,
+        SurfaceMatte: "#1C1D21",
         GlassBase: "#1C1C1E8C",
         GlassElevated: "#1C1C1EE6",
         GlassLifted: "#2A2A2EA6",
@@ -60,6 +62,7 @@ public sealed record DesktopPalette(
     /// <summary>Matte near-black surfaces, warm bone type and hairlines; the Helios blue only marks state.</summary>
     public static DesktopPalette Ink { get; } = new(
         InkName,
+        SurfaceMatte: "#191817",
         GlassBase: "#111111DB",
         GlassElevated: "#161616F5",
         GlassLifted: "#1A1A1AE6",
@@ -81,6 +84,7 @@ public sealed record DesktopPalette(
     /// <summary>Obsidian-navy glass with an ice-blue hairline: the original Helios desktop.</summary>
     public static DesktopPalette BlueSpace { get; } = new(
         BlueSpaceName,
+        SurfaceMatte: "#141C2A",
         BlueSpaceTokens.GlassBase,
         BlueSpaceTokens.GlassElevated,
         GlassLifted: "#101A30B8",
@@ -110,6 +114,8 @@ public sealed record DesktopPalette(
 
     /// <summary>The palette the hub is painting with now. Set by the hub when theme.json loads or changes.</summary>
     public static DesktopPalette Current { get; set; } = PixelPerch;
+
+    public string MatteHover => ShellThemeFile.Lighten(BlueSpaceTokens.Rgb(SurfaceMatte), 0.04);
 
     /// <summary>
     /// The colors the ambient light and particles take. Artwork color extraction stays local to media and game

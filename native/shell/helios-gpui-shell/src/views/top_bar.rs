@@ -347,11 +347,15 @@ impl TopBar {
         let store = self.store.clone();
         match kind {
             BarMenu::Helios => {
-                let (windowed, telemetry, island) = {
+                let (windowed, telemetry, island, desktop_alt_tab) = {
                     let state = &store.read(cx).state;
-                    (state.windowed, state.telemetry_visible, state.island)
+                    (state.windowed, state.telemetry_visible, state.island, state.desktop_alt_tab)
                 };
                 let perch = store.clone();
+                let switcher = store.clone();
+                let dock_shape = store.clone();
+                let dock_zoom = store.clone();
+                let dock = cx.global::<ThemeGlobal>().dock;
                 let settings = store.clone();
                 let window_mode = store.clone();
                 let readout = store.clone();
@@ -380,6 +384,33 @@ impl TopBar {
                         if island { "Hide the dynamic island" } else { "Show the dynamic island" },
                         move |_, cx| perch.update(cx, |store, cx| store.toggle_island(cx)),
                     ),
+                    MenuItem::new(
+                        if desktop_alt_tab {
+                            "Use Windows Alt+Tab on Desktop"
+                        } else {
+                            "Use Helios Alt+Tab on Desktop"
+                        },
+                        move |_, cx| switcher.update(cx, |store, cx| store.toggle_desktop_alt_tab(cx)),
+                    ),
+                    MenuItem::new(if dock.anchored { "Float the dock" } else { "Anchor the dock" }, move |_, cx| {
+                        dock_shape.update(cx, |store, cx| {
+                            store.configure_dock(
+                                |preferences| {
+                                    preferences.shape = Some(if dock.anchored {
+                                        crate::state::DockShape::Floating
+                                    } else {
+                                        crate::state::DockShape::Anchored
+                                    });
+                                },
+                                cx,
+                            )
+                        })
+                    }),
+                    MenuItem::new(if dock.zoom { "Turn off dock zoom" } else { "Turn on dock zoom" }, move |_, cx| {
+                        dock_zoom.update(cx, |store, cx| {
+                            store.configure_dock(|preferences| preferences.zoom = Some(!dock.zoom), cx)
+                        })
+                    }),
                     MenuItem::new(
                         if windowed { "Fill the screen (F11)" } else { "Show in a window (F11)" },
                         move |window, cx| window_mode.update(cx, |store, cx| store.toggle_windowed(window, cx)),
@@ -434,7 +465,7 @@ impl Render for TopBar {
                 BarMenu::Helios => "Helios",
                 BarMenu::Power => "Power",
             };
-            render_menu(&t, "bar-menu", label, menu, items, move |window, cx| {
+            render_menu(&t, "bar-menu", label, menu, items, window, move |window, cx| {
                 let _ = entity.update(cx, |this, cx| {
                     if let Some((menu, _)) = this.menu.take() {
                         menu.restore_focus(window, cx);
@@ -533,11 +564,10 @@ impl Render for TopBar {
             .px(px(t.metrics.margin_x - 8.))
             .flex()
             .items_center()
-            // Layer 1 glass edge to edge: the hairline sits along the bottom, the catchlight along the top.
-            .bg(glass_fill(&t))
+            // The full-width rail is part of the desktop plane.
+            .bg(hsla(t.color.surface_matte.with_alpha(1.)))
             .border_b_1()
             .border_color(hsla(t.color.hairline))
-            .shadow(vec![inset_line(hsla(t.color.catchlight), 1.)])
             .child(div().flex_1().flex().items_center().child(left))
             .child(div().flex_none().child(clock))
             .child(div().flex_1().flex().items_center().justify_end().child(right))

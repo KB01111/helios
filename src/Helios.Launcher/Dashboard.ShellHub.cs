@@ -82,7 +82,7 @@ public sealed partial class Dashboard
         {
             System.Diagnostics.Debug.WriteLine(error); // No live sync; startup adoption still works.
         }
-        AdoptDesktopPalette(); // Before the first paint, so a Blue Space desktop never flashes Ink.
+        AdoptDesktopPalette(out _); // Apply the shared palette before the first paint.
         _window.Closed += (_, _) => CloseShellHub();
         _ = MaintainShellLinkAsync(_shellCancellation.Token);
     }
@@ -103,10 +103,8 @@ public sealed partial class Dashboard
     {
         if (_closed)
             return;
-        AdoptDesktopPalette(); // The preset needs no store; follow it even before the library loads.
-        if (_store is null)
+        if (!AdoptDesktopPalette(out string? accent) || _store is null)
             return;
-        string? accent = ShellThemeFile.ReadAccent(ShellThemePath);
         // The shell seeds theme.json with its built-in default on first run. At startup an untouched default does not
         // override an accent the player saved here; a later change on disk is a real choice and is adopted.
         if (accent is null || (startup && accent.Equals(ShellThemeFile.ShellDefaultAccent, StringComparison.OrdinalIgnoreCase)))

@@ -332,7 +332,7 @@ fn guard_path() -> std::io::Result<PathBuf> {
 /// spent with this shell's own guard dead (`--no-marker`).
 pub fn recover_in_background(data_dir: &Path, runs: Vec<Vec<String>>) {
     let record = data_dir.join(RECORD_FILE_NAME);
-    if !record.exists() {
+    if !record.exists() && !data_dir.join(crate::pixelperch::FOLDER).join("taskbar-hidden.txt").exists() {
         return;
     }
     let Ok(guard) = guard_path() else { return };

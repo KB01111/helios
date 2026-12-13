@@ -59,6 +59,7 @@ Change	Modifier
 Changing…	Modification…
 Check for updates	Rechercher des mises à jour
 Checking the link…	Vérification du lien…
+Choose dock shape and zoom in the Helios desktop menu. These settings are its defaults.	Choisissez la forme et le zoom du dock dans le menu du bureau Helios. Ces réglages définissent les valeurs par défaut.
 Choose files	Choisir des fichiers
 City	Ville
 Clear	Effacer

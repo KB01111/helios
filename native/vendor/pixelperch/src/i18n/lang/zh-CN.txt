@@ -59,6 +59,7 @@ Change	更改
 Changing…	正在更改…
 Check for updates	检查更新
 Checking the link…	正在检查链接…
+Choose dock shape and zoom in the Helios desktop menu. These settings are its defaults.	在 Helios 桌面菜单中选择程序坞的形状和缩放。此处设置默认值。
 Choose files	选择文件
 City	城市
 Clear	清除

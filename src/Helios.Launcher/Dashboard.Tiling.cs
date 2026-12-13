@@ -60,11 +60,23 @@ public sealed partial class Dashboard
         if (_altTab is not { } hook)
             return;
         // In Helios mode (Xbox mode, or Helios covering the desktop) the shell owns Alt+Tab, as Explorer would.
-        bool altTab = _altTabEnabled && InHeliosMode;
+        bool available = !Inspection.Enabled && !_suspended && !_closed;
+        bool gaming = available && InHeliosMode;
+        if (gaming)
+            ClaimGamingSwitcher();
+        bool altTab = _altTabEnabled && gaming;
         bool tiling = _tiler?.IsActive == true;
         hook.AltTab = altTab;
         hook.TilingKeys = tiling;
-        hook.SetEnabled(!Inspection.Enabled && !_suspended && !_closed && (altTab || tiling));
+        hook.SetEnabled(available && (altTab || tiling));
+        if (!altTab && _switcherSession != 0)
+        {
+            hook.DismissSession(_switcherSession);
+            _switcherSession = 0;
+            _switcher?.Cancel();
+        }
+        if (!gaming)
+            ReleaseGamingSwitcher();
     }
 
     /// <summary>The game Helios launched has been identified: if its window was tiled before that, it floats again.</summary>

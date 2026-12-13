@@ -14,6 +14,7 @@ mod notifications;
 mod osd;
 mod palette;
 mod plugin_surface;
+pub(crate) mod switcher;
 mod telemetry;
 mod top_bar;
 mod tray;
@@ -102,16 +103,26 @@ pub fn recompose_theme(cx: &mut App) {
     let island = crate::pixelperch::active(cx);
     let system = crate::access::system();
     let global = cx.global::<ThemeGlobal>();
-    let (theme, bar) = crate::theme::compose(&global.base, &global.installed_fonts, &system, island.as_deref());
+    let (mut theme, mut bar) = crate::theme::compose(&global.base, &global.installed_fonts, &system, island.as_deref());
+    let dock = crate::theme::DockAppearance::resolve(
+        global.dock_preferences,
+        crate::pixelperch::dock_look(cx),
+        theme.metrics.dock_bottom_margin,
+    );
+    theme.metrics.dock_bottom_margin = dock.gap;
+    if let Some(bar) = &mut bar {
+        bar.metrics.dock_bottom_margin = dock.gap;
+    }
     crate::tile_overlay::set_accent(theme.color.accent_bright.to_rgba_u32() >> 8);
     let theme_changed = *global.theme != theme;
     // Without the island the bar draws with the shell's own theme: one Arc, not a copy.
     let bar_changed =
         bar.as_ref().map_or(!Arc::ptr_eq(&global.bar, &global.theme) || theme_changed, |bar| *global.bar != *bar);
-    if !theme_changed && !bar_changed {
+    if !theme_changed && !bar_changed && global.dock == dock {
         return;
     }
     let global = cx.global_mut::<ThemeGlobal>();
+    global.dock = dock;
     if theme_changed {
         global.theme = Arc::new(theme);
     }

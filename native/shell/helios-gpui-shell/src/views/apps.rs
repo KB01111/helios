@@ -352,7 +352,7 @@ impl Render for AppGrid {
         let menu = self.menu.as_ref().map(|(menu, app)| {
             let entity = cx.entity().downgrade();
             let label = format!("{} options", app.name);
-            render_menu(&t, "tile-menu", label, menu, app_menu(&self.store, app, cx), move |window, cx| {
+            render_menu(&t, "tile-menu", label, menu, app_menu(&self.store, app, cx), window, move |window, cx| {
                 let _ = entity.update(cx, |this, cx| {
                     if let Some((menu, _)) = this.menu.take() {
                         menu.restore_focus(window, cx);
@@ -551,7 +551,7 @@ impl Render for Drawer {
         let menu = self.menu.as_ref().map(|(menu, app)| {
             let entity = cx.entity().downgrade();
             let label = format!("{} options", app.name);
-            render_menu(&t, "drawer-menu", label, menu, app_menu(&self.store, app, cx), move |window, cx| {
+            render_menu(&t, "drawer-menu", label, menu, app_menu(&self.store, app, cx), window, move |window, cx| {
                 let _ = entity.update(cx, |this, cx| {
                     if let Some((menu, _)) = this.menu.take() {
                         menu.restore_focus(window, cx);

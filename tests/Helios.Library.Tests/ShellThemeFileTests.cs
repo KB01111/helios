@@ -11,6 +11,42 @@ public sealed class ShellThemeFileTests : IDisposable
     public void Dispose() => Directory.Delete(_root, recursive: true);
 
     [Fact]
+    public void DesktopPaletteReadsLiveOverridesAndRejectsAnInvalidEdit()
+    {
+        File.WriteAllText(ThemePath, """{"name":"Ink","color":{"surfaceMatte":"#2b2c2d","glassElevated":"#313233ee","accent":"#26b486"}}""");
+        Assert.True(ShellThemeFile.TryReadDesktopTheme(ThemePath, out var palette, out var accent));
+        Assert.Equal("#2B2C2D", palette.SurfaceMatte);
+        Assert.Equal("#313233EE", palette.GlassElevated);
+        Assert.Equal(DesktopPalette.Ink.GlassBase, palette.GlassBase);
+        Assert.Equal("#26B486", accent);
+    }
+
+    [Theory]
+    [InlineData("""{"color":{"surfaceMatte":"graphite"}}""")]
+    [InlineData("""{"color":{"glassElevated":"#303030","glassElevted":"#404040"}}""")]
+    [InlineData("""{"color":{"surfaceMatte":"#FF0000","accent":"#26b486"},"metrics":{"cardRadius":"big"}}""")]
+    [InlineData("""{"metrics":{"cardRadius":null}}""")]
+    [InlineData("""{"font":{"ui":123}}""")]
+    [InlineData("""{"type":{"typo":14}}""")]
+    [InlineData("""{"version":2}""")]
+    [InlineData("""{"$schema":null}""")]
+    [InlineData("""{"future":true}""")]
+    public void DesktopThemeRejectsTheWholeInvalidEdit(string text)
+    {
+        File.WriteAllText(ThemePath, text);
+        Assert.False(ShellThemeFile.TryReadDesktopTheme(ThemePath, out _, out var accent));
+        Assert.Null(accent);
+    }
+
+    [Fact]
+    public void DesktopThemeAcceptsFiniteSizesTheShellClamps()
+    {
+        File.WriteAllText(ThemePath, """{"metrics":{"cardPadding":-20,"cardRadius":900},"type":{"label":1}}""");
+        Assert.True(ShellThemeFile.TryReadDesktopTheme(ThemePath, out var palette, out _));
+        Assert.Equal(DesktopPalette.PixelPerch, palette);
+    }
+
+    [Fact]
     public void WriteAccent_CreatesAPartialThemeTheShellAccepts()
     {
         Assert.True(ShellThemeFile.WriteAccent(ThemePath, "#3b82f6"));

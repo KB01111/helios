@@ -59,6 +59,7 @@ Change	変更
 Changing…	変更中…
 Check for updates	更新の確認
 Checking the link…	リンクを確認中…
+Choose dock shape and zoom in the Helios desktop menu. These settings are its defaults.	ドックの形状とズームは Helios のデスクトップメニューで選べます。ここでは既定値を設定します。
 Choose files	ファイルを選択
 City	都市
 Clear	クリア

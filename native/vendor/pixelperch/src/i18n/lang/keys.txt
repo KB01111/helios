@@ -52,6 +52,7 @@ Change
 Changing…
 Check for updates
 Checking the link…
+Choose dock shape and zoom in the Helios desktop menu. These settings are its defaults.
 Choose files
 City
 Clear
