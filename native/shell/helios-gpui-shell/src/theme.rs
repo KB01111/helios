@@ -38,6 +38,14 @@ pub fn bar_theme(cx: &App) -> Arc<Theme> {
     cx.global::<ThemeGlobal>().bar.clone()
 }
 
+/// Unboxed controls sit on the wallpaper. Use the desktop palette if the island's
+/// foreground is dark on a dark desktop (or light on a light desktop).
+pub fn floating_theme(cx: &App) -> Arc<Theme> {
+    let global = cx.global::<ThemeGlobal>();
+    let light = |theme: &Theme| hsla(theme.color.text_primary).l >= 0.5;
+    if light(&global.bar) == light(&global.theme) { global.bar.clone() } else { global.theme.clone() }
+}
+
 /// The shell's theme and the bar's, from theme.json's `base` (fonts resolved): both adapted to Windows'
 /// accessibility settings, and fitted to the island while it is in the bar. A contrast theme wins over the island's
 /// colours: the bar is tinted before it is adapted. Without the island the bar's theme is the shell's (None).
@@ -48,7 +56,20 @@ pub fn compose(
     island: Option<&crate::pixelperch::Look>,
 ) -> (Theme, Option<Theme>) {
     let mut theme = crate::access::adapt(base.clone(), system);
+    // Compact the stock grid at normal text size. Preserve custom geometry and enlarged type.
+    let m = &mut theme.metrics;
+    let defaults = helios_theme::Metrics::default();
+    if system.text_scale <= 1.
+        && m.widget_cell == defaults.widget_cell
+        && m.card_padding == defaults.card_padding
+        && m.card_gap == defaults.card_gap
+    {
+        m.widget_cell = 140.;
+        m.card_padding = 10.;
+        m.card_gap = 10.;
+    }
     let Some(look) = island else {
+        theme.metrics.top_bar_height += BAR_INSET + 6.;
         return (theme, None);
     };
     crate::pixelperch::fit(&mut theme.metrics, look);
@@ -57,6 +78,9 @@ pub fn compose(
     bar.metrics = theme.metrics.clone();
     (theme, Some(bar))
 }
+
+/// Keep the floating clock clear of the screen edge. Live islands supply their own offset.
+pub const BAR_INSET: f32 = 12.;
 
 pub fn hsla(color: Color) -> Hsla {
     gpui::rgba(color.to_rgba_u32()).into()
@@ -319,6 +343,20 @@ pub fn active_pill(t: &Theme) -> Div {
         .shadow(vec![inset_line(gpui::white().opacity(0.10), 1.)])
 }
 
+/// Matching landmarks for the app grid and the widget canvas.
+pub fn section_title(t: &Theme, symbol: &'static str, title: &'static str) -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .child(icon(symbol, 15., hsla(t.color.accent_bright)))
+        .text_size(px(t.type_scale.body))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(hsla(t.color.text_primary))
+        .child(title)
+}
+
 /// A desktop widget's surface: Layer 1 glass with the widget radius, a 1px ice hairline and the catchlight. Hover
 /// brightens the hairline and lifts the surface a shade; nothing scales or tilts.
 pub fn widget_surface(t: &Theme) -> Div {
@@ -328,7 +366,7 @@ pub fn widget_surface(t: &Theme) -> Div {
         .flex_col()
         .rounded(px(t.metrics.card_radius))
         .p(px(t.metrics.card_padding))
-        .gap(px(10.))
+        .gap(px(7.))
         .bg(glass_fill(t))
         .border_1()
         .border_color(hsla(t.color.hairline))
@@ -370,8 +408,8 @@ pub fn card_header(t: &Theme, glyph: &'static str, title: &'static str, hue: Hue
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(px(6.))
-                        .bg(tint.opacity(0.14))
+                        .rounded(px(11.))
+                        .bg(tint.opacity(0.12))
                         .child(icon(glyph, 12., tint)),
                 )
                 .child(
@@ -516,6 +554,27 @@ pub fn watch(path: &Path, changed: UnboundedSender<()>) -> notify::Result<notify
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_grid_respects_custom_dimensions_and_larger_text() {
+        let mut base = Theme::default();
+        let compose_at = |base: &Theme, text_scale| {
+            compose(base, &[], &crate::access::System { contrast: None, text_scale }, None).0.metrics
+        };
+        assert_eq!(compose_at(&base, 1.).widget_cell, 140.);
+        assert_eq!(compose_at(&base, 1.5).widget_cell, base.metrics.widget_cell);
+        base.metrics.widget_cell = 182.;
+        assert_eq!(compose_at(&base, 1.).widget_cell, 182.);
+    }
+
+    #[test]
+    fn fallback_bar_reserves_its_inset_after_text_scaling() {
+        let base = Theme::default();
+        let system = crate::access::System { contrast: None, text_scale: 1.5 };
+        let (shell, bar) = compose(&base, &[], &system, None);
+        assert!(bar.is_none());
+        assert_eq!(shell.metrics.top_bar_height, (base.metrics.top_bar_height * 1.5).round() + BAR_INSET + 6.);
+    }
 
     fn max_lift(shadows: &[BoxShadow]) -> (f32, f32) {
         shadows

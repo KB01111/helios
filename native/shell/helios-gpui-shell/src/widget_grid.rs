@@ -67,8 +67,8 @@ impl WidgetKind {
     pub fn default_footprint(self) -> Footprint {
         match self {
             WidgetKind::Clock | WidgetKind::Workspace | WidgetKind::Power => Footprint::Small,
-            WidgetKind::Telemetry | WidgetKind::Night | WidgetKind::Media => Footprint::Medium,
-            WidgetKind::Projects | WidgetKind::QuickLaunch => Footprint::Large,
+            WidgetKind::Telemetry | WidgetKind::Night | WidgetKind::Media | WidgetKind::Projects => Footprint::Medium,
+            WidgetKind::QuickLaunch => Footprint::Large,
         }
     }
 
@@ -199,7 +199,7 @@ impl Default for WidgetLayout {
                 place(WidgetKind::Power, 2, 0, false),
                 place(WidgetKind::Telemetry, 0, 1, false),
                 place(WidgetKind::Projects, 0, 2, false),
-                place(WidgetKind::Media, 0, 4, false),
+                place(WidgetKind::Media, 0, 3, false),
                 place(WidgetKind::Night, 0, 5, true),
                 place(WidgetKind::QuickLaunch, 0, 6, true),
             ],
@@ -427,6 +427,14 @@ mod tests {
     }
 
     #[test]
+    fn compact_default_fits_four_rows_without_hiding_media() {
+        let slots = WidgetLayout::default().arrange(3, 4);
+        assert_valid(&slots, 3, 4);
+        assert_eq!(slots.len(), 6);
+        assert_eq!(spot(&slots, WidgetKind::Media), Some((0, 3)));
+    }
+
+    #[test]
     fn widgets_flow_instead_of_clipping_on_small_canvases() {
         let layout = WidgetLayout::default();
         for (columns, rows) in [(2, 3), (2, 4), (3, 4), (2, 8), (4, 7), (8, 8)] {
@@ -480,7 +488,10 @@ mod tests {
     #[test]
     fn resizing_grows_in_place_or_moves_to_room() {
         let mut layout = WidgetLayout::default();
-        // System grows to large: Projects is below it, so it moves to the first 2×2 hole (below Good night).
+        // An existing desktop with a two-row Projects card must retain its old placement.
+        layout.get_mut(WidgetKind::Projects).unwrap().size = Footprint::Large;
+        layout.get_mut(WidgetKind::Media).unwrap().row = 4;
+        // System grows into the first 2×2 hole below Now playing.
         assert!(!layout.can_resize(WidgetKind::Telemetry, Footprint::Large, 3, 6), "no 2×2 hole on six rows");
         assert!(layout.can_resize(WidgetKind::Telemetry, Footprint::Large, 3, 7));
         assert!(layout.resize(WidgetKind::Telemetry, Footprint::Large, 3, 7));

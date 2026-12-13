@@ -456,7 +456,7 @@ fn plugin_glyph(name: &str) -> Option<&'static str> {
 
 impl Render for PluginSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = bar_theme(cx);
+        let t = if self.compact { crate::theme::floating_theme(cx) } else { bar_theme(cx) };
         let entity = cx.entity();
         let compact = self.compact;
         let island = self.island_view(&t, window, cx);

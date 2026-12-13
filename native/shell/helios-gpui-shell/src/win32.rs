@@ -386,6 +386,12 @@ pub fn local_time() -> (u32, u32) {
     (u32::from(now.wHour), u32::from(now.wMinute))
 }
 
+pub fn local_month() -> crate::clock::Month {
+    // SAFETY: GetLocalTime takes no arguments.
+    let now = unsafe { GetLocalTime() };
+    crate::clock::Month::new(now.wYear, now.wMonth, now.wDay, now.wDayOfWeek)
+}
+
 /// Today's date in the user's language, for example `fredag, 4 december`.
 pub fn localized_date() -> String {
     let mut buffer = [0u16; 128];

@@ -34,11 +34,11 @@ pub const HEADER: f32 = 28.;
 /// Space between the strip and the grid.
 pub const HEADER_GAP: f32 = 8.;
 
-/// The width the canvas may take on a `viewport_width` screen: about a third of the desktop, so the default layout
+/// The width the canvas may take on a `viewport_width` screen: about 30% of the desktop, so the default layout
 /// (three columns) fits a 1600 px window and a wide screen gets a fourth column.
 pub fn canvas_budget(t: &Theme, viewport_width: f32) -> f32 {
     let m = &t.metrics;
-    ((viewport_width - 2. * m.margin_x) * 0.34).max(m.rail_width(viewport_width))
+    ((viewport_width - 2. * m.margin_x) * 0.29).max(m.rail_width(viewport_width))
 }
 
 /// The canvas's size in cells for the space it is given, and its size in pixels.
@@ -109,7 +109,7 @@ impl DesktopCanvas {
             (WidgetKind::Clock, AnyView::from(cx.new(|cx| ClockWidget::new(store.clone(), cx)))),
             (WidgetKind::Workspace, AnyView::from(cx.new(|cx| WorkspaceWidget::new(store.clone(), cx)))),
             (WidgetKind::Power, AnyView::from(cx.new(|cx| PowerWidget::new(store.clone(), cx)))),
-            (WidgetKind::Telemetry, AnyView::from(cx.new(|cx| VitalsCard::new(window, cx)))),
+            (WidgetKind::Telemetry, AnyView::from(cx.new(|cx| VitalsCard::new(store.clone(), window, cx)))),
             (WidgetKind::Night, AnyView::from(cx.new(|cx| SleepCard::new(store.clone(), cx)))),
             (WidgetKind::Projects, AnyView::from(cx.new(|cx| ProjectsCard::new(store.clone(), cx)))),
             (WidgetKind::QuickLaunch, AnyView::from(cx.new(|cx| QuickLaunchWidget::new(store.clone(), cx)))),
@@ -263,7 +263,13 @@ impl DesktopCanvas {
 
     /// `unplaced` are shown widgets the canvas has no room for right now; they come back when it grows or space
     /// is freed, and Edit mode names them so they never vanish silently.
-    fn header(&self, t: &Theme, editing: bool, hidden: Vec<WidgetKind>, unplaced: Vec<WidgetKind>) -> impl IntoElement {
+    fn header(
+        &self,
+        t: &Theme,
+        editing: bool,
+        hidden: Vec<(WidgetKind, bool)>,
+        unplaced: Vec<WidgetKind>,
+    ) -> impl IntoElement {
         let store = self.store.clone();
         let done = {
             let store = store.clone();
@@ -271,6 +277,8 @@ impl DesktopCanvas {
                 .id("widgets-done")
                 .role(Role::Button)
                 .aria_label("Done editing widgets")
+                .tab_index(0)
+                .focus_visible(|s| s.border_color(hsla(t.color.accent_bright)))
                 .h(px(24.))
                 .px(px(12.))
                 .flex()
@@ -286,14 +294,21 @@ impl DesktopCanvas {
             let store = store.clone();
             chip(t)
                 .id("widgets-edit")
+                .rounded(px(13.))
                 .role(Role::Button)
                 .aria_label("Edit widgets")
+                .tab_index(0)
+                .focus_visible(|s| s.border_color(hsla(t.color.accent_bright)))
                 .cursor_pointer()
                 .hover(chip_hover(t))
                 .tooltip(tooltip("Move, resize, add or hide widgets"))
                 .on_click(move |_, _, cx| store.update(cx, |store, cx| store.set_editing_widgets(true, cx)))
                 .child("Edit")
         };
+        let collapse_store = self.store.clone();
+        let collapse = icon_button(t, "collapse-widgets", glyph::CHEVRON, "Hide widgets", move |_, cx| {
+            collapse_store.update(cx, |store, cx| store.collapse_widgets(true, cx));
+        });
         let waiting = unplaced.into_iter().map(|kind| {
             chip(t)
                 .id(ElementId::Name(format!("waiting-{kind:?}").into()))
@@ -303,16 +318,28 @@ impl DesktopCanvas {
                 .tooltip(tooltip("No room on the canvas: make space, resize a widget or hide one"))
                 .child(format!("{} · no room", kind.title()))
         });
-        let add_chips = hidden.into_iter().map(|kind| {
+        let add_chips = hidden.into_iter().map(|(kind, fits)| {
             let store = store.clone();
             chip(t)
                 .id(ElementId::Name(format!("add-{kind:?}").into()))
-                .role(Role::Button)
-                .aria_label(format!("Add {}", kind.title()))
-                .cursor_pointer()
-                .hover(chip_hover(t))
-                .on_click(move |_, _, cx| {
-                    store.update(cx, |store, cx| store.edit_widgets(cx, |l, c, r| l.show(kind, c, r)));
+                .when(fits, |button| {
+                    button
+                        .role(Role::Button)
+                        .aria_label(format!("Add {}", kind.title()))
+                        .tab_index(0)
+                        .focus_visible(|s| s.border_color(hsla(t.color.accent_bright)))
+                        .cursor_pointer()
+                        .hover(chip_hover(t))
+                        .on_click(move |_, _, cx| {
+                            store.update(cx, |store, cx| store.edit_widgets(cx, |l, c, r| l.show(kind, c, r)));
+                        })
+                })
+                .when(!fits, |button| {
+                    button
+                        .role(Role::Label)
+                        .aria_label(format!("No room for {}", kind.title()))
+                        .opacity(0.55)
+                        .tooltip(tooltip("Resize or hide another widget to make room"))
                 })
                 .child(icon(glyph::ADD, 11., hsla(t.color.text_secondary)))
                 .child(kind.title())
@@ -323,11 +350,7 @@ impl DesktopCanvas {
             .items_center()
             .justify_between()
             .gap(px(8.))
-            .child(div().flex_none().child(eyebrow(
-                t,
-                if editing { "EDIT WIDGETS" } else { "WIDGETS" },
-                t.type_scale.eyebrow,
-            )))
+            .child(crate::theme::section_title(t, glyph::CONTROLS, if editing { "Edit widgets" } else { "Widgets" }))
             .when(editing, |this| {
                 this.child(
                     div()
@@ -342,7 +365,7 @@ impl DesktopCanvas {
                 )
                 .child(div().flex_none().child(done))
             })
-            .when(!editing, |this| this.child(edit))
+            .when(!editing, |this| this.child(div().flex().items_center().gap(px(4.)).child(edit).child(collapse)))
     }
 }
 
@@ -407,12 +430,53 @@ impl Render for DesktopCanvas {
                 let (w, h) = slot.size.pixels(m.widget_cell, m.card_gap);
                 let dragged = DraggedWidget { kind, size: slot.size };
                 let title: SharedString = kind.title().into();
+                let button_id = |action| ElementId::Name(format!("widget-{kind:?}-{action}").into());
+                let store = self.store.clone();
+                let pinned = slot.pinned;
+                let pin = icon_button(
+                    &t,
+                    button_id("pin"),
+                    glyph::LOCK,
+                    if pinned { "Unlock position" } else { "Lock position" },
+                    move |_, cx| {
+                        store.update(cx, |store, cx| store.edit_widgets(cx, |l, c, r| l.toggle_pinned(kind, c, r)));
+                    },
+                )
+                .when(pinned, |b| b.bg(hsla(t.color.accent).opacity(0.23)));
+                let store = self.store.clone();
+                let hide = icon_button(&t, button_id("hide"), glyph::CLOSE, "Hide widget", move |_, cx| {
+                    store.update(cx, |store, cx| store.edit_widgets(cx, |l, _, _| l.hide(kind)));
+                });
+                let resize = kind.footprints().iter().copied().find(|&size| size != slot.size).map(|size| {
+                    let store = self.store.clone();
+                    let fits = layout.can_resize(kind, size, columns, rows);
+                    let label = if fits { format!("Resize to {}", size.label()) } else { "No room to expand".into() };
+                    icon_button(
+                        &t,
+                        button_id("resize"),
+                        if size.span() > slot.size.span() { glyph::FULL_SCREEN } else { glyph::WINDOWED },
+                        label,
+                        move |_, cx| {
+                            if fits {
+                                store.update(cx, |store, cx| {
+                                    store.edit_widgets(cx, |l, c, r| l.resize(kind, size, c, r))
+                                });
+                            }
+                        },
+                    )
+                    .when(!fits, |b| b.opacity(0.4).cursor_default())
+                });
                 frame
                     .rounded(px(m.card_radius))
                     .bg(hsla(t.color.glass_base))
                     .border_1()
-                    .border_dashed()
-                    .border_color(hsla(t.color.hairline_hover))
+                    .border_color(if pinned {
+                        hsla(t.color.accent).opacity(0.55)
+                    } else {
+                        hsla(t.color.hairline_hover)
+                    })
+                    .when(!pinned, |frame| frame.border_dashed())
+                    .hover(|style| style.border_color(hsla(t.color.accent_bright)))
                     .flex()
                     .flex_col()
                     .items_center()
@@ -433,6 +497,7 @@ impl Render for DesktopCanvas {
                     .child(div().text_size(px(t.type_scale.label)).text_color(hsla(t.color.text_secondary)).child(
                         if slot.pinned { format!("{} · pinned", slot.size.label()) } else { slot.size.label().into() },
                     ))
+                    .child(div().mt(px(6.)).flex().gap(px(5.)).items_center().child(pin).children(resize).child(hide))
                     .into_any_element()
             } else {
                 let view = self.views.iter().find(|(k, _)| *k == kind).map(|(_, view)| view.clone());
@@ -480,7 +545,12 @@ impl Render for DesktopCanvas {
             .filter(|w| !w.hidden && !slots.iter().any(|s| s.kind == w.kind))
             .map(|w| w.kind)
             .collect();
-        let header = self.header(&t, editing, layout.hidden(), unplaced);
+        let hidden = if editing {
+            layout.hidden().into_iter().map(|kind| (kind, layout.clone().show(kind, columns, rows))).collect()
+        } else {
+            Vec::new()
+        };
+        let header = self.header(&t, editing, hidden, unplaced);
         let _ = window;
         div()
             .id("widget-canvas")
@@ -530,6 +600,8 @@ impl Render for DesktopCanvas {
 // Clock (small or medium) ------------------------------------------------------------------------------------------
 
 pub struct ClockWidget {
+    calendar: bool,
+    month: clock::Month,
     store: Entity<Store>,
     now: Minute,
     date: SharedString,
@@ -546,7 +618,11 @@ impl ClockWidget {
                 let refreshed = this.update(cx, |this, cx| {
                     let now = now_minute();
                     let date: SharedString = win32::localized_date().into();
-                    if now != this.now || date != this.date {
+                    let month = win32::local_month();
+                    let format = win32::uses_24_hour_clock();
+                    if now != this.now || date != this.date || month != this.month || format != this.twenty_four_hour {
+                        this.month = month;
+                        this.twenty_four_hour = format;
                         this.now = now;
                         this.date = date;
                         cx.notify();
@@ -568,6 +644,8 @@ impl ClockWidget {
         Self {
             store,
             now: now_minute(),
+            calendar: false,
+            month: win32::local_month(),
             date: win32::localized_date().into(),
             twenty_four_hour: win32::uses_24_hour_clock(),
             _tick: tick,
@@ -581,9 +659,10 @@ impl Render for ClockWidget {
         let t = theme(cx);
         let medium =
             self.store.read(cx).state.widgets.get(WidgetKind::Clock).is_some_and(|w| w.size == Footprint::Medium);
+        let clock_size = if medium { t.type_scale.clock } else { t.type_scale.clock.min(29.) };
         let time = mono(&t)
-            .text_size(px(t.type_scale.clock))
-            .line_height(px(t.type_scale.clock * 1.1))
+            .text_size(px(clock_size))
+            .line_height(px(clock_size * 1.1))
             .font_weight(FontWeight::MEDIUM)
             .text_color(hsla(t.color.text_primary))
             .child(clock::format_clock(self.now, self.twenty_four_hour));
@@ -594,9 +673,70 @@ impl Render for ClockWidget {
             .font_weight(FontWeight::MEDIUM)
             .text_color(hsla(t.color.text_body))
             .child(self.date.clone());
-        card(&t, Hue::Accent)
-            .justify_between()
-            .child(eyebrow(&t, clock::eyebrow(self.now), t.type_scale.eyebrow))
+        let month = self.month;
+        let label = if self.calendar { "Show clock" } else { "Show this month" };
+        let face = card(&t, Hue::Accent)
+            .id("clock-face")
+            .role(Role::Button)
+            .tab_index(0)
+            .aria_label(format!("{}, {}. {label}", self.date, clock::format_clock(self.now, self.twenty_four_hour)))
+            .focus_visible(|s| s.border_color(hsla(t.color.accent_bright)))
+            .cursor_pointer()
+            .tooltip(tooltip(label))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.calendar = !this.calendar;
+                cx.notify();
+            }));
+        if self.calendar {
+            let days = ["M", "T", "W", "T", "F", "S", "S"];
+            return face
+                .p(px(9.))
+                .gap(px(2.))
+                .child(
+                    div()
+                        .flex()
+                        .justify_between()
+                        .items_center()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!("{:04} / {:02}", month.year, month.month))
+                        .child(icon(glyph::CHEVRON, 12., hsla(t.color.text_secondary))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .text_size(px(10.))
+                        .text_color(hsla(t.color.text_secondary))
+                        .children(days.map(|d| div().flex_1().text_center().child(d))),
+                )
+                .children((0..month.weeks()).map(|row| {
+                    div().flex().flex_1().min_h_0().children((0..7).map(|column| {
+                        let day = (row * 7 + column + 1).saturating_sub(month.first);
+                        div()
+                            .flex_1()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(11.))
+                            .when(day == month.today, |cell| {
+                                cell.rounded(px(6.))
+                                    .bg(hsla(t.color.accent).opacity(0.26))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(hsla(t.color.accent_bright))
+                            })
+                            .when((1..=month.days).contains(&day), |cell| cell.child(day.to_string()))
+                    }))
+                }));
+        }
+        face.justify_between()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(eyebrow(&t, clock::eyebrow(self.now), t.type_scale.eyebrow))
+                    .child(icon(glyph::CHEVRON, 13., hsla(t.color.text_secondary))),
+            )
             .child(
                 div()
                     .flex()
@@ -604,6 +744,15 @@ impl Render for ClockWidget {
                     .when(!medium, |this| this.flex_col().gap(px(2.)))
                     .child(time)
                     .child(date),
+            )
+            .child(
+                div().h(px(3.)).w_full().rounded_full().bg(hsla(t.color.hairline)).child(
+                    div()
+                        .h_full()
+                        .rounded_full()
+                        .bg(hsla(t.color.accent))
+                        .w(gpui::relative(self.now as f32 / clock::DAY as f32)),
+                ),
             )
     }
 }
@@ -827,7 +976,7 @@ impl Render for QuickLaunchWidget {
                 .aria_label(app.name.clone())
                 .aria_description("Open app")
                 .w(gpui::relative(0.25))
-                .h(px(76.))
+                .h(px(68.))
                 .flex()
                 .flex_col()
                 .items_center()
