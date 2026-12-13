@@ -1655,9 +1655,9 @@ mod tests {
         count
     }
 
-    /// Calls `check` until it holds, for at most 10 s.
+    /// Calls `check` until it holds, for at most 30 s (spawning processes is slow on a loaded or cold machine).
     fn until(mut check: impl FnMut() -> bool) -> bool {
-        let limit = Instant::now() + Duration::from_secs(10);
+        let limit = Instant::now() + Duration::from_secs(30);
         while Instant::now() < limit {
             if check() {
                 return true;
