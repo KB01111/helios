@@ -8,13 +8,13 @@
 //! and right clusters each on a pill of the island's glass, height, radius and shape, and the island itself in the
 //! middle where the clock was (the closed island shows the time).
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Animation, AnimationExt, AnyView, App, AppContext, Context, ElementId, Entity, FocusHandle, FontWeight,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, Role, SharedString,
-    StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Task, Window, div, ease_out_quint, px,
+    AnyView, App, AppContext, Context, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
+    Subscription, Task, Window, div, px,
 };
 use helios_ipc::shell::ShellMode;
 
@@ -26,6 +26,7 @@ use super::tray::TrayIsland;
 use super::widgets::{MenuItem, MenuState, render_menu, tab_key, tooltip};
 use super::{now_minute, until_next_minute};
 use crate::clock::{self, Minute};
+use crate::glide::Glide;
 use crate::pixelperch::{self, Shape};
 use crate::quick::{self, Battery};
 use crate::store::{Store, StoreEvent};
@@ -60,9 +61,8 @@ pub struct TopBar {
     control_center_trigger: FocusHandle,
     /// One per mode tab. Only the selected tab is a Tab stop; the arrow keys move between them.
     mode_focus: [FocusHandle; 3],
-    /// The segment the indicator slides from, and a counter that restarts the slide animation.
-    from_index: usize,
-    transition: u64,
+    /// Position in segments so a reversal starts at the currently painted position.
+    indicator: Glide,
     now: Minute,
     date: SharedString,
     twenty_four_hour: bool,
@@ -82,7 +82,8 @@ impl TopBar {
             cx.observe(&control_center, |_, _, cx| cx.notify()),
             cx.subscribe(&store, |this, store, event, cx| match event {
                 StoreEvent::Mode => {
-                    this.transition += 1;
+                    let target = index_of(store.read(cx).state.mode) as f32;
+                    this.indicator.retarget(target, SLIDE, win32::animations_enabled(), Instant::now());
                     cx.notify();
                 }
                 StoreEvent::Drawer if store.read(cx).drawer.is_some() && this.menu.take().is_some() => cx.notify(),
@@ -128,8 +129,7 @@ impl TopBar {
             control_center_trigger,
             mode_focus: std::array::from_fn(|_| cx.focus_handle()),
             store,
-            from_index,
-            transition: 0,
+            indicator: Glide::at(from_index as f32, Instant::now()),
             now: now_minute(),
             date: win32::localized_date().into(),
             twenty_four_hour: win32::uses_24_hour_clock(),
@@ -145,18 +145,16 @@ impl TopBar {
         cx.notify();
     }
 
-    fn modes(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn modes(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = bar_theme(cx);
         let mode = self.store.read(cx).state.mode;
         let to = index_of(mode);
-        let from = std::mem::replace(&mut self.from_index, to);
-        let (from_x, to_x) = (from as f32 * SEGMENT_WIDTH, to as f32 * SEGMENT_WIDTH);
+        let (position, moving) = self.indicator.sample(Instant::now());
+        if moving {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
         let indicator =
-            active_pill(&t).absolute().top(px(2.)).h(px(22.)).w(px(SEGMENT_WIDTH)).left(px(to_x)).with_animation(
-                ElementId::NamedInteger("mode-indicator".into(), self.transition),
-                Animation::new(if from == to { Duration::from_millis(1) } else { SLIDE }).with_easing(ease_out_quint()),
-                move |this, delta| this.left(px(from_x + (to_x - from_x) * delta)),
-            );
+            active_pill(&t).absolute().top(px(2.)).h(px(22.)).w(px(SEGMENT_WIDTH)).left(px(position * SEGMENT_WIDTH));
         let focus_ring = hsla(t.color.accent_bright);
         let segments = MODES.iter().enumerate().map(|(index, (segment_mode, label))| {
             let active = index == to;
@@ -486,7 +484,7 @@ impl Render for TopBar {
             14.,
             hsla(t.color.text_body),
         ));
-        let modes = self.modes(cx).into_any_element();
+        let modes = self.modes(window, cx).into_any_element();
         let status = self.status(cx).into_any_element();
         let right = div()
             .flex()

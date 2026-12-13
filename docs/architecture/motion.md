@@ -2,6 +2,8 @@
 
 Helios borrows five animation features from the [WinUI 3 Gallery](https://github.com/microsoft/WinUI-Gallery) and fits each one to an existing part of the shell. Everything respects Windows' **Animation effects** setting and **Settings → Motion** in Helios, and nothing runs while a game has the foreground.
 
+The hub moves each incoming page as one surface. At normal speed, Fade takes 150 ms, Slide travels 12 logical pixels in 180 ms, and Zoom changes scale by 0.6% over 200 ms. Game details use a vertical slide or a slightly deeper zoom. Back navigation reverses the direction. Settings pages follow the navigation rail by 8 logical pixels or fade in place. The command palette and Control Center settle in 160–170 ms.
+
 | Gallery page | What Helios uses | Where |
 | --- | --- | --- |
 | `EasingFunction` | Composition easing functions: Back, Bounce, Elastic, Exponential and Sine, plus Fluent's cubic Bézier curve | `Motion.CurveFunction` and **Settings → Motion → Motion curve**, with a preview that plays the chosen curve. Every arrival animated through `Motion.EaseOut` follows it: page and card entrances, the switcher ring, tiles, frames. Fades, exits and the backdrop use `Motion.Decelerate` and `Motion.EaseIn`, so a bouncy curve never makes text flicker or the wallpaper wobble. |

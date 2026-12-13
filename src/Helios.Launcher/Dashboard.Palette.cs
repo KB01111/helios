@@ -67,9 +67,9 @@ public sealed partial class Dashboard
         RecedeDesktop(true);
         PaletteQuery.Text = string.Empty;
         PlayMenuSound(MenuCue.Open);
-        Motion.Enter(PaletteLayer, Vector3.Zero, 200);
+        Motion.Enter(PaletteLayer, Vector3.Zero, 160);
         if (AnimationsEnabled)
-            Motion.Enter(PaletteCard, new Vector3(0, -14, 0), 300, fromOpacity: 0, fromScale: .97f);
+            Motion.Enter(PaletteCard, new Vector3(0, -6, 0), 160, fromOpacity: .5f);
         PaletteQuery.Focus(FocusState.Programmatic);
         _ = RunPaletteSearchAsync(string.Empty);
         if (_lifecycle.Policy.AllowPlugins)
@@ -95,8 +95,8 @@ public sealed partial class Dashboard
         if (animated)
         {
             _paletteClosing = true;
-            Motion.Exit(PaletteCard, new Vector3(0, -10, 0), 160, () => { });
-            Motion.Exit(PaletteLayer, Vector3.Zero, 180, Done);
+            Motion.Exit(PaletteCard, new Vector3(0, -4, 0), 120, () => { });
+            Motion.Exit(PaletteLayer, Vector3.Zero, 130, Done);
         }
         else
         {

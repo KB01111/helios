@@ -109,46 +109,23 @@ public sealed partial class Dashboard
         _ => 3,
     };
 
-    /// <summary>
-    /// The screen entrance, per Settings > Motion > Screen transitions. Zoom (the default) lets screens rise out of the
-    /// background with a little depth, the way a console home does; opening a game pushes in, going back pulls out.
-    /// Slide moves the way you navigated, and Fade is a plain crossfade.
-    /// </summary>
+    // Move each page as a unit. Tile stagger is reserved for startup and changes within the library.
     private void AnimateIn(FrameworkElement pane, Screen from, Screen to)
     {
         if (!AnimationsEnabled)
             return;
+        var (x, y, scale, duration) = DesktopFeel.ViewEntrance(_preferences.Transition,
+            TabOrder(to) >= TabOrder(from), from == Screen.Details || to == Screen.Details);
+        var offset = new Vector3(x, y, 0);
         if (ReferenceEquals(pane, DesktopArea))
         {
-            // The desktop container's Opacity, Scale and CenterPoint belong to RecedeDesktop's implicit transitions;
-            // animating it here would fight them and leave it receding around the wrong point. Move its contents.
-            AnimateDesktopEntrance(from);
-            StaggerTiles(to, 70);
+            // RecedeDesktop owns the container's opacity and scale.
+            AnimateDesktopEntrance(offset, scale, duration);
             return;
         }
-        bool forward = TabOrder(to) >= TabOrder(from);
-        switch (_preferences.Transition)
-        {
-            case TransitionStyle.Fade:
-                Motion.Enter(pane, Vector3.Zero, 360);
-                break;
-            case TransitionStyle.Slide:
-                if (to == Screen.Details)
-                    Motion.Enter(pane, new Vector3(0, 30, 0), 520, fromScale: .985f);
-                else
-                    Motion.Enter(pane, from == Screen.Details ? new Vector3(-36, 0, 0) : new Vector3(forward ? 52 : -52, 0, 0), 480);
-                break;
-            default:
-                // Scale around the top of the visible area so the content near the eye moves least.
-                pane.CenterPoint = new Vector3((float)Math.Max(Body.ActualWidth, 1) / 2 - 40, (float)Math.Min(_size.Height * .3, 320), 0);
-                float depth = to == Screen.Details ? .94f : from == Screen.Details ? 1.04f : forward ? .965f : 1.03f;
-                Motion.Enter(pane, new Vector3(0, to == Screen.Details ? 18 : 0, 0), 560, fromScale: depth);
-                // The backdrop answers with a small push of its own.
-                if (to == Screen.Details || from == Screen.Details)
-                    Motion.Settle(BackdropHost, to == Screen.Details ? 1.035f : .985f, 900);
-                break;
-        }
-        StaggerTiles(to, 70);
+        if (scale != 1)
+            pane.CenterPoint = new Vector3((float)Math.Max(Body.ActualWidth, 1) / 2 - 40, (float)Math.Min(_size.Height * .3, 320), 0);
+        Motion.Enter(pane, offset, duration, fromScale: scale);
     }
 
     /// <summary>Shelves and grids settle in tile by tile.</summary>

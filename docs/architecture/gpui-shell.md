@@ -128,7 +128,7 @@ GPUI is the way in to what you do every day; only deep settings start the WinUI 
   and is remembered as `workspace` in `shell-state.json`. Desktop goes back to the pins.
 - **Switching workspaces** (`glide.rs`, `views/dock.rs`, `views/apps.rs`). The tiles and the dock's label change at
   once; focus and content never wait for motion. The selected desktop's capsule glides to its new dot and the grid
-  slides 24 px in from the side it moved toward, both in 160 ms on the dock's decelerating curve. A switch during
+  slides 12 px in from the side it moved toward, both in 160 ms on the dock's decelerating curve. A switch during
   the motion continues from where it is (`Glide::retarget`, `Glide::kick`), so quick switches back and forth never
   queue. With Animation effects off the state changes in place. The dots keep fixed 24 px targets and the label a
   fixed width, so hovering or focusing a dot (which names it there) never moves the dock. The selected desktop is a
@@ -474,7 +474,7 @@ palette and Quick Access hand off to Windows-owned surfaces rather than imitatin
 ## Layout rules
 
 - **Margins:** 24 px at the sides and 20 px at the top.
-- **Top bar:** one 32 px Layer 1 glass rail across the full width. Left: the Helios menu and the Work / Play / Games pills (the indicator slides in 180 ms). Center: the clock and date in mono figures. Right: the performance readout when shown, the status cluster (network, sound, battery) that opens the Control Center, and Power.
+- **Top bar:** one 32 px Layer 1 glass rail across the full width. Left: the Helios menu and the Work / Play / Games pills (the indicator glides for 180 ms and reverses from its current position on rapid switches). Center: the clock and date in mono figures. Right: the performance readout when shown, the status cluster (network, sound, battery) that opens the Control Center, and Power.
 - **Control Center** (`views/control_center.rs`, system side in `quick.rs`): Wi-Fi, a Bluetooth toggle (WinRT `Windows.Devices.Radios`), the Helios window mode and G-Helper on ASUS laptops (found running, from a Start menu shortcut or in the usual folders; opened from its own folder so a tray copy shows its window). Sound (Core Audio endpoint volume and mute) and brightness (WMI, built-in panels only) sliders, and links into Windows Settings. Values are read on worker threads each time it opens. Every tile, slider and link is a focus stop: Tab and Shift+Tab cycle inside the panel, arrows move between controls and change a focused slider by one 5 % segment (Page Up/Down four, Home/End off/full), Enter or Space presses a tile, and Escape closes it and returns focus to where it was (or to the app Quick Access was summoned from). Opened from the dock it focuses the first tile; from Quick Access's Sound command, the volume slider.
 - **Dock:** a floating Layer 1 glass pill with the popover radius (16 px), running dots under open apps (the focused one in the accent), and restrained magnification (at most 1.18× with a 3 px lift on the artwork, one shared 160 ms motion for the whole row, click targets fixed).
 - **Body:** the desktop icons on the left; the widget canvas on the right, as many whole 164 px cells (12 px gaps) as fit about a third of the width and the height above the dock.

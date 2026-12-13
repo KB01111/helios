@@ -18,6 +18,14 @@
     <AppxPackageSigningEnabled>false</AppxPackageSigningEnabled>
   </PropertyGroup>
 
+  <!-- Unpackaged self-contained WinUI needs a main index containing the runtime's XAML resources.
+       Keep the PRI input lists and generated index separate from framework-dependent and MSIX builds. -->
+  <PropertyGroup Condition="'$(WindowsPackageType)' == 'None' and '$(WindowsAppSDKSelfContained)' == 'true'">
+    <ProjectPriFileName>resources.pri</ProjectPriFileName>
+    <IntermediateOutputPath Condition="'$(IntermediateOutputPath)' == ''">$(BaseIntermediateOutputPath)unpackaged\$(Platform)\$(Configuration)\</IntermediateOutputPath>
+    <OutputPath Condition="'$(OutputPath)' == ''">bin\unpackaged\$(Platform)\$(Configuration)\</OutputPath>
+  </PropertyGroup>
+
   <ItemGroup>
     <Content Include="Assets\SplashScreen.scale-200.png" />
     <Content Include="Assets\LockScreenLogo.scale-200.png" />
