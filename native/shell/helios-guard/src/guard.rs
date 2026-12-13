@@ -874,7 +874,7 @@ pub fn recover(
     if !quiet {
         let (text, icon) = match outcome {
             Recovery::Incomplete => (
-                "Helios could not fully restore the Windows taskbar because Explorer is not responding. Sign out and \
+                "Helios could not fully restore the Windows taskbar. Sign out and \
                  back in, or run Helios Recovery again in a moment."
                     .to_string(),
                 MB_ICONWARNING,
@@ -917,6 +917,11 @@ fn restore_legacy_pixelperch(marker: &Path, log: &dyn Fn(&str)) -> bool {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return true,
         Err(error) => {
             log(&format!("cannot read the old PixelPerch taskbar marker: {error}"));
+            if show_taskbars() {
+                log("taskbars are visible; the original auto-hide state is unknown, so the marker was kept");
+            } else {
+                log("could not verify taskbar visibility; the marker was kept");
+            }
             return false;
         }
     };

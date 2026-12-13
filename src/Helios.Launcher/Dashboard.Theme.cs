@@ -52,6 +52,7 @@ public sealed partial class Dashboard
             return;
         // Read it whether or not the shell is showing: the dock's selected pill picks its brushes from it.
         ReadContrastSettings();
+        RenderCalendar(DateTime.Now, rebuild: true);
         RenderWorkspaces();
         // These copy theme brushes when they are drawn, so they are redrawn for the new contrast theme.
         UpdateTabColors();

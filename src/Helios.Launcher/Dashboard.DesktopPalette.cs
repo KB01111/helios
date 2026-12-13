@@ -33,7 +33,11 @@ public sealed partial class Dashboard
             Status.Text = $"Could not save {palette.Name} to theme.json; Helios Desktop and the hub keep their current theme.";
             return;
         }
-        AdoptDesktopPalette(out _);
+        if (!AdoptDesktopPalette(out _))
+        {
+            Status.Text = $"Could not load {palette.Name} from theme.json; the hub is keeping its current theme.";
+            return;
+        }
         PlayMenuSound(MenuCue.Confirm);
         if (_shellLink is { IsConnected: true } link)
             _ = SendToShellAsync(link.SendThemeChangedAsync);

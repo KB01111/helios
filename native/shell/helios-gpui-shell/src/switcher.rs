@@ -94,16 +94,26 @@ impl Session {
         self.selected = (self.selected + if backward { len - 1 } else { 1 }) % len;
     }
 
-    fn prune(&mut self) -> bool {
+    // If selection disappears, choose its neighbor in the surviving list.
+    fn prune(&mut self, backward: bool) -> (bool, bool) {
         let previous = self.windows.len();
-        let selected = id(&self.windows[self.selected]);
-        self.windows.retain(|window| window.live_handle().is_some());
-        self.selected = self
-            .windows
-            .iter()
-            .position(|window| id(window) == selected)
-            .unwrap_or(self.selected.min(self.windows.len().saturating_sub(1)));
-        previous != self.windows.len()
+        let mut index = 0;
+        let mut before = 0;
+        let mut selected_survived = false;
+        self.windows.retain(|window| {
+            let eligible = window.switchable();
+            if eligible && index < self.selected {
+                before += 1;
+            } else if index == self.selected {
+                selected_survived = eligible;
+            }
+            index += 1;
+            eligible
+        });
+        let len = self.windows.len();
+        self.selected =
+            if selected_survived || len == 0 { before } else { (before + if backward { len - 1 } else { 0 }) % len };
+        (previous != len, selected_survived)
     }
 }
 
@@ -130,6 +140,7 @@ struct Switcher {
     popup: WindowHandle<SwitcherView>,
     gate: Arc<Gate>,
     session: Option<Session>,
+    cancelled_through: u64,
     handoff: Option<FocusHandoff>,
     _hook: Hook,
     _subscriptions: Vec<Subscription>,
@@ -186,6 +197,7 @@ fn install(store: &Entity<Store>, cx: &mut App) -> anyhow::Result<()> {
             popup,
             gate,
             session: None,
+            cancelled_through: 0,
             handoff: None,
             _hook: hook,
             _subscriptions: vec![setting, display, theme],
@@ -241,6 +253,9 @@ pub fn suspend(cx: &mut App) {
 
 fn suspend_session(cx: &mut App) {
     cx.update_global::<Switcher, _>(|switcher, cx| {
+        // A tap can already have cleared active while its Start and Commit are still queued.
+        switcher.cancelled_through = switcher.gate.latest.load(SeqCst);
+        switcher.gate.abandon(switcher.cancelled_through);
         switcher.handoff = None;
         switcher.hide(cx);
     });
@@ -273,6 +288,10 @@ impl Switcher {
     }
 
     fn handle(&mut self, id: u64, event: Gesture, cx: &mut App) {
+        if id <= self.cancelled_through {
+            self.gate.abandon(id);
+            return;
+        }
         if let Gesture::Start { origin: observed_origin, backward } = event {
             self.hide(cx);
             let handoff = self.handoff.take();
@@ -316,9 +335,11 @@ impl Switcher {
         match event {
             Gesture::Start { .. } => unreachable!(),
             Gesture::Step { backward } => {
-                session.prune();
+                let (_, selected_survived) = session.prune(backward);
                 if session.windows.iter().any(|window| !window.focused) {
-                    session.step(backward);
+                    if selected_survived {
+                        session.step(backward);
+                    }
                     if session.displayed || session.opening.elapsed() >= SHOW_DELAY {
                         self.draw(cx);
                     }
@@ -349,11 +370,18 @@ impl Switcher {
         if self.gate.active.load(SeqCst) != id {
             return false; // Key-up or Enter queued the commit already.
         }
-        if !self.gate.owns_input() || !valid_origin(session.origin) || !switcher_keys::down(VK_MENU) {
+        if !self.gate.owns_input() || !valid_origin(session.origin) {
             self.hide(cx);
             return false;
         }
-        let changed = session.prune();
+        if !switcher_keys::down(VK_MENU) {
+            // The hook may have queued a commit since the first active check.
+            if self.gate.active.load(SeqCst) == id {
+                self.hide(cx);
+            }
+            return false;
+        }
+        let (changed, _) = session.prune(false);
         if !session.windows.iter().any(|window| !window.focused) {
             self.hide(cx);
             return false;

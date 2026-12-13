@@ -522,7 +522,8 @@
                                             <Grid ColumnSpacing="14">
                                                 <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                                                 <TextBlock x:Name="CalendarDay" FontSize="46" FontWeight="SemiBold" LineHeight="48" CharacterSpacing="-20"
-                                                           VerticalAlignment="Center" OpticalMarginAlignment="TrimSideBearings" />
+                                                           VerticalAlignment="Center" OpticalMarginAlignment="TrimSideBearings"
+                                                           Foreground="{ThemeResource HeliosTextPrimary}" />
                                                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
                                                     <TextBlock x:Name="CalendarWeekday" FontSize="16" FontWeight="SemiBold"
                                                                Foreground="{ThemeResource HeliosTextPrimary}" />
