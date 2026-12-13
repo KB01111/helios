@@ -105,7 +105,11 @@ pub struct ShellState {
     /// `HH:MM`, the end of the Good night timeline.
     pub wake: String,
     /// The desktop widgets: which show, where, and at what footprint.
+    #[serde(default)]
     pub widgets: WidgetLayout,
+    /// Missing in existing profiles, which keep showing their desktop pins.
+    #[serde(default)]
+    pub hide_work_shortcuts: bool,
     /// What the desktop draws under everything: the Blue Space sky or the Windows wallpaper.
     pub wallpaper: WallpaperSource,
     /// The system-wide Quick Access shortcut in GPUI's form (`alt-space`, `ctrl-shift-k`); empty disables the
@@ -167,7 +171,8 @@ impl Default for ShellState {
             dock_apps: Vec::new(),
             dock: DockPreferences::default(),
             wake: "07:00".into(),
-            widgets: WidgetLayout::default(),
+            widgets: WidgetLayout::calm(),
+            hide_work_shortcuts: true,
             wallpaper: WallpaperSource::default(),
             quick_access_shortcut: crate::hotkey::DEFAULT.into(),
             win_key: crate::winkey::WinKeyMode::default(),
@@ -198,6 +203,10 @@ impl ShellState {
         let pin = self.dock_apps.remove(from);
         self.dock_apps.insert(to, pin);
         true
+    }
+
+    pub fn show_grid(&self) -> bool {
+        self.mode != ShellMode::Work || !self.hide_work_shortcuts || self.workspace.is_some()
     }
 
     #[cfg(test)]
@@ -239,7 +248,9 @@ impl ShellState {
     ///   copy of them. The crash restart's minimum uptime keeps a crash that this leaves in place from looping.
     pub fn safe_start(&mut self, path: &Path) -> SafeStart {
         let aside = path.with_extension("before-restart.json");
-        if self.wallpaper == WallpaperSource::default() && self.widgets == WidgetLayout::default() {
+        if self.wallpaper == WallpaperSource::default()
+            && (self.widgets == WidgetLayout::default() || self.widgets == WidgetLayout::calm())
+        {
             return if aside.exists() { SafeStart::Kept(aside) } else { SafeStart::Reset };
         }
         match std::fs::copy(path, &aside) {
@@ -249,7 +260,9 @@ impl ShellState {
             Err(error) => return SafeStart::NotKept(error),
         }
         self.wallpaper = WallpaperSource::default();
-        self.widgets = WidgetLayout::default();
+        if self.widgets != WidgetLayout::calm() {
+            self.widgets = WidgetLayout::default();
+        }
         if aside.exists() { SafeStart::Kept(aside) } else { SafeStart::Reset }
     }
 
@@ -470,6 +483,67 @@ mod tests {
         assert!(state.unpin_folder("c:/"));
         assert!(state.pin_folder("D://"));
         assert_eq!(state.pinned_folders, ["D:/"]);
+    }
+
+    #[test]
+    fn new_work_desktop_keeps_pins_available_and_workspaces_visible() {
+        use crate::widget_grid::{Footprint, WidgetKind};
+        let dir = scratch("calm");
+        let path = dir.join(FILE_NAME);
+        let mut state = ShellState::load(&path);
+        assert!(!state.show_grid());
+        assert!(state.widgets.automatic());
+        let slots = state.widgets.arrange(4, 3);
+        assert_eq!(slots.len(), 2);
+        for kind in [WidgetKind::Projects, WidgetKind::Telemetry] {
+            assert!(slots.iter().any(|s| s.kind == kind && s.size == Footprint::Medium && s.column == 2));
+        }
+        state.toggle_app("editor");
+        state.save(&path).unwrap();
+        assert_eq!(ShellState::load(&path), state);
+        for mode in [ShellMode::Play, ShellMode::Games] {
+            state.mode = mode;
+            assert!(state.show_grid());
+        }
+        state.mode = ShellMode::Work;
+        state.workspace = Some("code".into());
+        assert!(state.show_grid());
+        state.workspace = None;
+        state.hide_work_shortcuts = false;
+        state.save(&path).unwrap();
+        let restored = ShellState::load(&path);
+        assert!(restored.show_grid());
+        assert_eq!(restored.pinned_apps.unwrap(), ["editor"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn existing_profiles_keep_shortcuts_and_widget_layout_across_restart() {
+        let dir = scratch("saved-layout");
+        let path = dir.join(FILE_NAME);
+        std::fs::write(&path, "{}").unwrap();
+        let legacy = ShellState::load(&path);
+        assert!(legacy.show_grid());
+        assert_eq!(legacy.widgets, WidgetLayout::default());
+        for automatic in [false, true] {
+            let mut json = serde_json::to_value(&legacy).unwrap();
+            json.as_object_mut().unwrap().remove("hideWorkShortcuts");
+            json["widgets"]["automatic"] = automatic.into();
+            let clock = &mut json["widgets"]["widgets"][0];
+            clock["pinned"] = true.into();
+            clock["column"] = 2.into();
+            clock["row"] = 4.into();
+            clock["size"] = "medium".into();
+            let original = serde_json::to_string(&json).unwrap();
+            std::fs::write(&path, &original).unwrap();
+            let loaded = ShellState::load(&path);
+            assert!(loaded.show_grid());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+            assert_eq!(serde_json::to_value(&loaded.widgets).unwrap(), json["widgets"]);
+            loaded.save(&path).unwrap();
+            assert_eq!(ShellState::load(&path), loaded);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

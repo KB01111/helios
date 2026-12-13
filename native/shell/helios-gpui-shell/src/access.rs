@@ -37,6 +37,7 @@ pub struct System {
     pub transparency: bool,
     /// Settings > Accessibility > Text size, 1.0 to 2.25.
     pub text_scale: f32,
+    pub transparency: bool,
 }
 
 impl Default for System {
@@ -228,6 +229,14 @@ mod tests {
         hotlight: 0x00009F,
         gray_text: 0x600000,
     };
+
+    #[test]
+    fn disabled_transparency_keeps_cards_and_launcher_opaque() {
+        let t = adapt(Theme::default(), &System { transparency: false, ..Default::default() });
+        for color in [t.color.glass_base, t.color.glass_elevated, t.color.tile_rest] {
+            assert_eq!(color.alpha(), 1.);
+        }
+    }
 
     #[test]
     fn the_default_system_changes_nothing() {

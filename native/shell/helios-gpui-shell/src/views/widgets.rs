@@ -133,7 +133,11 @@ pub fn render_menu(
             } else {
                 hsla(t.color.text_secondary).opacity(0.6)
             })
-            .when(item.enabled && selected == Some(index), |row| row.bg(hsla(t.color.accent).opacity(0.18)))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .when(item.enabled && selected == Some(index), |row| {
+                row.bg(hsla(t.color.accent).opacity(0.18)).border_color(hsla(t.color.accent_bright))
+            })
             .when_enabled(item.enabled, hsla(t.color.accent).opacity(0.22))
             .when(item.enabled, |row| {
                 let action = item.action.clone();

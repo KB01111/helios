@@ -230,6 +230,7 @@ pub struct Dock {
     /// The desktop under the pointer, named in the label while hovered.
     peek: Option<usize>,
     desktop_focus: Vec<FocusHandle>,
+    pub(super) launcher_focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -314,6 +315,7 @@ impl Dock {
             marker_at: None,
             peek: None,
             desktop_focus: Vec::new(),
+            launcher_focus: cx.focus_handle().tab_stop(true),
             _subscriptions: subscriptions,
         }
     }
@@ -719,7 +721,7 @@ impl Render for Dock {
             .aria_keyshortcuts("Control+Space")
             // Would also name the drawer with aria-controls, which gpui-fast 0.1.20 lacks (see gpui-shell.md).
             .aria_expanded(drawer_open)
-            .tab_index(0)
+            .track_focus(&self.launcher_focus)
             .size(px(40.))
             .flex_none()
             .flex()
@@ -739,12 +741,7 @@ impl Render for Dock {
                 }
             })
             .tooltip(tooltip("All apps (Ctrl+Space)"))
-            .on_click(move |_, _, cx| {
-                launcher_store.update(cx, |s, cx| {
-                    let next = if s.drawer.is_some() { None } else { Some(Default::default()) };
-                    s.set_drawer(next, cx)
-                })
-            })
+            .on_click(move |_, _, cx| launcher_store.update(cx, |s, cx| s.set_drawer(s.drawer.is_none(), cx)))
             .child(icon(glyph::LOGO, 20., if drawer_open { accent_bright } else { rest_mark }));
 
         let (desktops, marker_moving) =
@@ -891,7 +888,7 @@ impl Render for Dock {
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(text)
                 .hover(move |s| s.bg(gpui::white().opacity(0.06)).text_color(lit))
-                .on_click(move |_, _, cx| pin_store.update(cx, |s, cx| s.set_drawer(Some(Default::default()), cx)))
+                .on_click(move |_, _, cx| pin_store.update(cx, |s, cx| s.set_drawer(true, cx)))
                 .child(icon(glyph::ADD, 14., text))
                 .child("Pin apps")
         });

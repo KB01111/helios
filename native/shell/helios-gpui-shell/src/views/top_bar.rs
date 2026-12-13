@@ -79,6 +79,14 @@ impl TopBar {
                 }
                 StoreEvent::Drawer if store.read(cx).drawer.is_some() && this.menu.take().is_some() => cx.notify(),
                 StoreEvent::Windowed | StoreEvent::Telemetry | StoreEvent::Hub => cx.notify(),
+                StoreEvent::Workspace
+                | StoreEvent::Widgets
+                | StoreEvent::WidgetVisibility
+                | StoreEvent::ShortcutVisibility
+                    if this.menu.is_some() =>
+                {
+                    cx.notify()
+                }
                 StoreEvent::Power => {
                     let battery = store.read(cx).battery;
                     if battery != this.battery {
@@ -368,12 +376,32 @@ impl TopBar {
                     Some(shortcut) => format!("Quick Access ({shortcut})"),
                     None => "Quick Access".to_string(),
                 };
-                vec![
+                let mut items = vec![
                     MenuItem::new(quick_label, move |_, cx| quick.update(cx, |store, cx| store.set_palette(true, cx))),
                     MenuItem::new("Helios Settings…", move |_, cx| {
                         settings.update(cx, |store, cx| store.open_settings(None, cx));
                     }),
                     MenuItem::new("Home", move |_, cx| home.update(cx, |store, cx| store.reset_view(cx))),
+                ];
+                let state = &store.read(cx).state;
+                if state.mode == ShellMode::Work && state.workspace.is_none() {
+                    let shortcuts = store.clone();
+                    items.push(MenuItem::new(
+                        if state.hide_work_shortcuts { "Show desktop shortcuts" } else { "Hide desktop shortcuts" },
+                        move |_, cx| shortcuts.update(cx, |store, cx| store.toggle_work_shortcuts(cx)),
+                    ));
+                }
+                let collapsed = store.read(cx).widgets_collapsed;
+                let editing = store.read(cx).editing_widgets;
+                let widgets = store.clone();
+                let edit = store.clone();
+                items.extend([
+                    MenuItem::new(if collapsed { "Show widgets" } else { "Hide widgets" }, move |_, cx| {
+                        widgets.update(cx, |store, cx| store.collapse_widgets(!collapsed, cx));
+                    }),
+                    MenuItem::new(if editing { "Done editing widgets" } else { "Edit widgets" }, move |_, cx| {
+                        edit.update(cx, |store, cx| store.set_editing_widgets(!editing, cx));
+                    }),
                     MenuItem::new(
                         if telemetry { "Hide performance readout" } else { "Show performance readout" },
                         move |_, cx| readout.update(cx, |store, cx| store.toggle_telemetry(cx)),
@@ -420,7 +448,8 @@ impl TopBar {
                         },
                     ),
                     MenuItem::new("Exit the Helios desktop", |_, cx: &mut App| cx.quit()),
-                ]
+                ]);
+                items
             }
             BarMenu::Power => {
                 let display = store.clone();

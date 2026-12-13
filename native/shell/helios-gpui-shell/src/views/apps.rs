@@ -14,16 +14,15 @@ use gpui::{
 };
 use helios_theme::Theme;
 
-use super::now_minute;
 use super::widgets::{MenuItem, MenuState, render_menu, tooltip};
 use crate::glide::{self, Glide};
 use crate::store::{Store, StoreEvent};
-use crate::theme::{ThemeGlobal, chip, chip_hover, eyebrow, glass_shadow, glow, glyph, hsla, icon, island, theme};
+use crate::theme::{ThemeGlobal, chip, chip_hover, glass_shadow, glow, glyph, hsla, icon, island, theme};
 use crate::win32::AppEntry;
 
 const TILE_GAP: f32 = 14.;
-const DRAWER_WIDTH: f32 = 1040.;
-const DRAWER_PADDING: f32 = 24.;
+const DRAWER_WIDTH: f32 = 880.;
+const DRAWER_PADDING: f32 = 20.;
 const DRAWER_BORDER: f32 = 1.;
 /// What the search field says while it is empty; the visible text and the accessible placeholder both use it.
 const SEARCH_PLACEHOLDER: &str = "Type to search apps";
@@ -34,7 +33,7 @@ fn tile(
     t: &Theme,
     store: &Entity<Store>,
     app: &AppEntry,
-    id: ElementId,
+    drawer: bool,
     selected: bool,
     place: (usize, usize),
     cx: &mut App,
@@ -53,7 +52,7 @@ fn tile(
     });
     let accent = hsla(t.color.accent_bright);
     div()
-        .id(id)
+        .id(ElementId::NamedInteger(if drawer { "drawer-tile" } else { "tile" }.into(), place.0 as u64))
         .role(Role::ListBoxOption)
         .aria_label(app.name.clone())
         .tooltip(tooltip(app.name.clone()))
@@ -86,7 +85,13 @@ fn tile(
             div()
                 .w_full()
                 .text_center()
-                .truncate()
+                .map(|label| {
+                    if drawer {
+                        label.line_height(px(t.type_scale.tile_label * 1.3)).line_clamp(2).text_ellipsis()
+                    } else {
+                        label.truncate()
+                    }
+                })
                 .text_size(px(t.type_scale.tile_label))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(hsla(t.color.text_primary))
@@ -247,7 +252,7 @@ impl AppGrid {
                     .flex_wrap()
                     .gap(px(8.))
                     .child(app_action(t, "empty-open-app", glyph::ALL_APPS, "Open an app", move |_, cx| {
-                        apps.update(cx, |store, cx| store.set_drawer(Some(Default::default()), cx))
+                        apps.update(cx, |store, cx| store.set_drawer(true, cx))
                     }))
                     .child(app_action(t, "empty-code-workspace", glyph::CODE, "Open Code workspace", move |_, cx| {
                         code.update(cx, |store, cx| {
@@ -322,28 +327,20 @@ impl Render for AppGrid {
             .map(|(index, app)| {
                 let launch = app.clone();
                 let context = app.clone();
-                tile(
-                    &t,
-                    &self.store,
-                    app,
-                    ElementId::NamedInteger("tile".into(), index as u64),
-                    focused && index == self.selected,
-                    (index, count),
-                    cx,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.selected = index;
-                    this.store.update(cx, |store, cx| store.launch(&launch, false, cx));
-                }))
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                tile(&t, &self.store, app, false, focused && index == self.selected, (index, count), cx)
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         this.selected = index;
-                        let menu = MenuState::open(event.position, window, cx);
-                        this.menu = Some((menu, context.clone()));
-                        cx.notify();
-                    }),
-                )
+                        this.store.update(cx, |store, cx| store.launch(&launch, false, cx));
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            this.selected = index;
+                            let menu = MenuState::open(event.position, window, cx);
+                            this.menu = Some((menu, context.clone()));
+                            cx.notify();
+                        }),
+                    )
             })
             .collect::<Vec<_>>();
         let menu = self.menu.as_ref().map(|(menu, app)| {
@@ -391,7 +388,6 @@ impl Render for AppGrid {
             .children(menu);
         let store = self.store.clone();
         let all_apps = self.store.clone();
-        let widgets = self.store.clone();
         let header = div()
             .flex_none()
             .h(px(super::desktop::HEADER))
@@ -416,7 +412,7 @@ impl Render for AppGrid {
             })
             .when(width >= 340., |row| {
                 row.child(super::widgets::icon_button(&t, "desktop-all", glyph::ALL_APPS, "All apps", move |_, cx| {
-                    all_apps.update(cx, |store, cx| store.set_drawer(Some(Default::default()), cx));
+                    all_apps.update(cx, |store, cx| store.set_drawer(true, cx));
                 }))
             })
             .when(width >= 500. && count > 1, |row| {
@@ -449,25 +445,27 @@ impl Render for AppGrid {
                         }))
                         .child(if self.alphabetical { "Original order" } else { "A–Z" }),
                 )
-            })
-            .when(collapsed, |row| {
-                row.child(div().flex_1()).child(
-                    app_action(&t, "restore-widgets", glyph::CONTROLS, "Show widgets", move |_, cx| {
-                        widgets.update(cx, |store, cx| store.collapse_widgets(false, cx));
-                    })
-                    .h(px(26.))
-                    .rounded(px(13.)),
-                )
             });
         div().size_full().flex().flex_col().gap(px(super::desktop::HEADER_GAP - 4.)).child(header).child(grid)
     }
+}
+
+/// Tile size and keyboard stride use the same available width, in logical pixels.
+fn drawer_metrics(t: &mut Theme, width: f32) -> usize {
+    let content = (width.min(DRAWER_WIDTH) - 2. * (DRAWER_PADDING + DRAWER_BORDER)).max(1.);
+    let label = t.type_scale.tile_label;
+    let m = &mut t.metrics;
+    let min_width = m.tile_width.max(11. * label);
+    let columns = (((content + TILE_GAP) / (min_width + TILE_GAP)).floor() as usize).max(1);
+    m.tile_width = ((content + TILE_GAP) / columns as f32 - TILE_GAP).floor();
+    m.tile_height = m.tile_height.max(m.icon_plate + 2.6 * label + 32.);
+    columns
 }
 
 pub struct Drawer {
     store: Entity<Store>,
     focus: FocusHandle,
     scroll: ScrollHandle,
-    selected: usize,
     columns: usize,
     menu: Option<(MenuState, AppEntry)>,
     _subscriptions: Vec<Subscription>,
@@ -477,13 +475,12 @@ impl Drawer {
     pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![
             cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
-            cx.subscribe(&store, |this, _, event, cx| {
-                if matches!(event, StoreEvent::Apps | StoreEvent::Icons | StoreEvent::Drawer) {
-                    if *event == StoreEvent::Drawer {
-                        this.selected = 0;
-                        this.menu = None;
-                        this.scroll.set_offset(point(px(0.), px(0.)));
-                    }
+            cx.subscribe(&store, |this, store, event, cx| {
+                if *event == StoreEvent::Drawer {
+                    this.menu = None;
+                    this.scroll.set_offset(point(px(0.), px(0.)));
+                    cx.notify();
+                } else if matches!(event, StoreEvent::Apps | StoreEvent::Icons) && store.read(cx).drawer.is_some() {
                     cx.notify();
                 }
             }),
@@ -492,64 +489,55 @@ impl Drawer {
             store,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
-            selected: 0,
             columns: 1,
             menu: None,
             _subscriptions: subscriptions,
         }
     }
 
-    fn matches(&self, cx: &App) -> Vec<AppEntry> {
-        let store = self.store.read(cx);
-        let query = store.drawer.as_ref().map(|d| d.query.to_lowercase()).unwrap_or_default();
-        // The same ranking as Quick Access: prefixes, then word starts, initials, substrings and loose matches.
-        let mut found: Vec<(u32, &AppEntry)> =
-            store.apps.iter().filter_map(|a| crate::palette::score(&query, &a.name).map(|s| (s, a))).collect();
-        found.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
-        found.into_iter().map(|(_, app)| app.clone()).collect()
-    }
-
     fn set_query(&mut self, query: String, cx: &mut Context<Self>) {
-        self.selected = 0;
         self.scroll.set_offset(point(px(0.), px(0.)));
-        self.store.update(cx, |store, cx| {
+        self.store.update(cx, |store, _| {
             if let Some(drawer) = store.drawer.as_mut() {
-                drawer.query = query;
-                cx.notify();
+                drawer.search(query, &store.apps);
             }
         });
         cx.notify();
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let query = self.store.read(cx).drawer.as_ref().map(|d| d.query.clone()).unwrap_or_default();
+        let Some(drawer) = &self.store.read(cx).drawer else { return };
         let keystroke = &event.keystroke;
         match keystroke.key.as_str() {
             "enter" => {
-                if let Some(app) = self.matches(cx).get(self.selected).cloned() {
+                if let Some(app) = drawer.selected_app().cloned() {
                     self.store.update(cx, |store, cx| {
                         store.launch(&app, false, cx);
-                        store.set_drawer(None, cx);
+                        store.set_drawer(false, cx);
                     });
                 }
             }
             "f10" if keystroke.modifiers.shift => {
-                if let Some(app) = self.matches(cx).get(self.selected).cloned() {
-                    let origin = self.scroll.bounds_for_item(self.selected).map(|b| b.center()).unwrap_or_default();
+                if let Some(app) = drawer.selected_app().cloned() {
+                    let origin = self.scroll.bounds_for_item(drawer.selected).map(|b| b.center()).unwrap_or_default();
                     self.menu = Some((MenuState::open(origin, window, cx), app));
                     cx.notify();
                 }
                 cx.stop_propagation();
             }
             "backspace" => {
-                let mut query = query;
+                let mut query = drawer.query.clone();
                 query.pop();
                 self.set_query(query, cx);
             }
             key @ ("left" | "right" | "up" | "down" | "home" | "end") => {
-                let next = step(self.selected, self.matches(cx).len(), self.columns, key);
-                if next != self.selected {
-                    self.selected = next;
+                let next = step(drawer.selected, drawer.results.len(), self.columns, key);
+                if next != drawer.selected {
+                    self.store.update(cx, |store, _| {
+                        if let Some(drawer) = &mut store.drawer {
+                            drawer.selected = next;
+                        }
+                    });
                     self.scroll.scroll_to_item(next);
                     cx.notify();
                 }
@@ -560,9 +548,9 @@ impl Drawer {
                     return;
                 }
                 if let Some(typed) = keystroke.key_char.as_ref().filter(|c| c.chars().all(|c| !c.is_control()))
-                    && query.len() < 64
+                    && drawer.query.chars().count() < 64
                 {
-                    self.set_query(query + typed, cx);
+                    self.set_query(drawer.query.clone() + typed, cx);
                 }
             }
         }
@@ -577,13 +565,12 @@ impl Focusable for Drawer {
 
 impl Render for Drawer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme(cx);
-        let query = self.store.read(cx).drawer.as_ref().map(|d| d.query.clone()).unwrap_or_default();
-        let found = self.matches(cx);
-        let content_width =
-            DRAWER_WIDTH.min(f32::from(window.viewport_size().width)) - 2. * (DRAWER_PADDING + DRAWER_BORDER);
-        self.columns = (((content_width + TILE_GAP) / (t.metrics.tile_width + TILE_GAP)).floor() as usize).max(1);
-        self.selected = self.selected.min(found.len().saturating_sub(1));
+        let mut t = (*theme(cx)).clone();
+        self.columns = drawer_metrics(&mut t, f32::from(window.viewport_size().width));
+        let Some(drawer) = &self.store.read(cx).drawer else { return div().into_any_element() };
+        let query = drawer.query.clone();
+        let selected = drawer.selected;
+        let found = drawer.results.clone();
         let focused = self.focus.is_focused(window);
         let count = found.len();
         let tiles = found
@@ -592,30 +579,26 @@ impl Render for Drawer {
             .map(|(index, app)| {
                 let launch = app.clone();
                 let context = app.clone();
-                tile(
-                    &t,
-                    &self.store,
-                    app,
-                    ElementId::NamedInteger("drawer-tile".into(), index as u64),
-                    focused && index == self.selected,
-                    (index, count),
-                    cx,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.store.update(cx, |store, cx| {
-                        store.launch(&launch, false, cx);
-                        store.set_drawer(None, cx);
-                    });
-                }))
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                        this.selected = index;
-                        let menu = MenuState::open(event.position, window, cx);
-                        this.menu = Some((menu, context.clone()));
-                        cx.notify();
-                    }),
-                )
+                tile(&t, &self.store, app, true, focused && index == selected, (index, count), cx)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.store.update(cx, |store, cx| {
+                            store.launch(&launch, false, cx);
+                            store.set_drawer(false, cx);
+                        });
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            this.store.update(cx, |store, _| {
+                                if let Some(drawer) = &mut store.drawer {
+                                    drawer.selected = index;
+                                }
+                            });
+                            let menu = MenuState::open(event.position, window, cx);
+                            this.menu = Some((menu, context.clone()));
+                            cx.notify();
+                        }),
+                    )
             })
             .collect::<Vec<_>>();
         let menu = self.menu.as_ref().map(|(menu, app)| {
@@ -632,41 +615,52 @@ impl Render for Drawer {
         });
         let close_store = self.store.clone();
         let search: SharedString = if query.is_empty() { SEARCH_PLACEHOLDER.into() } else { query.clone().into() };
-        let _ = now_minute;
+        let show_title = f32::from(window.viewport_size().width) >= t.type_scale.body * 35.;
         let header = div()
             .flex()
             .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(icon(glyph::ALL_APPS, 14., hsla(t.color.accent_bright)))
-                    .child(eyebrow(&t, "ALL APPS", t.type_scale.card_title)),
-            )
+            .flex_none()
+            .gap(px(20.))
+            .when(show_title, |header| {
+                header.child(
+                    div()
+                        .flex_none()
+                        .text_size(px(t.type_scale.body))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("All apps"),
+                )
+            })
             .child(
                 island(&t)
-                    .h(px(36.))
-                    .w(px(360.))
+                    .flex_1()
+                    .min_w_0()
+                    .h(px((t.type_scale.body * 1.5 + 16.).max(40.)))
                     .px(px(14.))
                     .gap(px(10.))
-                    .border_color(if focused {
-                        hsla(t.color.accent_bright).opacity(0.5)
-                    } else {
-                        hsla(t.color.hairline)
-                    })
-                    .child(icon(glyph::SEARCH, 13., hsla(t.color.text_secondary)))
+                    .border_color(if focused { hsla(t.color.accent_bright) } else { hsla(t.color.hairline) })
+                    .child(icon(glyph::SEARCH, 16., hsla(t.color.accent_bright)))
                     .child(
                         div()
-                            .text_size(px(13.5))
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(t.type_scale.body))
                             .text_color(if query.is_empty() {
                                 hsla(t.color.text_secondary)
                             } else {
                                 hsla(t.color.text_primary)
                             })
                             .child(search),
-                    ),
+                    )
+                    .when(focused && !query.is_empty(), |field| {
+                        field.child(
+                            div()
+                                .flex_none()
+                                .ml(px(-8.))
+                                .w(px(2.))
+                                .h(px(t.type_scale.body * 1.25))
+                                .bg(hsla(t.color.accent_bright)),
+                        )
+                    }),
             );
         let apps_list = div()
             .id("drawer-scroll")
@@ -680,15 +674,24 @@ impl Render for Drawer {
             .flex_wrap()
             .content_start()
             .gap(px(TILE_GAP))
-            .children(tiles);
+            .children(tiles)
+            .when(count == 0, |list| {
+                list.child(
+                    div()
+                        .text_size(px(t.type_scale.body))
+                        .text_color(hsla(t.color.text_secondary))
+                        .child(if self.store.read(cx).apps_loaded { "No matching apps" } else { "Loading apps…" }),
+                )
+            });
         div()
             .id("drawer-backdrop")
             .size_full()
             .flex()
             .items_center()
             .justify_center()
-            .bg(gpui::black().opacity(0.45))
-            .on_mouse_down(MouseButton::Left, move |_, _, cx| close_store.update(cx, |s, cx| s.set_drawer(None, cx)))
+            .occlude()
+            .bg(hsla(t.color.wallpaper_top).alpha(if t.color.glass_elevated.alpha() == 1. { 1. } else { 0.45 }))
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| close_store.update(cx, |s, cx| s.set_drawer(false, cx)))
             .child(
                 div()
                     .id("drawer")
@@ -698,14 +701,15 @@ impl Render for Drawer {
                     .w(px(DRAWER_WIDTH))
                     .max_w_full()
                     .h(gpui::relative(0.78))
+                    .max_h(px(660.))
                     .flex()
                     .flex_col()
                     .p(px(DRAWER_PADDING))
                     .rounded(px(t.metrics.card_radius + 4.))
-                    .bg(hsla(t.color.glass_elevated).opacity(0.96))
+                    .bg(hsla(t.color.glass_elevated).alpha(1.))
                     .border_1()
                     .border_color(hsla(t.color.hairline))
-                    .shadow(crate::theme::glass_shadow(&t))
+                    .shadow(crate::theme::popover_shadow(&t))
                     .child(
                         // Keyboard focus sits here, on the search: typing filters, the arrow keys move through the
                         // apps (announced as the active descendant), so a screen reader hears it as a search box.
@@ -725,16 +729,72 @@ impl Render for Drawer {
                             .flex_col()
                             .gap(px(16.))
                             .child(header)
-                            .child(apps_list),
+                            .child(apps_list)
+                            .when_some(found.get(selected), |panel, app| {
+                                // A keyboard user can read a long tile name without hovering it.
+                                panel.child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(px(t.type_scale.label))
+                                        .line_height(px(t.type_scale.label * 1.3))
+                                        .h(px(t.type_scale.label * 2.6))
+                                        .text_color(hsla(t.color.text_secondary))
+                                        .line_clamp(2)
+                                        .child(app.name.clone()),
+                                )
+                            }),
                     )
                     .children(menu),
             )
+            .into_any_element()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::step;
+    use super::{AppEntry, DRAWER_BORDER, DRAWER_PADDING, DRAWER_WIDTH, TILE_GAP, Theme, drawer_metrics, step};
+    use crate::store::Drawer;
+
+    #[test]
+    fn launcher_search_navigation_and_reopening_use_the_displayed_apps() {
+        let apps: Vec<_> = ["Visual Studio Code", "Code Insiders", "Code", "Studio", "Code Preview"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| AppEntry { id: i.to_string(), name: name.into(), launch: None, target: None })
+            .collect();
+        let mut current = None;
+        assert!(Drawer::set_open(&mut current, true, &apps));
+        let drawer = current.as_mut().unwrap();
+        assert_eq!(&*drawer.results, &apps);
+        drawer.search("code".into(), &apps);
+        assert_eq!(drawer.selected_app(), Some(&apps[2]));
+        drawer.selected = step(drawer.selected, drawer.results.len(), 2, "right");
+        drawer.selected = step(drawer.selected, drawer.results.len(), 2, "down");
+        assert_eq!(drawer.selected_app().unwrap().launch_uri(), apps[0].launch_uri());
+        drawer.search("xyz".into(), &apps);
+        assert!(drawer.selected_app().is_none());
+        assert!(Drawer::set_open(&mut current, false, &apps));
+        assert!(current.is_none());
+        assert!(Drawer::set_open(&mut current, true, &apps));
+        let reopened = current.unwrap();
+        assert!(reopened.query.is_empty());
+        assert_eq!(reopened.selected_app(), Some(&apps[0]));
+    }
+
+    #[test]
+    fn launcher_arrows_follow_wrapped_rows_at_every_text_size() {
+        for width in [320_f32, 500., 760., 1100., 1920.] {
+            for scale in [1., 1.5, 2.25] {
+                let mut t = Theme::default();
+                t.type_scale.tile_label *= scale;
+                let columns = drawer_metrics(&mut t, width);
+                let content = width.min(DRAWER_WIDTH) - 2. * (DRAWER_PADDING + DRAWER_BORDER);
+                let stride = t.metrics.tile_width + TILE_GAP;
+                assert_eq!(((content + TILE_GAP) / stride).floor() as usize, columns);
+                assert!(t.metrics.tile_height >= t.metrics.icon_plate + 2.6 * t.type_scale.tile_label + 32.);
+            }
+        }
+    }
 
     #[test]
     fn arrows_move_through_a_wrapped_grid() {

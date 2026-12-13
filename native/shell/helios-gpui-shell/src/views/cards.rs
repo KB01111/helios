@@ -21,6 +21,14 @@ use crate::theme::{
 use crate::widget_grid::{Footprint, WidgetKind};
 use crate::win32;
 
+/// These two cards sit directly on the wallpaper. Keep the theme tint, with enough coverage for bright photos.
+fn context_card(t: &helios_theme::Theme) -> gpui::Div {
+    let base = hsla(t.color.glass_base);
+    let matte = base.alpha(base.a.max(0.82));
+    let rim = hsla(t.color.hairline_hover);
+    crate::theme::widget_surface(t).size_full().overflow_hidden().bg(matte).hover(move |s| s.border_color(rim))
+}
+
 // Projects -------------------------------------------------------------------------------------------------------
 
 pub struct ProjectsCard {
@@ -162,24 +170,15 @@ fn project_row(
             Some(branch) => format!("{}, branch {branch}", project.short_path),
             None => project.short_path.clone(),
         })
-        .group("project")
+        .tooltip(tooltip(format!("{} · {}", project.name, project.short_path)))
+        .flex_none()
         .flex()
         .items_center()
-        .gap(px(12.))
-        .p(px(10.))
-        .rounded(px(14.))
-        .hover(|s| s.bg(gpui::white().opacity(0.05)))
-        .child(
-            div()
-                .size(px(34.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(10.))
-                .bg(hsla(t.color.accent).opacity(0.16))
-                .child(icon(glyph::FOLDER, 15., hsla(t.color.accent_bright))),
-        )
+        .gap(px(8.))
+        .px(px(10.))
+        .py(px(6.))
+        .rounded(px(t.metrics.control_radius))
+        .hover(|s| s.bg(hsla(t.color.text_primary).opacity(0.05)))
         .child(
             div()
                 .flex_1()
@@ -191,7 +190,7 @@ fn project_row(
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(14.))
+                        .text_size(px(t.type_scale.body))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(hsla(t.color.text_primary))
                         .child(project.name.clone()),
@@ -204,23 +203,16 @@ fn project_row(
                         .min_w_0()
                         .children(project.branch.as_ref().map(|branch| {
                             div()
-                                .flex_shrink_0()
-                                .max_w(px(150.))
-                                .h(px(18.))
-                                .px(px(7.))
+                                .min_w_0()
                                 .flex()
                                 .items_center()
                                 .gap(px(4.))
-                                .rounded_full()
-                                .bg(hsla(t.color.accent).opacity(0.16))
-                                .border_1()
-                                .border_color(hsla(t.color.accent_bright).opacity(0.18))
                                 .child(icon(glyph::BRANCH, 10., hsla(t.color.accent_bright)))
                                 .child(
                                     mono(t)
                                         .min_w_0()
                                         .truncate()
-                                        .text_size(px(10.5))
+                                        .text_size(px(t.type_scale.label))
                                         .text_color(hsla(t.color.accent_bright))
                                         .child(branch.clone()),
                                 )
@@ -229,7 +221,7 @@ fn project_row(
                             mono(t)
                                 .min_w_0()
                                 .truncate()
-                                .text_size(px(11.))
+                                .text_size(px(t.type_scale.label))
                                 .text_color(hsla(t.color.text_secondary))
                                 .child(project.short_path.clone()),
                         ),
@@ -305,52 +297,25 @@ impl Render for ProjectsCard {
             .tooltip(tooltip("Pin a folder (or drop one on this card)"))
             .on_click(cx.listener(|this, _, _, cx| this.pick_folder(cx)))
             .child(icon(glyph::ADD, 13., hsla(t.color.accent_bright)))
-            .child("Pin folder");
+            .when(t.type_scale.label <= 18., |button| button.child("Pin folder"));
         let dropping = self.dropping;
         let body = if projects.is_empty() {
             div()
                 .id("project-dropzone")
                 .flex()
-                .flex_col()
                 .items_center()
                 .flex_1()
                 .min_h_0()
                 .justify_center()
-                .gap(px(4.))
-                .px(px(10.))
-                .rounded(px(t.metrics.control_radius + 2.))
-                .border_1()
-                .border_dashed()
-                .border_color(if dropping { hsla(t.color.accent_bright) } else { gpui::white().opacity(0.14) })
+                .rounded(px(t.metrics.control_radius))
                 .when(dropping, |this| this.bg(hsla(t.color.accent).opacity(0.10)))
                 .cursor_pointer()
-                .hover(|s| s.border_color(hsla(t.color.accent_bright).opacity(0.7)).bg(gpui::white().opacity(0.03)))
+                .hover(|s| s.bg(hsla(t.color.text_primary).opacity(0.05)))
                 .on_click(cx.listener(|this, _, _, cx| this.pick_folder(cx)))
-                .child(
-                    div()
-                        .size(px(28.))
-                        .rounded(px(10.))
-                        .bg(hsla(t.color.accent).opacity(0.10))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(icon(glyph::FOLDER, 18., hsla(t.color.accent_bright))),
-                )
-                .child(
-                    div()
-                        .text_size(px(t.type_scale.body))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(hsla(t.color.text_primary))
-                        .child("Drop a folder here"),
-                )
-                .child(
-                    div()
-                        .text_center()
-                        .text_size(px(13.))
-                        .line_height(px(19.))
-                        .text_color(hsla(t.color.text_body))
-                        .child("Or click to choose a project."),
-                )
+                .text_size(px(t.type_scale.body))
+                .text_center()
+                .text_color(hsla(t.color.text_body))
+                .child("Drop a folder here")
                 .into_any_element()
         } else {
             div()
@@ -368,7 +333,7 @@ impl Render for ProjectsCard {
                 .into_any_element()
         };
         let drop_accent = hsla(t.color.accent_bright);
-        card(&t, Hue::Accent)
+        context_card(&t)
             .id("projects-card")
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.border_color(drop_accent))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.drop_paths(paths, cx)))
@@ -580,7 +545,7 @@ impl UsageHistory {
                 div()
                     .flex()
                     .justify_between()
-                    .text_size(px(12.))
+                    .text_size(px(t.type_scale.label))
                     .child(label)
                     .child(mono(t).text_color(hsla(t.color.text_body)).child(detail)),
             )
@@ -667,31 +632,30 @@ fn memory_detail(sample: win32::VitalsSample) -> String {
     format!("{:.1} / {:.0} GiB", sample.memory_used_gb, sample.memory_total_gb)
 }
 
-/// Lit segments on a dark track, like a hardware gauge. The top fifth lights amber.
+/// Quantize like the sampler so sub-step changes do not redraw a meter.
 fn meter(t: &helios_theme::Theme, label: &'static str, value: f32, detail: SharedString) -> impl IntoElement {
-    const HOT: usize = METER_SEGMENTS * 4 / 5;
     let lit = lit_segments(value);
-    let (signal, warn, off) = (Hue::Signal.color(t), hsla(t.color.warn), gpui::white().opacity(0.07));
+    let color = if lit > METER_SEGMENTS * 4 / 5 { hsla(t.color.warn) } else { hsla(t.color.text_body) };
     div()
         .flex()
         .flex_col()
-        .gap(px(7.))
+        .gap(px(4.))
         .child(
             div()
                 .flex()
                 .justify_between()
-                .text_size(px(12.5))
+                .text_size(px(t.type_scale.label))
                 .child(div().text_color(hsla(t.color.text_body)).child(label))
                 .child(mono(t).text_color(hsla(t.color.text_secondary)).child(detail)),
         )
-        .child(div().flex().gap(px(3.)).h(px(8.)).w_full().children((0..METER_SEGMENTS).map(move |i| {
-            let color = match (i < lit, i >= HOT) {
-                (false, _) => off,
-                (true, false) => signal.opacity(0.55 + 0.45 * i as f32 / HOT as f32),
-                (true, true) => warn,
-            };
-            div().flex_1().h_full().rounded(px(2.)).bg(color)
-        })))
+        .child(
+            div()
+                .h(px(3.))
+                .w_full()
+                .rounded_full()
+                .bg(hsla(t.color.hairline))
+                .child(div().w(gpui::relative(lit as f32 / METER_SEGMENTS as f32)).h_full().rounded_full().bg(color)),
+        )
 }
 
 impl Render for VitalsCard {
@@ -713,7 +677,17 @@ impl Render for VitalsCard {
                 this.show_history = !this.show_history;
                 cx.notify();
             }))
-            .child(if self.show_history { "Live" } else { "History" });
+            .map(|button| {
+                if t.type_scale.label > 18. {
+                    button.child(icon(
+                        if self.show_history { glyph::GAUGE } else { glyph::PULSE },
+                        14.,
+                        hsla(t.color.text_body),
+                    ))
+                } else {
+                    button.child(if self.show_history { "Live" } else { "History" })
+                }
+            });
         let actions = div().flex().items_center().gap(px(6.)).child(toggle).child(open_task_manager);
         let body = match self.sample {
             Some(sample) if self.show_history => div()
@@ -728,17 +702,19 @@ impl Render for VitalsCard {
             Some(sample) => div()
                 .flex()
                 .flex_col()
-                .gap(px(10.))
-                .child(meter(&t, "Processor", sample.cpu, cpu_detail(sample).into()))
+                .flex_1()
+                .justify_center()
+                .gap(px(8.))
+                .child(meter(&t, "CPU", sample.cpu, cpu_detail(sample).into()))
                 .child(meter(&t, "Memory", sample.memory, memory_detail(sample).into()))
                 .into_any_element(),
             None => div()
-                .text_size(px(12.5))
+                .text_size(px(t.type_scale.label))
                 .text_color(hsla(t.color.text_secondary))
                 .child("Reading counters…")
                 .into_any_element(),
         };
-        card(&t, Hue::Signal).child(card_header(&t, glyph::PULSE, "System", Hue::Signal, actions)).child(body)
+        context_card(&t).child(card_header(&t, glyph::PULSE, "System", Hue::Signal, actions)).child(body)
     }
 }
 
