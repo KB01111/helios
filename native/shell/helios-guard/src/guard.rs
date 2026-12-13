@@ -925,8 +925,17 @@ fn restore_legacy_pixelperch(marker: &Path, log: &dyn Fn(&str)) -> bool {
             return false;
         }
     };
+    let Some(record) = plan::legacy_pixelperch_record(&text, taskbar_state()) else {
+        // Deleting the marker would leave auto-hide on with nothing left that knows to undo it.
+        log("the old PixelPerch taskbar marker is not recognised");
+        if show_taskbars() {
+            log("taskbars are visible; the original auto-hide state is unknown, so the marker was kept");
+        } else {
+            log("could not verify taskbar visibility; the marker was kept");
+        }
+        return false;
+    };
     log("recovering the taskbar from an earlier Helios PixelPerch build");
-    let record = plan::legacy_pixelperch_record(&text, taskbar_state());
     restore_record(&record, marker, log, RestoreLimits::normal())
 }
 

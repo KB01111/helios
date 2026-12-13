@@ -66,7 +66,10 @@ public sealed partial class Dashboard
             SetBrush(dark, "HeliosNightFill", palette.SurfaceMatte[..7]);
             if (dark.TryGetValue("HeliosShellPanel", out object? shell) && shell is AcrylicBrush acrylic)
             {
+                // The token's alpha is the panel's configured transparency: it becomes the acrylic's tint opacity, and
+                // the fallback (transparency effects off) stays opaque.
                 acrylic.TintColor = TokenColor(palette.GlassElevated[..7]);
+                acrylic.TintOpacity = TokenColor(palette.GlassElevated).A / 255d;
                 acrylic.FallbackColor = TokenColor(palette.GlassElevated[..7]);
             }
             if (dark.TryGetValue("HeliosGlassRim", out object? rim) && rim is LinearGradientBrush { GradientStops.Count: 2 } edge)

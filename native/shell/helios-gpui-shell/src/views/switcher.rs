@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{Context, ImageSource, RenderImage, SharedString, Window, div, img, prelude::*, px};
+use gpui::{Context, ElementId, ImageSource, RenderImage, Role, SharedString, Window, div, img, prelude::*, px};
 
 use crate::glide::Glide;
 use crate::theme::{glyph, hsla, icon, popover_surface, theme, ui_fallbacks};
@@ -61,7 +61,7 @@ impl SwitcherView {
 impl Render for SwitcherView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.entries.is_empty() {
-            return div();
+            return div().id("window-switcher");
         }
         let now = Instant::now();
         let (progress, entering) = self.entrance.sample(now);
@@ -80,7 +80,16 @@ impl Render for SwitcherView {
         // Scale the plate and icons around fixed feet. Titles never reflow as the popup settles.
         let inset = px(3. * (1. - progress));
         let size = 34. + 2. * progress;
-        let mut root = div().relative().size_full().font_family(SharedString::from(t.font.ui.clone()));
+        let count = self.entries.len();
+        // The popup never takes focus (the key hook drives it), so the selected option is what a screen reader
+        // announces: its title, whether it is minimized, and its place in the list.
+        let mut root = div()
+            .id("window-switcher")
+            .role(Role::ListBox)
+            .aria_label("Open windows")
+            .relative()
+            .size_full()
+            .font_family(SharedString::from(t.font.ui.clone()));
         root.text_style().font_fallbacks = Some(ui_fallbacks());
         // Keep opaque themes (including Windows contrast themes) opaque throughout.
         root.when(t.color.glass_elevated.alpha() < 1., |root| root.opacity(0.65 + 0.35 * progress))
@@ -93,7 +102,20 @@ impl Render for SwitcherView {
                         Some(image) => img(ImageSource::Render(image.clone())).size(px(size)).into_any_element(),
                         None => icon(glyph::WINDOWED, size, color).into_any_element(),
                     };
-                    div().w(px(SLOT)).h_full().flex_none().px(px(3.)).child(
+                    let name = if entry.minimized { format!("{}, minimized", entry.title) } else { entry.title.clone() };
+                    div()
+                        .id(ElementId::NamedInteger("window".into(), index as u64))
+                        .role(Role::ListBoxOption)
+                        .aria_label(name)
+                        .aria_selected(selected)
+                        .aria_position_in_set(index + 1)
+                        .aria_size_of_set(count)
+                        .when(selected, |tile| tile.aria_active_descendant())
+                        .w(px(SLOT))
+                        .h_full()
+                        .flex_none()
+                        .px(px(3.))
+                        .child(
                         div()
                             .size_full()
                             .flex()

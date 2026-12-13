@@ -104,11 +104,13 @@ impl Keyboard {
         }
         let active = self.gate.active.load(SeqCst);
         if active == 0 {
+            if pressed && self.consumed.contains(&vk) {
+                // The held-key autorepeat of a key the gesture already swallowed (Enter after a commit, Escape,
+                // Tab) isn't a fresh gesture and must not reach the newly selected app.
+                return true;
+            }
             if !pressed || vk != VK_TAB.0 || !alt || [VK_CONTROL, VK_LWIN, VK_RWIN].into_iter().any(down) {
                 return false;
-            }
-            if self.consumed.contains(&vk) {
-                return true; // An autorepeat after Escape isn't a fresh gesture.
             }
             if !self.gate.owns_input() {
                 return false;

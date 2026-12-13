@@ -57,8 +57,11 @@ public sealed partial class Dashboard
                 _gamingSwitcherClaim = new EventWaitHandle(false, EventResetMode.ManualReset,
                     $@"Local\HeliosGamingSwitcher-{sid.Value}");
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException
+            or WaitHandleCannotBeOpenedException or ArgumentException)
         {
+            // Another process can own the name as a different kernel object (WaitHandleCannotBeOpenedException);
+            // reserving it is best effort and must never take the launcher down.
             System.Diagnostics.Debug.WriteLine($"Could not reserve Gaming Alt+Tab: {error.Message}");
         }
     }

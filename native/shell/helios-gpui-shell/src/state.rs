@@ -193,6 +193,8 @@ impl ShellState {
         if from == to {
             return false;
         }
+        // The pin lands on the target's old index, whichever side it came from: `to` is deliberately the position
+        // before the removal, so a pin dropped on a pin takes that pin's slot and the others shift around it.
         let pin = self.dock_apps.remove(from);
         self.dock_apps.insert(to, pin);
         true
@@ -385,6 +387,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_dragged_pin_takes_the_slot_of_the_pin_it_is_dropped_on() {
+        let pins = |order: &[&str]| ShellState {
+            dock_apps: order.iter().map(|pin| (*pin).to_string()).collect(),
+            ..ShellState::default()
+        };
+        // Forward and backward drops both end with the dragged pin where the target was.
+        let mut forward = pins(&["a", "b", "c", "d"]);
+        assert!(forward.move_dock_pin("a", "c"));
+        assert_eq!(forward.dock_apps, ["b", "c", "a", "d"]);
+        let mut backward = pins(&["a", "b", "c", "d"]);
+        assert!(backward.move_dock_pin("d", "b"));
+        assert_eq!(backward.dock_apps, ["a", "d", "b", "c"]);
+        let mut same = pins(&["a", "b"]);
+        assert!(!same.move_dock_pin("a", "a"));
+        assert!(!same.move_dock_pin("a", "missing"));
     }
 
     #[test]
