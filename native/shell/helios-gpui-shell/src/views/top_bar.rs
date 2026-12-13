@@ -6,7 +6,7 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Animation, AnimationExt, AnyView, App, AppContext, Context, ElementId, Entity, FocusHandle, FontWeight,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, Role, SharedString,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, PromptButton, PromptLevel, Render, Role, SharedString,
     StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Task, Window, div, ease_out_quint, px,
 };
 use helios_ipc::shell::ShellMode;
@@ -464,13 +464,33 @@ impl Render for TopBar {
             .children(notice.map(|message| {
                 div()
                     .id("shell-notice")
-                    .role(Role::Status)
+                    .role(Role::Button)
                     .aria_label(message.clone())
+                    .tab_index(0)
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .focus_visible(|s| s.border_color(hsla(t.color.accent_bright)))
+                    .rounded(px(10.))
+                    .cursor_pointer()
                     .size(px(20.))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .tooltip(tooltip(message))
+                    .tooltip(tooltip(message.clone()))
+                    .on_click(move |_, window, cx| {
+                        let response = window.prompt(
+                            PromptLevel::Info,
+                            "Helios notice",
+                            Some(&message),
+                            &[PromptButton::ok("OK")],
+                            cx,
+                        );
+                        window
+                            .spawn(cx, async move |_| {
+                                let _ = response.await;
+                            })
+                            .detach();
+                    })
                     .child(div().size(px(6.)).rounded(px(3.)).bg(hsla(t.color.warn)))
             }))
             .when(telemetry_visible, |this| {
@@ -519,7 +539,7 @@ impl Render for TopBar {
             .items_center()
             .child(div().flex_1().min_w_0().flex().child(left))
             .child(center)
-            .child(div().flex_1().min_w_0().flex().justify_end().child(right))
+            .child(div().flex_1().flex().justify_end().child(right))
             .child(self.control_center.clone())
             .children(menu)
     }

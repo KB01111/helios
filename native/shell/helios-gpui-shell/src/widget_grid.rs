@@ -399,9 +399,7 @@ impl WidgetLayout {
             let mut trial = self.clone();
             trial.get_mut(kind)?.size = size;
             let next = trial.arrange(columns, rows);
-            if slots.iter().any(|old| {
-                !next.iter().any(|s| s.kind == old.kind && (!old.pinned || (old.column, old.row) == (s.column, s.row)))
-            }) {
+            if !preserves_drawn_slots(&slots, &next) {
                 return None;
             }
             return next.iter().find(|s| s.kind == kind).map(|s| (s.column, s.row));
@@ -459,9 +457,7 @@ impl WidgetLayout {
                 widget.hidden = false;
                 widget.size = size;
                 let next = trial.arrange(columns, rows);
-                if next.iter().any(|s| s.kind == kind)
-                    && slots.iter().all(|old| next.iter().any(|s| s.kind == old.kind))
-                {
+                if next.iter().any(|s| s.kind == kind) && preserves_drawn_slots(&slots, &next) {
                     *self = trial;
                     return true;
                 }
@@ -493,6 +489,12 @@ impl WidgetLayout {
         widget.pinned = !widget.pinned;
         true
     }
+}
+
+fn preserves_drawn_slots(before: &[Slot], after: &[Slot]) -> bool {
+    before.iter().all(|old| {
+        after.iter().any(|new| new.kind == old.kind && (!old.pinned || (old.column, old.row) == (new.column, new.row)))
+    })
 }
 
 fn first_free(slots: &[Slot], size: Footprint, columns: u8, rows: u8) -> Option<(u8, u8)> {
@@ -580,6 +582,20 @@ mod tests {
         assert_eq!(spot(&layout.arrange(3, 5), kind), before);
         assert!(layout.show(WidgetKind::Workspace, 3, 5));
         assert_eq!(spot(&layout.arrange(3, 5), kind), before);
+    }
+
+    #[test]
+    fn auto_add_refuses_to_move_pins_refit_on_a_smaller_canvas() {
+        let mut layout = WidgetLayout::default();
+        assert!(layout.toggle_pinned(WidgetKind::Clock, 6, 4));
+        assert!(layout.toggle_pinned(WidgetKind::Telemetry, 6, 4));
+
+        let saved = layout.clone();
+        let drawn = layout.arrange(3, 4);
+        assert_eq!(spot(&drawn, WidgetKind::Clock), Some((0, 0)));
+        assert!(!layout.show(WidgetKind::Night, 3, 4));
+        assert_eq!(layout.widgets, saved.widgets);
+        assert_eq!(layout.arrange(3, 4), drawn);
     }
 
     fn assert_valid(slots: &[Slot], columns: u8, rows: u8) {
