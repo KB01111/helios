@@ -508,11 +508,9 @@ mod tests {
 
     #[test]
     fn legacy_pixelperch_marker_only_restores_an_auto_hide_bit_it_changed() {
-        for (marker, current, expected) in [
-            ("autohide_was=0\n", 3, Some(2)),
-            ("autohide_was=1\r\n", 3, None),
-            ("autohide_was=1", 2, None),
-        ] {
+        for (marker, current, expected) in
+            [("autohide_was=0\n", 3, Some(2)), ("autohide_was=1\r\n", 3, None), ("autohide_was=1", 2, None)]
+        {
             let record = legacy_pixelperch_record(marker, current).expect("a recognised marker");
             assert_eq!(record.phase, Phase::Restoring);
             assert_eq!(restore_state(record.taskbar_state, record.applied_state, current), expected);

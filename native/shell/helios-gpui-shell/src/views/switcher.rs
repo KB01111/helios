@@ -102,7 +102,8 @@ impl Render for SwitcherView {
                         Some(image) => img(ImageSource::Render(image.clone())).size(px(size)).into_any_element(),
                         None => icon(glyph::WINDOWED, size, color).into_any_element(),
                     };
-                    let name = if entry.minimized { format!("{}, minimized", entry.title) } else { entry.title.clone() };
+                    let name =
+                        if entry.minimized { format!("{}, minimized", entry.title) } else { entry.title.clone() };
                     div()
                         .id(ElementId::NamedInteger("window".into(), index as u64))
                         .role(Role::ListBoxOption)
@@ -116,32 +117,32 @@ impl Render for SwitcherView {
                         .flex_none()
                         .px(px(3.))
                         .child(
-                        div()
-                            .size_full()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .justify_center()
-                            .gap(px(5.))
-                            .rounded(px(12.))
-                            .border_2()
-                            .border_color(if selected { accent } else { accent.opacity(0.) })
-                            .child(div().h(px(36.)).flex_none().flex().items_end().child(image))
-                            .child(
-                                div()
-                                    .w(px(SLOT - 20.))
-                                    .text_center()
-                                    .text_size(px(label))
-                                    .line_height(px((label * 1.3).ceil()))
-                                    .text_color(color)
-                                    .truncate()
-                                    .child(entry.title.clone()),
-                            )
-                            .when(entry.minimized, |tile| {
-                                tile.relative()
-                                    .child(div().absolute().right(px(8.)).top(px(9.)).w(px(9.)).h(px(2.)).bg(color))
-                            }),
-                    )
+                            div()
+                                .size_full()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(5.))
+                                .rounded(px(12.))
+                                .border_2()
+                                .border_color(if selected { accent } else { accent.opacity(0.) })
+                                .child(div().h(px(36.)).flex_none().flex().items_end().child(image))
+                                .child(
+                                    div()
+                                        .w(px(SLOT - 20.))
+                                        .text_center()
+                                        .text_size(px(label))
+                                        .line_height(px((label * 1.3).ceil()))
+                                        .text_color(color)
+                                        .truncate()
+                                        .child(entry.title.clone()),
+                                )
+                                .when(entry.minimized, |tile| {
+                                    tile.relative()
+                                        .child(div().absolute().right(px(8.)).top(px(9.)).w(px(9.)).h(px(2.)).bg(color))
+                                }),
+                        )
                 }),
             ))
             .child(
