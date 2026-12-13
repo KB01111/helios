@@ -9,8 +9,9 @@ Windows 11 written in Rust. Helios ships it as the middle of its top bar, and it
   Work / Play / Games on the left, PixelPerch's island in the middle (the closed island shows the time, so the bar's
   own clock steps aside), and the tray, notifications, status cluster and Power on the right. The side pills take the
   island's height, radius, shape (floating, or hanging from the top edge) and colours, and follow them live.
-- **The dock** takes PixelPerch's dock look: its glass and accent, its 14 px radius, and its shape: a floating pill
-  `gap` above the edge, or a notch standing on the bottom edge with only its top corners round.
+- **The dock** uses the last PixelPerch look for the floating gap, shape and zoom by default. The Helios menu can
+  override shape and zoom, even with the island off. Helios keeps its own pinned order and groups the existing DWM
+  previews by app. Right-click or Shift+F10 lists every window in a group, including minimized windows.
 - **Volume and brightness** show in the island; Helios's own pill above the dock keeps power notices and the keyboard
   layout.
 - **The Helios menu** has *Hide / Show the dynamic island* (`island` in `shell-state.json`, on by default). Off, or
@@ -75,8 +76,8 @@ It builds on PixelPerch's Store variant (no setup, no updater, no certificate, r
 its read-only folder) and adds:
 
 - **Files** in `PIXELPERCH_DATA_DIR`. The first start writes a `config.toml` for Helios: a floating island on the
-  primary screen, no Run entry, its own dock off (Helios has one). The user's later choices in PixelPerch's Settings
-  stay.
+  primary screen, no Run entry, its own dock off. The Helios build leaves the dock host off even if its settings ask
+  for a dock or preview. The user's file stays intact. The dock lens attribution is in the packaged MIT notice.
 - **The desktop.** Windows of `HELIOS_SHELL_PID` count as the desktop, so the full-screen Helios window is not taken
   for a game (which would hide the island).
 - **Its own single-instance name**, so it runs beside a PixelPerch installed on its own.

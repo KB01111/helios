@@ -109,7 +109,7 @@ fn slider(table: &'static str, key: &'static str, min: f32, max: f32, step: f32,
 }
 
 pub fn pages() -> Vec<Page> {
-    vec![
+    let mut pages = vec![
         Page {
             title: k!("General"),
             glyph: '\u{E713}',
@@ -447,7 +447,23 @@ pub fn pages() -> Vec<Page> {
             ],
         },
         Page { title: k!("Data & about"), glyph: '\u{E946}', subtitle: k!("Where things are kept, and the version"), colour: Rgba(0xA0, 0x71, 0x4F, 0xFF), rows: vec![row(k!("Data folder"), k!("Settings and clipboard history live here"), Control::DataFolder), row(k!("Updates"), "", Control::Updates)] },
-    ]
+    ];
+    if crate::helios::HELIOS {
+        for page in &mut pages {
+            if page.title == k!("Taskbar") {
+                page.subtitle = k!("Choose dock shape and zoom in the Helios desktop menu. These settings are its defaults.");
+                page.rows.retain(|row| matches!(row.control,
+                    Control::Choice { key: "shape", .. }
+                    | Control::Toggle { key: "zoom", .. }
+                    | Control::Slider { key: "gap", .. }
+                ));
+            }
+            if page.title == k!("General") {
+                page.rows.retain(|row| !matches!(row.control, Control::Toggle { key: "show_tray_icon", .. }));
+            }
+        }
+    }
+    pages
 }
 
 /// The `panels` list after switching `name` on or off; switched-on tabs go
@@ -521,10 +537,14 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(
-            keys,
-            ["enabled", "shape", "edge", "autohide", "hide", "under", "monitors", "apps", "badges", "search", "mic", "battery", "clock", "wheel_volume", "desktop", "desktop_line", "zoom", "speed", "height", "icons", "gap"]
-        );
+        if crate::helios::HELIOS {
+            assert_eq!(keys, ["shape", "zoom", "gap"]);
+        } else {
+            assert_eq!(
+                keys,
+                ["enabled", "shape", "edge", "autohide", "hide", "under", "monitors", "apps", "badges", "search", "mic", "battery", "clock", "wheel_volume", "desktop", "desktop_line", "zoom", "speed", "height", "icons", "gap"]
+            );
+        }
     }
 
     #[test]
@@ -554,7 +574,8 @@ mod tests {
 
     #[test]
     fn rows_are_grouped_into_cards() {
-        assert_eq!(cards_of("General"), [0..3, 3..7, 7..9, 9..10]);
+        let general = if crate::helios::HELIOS { [0..2, 2..6, 6..8, 8..9] } else { [0..3, 3..7, 7..9, 9..10] };
+        assert_eq!(cards_of("General"), general);
         // The theme cards stand alone; sizes and corners each have their own card.
         assert_eq!(cards_of("Appearance"), [0..1, 1..3, 3..7, 7..10]);
         let behaviour = cards_of("Behaviour");

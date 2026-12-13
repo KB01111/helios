@@ -205,6 +205,22 @@ pub fn restore_state(original: Option<u32>, applied: Option<u32>, current: u32) 
     (current == ours && current != original).then_some(original)
 }
 
+/// Older Helios PixelPerch builds stored the original auto-hide bit in a separate marker.
+/// Preserve all other taskbar flags and leave a newer user choice alone.
+pub fn legacy_pixelperch_record(marker: &str, current: u32) -> Record {
+    let taskbar_state = match marker.trim() {
+        "autohide_was=0" => Some(current & !AUTOHIDE),
+        "autohide_was=1" => Some(current | AUTOHIDE),
+        _ => None,
+    };
+    Record {
+        phase: Phase::Restoring,
+        taskbar_state,
+        applied_state: taskbar_state.map(|state| state | AUTOHIDE),
+        ..Record::default()
+    }
+}
+
 /// The user changed the taskbar's state while the takeover was live (the guard never fights that: it releases).
 /// A new Explorer (its taskbar is another window than the one the state was applied to) starts from its own saved
 /// settings, which need not be the state the guard set: that is Explorer's reset, not a user choice, and the guard
@@ -488,6 +504,20 @@ pub const RECOVERED_FILE_NAME: &str = "taskbar-recovered.json";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_pixelperch_marker_only_restores_an_auto_hide_bit_it_changed() {
+        for (marker, current, expected) in [
+            ("autohide_was=0\n", 3, Some(2)),
+            ("autohide_was=1\r\n", 3, None),
+            ("autohide_was=1", 2, None),
+            ("invalid", 3, None),
+        ] {
+            let record = legacy_pixelperch_record(marker, current);
+            assert_eq!(record.phase, Phase::Restoring);
+            assert_eq!(restore_state(record.taskbar_state, record.applied_state, current), expected);
+        }
+    }
 
     const PRIMARY: Rect = [0, 0, 2560, 1600];
 

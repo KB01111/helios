@@ -11,12 +11,16 @@ use gpui::{
 };
 use helios_theme::{Color, Theme};
 
+use crate::state::{DockPreferences, DockShape};
+
 pub struct ThemeGlobal {
     /// What the views draw with: `base` adapted to Windows' accessibility settings.
     pub theme: Arc<Theme>,
     /// What the top bar and the dock draw with: `theme`, in the PixelPerch island's colours while it runs in the bar
     /// (`crate::pixelperch`).
     pub bar: Arc<Theme>,
+    pub dock_preferences: DockPreferences,
+    pub dock: DockAppearance,
     /// The last theme.json that loaded, fonts resolved, before the accessibility settings: a contrast or Text size
     /// change is applied to it even while theme.json is broken.
     pub base: Arc<Theme>,
@@ -28,6 +32,24 @@ pub struct ThemeGlobal {
 }
 
 impl Global for ThemeGlobal {}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct DockAppearance {
+    pub anchored: bool,
+    pub gap: f32,
+    pub zoom: bool,
+}
+
+impl DockAppearance {
+    pub fn resolve(preferences: DockPreferences, perch: Option<crate::pixelperch::Dock>, theme_gap: f32) -> Self {
+        let anchored = preferences
+            .shape
+            .map_or_else(|| perch.is_some_and(|dock| dock.notch), |shape| shape == DockShape::Anchored);
+        let gap = if anchored { 0. } else { perch.map_or(theme_gap, |dock| dock.gap) };
+        let zoom = preferences.zoom.unwrap_or_else(|| perch.is_none_or(|dock| dock.zoom));
+        Self { anchored, gap, zoom }
+    }
+}
 
 pub fn theme(cx: &App) -> Arc<Theme> {
     cx.global::<ThemeGlobal>().theme.clone()

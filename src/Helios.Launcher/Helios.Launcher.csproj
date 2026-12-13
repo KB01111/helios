@@ -62,6 +62,8 @@
              Condition="Exists('$(HeliosGuardExe)')" />
     <Content Include="$(HeliosPixelPerchExe)" Link="HeliosDesktop\pixelperch.exe" CopyToOutputDirectory="PreserveNewest"
              Condition="Exists('$(HeliosPixelPerchExe)')" />
+    <Content Include="..\..\native\vendor\pixelperch\LICENSE" Link="HeliosDesktop\PixelPerch-LICENSE.txt"
+             CopyToOutputDirectory="PreserveNewest" />
     <Content Include="$(HeliosPlugins)focus\plugin.wasm" Link="Plugins\focus\plugin.wasm" CopyToOutputDirectory="PreserveNewest"
              Condition="Exists('$(HeliosPlugins)focus\plugin.wasm')" />
     <Content Include="$(HeliosPlugins)focus\helios-plugin.toml" Link="Plugins\focus\helios-plugin.toml" CopyToOutputDirectory="PreserveNewest"

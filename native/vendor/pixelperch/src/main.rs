@@ -78,7 +78,9 @@ fn run() -> Result<()> {
     // `pixelperch.exe --watchdog <pid>` restores Windows' taskbar if that
     // process dies while it is hidden. Not a second instance of the app.
     if let Some(pid) = taskbar::watchdog::watchdog_pid(&args) {
-        taskbar::watchdog::run(pid);
+        if !helios::HELIOS {
+            taskbar::watchdog::run(pid);
+        }
         return Ok(());
     }
     // The words' language, for the setup window too.
@@ -101,7 +103,9 @@ fn run() -> Result<()> {
         }
 
         // A run that ended without restoring Windows' taskbar left a marker.
-        taskbar::explorer::recover_at_startup();
+        if !helios::HELIOS {
+            taskbar::explorer::recover_at_startup();
+        }
         store::come_back_after_updates();
         let _queue = ui_thread()?;
 

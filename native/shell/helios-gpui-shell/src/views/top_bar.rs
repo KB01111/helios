@@ -355,6 +355,9 @@ impl TopBar {
                 };
                 let perch = store.clone();
                 let switcher = store.clone();
+                let dock_shape = store.clone();
+                let dock_zoom = store.clone();
+                let dock = cx.global::<ThemeGlobal>().dock;
                 let settings = store.clone();
                 let window_mode = store.clone();
                 let readout = store.clone();
@@ -391,6 +394,25 @@ impl TopBar {
                         },
                         move |_, cx| switcher.update(cx, |store, cx| store.toggle_desktop_alt_tab(cx)),
                     ),
+                    MenuItem::new(if dock.anchored { "Float the dock" } else { "Anchor the dock" }, move |_, cx| {
+                        dock_shape.update(cx, |store, cx| {
+                            store.configure_dock(
+                                |preferences| {
+                                    preferences.shape = Some(if dock.anchored {
+                                        crate::state::DockShape::Floating
+                                    } else {
+                                        crate::state::DockShape::Anchored
+                                    });
+                                },
+                                cx,
+                            )
+                        })
+                    }),
+                    MenuItem::new(if dock.zoom { "Turn off dock zoom" } else { "Turn on dock zoom" }, move |_, cx| {
+                        dock_zoom.update(cx, |store, cx| {
+                            store.configure_dock(|preferences| preferences.zoom = Some(!dock.zoom), cx)
+                        })
+                    }),
                     MenuItem::new(
                         if windowed { "Fill the screen (F11)" } else { "Show in a window (F11)" },
                         move |window, cx| window_mode.update(cx, |store, cx| store.toggle_windowed(window, cx)),
@@ -434,7 +456,7 @@ impl TopBar {
 }
 
 impl Render for TopBar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = bar_theme(cx);
         let telemetry_visible = self.store.read(cx).state.telemetry_visible;
         let notice = self.store.read(cx).notice.clone();
@@ -445,7 +467,7 @@ impl Render for TopBar {
                 BarMenu::Helios => "Helios",
                 BarMenu::Power => "Power",
             };
-            render_menu(&t, "bar-menu", label, menu, items, move |window, cx| {
+            render_menu(&t, "bar-menu", label, menu, items, window, move |window, cx| {
                 let _ = entity.update(cx, |this, cx| {
                     if let Some((menu, _)) = this.menu.take() {
                         menu.restore_focus(window, cx);

@@ -101,6 +101,7 @@ pub struct ShellState {
     pub pinned_folders: Vec<String>,
     /// App ids pinned to the dock, before the apps that only have windows open.
     pub dock_apps: Vec<String>,
+    pub dock: DockPreferences,
     /// `HH:MM`, the end of the Good night timeline.
     pub wake: String,
     /// The desktop widgets: which show, where, and at what footprint.
@@ -140,6 +141,21 @@ pub struct ShellState {
     pub workspace: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DockShape {
+    Floating,
+    Anchored,
+}
+
+/// Unset values follow the last PixelPerch look, with Helios defaults if there has been no island.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DockPreferences {
+    pub shape: Option<DockShape>,
+    pub zoom: Option<bool>,
+}
+
 impl Default for ShellState {
     fn default() -> Self {
         Self {
@@ -149,6 +165,7 @@ impl Default for ShellState {
             pinned_apps: None,
             pinned_folders: Vec::new(),
             dock_apps: Vec::new(),
+            dock: DockPreferences::default(),
             wake: "07:00".into(),
             widgets: WidgetLayout::default(),
             wallpaper: WallpaperSource::default(),
@@ -170,6 +187,17 @@ impl Default for ShellState {
 }
 
 impl ShellState {
+    pub fn move_dock_pin(&mut self, dragged: &str, target: &str) -> bool {
+        let Some(from) = self.dock_apps.iter().position(|pin| pin == dragged) else { return false };
+        let Some(to) = self.dock_apps.iter().position(|pin| pin == target) else { return false };
+        if from == to {
+            return false;
+        }
+        let pin = self.dock_apps.remove(from);
+        self.dock_apps.insert(to, pin);
+        true
+    }
+
     #[cfg(test)]
     pub fn load(path: &Path) -> Self {
         Self::load_checked(path).0

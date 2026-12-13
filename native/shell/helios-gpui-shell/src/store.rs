@@ -103,10 +103,6 @@ impl DockApp {
     pub fn id(&self) -> &str {
         &self.key
     }
-
-    pub fn preview_window(&self) -> Option<&TaskWindow> {
-        self.windows.iter().find(|window| !window.minimized)
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -604,6 +600,16 @@ impl Store {
         }
         self.save();
         cx.emit(StoreEvent::Switcher);
+    }
+
+    pub fn configure_dock(&mut self, edit: impl FnOnce(&mut state::DockPreferences), cx: &mut Context<Self>) {
+        edit(&mut self.state.dock);
+        self.save();
+        let preferences = self.state.dock;
+        cx.defer(move |cx| {
+            cx.global_mut::<crate::theme::ThemeGlobal>().dock_preferences = preferences;
+            crate::views::recompose_theme(cx);
+        });
     }
 
     pub fn toggle_telemetry(&mut self, cx: &mut Context<Self>) {
@@ -1474,6 +1480,13 @@ impl Store {
         }
         self.save();
         self.update_dock(cx);
+    }
+
+    pub fn move_dock_pin(&mut self, dragged: &str, target: &str, cx: &mut Context<Self>) {
+        if self.state.move_dock_pin(dragged, target) {
+            self.save();
+            self.update_dock(cx);
+        }
     }
 
     pub fn set_drawer(&mut self, drawer: Option<Drawer>, cx: &mut Context<Self>) {

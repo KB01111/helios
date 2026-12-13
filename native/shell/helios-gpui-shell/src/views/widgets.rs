@@ -6,8 +6,8 @@ use std::rc::Rc;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext, Context, ElementId, FocusHandle, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled, Window, anchored,
-    deferred, div, px,
+    MouseButton, ParentElement, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
+    anchored, deferred, div, px,
 };
 use helios_theme::Theme;
 
@@ -62,6 +62,7 @@ pub struct MenuState {
     focus: FocusHandle,
     previous_focus: Option<FocusHandle>,
     selected: Rc<Cell<Option<usize>>>,
+    scroll: ScrollHandle,
 }
 
 impl MenuState {
@@ -71,6 +72,7 @@ impl MenuState {
             focus: cx.focus_handle(),
             previous_focus: window.focused(cx),
             selected: Rc::new(Cell::new(None)),
+            scroll: ScrollHandle::new(),
         };
         window.focus(&menu.focus, cx);
         menu
@@ -95,6 +97,7 @@ pub fn render_menu(
     label: impl Into<SharedString>,
     menu: &MenuState,
     items: Vec<MenuItem>,
+    window: &Window,
     close: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let close = Rc::new(close);
@@ -102,6 +105,10 @@ pub fn render_menu(
     let selected = menu.selected.get().filter(|index| enabled.contains(index)).or_else(|| enabled.first().copied());
     menu.selected.set(selected);
     let selection = menu.selected.clone();
+    let bring_into_view = menu.scroll.clone();
+    let available = window.viewport_size();
+    let max_height = (available.height - px(16.)).max(px(0.));
+    let max_width = (available.width - px(16.)).clamp(px(0.), px(480.));
     let count = items.len();
     let rows = items.iter().cloned().enumerate().map(|(index, item)| {
         let close = close.clone();
@@ -114,7 +121,8 @@ pub fn render_menu(
             .when(!item.enabled, |row| row.aria_description("Unavailable"))
             // The menu keeps keyboard focus; the highlighted row is what a screen reader announces.
             .when(item.enabled && selected == Some(index), |row| row.aria_active_descendant())
-            .h(px(28.))
+            .h(px(28.0_f32.max(t.type_scale.body * 1.35 + 8.)))
+            .flex_none()
             .px(px(10.))
             .flex()
             .items_center()
@@ -134,7 +142,7 @@ pub fn render_menu(
                     action(window, cx);
                 })
             })
-            .child(item.label.clone())
+            .child(div().min_w_0().truncate().child(item.label.clone()))
     });
     let rows = rows.collect::<Vec<_>>();
     let outside = close.clone();
@@ -161,6 +169,7 @@ pub fn render_menu(
                                 _ => 0,
                             };
                             selection.set(Some(enabled[next]));
+                            bring_into_view.scroll_to_item(enabled[next]);
                             window.refresh();
                         }
                         "enter" => {
@@ -174,7 +183,11 @@ pub fn render_menu(
                     cx.stop_propagation();
                 })
                 .occlude()
-                .min_w(px(196.))
+                .min_w(px(196.).min(max_width))
+                .max_w(max_width)
+                .max_h(max_height)
+                .overflow_y_scroll()
+                .track_scroll(&menu.scroll)
                 .p(px(5.))
                 .flex()
                 .flex_col()

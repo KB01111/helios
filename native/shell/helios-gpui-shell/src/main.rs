@@ -426,6 +426,8 @@ fn main() {
         tile_overlay::set_accent(adapted.color.accent_bright.to_rgba_u32() >> 8);
         cx.set_global(ThemeGlobal {
             theme: adapted.clone(),
+            dock_preferences: Default::default(),
+            dock: theme::DockAppearance::resolve(Default::default(), None, adapted.metrics.dock_bottom_margin),
             bar: adapted,
             base: Arc::new(base),
             installed_fonts,
@@ -447,6 +449,7 @@ fn main() {
         let _ = std::fs::create_dir_all(perch_global.look_path().parent().unwrap_or(&data_dir));
         let look_watcher = theme::watch(perch_global.look_path(), look_changes_tx).ok();
         cx.set_global(perch_global);
+        cx.global_mut::<ThemeGlobal>().dock_preferences = store.read(cx).state.dock;
         // The first theme was composed before the island's state was known (it matters for the preview).
         views::recompose_theme(cx);
         // The look file, debounced like theme.json: one write can be reported more than once.

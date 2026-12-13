@@ -21,7 +21,8 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $Package).Path)
 try {
-    foreach ($file in 'HeliosDesktop/helios-gpui-shell.exe', 'HeliosDesktop/helios-guard.exe', 'HeliosDesktop/pixelperch.exe') {
+    foreach ($file in 'HeliosDesktop/helios-gpui-shell.exe', 'HeliosDesktop/helios-guard.exe',
+        'HeliosDesktop/pixelperch.exe', 'HeliosDesktop/PixelPerch-LICENSE.txt') {
         $entry = $archive.GetEntry($file)
         if (-not $entry -or $entry.Length -eq 0) { throw "$file is missing from $Package." }
     }

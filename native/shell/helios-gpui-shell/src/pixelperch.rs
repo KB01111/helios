@@ -75,11 +75,12 @@ pub struct Island {
     pub top: f32,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Dock {
     /// Flush with the bottom edge with rounded top corners (PixelPerch's notch dock), or a floating pill.
     pub notch: bool,
     pub gap: f32,
+    pub zoom: bool,
 }
 
 /// What `helios-look.json` says.
@@ -117,6 +118,12 @@ struct IslandFile {
 struct DockFile {
     shape: String,
     gap: f32,
+    #[serde(default = "zoom_on")]
+    zoom: bool,
+}
+
+fn zoom_on() -> bool {
+    true
 }
 
 /// Reads `helios-look.json`. None for another version or anything unreadable: the bar keeps the Helios theme.
@@ -139,7 +146,7 @@ pub fn parse(text: &str) -> Option<Look> {
             radius: finite(file.island.radius, 0., height / 2.),
             top: finite(file.island.top, 0., 40.),
         },
-        dock: Dock { notch: file.dock.shape == "notch", gap: finite(file.dock.gap, 0., 24.) },
+        dock: Dock { notch: file.dock.shape == "notch", gap: finite(file.dock.gap, 0., 24.), zoom: file.dock.zoom },
     })
 }
 
@@ -159,10 +166,9 @@ pub fn island_room(island: &Island) -> f32 {
     island.width + shoulders + 2. * ISLAND_GAP
 }
 
-/// Bar and dock geometry with the island: the bar follows the island, the dock PixelPerch's dock shape.
+/// The top bar follows the running island's geometry.
 pub fn fit(metrics: &mut Metrics, look: &Look) {
     metrics.top_bar_height = bar_height(&look.island);
-    metrics.dock_bottom_margin = if look.dock.notch { 0. } else { look.dock.gap };
 }
 
 /// The theme the bar and the dock draw with: the island's glass, text and accent, its face, and hairlines from its
@@ -366,6 +372,10 @@ pub fn active(cx: &App) -> Option<Arc<Look>> {
     cx.try_global::<PerchGlobal>().and_then(|g| g.active().is_some().then(|| g.look.clone()).flatten())
 }
 
+pub fn dock_look(cx: &App) -> Option<Dock> {
+    cx.try_global::<PerchGlobal>()?.look.as_ref().map(|look| look.dock)
+}
+
 /// What the supervisor and the look file's watcher report to the UI thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
@@ -415,9 +425,15 @@ pub fn apply(event: Event, cx: &mut App) -> Option<&'static str> {
             (changed, gave_up.map(Reason::notice))
         }
         Event::Look => {
-            let look = read_look(&global.look_path).map(Arc::new);
             // A broken or half-written file keeps the last good look.
-            (look.is_some() && std::mem::replace(&mut global.look, look.clone()) != look, None)
+            let changed = read_look(&global.look_path).map(Arc::new).is_some_and(|look| {
+                if global.look.as_ref() == Some(&look) {
+                    return false;
+                }
+                global.look = Some(look);
+                true
+            });
+            (changed, None)
         }
     };
     if changed {
@@ -1275,7 +1291,7 @@ mod tests {
         assert_eq!(look.fill, Color::rgba(0x0B253BB8));
         assert_eq!(look.accent, Color::rgb(0x66CCFF));
         assert_eq!(look.island, Island { shape: Shape::Floating, width: 200., height: 34., radius: 17., top: 8. });
-        assert_eq!(look.dock, Dock { notch: false, gap: 8. });
+        assert_eq!(look.dock, Dock { notch: false, gap: 8., zoom: true });
     }
 
     #[test]
@@ -1296,7 +1312,7 @@ mod tests {
         let mut metrics = Metrics::default();
         look.dock.notch = true;
         fit(&mut metrics, &look);
-        assert_eq!((metrics.top_bar_height, metrics.dock_bottom_margin), (34., 0.));
+        assert_eq!((metrics.top_bar_height, metrics.dock_bottom_margin), (34., Metrics::default().dock_bottom_margin));
     }
 
     #[test]
