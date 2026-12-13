@@ -102,7 +102,7 @@ pub fn compose(
 }
 
 /// Keep the floating clock clear of the screen edge. Live islands supply their own offset.
-pub const BAR_INSET: f32 = 12.;
+pub const BAR_INSET: f32 = crate::pixelperch::SHOULDER;
 
 pub fn hsla(color: Color) -> Hsla {
     gpui::rgba(color.to_rgba_u32()).into()

@@ -33,10 +33,23 @@ use crate::win32;
 
 /// Height of the strip below the grid: the Widgets label and Edit, or the Add widget chips and Done while editing.
 pub const HEADER: f32 = 28.;
-/// Leave just enough room for the contact shadow at the edge.
+/// Leave just enough room for the contact shadow at the edge. The widget canvas and the app grid share it, so they
+/// keep the same distance from the screen edge when the widgets are showing.
 pub const EDGE: f32 = 6.;
 /// Space between the strip and the grid.
 pub const HEADER_GAP: f32 = 8.;
+
+/// The cell a widget of `span` (columns, rows) would be dropped into when the pointer is `x`, `y` from the grid's
+/// top-left: clamped so the widget stays inside the grid, and `None` outside it (the strip below the grid included).
+fn drop_cell(x: f32, y: f32, step: f32, gap: f32, grid: (u8, u8), span: (u8, u8)) -> Option<(u8, u8)> {
+    let (columns, rows) = grid;
+    if x < 0. || y < 0. || y >= f32::from(rows) * step - gap {
+        return None;
+    }
+    let column = ((x / step) as u8).min(columns.saturating_sub(span.0));
+    let row = ((y / step) as u8).min(rows.saturating_sub(span.1));
+    Some((column, row))
+}
 
 /// The width the canvas may take on a `viewport_width` screen: about 30% of the desktop, so the default layout
 /// (three columns) fits a 1600 px window and a wide screen gets a fourth column.
@@ -239,17 +252,12 @@ impl DesktopCanvas {
         let step = t.metrics.widget_cell + t.metrics.card_gap;
         let (columns, rows) = self.store.read(cx).widget_canvas;
         let dragged = event.drag(cx).clone();
-        let grid_top = event.bounds.origin.y;
+        // The listener sits on the canvas, whose first child is the grid (the header is laid out below it), so the
+        // canvas origin is the grid's top-left.
         let x = f32::from(event.event.position.x - event.bounds.origin.x);
-        let y = f32::from(event.event.position.y - grid_top);
-        let target = if x < 0. || y < 0. || y >= f32::from(rows) * step - t.metrics.card_gap {
-            None
-        } else {
-            let (span_c, span_r) = dragged.size.span();
-            let column = ((x / step) as u8).min(columns.saturating_sub(span_c));
-            let row = ((y / step) as u8).min(rows.saturating_sub(span_r));
-            Some((dragged.kind, column, row))
-        };
+        let y = f32::from(event.event.position.y - event.bounds.origin.y);
+        let target = drop_cell(x, y, step, t.metrics.card_gap, (columns, rows), dragged.size.span())
+            .map(|(column, row)| (dragged.kind, column, row));
         if target != self.drop_cell {
             self.drop_cell = target;
             cx.notify();
@@ -1073,5 +1081,38 @@ impl Render for QuickLaunchWidget {
         card(&t, Hue::Accent)
             .child(card_header(&t, glyph::ALL_APPS, "Quick launch", Hue::Accent, all))
             .child(div().flex().flex_wrap().content_start().children(cells))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::drop_cell;
+
+    // A 3 × 4 grid of 140 px cells with 10 px gaps: step 150, 4 rows end at 4 * 150 - 10 = 590.
+    const STEP: f32 = 150.;
+    const GAP: f32 = 10.;
+    const GRID: (u8, u8) = (3, 4);
+
+    #[test]
+    fn a_drop_lands_in_the_cell_under_the_pointer_from_the_grids_top_left() {
+        assert_eq!(drop_cell(0., 0., STEP, GAP, GRID, (1, 1)), Some((0, 0)));
+        assert_eq!(drop_cell(149., 149., STEP, GAP, GRID, (1, 1)), Some((0, 0)));
+        assert_eq!(drop_cell(150., 300., STEP, GAP, GRID, (1, 1)), Some((1, 2)));
+        assert_eq!(drop_cell(449., 589., STEP, GAP, GRID, (1, 1)), Some((2, 3)));
+    }
+
+    #[test]
+    fn outside_the_grid_or_in_the_strip_below_it_is_no_target() {
+        assert_eq!(drop_cell(-1., 10., STEP, GAP, GRID, (1, 1)), None);
+        assert_eq!(drop_cell(10., -1., STEP, GAP, GRID, (1, 1)), None);
+        // The header strip starts where the last row's cells end.
+        assert_eq!(drop_cell(10., 590., STEP, GAP, GRID, (1, 1)), None);
+        assert_eq!(drop_cell(10., 620., STEP, GAP, GRID, (1, 1)), None);
+    }
+
+    #[test]
+    fn a_large_widget_is_kept_inside_the_grid() {
+        assert_eq!(drop_cell(440., 580., STEP, GAP, GRID, (2, 2)), Some((1, 2)));
+        assert_eq!(drop_cell(440., 580., STEP, GAP, GRID, (3, 1)), Some((0, 3)));
     }
 }
