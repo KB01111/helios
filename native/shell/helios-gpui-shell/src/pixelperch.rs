@@ -15,7 +15,7 @@
 //!   one).
 //! - **Its look.** It writes `helios-look.json` whenever its colours or shapes change (a theme, the wallpaper's
 //!   colours, the music's tint). The bar and the dock are then drawn in those colours (`bar_theme`), and the bar is
-//!   exactly as tall as the island so the three pills line up.
+//!   exactly as tall as the island so the side controls line up.
 //! - **Checks.** `HELIOS_SHELL_ISLAND=preview` draws the bar and the dock as if the island ran (its look file, or
 //!   PixelPerch's default glass), in a window too, without starting it: for screenshots of the shell's own window.
 
@@ -35,7 +35,7 @@ pub const LOOK_FILE: &str = "helios-look.json";
 const LOOK_VERSION: u32 = 1;
 /// The island's own face (`Segoe UI Variable Text`); `theme::resolve_fonts` falls back when it is missing.
 const FONT: &str = "Segoe UI Variable Text";
-/// Room between the island and the pills on either side of it.
+/// Room between the island and the controls on either side of it.
 pub const ISLAND_GAP: f32 = 10.;
 /// A hanging island's curved shoulders (PixelPerch's `SHOULDER_DIP`).
 pub const SHOULDER: f32 = 12.;
@@ -154,7 +154,7 @@ pub fn read_look(path: &Path) -> Option<Look> {
     parse(&std::fs::read_to_string(path).ok()?)
 }
 
-/// The bar's height with the island: down to the island's lower edge, so its pills and the island line up.
+/// The bar's height with the island: down to the island's lower edge, so its controls and the island line up.
 pub fn bar_height(island: &Island) -> f32 {
     let top = if island.shape == Shape::Floating { island.top } else { 0. };
     (top + island.height).max(28.)
@@ -1674,9 +1674,9 @@ mod tests {
         count
     }
 
-    /// Calls `check` until it holds, for at most 10 s.
+    /// Calls `check` until it holds, for at most 30 s (spawning processes is slow on a loaded or cold machine).
     fn until(mut check: impl FnMut() -> bool) -> bool {
-        let limit = Instant::now() + Duration::from_secs(10);
+        let limit = Instant::now() + Duration::from_secs(30);
         while Instant::now() < limit {
             if check() {
                 return true;

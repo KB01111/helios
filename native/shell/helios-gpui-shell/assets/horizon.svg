@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1152" viewBox="0 0 1920 1152">
+  <!-- Helios glass horizon. Transparent above and below so the desktop sky shows through. -->
+  <defs>
+    <radialGradient id="lagoon" cx="30%" cy="58%" r="52%">
+      <stop stop-color="#008b9b" stop-opacity=".42"/>
+      <stop offset="1" stop-color="#008b9b" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ridge" x1="0" y1="0" x2=".95" y2=".45">
+      <stop stop-color="#109695" stop-opacity=".04"/>
+      <stop offset=".35" stop-color="#4cdfdb" stop-opacity=".34"/>
+      <stop offset=".66" stop-color="#248bbd" stop-opacity=".22"/>
+      <stop offset="1" stop-color="#5145ab" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="veil" x1=".2" y1=".28" x2=".34" y2=".81">
+      <stop stop-color="#09141f" stop-opacity=".86"/>
+      <stop offset="1" stop-color="#09141f" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="light" x1="0" x2="1">
+      <stop stop-color="#7ffff4" stop-opacity="0"/>
+      <stop offset=".29" stop-color="#7ffff4" stop-opacity=".57"/>
+      <stop offset=".6" stop-color="#669aff" stop-opacity=".16"/>
+      <stop offset="1" stop-color="#669aff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect width="1920" height="1152" fill="url(#lagoon)"/>
+  <path d="M-50 840 C520 860 790 265 1320 420 S1820 860 2050 800 V1200 H-50Z" fill="url(#ridge)"/>
+  <path d="M-50 840 C520 860 790 265 1320 420 S1820 860 2050 800 V1200 H-50Z" fill="url(#veil)"/>
+  <path d="M-50 840 C520 860 790 265 1320 420 S1820 860 2050 800" fill="none" stroke="url(#light)" stroke-width="2"/>
+  <path d="M-50 720 C630 370 620 1100 2040 620 V1200 H-50Z" fill="url(#veil)"/>
+  <path d="M-50 720 C630 370 620 1100 2040 620" fill="none" stroke="url(#light)" stroke-width="1.5"/>
+  <path d="M-50 990 C710 965 670 470 2040 600 V1200 H-50Z" fill="url(#veil)"/>
+</svg>

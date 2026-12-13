@@ -135,13 +135,37 @@ pub fn recompose_theme(cx: &mut App) {
 /// horizon and, when the theme has a visible `star` color, a sparse, dim scatter of stars (Blue Space; Ink has none). Its own entity, cached, so it is painted once and reused until the theme or the
 /// window size changes. Nothing on it moves, so it costs nothing while windows cover it.
 pub struct Wallpaper {
+    horizon: Option<Arc<gpui::RenderImage>>,
+    horizon_task: Option<gpui::Task<()>>,
     store: Entity<Store>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Wallpaper {
+    // Notify this cached entity once the artwork is ready, even if the desktop is idle.
+    fn load_horizon(&mut self, cx: &mut Context<Self>) {
+        if self.horizon_task.is_some() {
+            return;
+        }
+        let renderer = cx.svg_renderer();
+        let image =
+            cx.background_spawn(
+                async move { renderer.render_single_frame(include_bytes!("../../assets/horizon.svg"), 1.) },
+            );
+        self.horizon_task = Some(cx.spawn(async move |this, cx| {
+            if let Ok(image) = image.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.horizon = Some(image);
+                    cx.notify();
+                });
+            }
+        }));
+    }
+
     pub(crate) fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
         Self {
+            horizon: None,
+            horizon_task: None,
             _subscriptions: vec![
                 cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
                 cx.subscribe(&store, |_, _, event, cx| {
@@ -208,8 +232,14 @@ impl Render for Wallpaper {
         if let Some(picture) = self.store.read(cx).wallpaper.as_ref() {
             return Self::picture(&t, picture).into_any_element();
         }
+        use gpui::StyledImage as _;
         let star = hsla(t.color.star);
         let nebula = hsla(t.color.nebula);
+        let horizon =
+            t.preset_name() == Some(helios_theme::PIXELPERCH) && t.color == helios_theme::Colors::pixelperch();
+        if horizon {
+            self.load_horizon(cx);
+        }
         div()
             .size_full()
             .bg(linear_gradient(
@@ -217,6 +247,15 @@ impl Render for Wallpaper {
                 linear_color_stop(hsla(t.color.wallpaper_top), 0.),
                 linear_color_stop(hsla(t.color.wallpaper_bottom), 1.),
             ))
+            // The original glass horizon belongs only to the PixelPerch preset. System contrast,
+            // custom palettes and the user's own wallpaper keep their existing backgrounds.
+            .children(self.horizon.as_ref().filter(|_| horizon).map(|image| {
+                gpui::img(gpui::ImageSource::Render(image.clone()))
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Cover)
+            }))
             .child(
                 canvas(
                     |_, _, _| (),
@@ -300,6 +339,7 @@ impl HomeView {
                     this.store.update(cx, |store, cx| store.set_windowed(true, window, cx));
                     window.minimize_window();
                 }
+                StoreEvent::WidgetVisibility => cx.notify(),
                 StoreEvent::Windowed => {
                     // The island sits in the bar only while the desktop fills the screen.
                     let presented = !this.store.read(cx).state.windowed;
@@ -358,12 +398,14 @@ impl Render for HomeView {
         // The widget canvas takes whole cells of the right-hand column and of the height left between the top bar
         // and the dock; the store keeps its size so layout edits are checked against what is on screen.
         let body_top = m.top_bar_height + m.margin_top;
-        let body_height = f32::from(viewport.height) - body_top - m.dock_reserve();
+        let widget_lift = (m.margin_top - desktop::EDGE).max(0.);
+        let body_height = f32::from(viewport.height) - body_top + widget_lift - m.dock_reserve();
         let cells = desktop::canvas_cells(&t, desktop::canvas_budget(&t, f32::from(viewport.width)), body_height);
         if self.store.read(cx).widget_canvas != cells {
             self.store.update(cx, |store, _| store.widget_canvas = cells);
         }
         let canvas_width = desktop::canvas_width(&t, cells.0);
+        let collapsed = self.store.read(cx).widgets_collapsed;
         let drawer_open = self.store.read(cx).drawer.is_some();
         let palette_open = self.store.read(cx).palette_open;
         let mut ui = div().font_family(SharedString::from(t.font.ui.clone())).font_features(crate::theme::tabular());
@@ -450,7 +492,8 @@ impl Render for HomeView {
                     .inset_0()
                     .flex()
                     .flex_col()
-                    .px(px(m.margin_x))
+                    .pl(px(m.margin_x))
+                    .pr(px(if collapsed { m.margin_x } else { m.margin_x.min(desktop::EDGE) }))
                     .pt(px(body_top))
                     // Explicit dock clearance: nothing in the body can reach under the dock.
                     .pb(px(m.dock_reserve()))
@@ -474,17 +517,20 @@ impl Render for HomeView {
                                         div().flex_1().min_h_0().child(AnyView::from(self.grid.clone()).cached(full())),
                                     ),
                             )
-                            .child(
-                                div()
-                                    .w(px(canvas_width))
-                                    .flex_none()
-                                    .min_h_0()
-                                    .child(AnyView::from(self.widgets.clone()).cached(full())),
-                            ),
+                            .when(!collapsed, |row| {
+                                row.child(
+                                    div()
+                                        .mt(px(-widget_lift))
+                                        .w(px(canvas_width))
+                                        .flex_none()
+                                        .min_h_0()
+                                        .child(AnyView::from(self.widgets.clone()).cached(full())),
+                                )
+                            }),
                     ),
             )
             .child(
-                // The menu bar: edge to edge along the top of the screen.
+                // Reserve the full strip, including the offset above the island.
                 div()
                     .absolute()
                     .top_0()

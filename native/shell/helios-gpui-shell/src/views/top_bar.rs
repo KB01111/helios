@@ -1,20 +1,13 @@
-//! The top bar: one full-width Layer 1 glass rail, 32 px tall, like a desktop menu bar.
-//!
-//! Left: the Helios menu (the mark) and the Work / Play / Games pills. Center: the clock and date in mono figures.
-//! Right: the performance readout (when shown), the status cluster that opens the Control Center (network, sound,
-//! battery), and Power.
-//!
-//! With PixelPerch's island running (`crate::pixelperch`), the rail gives way to three pills of one family: the left
-//! and right clusters each on a pill of the island's glass, height, radius and shape, and the island itself in the
-//! middle where the clock was (the closed island shows the time).
+//! Unboxed mode and system controls flank one centered island. When PixelPerch is
+//! presenting, its native window owns the center and sets the vertical alignment.
 
 use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyView, App, AppContext, Context, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, StyleRefinement, Styled,
-    Subscription, Task, Window, div, px,
+    MouseButton, ParentElement, PromptButton, PromptLevel, Render, Role, SharedString, StatefulInteractiveElement,
+    StyleRefinement, Styled, Subscription, Task, Window, div, px,
 };
 use helios_ipc::shell::ShellMode;
 
@@ -30,12 +23,10 @@ use crate::glide::Glide;
 use crate::pixelperch::{self, Shape};
 use crate::quick::{self, Battery};
 use crate::store::{Store, StoreEvent};
-use crate::theme::{
-    ThemeGlobal, active_pill, bar_theme, glass_fill, glass_shadow, glyph, hsla, icon, inset_line, mono,
-};
+use crate::theme::{ThemeGlobal, floating_theme, glass_shadow, glyph, hsla, icon, mono};
 use crate::win32;
 
-const SEGMENT_WIDTH: f32 = 64.;
+const SEGMENT_WIDTH: f32 = 68.;
 /// The mode indicator's slide, inside the 120–220 ms desktop range.
 const SLIDE: Duration = Duration::from_millis(180);
 const MODES: [(ShellMode, &str); 3] =
@@ -146,15 +137,22 @@ impl TopBar {
     }
 
     fn modes(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = bar_theme(cx);
+        let t = floating_theme(cx);
         let mode = self.store.read(cx).state.mode;
         let to = index_of(mode);
         let (position, moving) = self.indicator.sample(Instant::now());
         if moving {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
         }
-        let indicator =
-            active_pill(&t).absolute().top(px(2.)).h(px(22.)).w(px(SEGMENT_WIDTH)).left(px(position * SEGMENT_WIDTH));
+        let indicator = div()
+            .bg(hsla(t.color.accent_bright))
+            .rounded(px(1.))
+            .ml(px((SEGMENT_WIDTH - 22.) / 2.))
+            .absolute()
+            .bottom_0()
+            .h(px(2.))
+            .w(px(22.))
+            .left(px(position * SEGMENT_WIDTH));
         let focus_ring = hsla(t.color.accent_bright);
         let segments = MODES.iter().enumerate().map(|(index, (segment_mode, label))| {
             let active = index == to;
@@ -170,15 +168,15 @@ impl TopBar {
                 // A transparent 1px border is reserved so the focus ring recolours it instead of adding one.
                 .border_1()
                 .border_color(gpui::transparent_black())
-                .focus_visible(|s| s.rounded(px(t.metrics.control_radius)).border_color(focus_ring))
+                .focus_visible(|s| s.rounded(px(13.)).border_color(focus_ring))
                 .w(px(SEGMENT_WIDTH))
-                .h(px(26.))
+                .h(px(30.))
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(t.type_scale.label))
+                .text_size(px(t.type_scale.body + 1.))
                 .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                .text_color(if active { hsla(t.color.text_primary) } else { hsla(t.color.text_secondary) })
+                .text_color(if active { hsla(t.color.text_primary) } else { hsla(t.color.text_body).opacity(0.82) })
                 .cursor_pointer()
                 .hover(|s| s.text_color(hsla(t.color.text_primary)))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -206,7 +204,7 @@ impl TopBar {
     }
 
     fn clock(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = bar_theme(cx);
+        let t = floating_theme(cx);
         div()
             .id("bar-clock")
             .role(Role::Button)
@@ -220,37 +218,38 @@ impl TopBar {
                 let ring = hsla(t.color.accent_bright);
                 move |s| s.border_color(ring)
             })
-            .h(px(26.))
+            .h(px(30.))
             .px(px(10.))
             .flex()
             .items_center()
             .gap(px(10.))
-            .rounded(px(t.metrics.control_radius))
+            .rounded(px(13.))
             .cursor_pointer()
-            .hover(|s| s.bg(gpui::white().opacity(0.06)))
+            .hover(|s| s.bg(hsla(t.color.text_primary).opacity(0.08)))
             .tooltip(tooltip("Date and time settings"))
             .on_click(|_, _, _| {
                 let _ = win32::shell_open("ms-settings:dateandtime", None, None, None);
             })
             .child(
-                mono(&t)
-                    .text_size(px(t.type_scale.body))
+                div()
+                    .text_size(px(t.type_scale.body + 2.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(hsla(t.color.text_primary))
                     .child(clock::format_clock(self.now, self.twenty_four_hour)),
             )
+            .child(div().size(px(4.)).rounded(px(2.)).bg(hsla(t.color.accent_bright)))
             .child(
                 div()
-                    .text_size(px(t.type_scale.label))
+                    .text_size(px(t.type_scale.body))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(hsla(t.color.text_secondary))
+                    .text_color(hsla(t.color.text_body))
                     .child(self.date.clone()),
             )
     }
 
     /// Network, sound and battery as one button: the Control Center trigger.
     fn status(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = bar_theme(cx);
+        let t = floating_theme(cx);
         let open = self.control_center.read(cx).is_open();
         let tint = hsla(t.color.text_body);
         div()
@@ -269,28 +268,28 @@ impl TopBar {
             .border_1()
             .border_color(gpui::transparent_black())
             .focus_visible(|s| s.border_color(hsla(t.color.accent_bright)))
-            .h(px(26.))
+            .h(px(30.))
             .px(px(10.))
             .flex()
             .items_center()
             .gap(px(10.))
-            .rounded(px(t.metrics.control_radius))
+            .rounded(px(13.))
             .when(open, |this| this.bg(hsla(t.color.accent).opacity(0.22)))
-            .when(!open, |this| this.hover(|s| s.bg(gpui::white().opacity(0.06))))
+            .when(!open, |this| this.hover(|s| s.bg(hsla(t.color.text_primary).opacity(0.08))))
             .cursor_pointer()
             .tooltip(tooltip("Control Center"))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(cx.listener(|this, _, window, cx| {
                 this.control_center.update(cx, |center, cx| center.toggle(window, cx));
             }))
-            .child(icon(glyph::WIFI, 14., tint))
-            .child(icon(glyph::VOLUME, 14., tint))
+            .child(icon(glyph::WIFI, 17., tint))
+            .child(icon(glyph::VOLUME, 17., tint))
             .children(self.battery.map(|battery| {
                 div()
                     .flex()
                     .items_center()
                     .gap(px(5.))
-                    .child(icon(if battery.charging { glyph::BATTERY_CHARGING } else { glyph::BATTERY }, 15., tint))
+                    .child(icon(if battery.charging { glyph::BATTERY_CHARGING } else { glyph::BATTERY }, 17., tint))
                     .child(
                         mono(&t)
                             .text_size(px(11.))
@@ -298,7 +297,6 @@ impl TopBar {
                             .child(format!("{}%", battery.percent)),
                     )
             }))
-            .child(icon(glyph::CONTROLS, 14., tint))
     }
 
     fn bar_button(
@@ -319,16 +317,16 @@ impl TopBar {
             .border_1()
             .border_color(gpui::transparent_black())
             .focus_visible(|s| s.border_color(hsla(t.color.accent_bright)))
-            .h(px(26.))
+            .h(px(30.))
             .min_w(px(28.))
             .px(px(6.))
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(t.metrics.control_radius))
+            .rounded(px(13.))
             .when(open, |this| this.bg(hsla(t.color.accent).opacity(0.22)))
             .cursor_pointer()
-            .hover(|s| s.bg(gpui::white().opacity(0.06)))
+            .hover(|s| s.bg(hsla(t.color.text_primary).opacity(0.08)))
             .tooltip(tooltip(label))
             .on_mouse_down(
                 MouseButton::Left,
@@ -455,7 +453,7 @@ impl TopBar {
 
 impl Render for TopBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = bar_theme(cx);
+        let t = floating_theme(cx);
         let telemetry_visible = self.store.read(cx).state.telemetry_visible;
         let notice = self.store.read(cx).notice.clone();
         let menu = self.menu.as_ref().map(|(menu, kind)| {
@@ -476,31 +474,52 @@ impl Render for TopBar {
         });
         let helios = self.bar_button(&t, "helios-menu", "Helios", BarMenu::Helios, cx).child(icon(
             glyph::LOGO,
-            15.,
+            22.,
             hsla(t.color.accent_bright),
         ));
         let power = self.bar_button(&t, "power", "Power", BarMenu::Power, cx).child(icon(
             glyph::POWER,
-            14.,
+            17.,
             hsla(t.color.text_body),
         ));
         let modes = self.modes(window, cx).into_any_element();
         let status = self.status(cx).into_any_element();
+        let divider = || div().flex_none().w(px(1.)).h(px(14.)).bg(hsla(t.color.hairline));
         let right = div()
             .flex()
             .items_center()
-            .gap(px(4.))
+            .gap(px(6.))
             .children(notice.map(|message| {
                 div()
                     .id("shell-notice")
-                    .role(Role::Status)
+                    .role(Role::Button)
                     .aria_label(message.clone())
-                    .max_w(px(190.))
-                    .truncate()
-                    .text_size(px(t.type_scale.label))
-                    .text_color(hsla(t.color.text_body))
+                    .tab_index(0)
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .focus_visible(|s| s.border_color(hsla(t.color.accent_bright)))
+                    .rounded(px(10.))
+                    .cursor_pointer()
+                    .size(px(20.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .tooltip(tooltip(message.clone()))
-                    .child(message)
+                    .on_click(move |_, window, cx| {
+                        let response = window.prompt(
+                            PromptLevel::Info,
+                            "Helios notice",
+                            Some(&message),
+                            &[PromptButton::ok("OK")],
+                            cx,
+                        );
+                        window
+                            .spawn(cx, async move |_| {
+                                let _ = response.await;
+                            })
+                            .detach();
+                    })
+                    .child(div().size(px(6.)).rounded(px(3.)).bg(hsla(t.color.warn)))
             }))
             .when(telemetry_visible, |this| {
                 this.child(
@@ -512,65 +531,46 @@ impl Render for TopBar {
             .child(self.tray.clone())
             .child(self.bell.clone())
             .child(status)
+            .child(divider())
             .child(power);
-        let left = div().flex().items_center().gap(px(6.)).child(helios).child(modes);
-        if let Some(look) = pixelperch::active(cx) {
-            let island = &look.island;
-            // One pill of the island's glass: floating at its offset, or hanging from the top edge like it.
-            let pill = |content: gpui::Div| {
-                let pill = div()
-                    .flex_none()
-                    .h(px(island.height))
-                    .px(px(6.))
-                    .flex()
-                    .items_center()
-                    .bg(glass_fill(&t))
-                    .border_color(hsla(t.color.hairline))
-                    .child(content);
-                match island.shape {
-                    Shape::Floating => {
-                        pill.mt(px(island.top)).rounded(px(island.radius)).border_1().shadow(glass_shadow(&t))
-                    }
-                    Shape::Hanging => pill
-                        .rounded_bl(px(island.radius))
-                        .rounded_br(px(island.radius))
-                        .border_b_1()
-                        .border_l_1()
-                        .border_r_1()
-                        .shadow(vec![inset_line(hsla(t.color.catchlight), -1.)]),
-                }
-            };
-            return div()
-                .id(SharedString::from("top-bar"))
-                .role(Role::Toolbar)
-                .aria_label("Helios bar")
-                .size_full()
-                .px(px(t.metrics.margin_x - 8.))
+        let left = div().flex().items_center().gap(px(10.)).child(helios).child(modes);
+        let look = pixelperch::active(cx);
+        let top = match &look {
+            Some(look) if look.island.shape == Shape::Floating => look.island.top,
+            Some(_) => 0.,
+            None => crate::theme::BAR_INSET,
+        };
+        // Leave the native island's shoulders clear. The clock stands in for it in preview.
+        let center = match look {
+            Some(look) => div().flex_none().w(px(pixelperch::island_room(&look.island))),
+            None => div()
+                .flex_none()
                 .flex()
-                .items_start()
-                .child(div().flex_1().min_w_0().flex().child(pill(left)))
-                // The island's own room: PixelPerch draws there, over this window.
-                .child(div().flex_none().w(px(pixelperch::island_room(island))))
-                .child(div().flex_1().min_w_0().flex().justify_end().child(pill(right)))
-                .child(self.control_center.clone())
-                .children(menu);
-        }
-        let clock = self.clock(cx).into_any_element();
+                .items_center()
+                .h_full()
+                .px(px(10.))
+                .rounded(px(t.metrics.top_bar_height / 2.))
+                .bg(hsla(t.color.glass_elevated))
+                .border_1()
+                .border_color(hsla(t.color.hairline))
+                .shadow(glass_shadow(&t))
+                .child(self.clock(cx).into_any_element()),
+        };
         div()
             .id(SharedString::from("top-bar"))
             .role(Role::Toolbar)
             .aria_label("Helios bar")
             .size_full()
-            .px(px(t.metrics.margin_x - 8.))
+            .px(px(t.metrics.margin_x))
             .flex()
+            .pt(px(top))
             .items_center()
-            // The full-width rail is part of the desktop plane.
-            .bg(hsla(t.color.surface_matte.with_alpha(1.)))
-            .border_b_1()
-            .border_color(hsla(t.color.hairline))
-            .child(div().flex_1().flex().items_center().child(left))
-            .child(div().flex_none().child(clock))
-            .child(div().flex_1().flex().items_center().justify_end().child(right))
+            .child(div().flex_1().min_w_0().flex().child(left))
+            .child(center)
+            // Both wings share the space beside the centre equally and may shrink, so the island stays centred; a
+            // right wing that is too wide for its half clips (its far edge stays put) instead of pushing the centre
+            // aside or running into it.
+            .child(div().flex_1().min_w_0().overflow_hidden().flex().justify_end().child(right))
             .child(self.control_center.clone())
             .children(menu)
     }

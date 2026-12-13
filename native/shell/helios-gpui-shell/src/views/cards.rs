@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, Context, ElementId, Entity, ExternalPaths, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, PathPromptOptions, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Task, Window, div, px,
+    App, Context, ElementId, Entity, ExternalPaths, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    PathPromptOptions, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
+    px,
 };
 
 use super::widgets::{icon_button, tooltip};
@@ -298,6 +298,8 @@ impl Render for ProjectsCard {
             .id("pin-folder")
             .role(Role::Button)
             .aria_label("Pin folder")
+            .tab_index(0)
+            .focus_visible(|s| s.border_color(hsla(t.color.accent_bright)))
             .cursor_pointer()
             .hover(chip_hover(&t))
             .tooltip(tooltip("Pin a folder (or drop one on this card)"))
@@ -314,8 +316,8 @@ impl Render for ProjectsCard {
                 .flex_1()
                 .min_h_0()
                 .justify_center()
-                .gap(px(8.))
-                .px(px(14.))
+                .gap(px(4.))
+                .px(px(10.))
                 .rounded(px(t.metrics.control_radius + 2.))
                 .border_1()
                 .border_dashed()
@@ -324,14 +326,30 @@ impl Render for ProjectsCard {
                 .cursor_pointer()
                 .hover(|s| s.border_color(hsla(t.color.accent_bright).opacity(0.7)).bg(gpui::white().opacity(0.03)))
                 .on_click(cx.listener(|this, _, _, cx| this.pick_folder(cx)))
-                .child(icon(glyph::FOLDER, 20., hsla(t.color.accent_bright)))
+                .child(
+                    div()
+                        .size(px(28.))
+                        .rounded(px(10.))
+                        .bg(hsla(t.color.accent).opacity(0.10))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon(glyph::FOLDER, 18., hsla(t.color.accent_bright))),
+                )
+                .child(
+                    div()
+                        .text_size(px(t.type_scale.body))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(hsla(t.color.text_primary))
+                        .child("Drop a folder here"),
+                )
                 .child(
                     div()
                         .text_center()
                         .text_size(px(13.))
                         .line_height(px(19.))
                         .text_color(hsla(t.color.text_body))
-                        .child("Pin a workspace folder for one-click access to Explorer, Terminal or your coding app."),
+                        .child("Or click to choose a project."),
                 )
                 .into_any_element()
         } else {
@@ -536,22 +554,71 @@ impl Render for SleepCard {
 
 // System vitals --------------------------------------------------------------------------------------------------
 
+const HISTORY: usize = 30;
+
+#[derive(Default)]
+struct UsageHistory(std::collections::VecDeque<[f32; 2]>);
+
+impl UsageHistory {
+    fn push(&mut self, cpu: f32, memory: f32) {
+        if self.0.len() == HISTORY {
+            self.0.pop_front();
+        }
+        self.0.push_back([cpu.clamp(0., 1.), memory.clamp(0., 1.)]);
+    }
+
+    fn chart(&self, t: &helios_theme::Theme, index: usize, label: &'static str, detail: String) -> gpui::Div {
+        let color = if index == 0 { hsla(t.color.accent_bright) } else { Hue::Signal.color(t) };
+        let empty = HISTORY - self.0.len();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(3.))
+            .flex_1()
+            .min_h_0()
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .text_size(px(12.))
+                    .child(label)
+                    .child(mono(t).text_color(hsla(t.color.text_body)).child(detail)),
+            )
+            .child(div().flex().items_end().gap(px(3.)).flex_1().min_h_0().children((0..HISTORY).map(|i| {
+                let bar = div().flex_1().rounded(px(2.)).min_h(px(2.));
+                if i < empty {
+                    bar.h(px(2.)).bg(hsla(t.color.hairline))
+                } else {
+                    let value = self.0[i - empty][index];
+                    let tint = if value >= 0.8 { hsla(t.color.warn) } else { color };
+                    bar.h(gpui::relative(value)).bg(tint.opacity(0.35 + 0.65 * (i + 1) as f32 / HISTORY as f32))
+                }
+            })))
+    }
+}
+
 pub struct VitalsCard {
+    history: UsageHistory,
+    show_history: bool,
     sample: Option<win32::VitalsSample>,
     _sampler: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl VitalsCard {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let sampler = cx.spawn_in(window, async move |this, cx| {
             let mut vitals = win32::Vitals::default();
             loop {
                 // Read whenever the desktop can be seen, even under ordinary windows (it is the desktop, so it is
                 // rarely the active window). Under a maximized or full-screen app or game it costs nothing.
                 let visible = this
-                    .update_in(cx, |_, window, _| {
-                        crate::win32::hwnd_of(window).is_none_or(|hwnd| !win32::desktop_occluded(hwnd))
+                    .update_in(cx, |_, window, cx| {
+                        let state = store.read(cx);
+                        !state.widgets_collapsed
+                            && !state.editing_widgets
+                            && state.state.widgets.get(WidgetKind::Telemetry).is_some_and(|w| !w.hidden)
+                            && crate::win32::hwnd_of(window).is_none_or(|hwnd| !win32::desktop_occluded(hwnd))
                     })
                     .unwrap_or(false);
                 if visible {
@@ -562,7 +629,10 @@ impl VitalsCard {
                                 .map(|s| (cpu_detail(s), memory_detail(s), lit_segments(s.cpu), lit_segments(s.memory)))
                         };
                         let previous = std::mem::replace(&mut this.sample, sample);
-                        if displayed(previous) != displayed(sample) {
+                        if let Some(s) = sample {
+                            this.history.push(s.cpu, s.memory);
+                        }
+                        if displayed(previous) != displayed(sample) || (this.show_history && sample.is_some()) {
                             cx.notify();
                         }
                     });
@@ -574,6 +644,8 @@ impl VitalsCard {
             }
         });
         Self {
+            history: UsageHistory::default(),
+            show_history: false,
             sample: None,
             _sampler: sampler,
             _subscriptions: vec![cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify())],
@@ -625,23 +697,38 @@ fn meter(t: &helios_theme::Theme, label: &'static str, value: f32, detail: Share
 impl Render for VitalsCard {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
-        let open_task_manager = div()
-            .id("task-manager")
+        let open_task_manager = icon_button(&t, "task-manager", glyph::MONITOR, "Task Manager", |_, _| {
+            let _ = win32::shell_open("taskmgr.exe", None, None, None);
+        });
+        let toggle = chip(&t)
+            .id("system-history")
             .role(Role::Button)
-            .aria_label("Task Manager")
-            .child(chip(&t).cursor_pointer().hover(chip_hover(&t)).child("Task Manager").child(icon(
-                glyph::CHEVRON,
-                12.,
-                hsla(t.color.text_secondary),
-            )))
-            .on_mouse_down(MouseButton::Left, |_, _, _| {
-                let _ = win32::shell_open("taskmgr.exe", None, None, None);
-            });
+            .tab_index(0)
+            .aria_label(if self.show_history { "Show current usage" } else { "Show recent usage" })
+            .tooltip(tooltip("Switch between live meters and the last 30 readings"))
+            .cursor_pointer()
+            .hover(chip_hover(&t))
+            .focus_visible(|s| s.border_color(hsla(t.color.accent_bright)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.show_history = !this.show_history;
+                cx.notify();
+            }))
+            .child(if self.show_history { "Live" } else { "History" });
+        let actions = div().flex().items_center().gap(px(6.)).child(toggle).child(open_task_manager);
         let body = match self.sample {
+            Some(sample) if self.show_history => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .gap(px(8.))
+                .child(self.history.chart(&t, 0, "Processor", cpu_detail(sample)))
+                .child(self.history.chart(&t, 1, "Memory", memory_detail(sample)))
+                .into_any_element(),
             Some(sample) => div()
                 .flex()
                 .flex_col()
-                .gap(px(14.))
+                .gap(px(10.))
                 .child(meter(&t, "Processor", sample.cpu, cpu_detail(sample).into()))
                 .child(meter(&t, "Memory", sample.memory, memory_detail(sample).into()))
                 .into_any_element(),
@@ -651,13 +738,24 @@ impl Render for VitalsCard {
                 .child("Reading counters…")
                 .into_any_element(),
         };
-        card(&t, Hue::Signal).child(card_header(&t, glyph::PULSE, "System", Hue::Signal, open_task_manager)).child(body)
+        card(&t, Hue::Signal).child(card_header(&t, glyph::PULSE, "System", Hue::Signal, actions)).child(body)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::find_terminal_command_in;
+
+    #[test]
+    fn history_keeps_only_recent_samples_and_bounds_the_bars() {
+        let mut history = super::UsageHistory::default();
+        for i in 0..=super::HISTORY {
+            history.push(i as f32 / 10., -0.5);
+        }
+        assert_eq!(history.0.len(), super::HISTORY);
+        assert_eq!(history.0.front(), Some(&[0.1, 0.]));
+        assert_eq!(history.0.back(), Some(&[1., 0.]));
+    }
 
     #[test]
     fn terminal_command_lookup_skips_ps1_and_prefers_exe_or_cmd() {

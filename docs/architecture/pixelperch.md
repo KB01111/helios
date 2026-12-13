@@ -5,17 +5,16 @@ Windows 11 written in Rust. Helios ships it as the middle of its top bar, and it
 
 ## What the user sees
 
-- **The bar.** While the Helios desktop fills the screen, the top bar is three pills of one family: the Helios menu and
-  Work / Play / Games on the left, PixelPerch's island in the middle (the closed island shows the time, so the bar's
-  own clock steps aside), and the tray, notifications, status cluster and Power on the right. The side pills take the
-  island's height, radius, shape (floating, or hanging from the top edge) and colours, and follow them live.
+- **The bar.** PixelPerch sits in the center. The Helios menu and Work / Play / Games tabs float on the left.
+  Tray icons, notifications, system controls and Power float on the right. The controls align with the island's
+  height and top offset, leaving its shoulders clear when it hangs from the screen edge.
 - **The dock** uses the last PixelPerch look for the floating gap, shape and zoom by default. The Helios menu can
   override shape and zoom, even with the island off. Helios keeps its own pinned order and groups the existing DWM
   previews by app. Right-click or Shift+F10 lists every window in a group, including minimized windows.
 - **Volume and brightness** show in the island; Helios's own pill above the dock keeps power notices and the keyboard
   layout.
 - **The Helios menu** has *Hide / Show the dynamic island* (`island` in `shell-state.json`, on by default). Off, or
-  when PixelPerch is missing or keeps crashing, the bar is the full-width rail with the clock again.
+  when PixelPerch is missing or keeps crashing, the center capsule shows the Helios clock and date. Windowed mode uses the same clock.
 - **The default theme** is the `PixelPerch` preset: liquid glass (below).
 
 ## Pieces
@@ -24,8 +23,8 @@ Windows 11 written in Rust. Helios ships it as the middle of its top bar, and it
 | --- | --- |
 | `native/vendor/pixelperch` | PixelPerch's source, vendored from upstream commit `abbf717f` (2026-12-11). Built with `--features helios`. `HELIOS.md` there lists every change. |
 | `native/shell/helios-gpui-shell/src/pixelperch.rs` | Starts and supervises `pixelperch.exe`, reads its look, fits the bar and dock to it. |
-| `theme.rs` (`compose`, `bar_theme`) | The shell's theme and the bar's: the bar, the dock and their popovers draw in the island's colours. |
-| `views/top_bar.rs`, `views/dock.rs` | The pills around the island; the dock's shape. |
+| `theme.rs` (`compose`, `bar_theme`) | The dock follows the island palette. Floating controls use desktop colours when the island switches foreground polarity. |
+| `views/top_bar.rs`, `views/dock.rs` | The controls around the island; the dock's shape. |
 | `native/crates/helios-theme` | The `PixelPerch` preset, the default. |
 
 ## The process
@@ -102,7 +101,7 @@ blur either. A file of another version, or one that does not parse, keeps the la
 
 ## Fitting the bar
 
-- `top_bar_height` becomes the island's lower edge (`top + height` floating, `height` hanging), so the pills line up
+- `top_bar_height` becomes the island's lower edge (`top + height` floating, `height` hanging), so the controls line up
   with the island and the takeover's work area and every popover anchor follow by themselves.
 - The middle of the bar stays free for the closed island: its width, its shoulders when hanging (12 px each side) and
   10 px on each side.

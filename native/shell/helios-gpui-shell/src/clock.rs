@@ -8,6 +8,34 @@ pub fn minute_of_day(hour: u32, minute: u32) -> Minute {
     (hour % 24) * 60 + minute % 60
 }
 
+/// Current month laid out Monday first, as seven equal columns.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Month {
+    pub year: u16,
+    pub month: u16,
+    pub today: u16,
+    pub first: u16,
+    pub days: u16,
+}
+
+impl Month {
+    pub fn new(year: u16, month: u16, today: u16, sunday_based_weekday: u16) -> Self {
+        let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+        let days = match month {
+            2 if leap => 29,
+            2 => 28,
+            4 | 6 | 9 | 11 => 30,
+            _ => 31,
+        };
+        let first = (sunday_based_weekday + 35 - today) % 7;
+        Self { year, month, today, first, days }
+    }
+
+    pub fn weeks(self) -> u16 {
+        (self.first + self.days).div_ceil(7)
+    }
+}
+
 /// The eyebrow above the hero clock.
 pub fn eyebrow(now: Minute) -> &'static str {
     match now / 60 {
@@ -163,5 +191,20 @@ mod tests {
         assert_eq!(parse_hhmm("65535:00"), None);
         assert_eq!(parse_hhmm("23:60"), None);
         assert_eq!(parse_hhmm("7"), None);
+    }
+}
+
+#[cfg(test)]
+mod calendar_tests {
+    use super::Month;
+
+    #[test]
+    fn aligns_monday_first_and_handles_century_leap_years() {
+        let dec = Month::new(2026, 12, 13, 0);
+        assert_eq!((dec.first, dec.weeks()), (1, 5));
+        assert_eq!(Month::new(2021, 2, 1, 1).weeks(), 4);
+        assert_eq!(Month::new(2026, 3, 31, 2).weeks(), 6);
+        assert_eq!(Month::new(2000, 2, 29, 2).days, 29);
+        assert_eq!(Month::new(2100, 2, 1, 1).days, 28);
     }
 }

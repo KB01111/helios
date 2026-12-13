@@ -1,5 +1,4 @@
-//! The desktop app grid and the All apps drawer. Every tile is the same 108×116 glass card with its icon on a
-//! 52×52 plate, so bare vector logos and full-bleed icons sit at the same visual weight.
+//! The desktop app grid and All apps drawer. Each icon sits directly on its glass tile.
 //!
 //! Switching workspace swaps the tiles at once; the grid then slides in from the side it moved toward (12 px,
 //! 160 ms, `glide.rs`), continuing from where it is on a quick switch back. An empty desktop or workspace offers
@@ -16,10 +15,10 @@ use gpui::{
 use helios_theme::Theme;
 
 use super::now_minute;
-use super::widgets::{MenuItem, MenuState, render_menu};
+use super::widgets::{MenuItem, MenuState, render_menu, tooltip};
 use crate::glide::{self, Glide};
 use crate::store::{Store, StoreEvent};
-use crate::theme::{ThemeGlobal, chip, chip_hover, eyebrow, glow, glyph, hsla, icon, island, theme};
+use crate::theme::{ThemeGlobal, chip, chip_hover, eyebrow, glass_shadow, glow, glyph, hsla, icon, island, theme};
 use crate::win32::AppEntry;
 
 const TILE_GAP: f32 = 14.;
@@ -29,7 +28,7 @@ const DRAWER_BORDER: f32 = 1.;
 /// What the search field says while it is empty; the visible text and the accessible placeholder both use it.
 const SEARCH_PLACEHOLDER: &str = "Type to search apps";
 
-/// One tile. `selected` is keyboard focus (a crisp accent border and halo); hover lifts it 2px. `place` is the tile's
+/// One tile. `selected` is keyboard focus (a crisp accent border and halo); hover brightens the glass. `place` is the tile's
 /// index and the number of tiles, which a screen reader reads as "3 of 40".
 fn tile(
     t: &Theme,
@@ -42,30 +41,22 @@ fn tile(
 ) -> gpui::Stateful<gpui::Div> {
     let m = &t.metrics;
     let image = store.update(cx, |store, _| store.icon(&app.id, &app.launch_uri()));
-    let plate = div()
-        .size(px(m.icon_plate))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(m.icon_plate_radius))
-        .bg(hsla(t.color.glass_base))
-        .border_1()
-        .border_color(gpui::white().opacity(0.05))
-        .map(|plate| match image {
-            Some(image) => plate.child(img(ImageSource::Render(image)).size(px(m.icon_plate - 16.))),
-            None => plate.child(
-                div()
-                    .text_size(px(20.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(hsla(t.color.accent_bright))
-                    .child(app.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default()),
-            ),
-        });
+    let plate = div().size(px(m.icon_plate)).flex().items_center().justify_center().map(|plate| match image {
+        Some(image) => plate.child(img(ImageSource::Render(image)).size(px(m.icon_plate - 8.))),
+        None => plate.child(
+            div()
+                .text_size(px(20.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(hsla(t.color.accent_bright))
+                .child(app.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default()),
+        ),
+    });
     let accent = hsla(t.color.accent_bright);
     div()
         .id(id)
         .role(Role::ListBoxOption)
         .aria_label(app.name.clone())
+        .tooltip(tooltip(app.name.clone()))
         .aria_selected(selected)
         .aria_position_in_set(place.0 + 1)
         .aria_size_of_set(place.1)
@@ -83,6 +74,7 @@ fn tile(
         .px(px(8.))
         .rounded(px(m.tile_radius))
         .bg(hsla(t.color.tile_rest))
+        .shadow(glass_shadow(t))
         .border_1()
         .border_color(hsla(t.color.hairline))
         .cursor_pointer()
@@ -152,8 +144,8 @@ pub fn step(selected: usize, count: usize, columns: usize, key: &str) -> usize {
     .min(last)
 }
 
-/// A quiet action on an empty desktop: a chip with an icon and a label, a Tab stop that Enter or Space presses.
-fn empty_action(
+/// A desktop action: a chip with an icon and a label, a Tab stop that Enter or Space presses.
+fn app_action(
     t: &Theme,
     id: &'static str,
     glyph: &'static str,
@@ -177,6 +169,7 @@ fn empty_action(
 }
 
 pub struct AppGrid {
+    alphabetical: bool,
     store: Entity<Store>,
     focus: FocusHandle,
     scroll: ScrollHandle,
@@ -193,7 +186,7 @@ impl AppGrid {
         let subscriptions = vec![
             cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
             cx.subscribe_in(&store, window, |this, _, event, window, cx| match event {
-                StoreEvent::Apps | StoreEvent::Icons => cx.notify(),
+                StoreEvent::Apps | StoreEvent::Icons | StoreEvent::WidgetVisibility => cx.notify(),
                 StoreEvent::Workspace => {
                     // The tiles are already the new workspace's; the slide only shows which way it went.
                     let step = f32::from(this.store.read(cx).workspace_step);
@@ -225,6 +218,7 @@ impl AppGrid {
             selected: 0,
             columns: 1,
             menu: None,
+            alphabetical: false,
             slide: Glide::at(0., Instant::now()),
             _subscriptions: subscriptions,
         }
@@ -252,25 +246,27 @@ impl AppGrid {
                     .flex()
                     .flex_wrap()
                     .gap(px(8.))
-                    .child(empty_action(t, "empty-open-app", glyph::ALL_APPS, "Open an app", move |_, cx| {
+                    .child(app_action(t, "empty-open-app", glyph::ALL_APPS, "Open an app", move |_, cx| {
                         apps.update(cx, |store, cx| store.set_drawer(Some(Default::default()), cx))
                     }))
-                    .child(empty_action(
-                        t,
-                        "empty-code-workspace",
-                        glyph::CODE,
-                        "Open Code workspace",
-                        move |_, cx| {
-                            code.update(cx, |store, cx| {
-                                store.tiling_command(crate::tiler::Command::Workspace("code".into()), cx)
-                            })
-                        },
-                    )),
+                    .child(app_action(t, "empty-code-workspace", glyph::CODE, "Open Code workspace", move |_, cx| {
+                        code.update(cx, |store, cx| {
+                            store.tiling_command(crate::tiler::Command::Workspace("code".into()), cx)
+                        })
+                    })),
             )
     }
 
+    fn ordered_apps(&self, cx: &App) -> Vec<AppEntry> {
+        let mut apps = self.store.read(cx).desktop_apps();
+        if self.alphabetical {
+            apps.sort_by_cached_key(|app| app.name.to_lowercase());
+        }
+        apps
+    }
+
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let apps = self.store.read(cx).desktop_apps();
+        let apps = self.ordered_apps(cx);
         let key = event.keystroke.key.as_str();
         match key {
             "enter" | "space" => {
@@ -309,13 +305,14 @@ impl Render for AppGrid {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let m = &t.metrics;
+        let collapsed = self.store.read(cx).widgets_collapsed;
         // The grid's width is the window's minus the margins, the rail and the gap (HomeView's layout).
         let width = f32::from(window.viewport_size().width)
-            - 2. * m.margin_x
-            - m.rail_width(f32::from(window.viewport_size().width))
-            - 32.;
+            - m.margin_x
+            - if collapsed { m.margin_x } else { m.margin_x.min(super::desktop::EDGE) }
+            - if collapsed { 0. } else { super::desktop::canvas_width(&t, self.store.read(cx).widget_canvas.0) + 32. };
         self.columns = (((width + TILE_GAP) / (m.tile_width + TILE_GAP)).floor() as usize).max(1);
-        let apps = self.store.read(cx).desktop_apps();
+        let apps = self.ordered_apps(cx);
         self.selected = self.selected.min(apps.len().saturating_sub(1));
         let focused = self.focus.is_focused(window);
         let count = apps.len();
@@ -367,11 +364,13 @@ impl Render for AppGrid {
         if sliding {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
         }
-        div()
+        let grid = div()
             .id("app-grid")
             .role(Role::ListBox)
             .aria_label("Apps")
-            .size_full()
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             // Tiles are the scroll container's direct children, so the keyboard can scroll one into view.
@@ -389,7 +388,78 @@ impl Render for AppGrid {
             .opacity(1. - 0.22 * (shift.abs() / glide::WORKSPACE_SHIFT))
             .children(tiles)
             .when(empty, |this| this.child(self.empty_state(&t, in_workspace)))
-            .children(menu)
+            .children(menu);
+        let store = self.store.clone();
+        let all_apps = self.store.clone();
+        let widgets = self.store.clone();
+        let header = div()
+            .flex_none()
+            .h(px(super::desktop::HEADER))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(crate::theme::section_title(&t, glyph::ALL_APPS, if in_workspace { "Workspace" } else { "Apps" }))
+            .child(
+                div()
+                    .text_size(px(t.type_scale.label))
+                    .text_color(hsla(t.color.text_secondary))
+                    .child(count.to_string()),
+            )
+            .when(width >= 260., |row| {
+                row.child(
+                    app_action(&t, "desktop-search", glyph::SEARCH, "Quick Access", move |_, cx| {
+                        store.update(cx, |store, cx| store.set_palette(true, cx))
+                    })
+                    .h(px(26.))
+                    .rounded(px(13.)),
+                )
+            })
+            .when(width >= 340., |row| {
+                row.child(super::widgets::icon_button(&t, "desktop-all", glyph::ALL_APPS, "All apps", move |_, cx| {
+                    all_apps.update(cx, |store, cx| store.set_drawer(Some(Default::default()), cx));
+                }))
+            })
+            .when(width >= 500. && count > 1, |row| {
+                row.child(
+                    chip(&t)
+                        .id("desktop-sort")
+                        .role(Role::Button)
+                        .tab_index(0)
+                        .aria_label(if self.alphabetical {
+                            "Restore original order"
+                        } else {
+                            "Sort apps alphabetically"
+                        })
+                        .tooltip(tooltip(if self.alphabetical {
+                            "Restore original order"
+                        } else {
+                            "Sort apps alphabetically"
+                        }))
+                        .cursor_pointer()
+                        .hover(chip_hover(&t))
+                        .rounded(px(13.))
+                        .h(px(26.))
+                        .focus_visible(|s| s.border_color(hsla(t.color.accent_bright)))
+                        .when(self.alphabetical, |b| b.bg(hsla(t.color.accent).opacity(0.2)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.alphabetical = !this.alphabetical;
+                            this.selected = 0;
+                            this.scroll.set_offset(point(px(0.), px(0.)));
+                            cx.notify();
+                        }))
+                        .child(if self.alphabetical { "Original order" } else { "A–Z" }),
+                )
+            })
+            .when(collapsed, |row| {
+                row.child(div().flex_1()).child(
+                    app_action(&t, "restore-widgets", glyph::CONTROLS, "Show widgets", move |_, cx| {
+                        widgets.update(cx, |store, cx| store.collapse_widgets(false, cx));
+                    })
+                    .h(px(26.))
+                    .rounded(px(13.)),
+                )
+            });
+        div().size_full().flex().flex_col().gap(px(super::desktop::HEADER_GAP - 4.)).child(header).child(grid)
     }
 }
 

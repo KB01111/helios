@@ -17,13 +17,18 @@ use gpui::{
 
 use super::widgets::tooltip;
 use crate::store::{Store, StoreEvent};
-use crate::theme::{ThemeGlobal, bar_theme, glyph, hsla, icon, popover_surface};
+use crate::theme::{ThemeGlobal, floating_theme, glyph, hsla, icon, popover_surface};
 use crate::tray::{self, Click, TrayItem};
 
 /// At most this many icons sit in the bar; any more go to the overflow.
-const MAX_IN_BAR: usize = 8;
+const MAX_IN_BAR: usize = 4;
 const COLUMNS: usize = 5;
 const BUTTON: f32 = 26.;
+
+/// Keep room for the bell, status, power, overflow chevron and capsule padding on smaller displays.
+fn tray_capacity(wing: f32) -> usize {
+    (((wing - 240.) / (BUTTON + 2.)).floor() as usize).min(MAX_IN_BAR)
+}
 
 pub struct TrayIsland {
     store: Entity<Store>,
@@ -174,16 +179,22 @@ impl Render for TrayIsland {
         if !store.tray_engaged {
             return div().into_any_element();
         }
-        let t = bar_theme(cx);
+        let t = floating_theme(cx);
         let items = store.tray.clone();
         let (mut bar, mut overflow) = tray::split(&items);
-        if bar.len() > MAX_IN_BAR {
-            overflow.splice(0..0, bar.drain(MAX_IN_BAR..));
+        let center = crate::pixelperch::active(cx).map_or(220., |look| crate::pixelperch::island_room(&look.island));
+        let wing = (f32::from(window.viewport_size().width) - center) / 2. - t.metrics.margin_x;
+        let capacity = tray_capacity(wing);
+        if bar.len() > capacity {
+            overflow.splice(0..0, bar.drain(capacity..));
         }
         let image = |item: &TrayItem| store.tray_image(&item.key);
         let entity = cx.entity();
         let none = |_: Click, _: &mut Window, _: &mut gpui::App| {};
         let bar_icons: Vec<_> = bar.iter().map(|item| icon_button(&t, item, image(item), none)).collect();
+        if overflow.is_empty() {
+            self.overflow = None;
+        }
         let open = self.overflow.is_some();
 
         let chevron = (!overflow.is_empty()).then(|| {
@@ -300,5 +311,19 @@ impl Render for TrayIsland {
             .children(bar_icons)
             .children(popover)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn small_wings_move_icons_into_overflow_in_whole_steps() {
+        assert_eq!(tray_capacity(120.), 0);
+        assert_eq!(tray_capacity(267.), 0);
+        assert_eq!(tray_capacity(268.), 1);
+        assert_eq!(tray_capacity(352.), 4);
+        assert_eq!(tray_capacity(900.), MAX_IN_BAR);
     }
 }

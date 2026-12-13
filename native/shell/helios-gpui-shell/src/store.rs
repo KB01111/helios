@@ -49,6 +49,7 @@ pub enum StoreEvent {
     Takeover,
     /// The widget layout or the Edit widgets mode changed.
     Widgets,
+    WidgetVisibility,
     /// The media session (track, playback state, timeline or art) changed.
     Media,
     /// The default speaker's volume or mute changed (see [`Store::last_volume`]).
@@ -182,6 +183,8 @@ pub struct Store {
     pub notice: Option<String>,
     /// Edit widgets mode: widgets can be dragged, and hidden ones added.
     pub editing_widgets: bool,
+    /// A temporary distraction-free view. The saved layout is untouched.
+    pub widgets_collapsed: bool,
     /// The widget canvas's size in cells, as last laid out. Layout edits are checked against it.
     pub widget_canvas: (u8, u8),
     /// The current media session, pushed by [`crate::media`].
@@ -410,6 +413,7 @@ impl Store {
             pending_present: None,
             notice,
             editing_widgets: false,
+            widgets_collapsed: false,
             widget_canvas: (3, 5),
             now_playing: None,
             media: None,
@@ -1661,7 +1665,17 @@ impl Store {
 
     // Desktop widgets ---------------------------------------------------------------------------------------------
 
+    pub fn collapse_widgets(&mut self, collapsed: bool, cx: &mut Context<Self>) {
+        if self.widgets_collapsed != collapsed {
+            self.set_editing_widgets(false, cx);
+            self.widgets_collapsed = collapsed;
+            cx.emit(StoreEvent::WidgetVisibility);
+        }
+    }
+
     pub fn set_editing_widgets(&mut self, editing: bool, cx: &mut Context<Self>) {
+        // Editing happens on the canvas, which is hidden while the widgets are collapsed (Quick Access can ask anyway).
+        let editing = editing && !self.widgets_collapsed;
         if self.editing_widgets != editing {
             self.editing_widgets = editing;
             cx.emit(StoreEvent::Widgets);
@@ -1684,6 +1698,7 @@ impl Store {
     }
 
     pub fn reset_view(&mut self, cx: &mut Context<Self>) {
+        self.collapse_widgets(false, cx);
         self.set_editing_widgets(false, cx);
         self.set_drawer(None, cx);
         self.set_palette(false, cx);
