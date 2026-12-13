@@ -143,10 +143,9 @@ public sealed partial class Dashboard
         ControlScroll.ChangeView(null, 0, null, disableAnimation: true);
         // The last close faded the whole layer out; bring the scrim back with the card, or it stays invisible.
         Motion.Enter(ControlLayer, Vector3.Zero, 160);
-        if (AnimationsEnabled)
-        {
-            Motion.Enter(ControlCard, new Vector3(8, 0, 0), 170, fromOpacity: .5f);
-        }
+        // Not gated on AnimationsEnabled: an animated close leaves the card's compositor opacity at 0, and with
+        // animations switched off since, Enter snaps it back to 1 instead of leaving the open center invisible.
+        Motion.Enter(ControlCard, new Vector3(8, 0, 0), 170, fromOpacity: .5f);
         UpdateHints();
         DispatcherQueue.TryEnqueue(() =>
         {
