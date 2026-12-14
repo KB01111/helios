@@ -173,7 +173,8 @@ pub struct Store {
     /// Counts reads of `recent_files`; see `load_recent_files`.
     recent_read: u64,
     pub icons: HashMap<String, Option<Arc<RenderImage>>>,
-    icon_requests: UnboundedSender<(String, String)>,
+    icon_requests: UnboundedSender<(String, String, i32)>,
+    icon_edge: i32,
     pub projects: Vec<Project>,
     /// The hub's workspaces, the desktops in the dock (empty without the hub's snapshot).
     pub workspaces: Vec<SharedWorkspace>,
@@ -280,6 +281,19 @@ fn skip_app(name: &str) -> bool {
         .any(|word| lower.contains(word))
 }
 
+// Cover the lifted dock artwork and custom grid icon sizes without asking
+// for a 256 px shell bitmap on every low-density display.
+fn icon_edge(scale: f32, plate: f32) -> i32 {
+    let physical = (plate - 8.).max(41.) * scale;
+    if physical <= 64. {
+        64
+    } else if physical <= 96. {
+        96
+    } else {
+        128
+    }
+}
+
 impl Store {
     /// `restarted`: Windows restarted the shell after a crash, so it starts safe (see [`ShellState::safe_start`]).
     pub fn new(data_dir: &Path, ipc: Option<ShellIpc>, restarted: bool, cx: &mut Context<Self>) -> Self {
@@ -315,27 +329,30 @@ impl Store {
         } else {
             None
         };
-        let (icon_requests, icon_jobs) = unbounded::<(String, String)>();
-        let (icon_results, mut icon_done) = unbounded::<(String, Option<win32::IconPixels>)>();
+        let (icon_requests, icon_jobs) = unbounded::<(String, String, i32)>();
+        let (icon_results, mut icon_done) = unbounded::<(String, i32, Option<win32::IconPixels>)>();
         std::thread::Builder::new()
             .name("helios-shell-icons".into())
             .spawn(move || {
                 win32::with_sta(|| {
                     let jobs = futures::executor::block_on_stream(icon_jobs);
-                    for (key, source) in jobs {
-                        let _ = icon_results.unbounded_send((key, win32::shell_icon(&source, 64)));
+                    for (key, source, edge) in jobs {
+                        let _ = icon_results.unbounded_send((key, edge, win32::shell_icon(&source, edge)));
                     }
                 })
             })
             .expect("icon thread starts");
         cx.spawn(async move |this, cx| {
-            while let Some((key, pixels)) = icon_done.next().await {
+            while let Some((key, edge, pixels)) = icon_done.next().await {
                 let image = pixels.and_then(|p| {
                     let buffer = image::RgbaImage::from_raw(p.width, p.height, p.bgra)?;
                     Some(Arc::new(RenderImage::new(smallvec![image::Frame::new(buffer)])))
                 });
                 if this
                     .update(cx, |store, cx| {
+                        if edge != store.icon_edge {
+                            return;
+                        }
                         store.icons.insert(key, image);
                         cx.emit(StoreEvent::Icons);
                     })
@@ -425,6 +442,7 @@ impl Store {
             recent_read: 0,
             icons: HashMap::new(),
             icon_requests,
+            icon_edge: 64,
             dock: Rc::default(),
             windows: Vec::new(),
             drawer: None,
@@ -579,13 +597,25 @@ impl Store {
         ids.into_iter().filter_map(|id| self.app(id)).take(count).cloned().collect()
     }
 
+    /// Upgrade only when needed. Moving back to a smaller display can reuse the sharper cache.
+    pub fn fit_icons(&mut self, scale: f32, plate: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let edge = icon_edge(scale, plate);
+        if edge > self.icon_edge {
+            self.icon_edge = edge;
+            for image in self.icons.drain().filter_map(|(_, image)| image) {
+                let _ = window.drop_image(image);
+            }
+            cx.emit(StoreEvent::Icons);
+        }
+    }
+
     /// The icon for `key`, asking the icon thread for it the first time.
     pub fn icon(&mut self, key: &str, source: &str) -> Option<Arc<RenderImage>> {
         match self.icons.get(key) {
             Some(icon) => icon.clone(),
             None => {
                 self.icons.insert(key.to_string(), None);
-                let _ = self.icon_requests.unbounded_send((key.to_string(), source.to_string()));
+                let _ = self.icon_requests.unbounded_send((key.to_string(), source.to_string(), self.icon_edge));
                 None
             }
         }
@@ -1509,6 +1539,12 @@ impl Store {
         }
     }
 
+    pub fn toggle_places(&mut self, cx: &mut Context<Self>) {
+        self.state.hide_places = !self.state.hide_places;
+        self.save();
+        cx.emit(StoreEvent::ShortcutVisibility);
+    }
+
     pub fn toggle_work_shortcuts(&mut self, cx: &mut Context<Self>) {
         if self.state.mode == ShellMode::Work {
             self.state.hide_work_shortcuts = !self.state.hide_work_shortcuts;
@@ -1980,6 +2016,14 @@ pub fn workspace_entries(items: &[SharedItem], apps: &[AppEntry]) -> Vec<AppEntr
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn icon_resolution_covers_zoom_and_large_grid_artwork() {
+        assert_eq!(super::icon_edge(1., 44.), 64);
+        assert_eq!(super::icon_edge(2., 44.), 96);
+        assert_eq!(super::icon_edge(1.5, 80.), 128);
+        assert_eq!(super::icon_edge(4., 96.), 128);
+    }
+
     use super::*;
 
     fn app(id: &str, name: &str, target: Option<&str>) -> AppEntry {

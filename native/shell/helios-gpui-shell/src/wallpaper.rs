@@ -22,6 +22,8 @@ pub enum WallpaperSource {
     /// The Helios sky, drawn from the theme (its name predates the Ink theme; it is saved as `blueSpace`).
     #[default]
     BlueSpace,
+    /// OLED-friendly procedural ribbons with pointer parallax.
+    Aurora,
     /// The picture Windows uses for the desktop.
     Windows,
 }
@@ -279,6 +281,7 @@ mod tests {
 
     #[test]
     fn source_is_saved_in_camel_case() {
+        assert_eq!(serde_json::from_str::<WallpaperSource>("\"aurora\"").unwrap(), WallpaperSource::Aurora);
         assert_eq!(serde_json::to_string(&WallpaperSource::Windows).unwrap(), "\"windows\"");
         assert_eq!(serde_json::from_str::<WallpaperSource>("\"blueSpace\"").unwrap(), WallpaperSource::BlueSpace);
     }

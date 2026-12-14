@@ -1,4 +1,4 @@
-//! The dock: one matte slab holding the Helios mark (All apps), the pinned and running apps, and the desktops as a
+//! The dock: a tinted glass surface holding the Helios mark (All apps), the pinned and running apps, and the desktops as a
 //! row of dots. Only the app artwork moves, so pointer targets stay fixed. Status and system controls live in the
 //! top bar, so the dock carries nothing that repeats them.
 //!
@@ -6,8 +6,7 @@
 //! changes at once, and a quick switch back bends the glide from where it is. Hovering or focusing a dot names it in
 //! the fixed-width label beside the row, so nothing in the dock shifts.
 
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -15,24 +14,26 @@ use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Bounds, Context, Entity, FocusHandle, FontWeight, ImageSource, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, RenderImage, Role, SharedString,
+    MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, RenderImage, Role, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, Window, WindowVisibility, anchored, deferred, div, img,
-    point, px, size,
+    linear_color_stop, linear_gradient, point, px, size,
 };
 
 use super::dock_preview::LiveThumbnail;
 use super::widgets::{MenuItem, MenuState, render_menu, tab_key, tooltip};
 use crate::glide::{self, Glide};
 use crate::store::{DockApp, Store, StoreEvent};
-use crate::theme::{ThemeGlobal, glass_fill, glass_shadow, glyph, hsla, icon, theme};
+use crate::theme::{ThemeGlobal, bar_theme, glass_shadow, glyph, hsla, icon, mix};
 use crate::win32;
 
 /// One app's slot, and the artwork inside it at rest.
-const SLOT: f32 = 48.;
+// Include the visual gap in the hit target so a sweep never falls between two apps.
+const SLOT: f32 = 52.;
 const ICON: f32 = 34.;
-const GAP: f32 = 4.;
+
 const PREVIEW_DELAY: Duration = Duration::from_millis(330);
 const WAVE_DURATION: Duration = Duration::from_millis(160);
+const TRACK_DURATION: Duration = Duration::from_millis(78);
 const PREVIEW_ENTER: Duration = Duration::from_millis(180);
 const PREVIEW_EXIT: Duration = Duration::from_millis(140);
 const MAX_PRESENT_FAILURES: u8 = 3;
@@ -59,49 +60,42 @@ struct Wave {
 
 impl Wave {
     fn amount(self, index: usize) -> f32 {
-        let distance = (self.x - index as f32 * (SLOT + GAP)).abs();
+        let distance = (self.x - index as f32 * SLOT).abs();
         // Cosine falloff adapted from PixelPerch's taskbar/lens.rs, Copyright (c) 2026 Rover1218.
         // MIT license: native/vendor/pixelperch/LICENSE, shipped with the PixelPerch notices.
-        let fraction = (distance / (2. * (SLOT + GAP))).min(1.);
+        let fraction = (distance / (2. * SLOT)).min(1.);
         let weight = if fraction == 1. { 0. } else { (fraction * std::f32::consts::FRAC_PI_2).cos() };
         self.strength * weight * weight
     }
 }
 
+// Tracking and lift have independent clocks. Pointer movement must not
+// restart the reveal on every mouse event.
 struct Motion {
-    from: Wave,
-    to: Wave,
-    started: Instant,
+    position: Glide,
+    lift: Glide,
+    target: Option<f32>,
     enabled: bool,
 }
 
 impl Motion {
-    fn sample(&self, now: Instant) -> (Wave, bool) {
-        let progress = now.duration_since(self.started).as_secs_f32() / WAVE_DURATION.as_secs_f32();
-        if !self.enabled || progress >= 1. {
-            return (self.to, false);
-        }
-        let eased = 1. - (1. - progress).powi(3);
-        (
-            Wave {
-                x: self.from.x + (self.to.x - self.from.x) * eased,
-                strength: self.from.strength + (self.to.strength - self.from.strength) * eased,
-            },
-            true,
-        )
+    fn new(now: Instant) -> Self {
+        Self { position: Glide::at(0., now), lift: Glide::at(0., now), target: None, enabled: true }
     }
 
-    fn retarget(&mut self, x: Option<f32>) {
-        let to = Wave { x: x.unwrap_or(self.to.x), strength: if x.is_some() && self.enabled { 1. } else { 0. } };
-        if to.x == self.to.x && to.strength == self.to.strength {
-            return;
-        }
-        let now = Instant::now();
-        let (mut from, _) = self.sample(now);
-        if from.strength == 0. {
-            from.x = to.x;
-        }
-        (self.from, self.to, self.started) = (from, to, now);
+    fn sample(&self, now: Instant) -> (Wave, bool) {
+        let (x, tracking) = self.position.sample(now);
+        let (strength, lifting) = self.lift.sample(now);
+        (Wave { x, strength }, tracking || lifting)
+    }
+
+    fn retarget(&mut self, x: Option<f32>, now: Instant) {
+        let (current, _) = self.sample(now);
+        // Never sweep over unrelated icons on a jump between distant slots.
+        let track = self.enabled && current.strength > 0. && x.is_some_and(|x| (current.x - x).abs() <= 2. * SLOT);
+        self.position.retarget(x.unwrap_or(current.x), TRACK_DURATION, track, now);
+        self.lift.retarget(if x.is_some() && self.enabled { 1. } else { 0. }, WAVE_DURATION, self.enabled, now);
+        self.target = x;
     }
 }
 
@@ -219,7 +213,8 @@ impl Preview {
 pub struct Dock {
     store: Entity<Store>,
     menu: Option<(MenuState, SharedString)>,
-    slots: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+    rail: ScrollHandle,
+    app_focus: HashMap<String, FocusHandle>,
     hover: Option<Hover>,
     preview: Option<Preview>,
     show_card: Option<Task<()>>,
@@ -241,7 +236,7 @@ struct PinGhost(String);
 
 impl Render for PinGhost {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = theme(cx);
+        let theme = bar_theme(cx);
         crate::theme::popover_surface(&theme)
             .px(px(10.))
             .py(px(6.))
@@ -278,6 +273,7 @@ impl Dock {
                 }
                 if *event == StoreEvent::Running {
                     let entries = &store.read(cx).dock;
+                    this.app_focus.retain(|id, _| entries.iter().any(|entry| entry.id() == id));
                     if this
                         .hover
                         .as_ref()
@@ -301,16 +297,12 @@ impl Dock {
         Self {
             store,
             menu: None,
-            slots: Rc::default(),
+            rail: ScrollHandle::new(),
+            app_focus: HashMap::new(),
             hover: None,
             preview: None,
             show_card: None,
-            motion: Motion {
-                from: Wave::default(),
-                to: Wave::default(),
-                started: Instant::now() - WAVE_DURATION,
-                enabled: true,
-            },
+            motion: Motion::new(Instant::now()),
             marker: Glide::at(0., Instant::now()),
             marker_at: None,
             peek: None,
@@ -324,7 +316,7 @@ impl Dock {
         let had_preview = self.preview.take().is_some();
         self.show_card = None;
         if self.hover.take().is_some() || had_preview {
-            self.motion.retarget(None);
+            self.motion.retarget(None, Instant::now());
             cx.notify();
         }
     }
@@ -341,22 +333,32 @@ impl Dock {
             if let Some(preview) = &mut self.preview {
                 preview.motion.retarget(false, self.motion.enabled, Instant::now());
             }
-            self.motion.retarget(None);
+            self.motion.retarget(None, Instant::now());
             cx.notify();
         }
+    }
+
+    // ScrollHandle stores unscrolled child bounds. Use the same screen coordinates
+    // for pointer hit testing, thumbnail placement and keyboard menus.
+    fn slot(&self, index: usize) -> Option<Bounds<Pixels>> {
+        let mut bounds = self.rail.bounds_for_item(index)?;
+        bounds.origin.x += self.rail.offset().x;
+        Some(bounds)
     }
 
     fn pointer_moved(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         if self.menu.is_some() || self.store.read(cx).drawer.is_some() {
             return;
         }
-        let hit = {
-            let slots = self.slots.borrow();
-            slots.iter().position(|slot| slot.contains(&position)).and_then(|index| {
-                let app = self.store.read(cx).dock.get(index)?;
-                Some((index, app.id().to_owned(), f32::from(position.x - slots[0].center().x)))
-            })
-        };
+        let hit = self.slot(0).and_then(|first| {
+            let index = slot_index(f32::from(position.x - first.left()), self.store.read(cx).dock.len())?;
+            let slot = self.slot(index)?;
+            if !slot.contains(&position) {
+                return None;
+            }
+            let app = self.store.read(cx).dock.get(index)?;
+            Some((index, app.id(), f32::from(position.x - first.center().x)))
+        });
         let Some((index, id, x)) = hit else {
             self.leave_hover(cx);
             return;
@@ -370,7 +372,7 @@ impl Dock {
                 preview.motion.retarget(same_icon, self.motion.enabled, Instant::now());
                 same_icon
             });
-            self.hover = Some(Hover { id, index });
+            self.hover = Some(Hover { id: id.to_owned(), index });
             self.show_card = (!returning).then(|| {
                 cx.spawn_in(window, async move |dock, cx| {
                     cx.background_executor().timer(PREVIEW_DELAY).await;
@@ -381,17 +383,16 @@ impl Dock {
         }
         if self.motion.enabled
             && cx.global::<ThemeGlobal>().dock.zoom
-            && ((x - self.motion.to.x).abs() >= 0.5 || self.motion.to.strength == 0.)
+            && self.motion.target.is_none_or(|target| (x - target).abs() >= 0.5)
         {
-            self.motion.retarget(Some(x));
+            self.motion.retarget(Some(x), Instant::now());
             cx.notify();
         }
     }
 
     fn open_card(&mut self, window: &Window, cx: &mut Context<Self>) {
         let Some(hover) = self.hover.as_ref() else { return };
-        let slots = self.slots.borrow();
-        let Some(&slot) = slots.get(hover.index) else { return };
+        let Some(slot) = self.slot(hover.index) else { return };
         if !window.is_window_hovered() || !slot.contains(&window.mouse_position()) {
             return;
         }
@@ -534,6 +535,38 @@ impl Dock {
                 .into_any_element(),
         )
     }
+}
+
+fn slot_index(x: f32, count: usize) -> Option<usize> {
+    (x >= 0. && x < SLOT * count as f32).then_some((x / SLOT) as usize)
+}
+
+/// A quiet tint at the launcher end fades into the island's glass. The
+/// contrast palette disables the tint and preserves the system surface.
+fn dock_fill(t: &helios_theme::Theme) -> gpui::Background {
+    let base = hsla(t.color.glass_base);
+    let tint = (t.color.catchlight.alpha() * 0.65).min(0.13);
+    linear_gradient(115., linear_color_stop(mix(base, hsla(t.color.accent), tint), 0.), linear_color_stop(base, 0.85))
+}
+
+// One mark per window, capped at three. The first expands for the foreground
+// app, so the state remains legible without distinguishing accent colours.
+fn mark_widths(count: usize, focused: bool, light: f32) -> (usize, f32) {
+    (count.min(3), if focused { 15. + 4. * light } else { 4. + 5. * light })
+}
+
+fn running_mark(t: &helios_theme::Theme, count: usize, focused: bool, light: f32) -> Option<gpui::Div> {
+    let (marks, first) = mark_widths(count, focused, light);
+    if marks == 0 {
+        return None;
+    }
+    let width = first + (marks - 1) as f32 * 7.;
+    let color = hsla(if focused { t.color.accent_bright } else { t.color.text_body });
+    Some(
+        div().absolute().bottom(px(2.)).left(px((SLOT - width) / 2.)).flex().gap(px(3.)).children(
+            (0..marks).map(|i| div().w(px(if i == 0 { first } else { 4. })).h(px(4.)).rounded_full().bg(color)),
+        ),
+    )
 }
 
 fn divider(t: &helios_theme::Theme) -> impl IntoElement {
@@ -693,13 +726,14 @@ impl Render for Dock {
         }
         let now = Instant::now();
         let (wave, animating) = self.motion.sample(now);
+        let zoom = self.motion.enabled && cx.global::<ThemeGlobal>().dock.zoom;
         let (reveal, preview_animating) =
             self.preview.as_ref().map_or((0., false), |preview| preview.motion.sample(now));
         if reveal == 0. && !preview_animating {
             self.preview = None;
         }
         self.refresh_card(window, cx);
-        let t = theme(cx);
+        let t = bar_theme(cx);
         let accent_bright = hsla(t.color.accent_bright);
         let drawer_open = self.store.read(cx).drawer.is_some();
         let entries = self.store.read(cx).dock.clone();
@@ -713,6 +747,11 @@ impl Render for Dock {
         // One way in: the Helios mark opens All apps, whose field searches every installed app (Ctrl+Space too).
         let launcher_store = self.store.clone();
         let rest_mark = hsla(t.color.text_primary);
+        let tint = hsla(t.color.accent);
+        let contrast = t.color.catchlight.alpha() == 0.;
+        let launcher_hover = hsla(t.color.tile_rest);
+        let launcher_fill =
+            if contrast { hsla(t.color.glass_base) } else { mix(hsla(t.color.glass_elevated), tint, 0.22) };
         let launcher = div()
             .id("launcher")
             .role(Role::Button)
@@ -727,22 +766,22 @@ impl Render for Dock {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(t.metrics.control_radius + 2.))
+            .rounded(px(13.))
             .border_1()
-            .border_color(gpui::transparent_black())
+            .border_color(if drawer_open { accent_bright } else { hsla(t.color.hairline_hover) })
+            .bg(linear_gradient(
+                145.,
+                linear_color_stop(launcher_fill, 0.),
+                linear_color_stop(hsla(t.color.glass_elevated), 1.),
+            ))
             .focus_visible(move |s| s.border_color(accent_bright))
             .cursor_pointer()
-            .map(|this| {
-                if drawer_open {
-                    // Open: the same lit segment as any selected pill, so the accent means one thing.
-                    this.bg(accent_bright.opacity(0.14))
-                } else {
-                    this.hover(|s| s.bg(gpui::white().opacity(0.06))).active(|s| s.bg(gpui::white().opacity(0.03)))
-                }
-            })
+            .hover(move |s| s.border_color(accent_bright).bg(launcher_hover))
+            .active(move |s| s.bg(tint.opacity(0.24)))
+            .when(drawer_open, |s| s.bg(tint.opacity(0.18)))
             .tooltip(tooltip("All apps (Ctrl+Space)"))
             .on_click(move |_, _, cx| launcher_store.update(cx, |s, cx| s.set_drawer(s.drawer.is_none(), cx)))
-            .child(icon(glyph::LOGO, 20., if drawer_open { accent_bright } else { rest_mark }));
+            .child(icon(glyph::LOGO, 23., if drawer_open { accent_bright } else { rest_mark }));
 
         let (desktops, marker_moving) =
             self.desktops(&t, window, cx).map_or((None, false), |(row, moving)| (Some(row), moving));
@@ -751,6 +790,11 @@ impl Render for Dock {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
         }
 
+        for entry in entries.iter() {
+            if !self.app_focus.contains_key(entry.id()) {
+                self.app_focus.insert(entry.id().to_owned(), cx.focus_handle().tab_stop(true));
+            }
+        }
         let apps = entries
             .iter()
             .enumerate()
@@ -763,12 +807,34 @@ impl Render for Dock {
                 let target = entry.id().to_owned();
                 let pinned = pins.contains(&target);
                 let ghost = entry.title.clone();
-                let amount = wave.amount(index);
-                // Restrained magnification: at most 1.18× and a 3 px lift, on the artwork only.
-                let artwork_size = px(ICON + 6. * amount);
+                let amount = if zoom { wave.amount(index) } else { 0. };
+                let hovered = self.hover.as_ref().is_some_and(|h| h.index == index);
+                let light = if !zoom { if hovered { 1. } else { 0. } } else { amount };
+                // The light follows the pointer more tightly than the artwork.
+                let intensity = light * light;
+                let lift = 5. * amount;
+                let well = (entry.focused || intensity > 0.01).then(|| {
+                    let strength = if entry.focused { 0.14 } else { 0. };
+                    let fill = tint.opacity(strength + intensity * 0.16);
+                    div()
+                        .absolute()
+                        .left(px(3.))
+                        .bottom(px(1. + lift))
+                        .w(px(SLOT - 6.))
+                        .h(px(46. + 3. * amount))
+                        .rounded(px(14.))
+                        .border_1()
+                        .border_color(accent_bright.opacity(strength + intensity * 0.32))
+                        .bg(linear_gradient(
+                            180.,
+                            linear_color_stop(fill.opacity(0.28), 0.),
+                            linear_color_stop(fill, 1.),
+                        ))
+                });
+                let artwork_size = px(ICON + 7. * amount);
                 let artwork = div()
                     .absolute()
-                    .bottom(px(10. + 3. * amount))
+                    .bottom(px(10. + lift))
                     .left(px(SLOT / 2.) - artwork_size / 2.)
                     .size(artwork_size)
                     .flex()
@@ -799,22 +865,12 @@ impl Render for Dock {
                     });
                 let description = match (entry.windows.len(), entry.focused) {
                     (0, _) => "Pinned".to_string(),
-                    (_, true) => "Running, in front".to_string(),
+                    (1, true) => "Running, in front".to_string(),
+                    (count, true) => format!("Running, in front, {count} windows"),
                     (1, false) => "Running".to_string(),
                     (count, false) => format!("Running, {count} windows"),
                 };
-                // Running apps carry a dot; the app in front stretches it into a short accent bar.
-                let indicator = (!entry.windows.is_empty()).then(|| {
-                    let width = if entry.focused { 14. } else { 4. };
-                    div()
-                        .absolute()
-                        .bottom(px(2.))
-                        .left(px((SLOT - width) / 2.))
-                        .w(px(width))
-                        .h(px(if entry.focused { 3. } else { 4. }))
-                        .rounded_full()
-                        .bg(if entry.focused { accent_bright } else { hsla(t.color.text_secondary) })
-                });
+                let indicator = running_mark(&t, entry.windows.len(), entry.focused, intensity);
                 div()
                     .id(id)
                     .role(Role::Button)
@@ -822,10 +878,12 @@ impl Render for Dock {
                     .aria_description(description)
                     .aria_position_in_set(index + 1)
                     .aria_size_of_set(entries.len())
-                    .tab_index(0)
+                    .track_focus(&self.app_focus[entry.id()])
                     .border_1()
                     .border_color(gpui::transparent_black())
-                    .focus_visible(|s| s.rounded(px(8.)).border_color(accent_bright))
+                    .rounded(px(14.))
+                    .focus_visible(move |s| s.border_color(accent_bright))
+                    .active(move |s| s.bg(tint.opacity(0.21)))
                     .relative()
                     .w(px(SLOT))
                     .h(px(48.))
@@ -844,8 +902,17 @@ impl Render for Dock {
                         }),
                     )
                     .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
-                        if event.keystroke.key == "f10" && event.keystroke.modifiers.shift {
-                            let at = this.slots.borrow().get(index).map(|slot| slot.origin);
+                        let entries = &this.store.read(cx).dock;
+                        if let Some(next) = tab_key(&event.keystroke, index, entries.len())
+                            && let Some(focus) = this.app_focus.get(entries[next].id()).cloned()
+                        {
+                            this.dismiss(cx);
+                            window.focus(&focus, cx);
+                            this.rail.scroll_to_item(next);
+                            cx.notify();
+                            cx.stop_propagation();
+                        } else if event.keystroke.key == "f10" && event.keystroke.modifiers.shift {
+                            let at = this.slot(index).map(|slot| slot.origin);
                             if let Some(at) = at {
                                 this.open_menu(context_key.clone(), at, window, cx);
                                 cx.stop_propagation();
@@ -861,6 +928,7 @@ impl Render for Dock {
                                 this.store.update(cx, |store, cx| store.move_dock_pin(&pin.0, &target, cx));
                             }))
                     })
+                    .children(well)
                     .child(artwork)
                     .children(indicator)
             })
@@ -940,7 +1008,6 @@ impl Render for Dock {
             }))
         });
 
-        let slots = self.slots.clone();
         let rail = div()
             .id("dock-apps")
             .role(Role::Toolbar)
@@ -967,15 +1034,8 @@ impl Render for Dock {
                 }
             }))
             .on_scroll(cx.listener(|this, _, _, cx| this.dismiss(cx)))
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(GAP))
-                    .children(apps)
-                    .on_children_prepainted(move |bounds, _, _| *slots.borrow_mut() = bounds),
-            );
+            .track_scroll(&self.rail)
+            .children(apps);
         let card = self.render_card(window, &t, reveal, cx);
         // The anchored shape touches the bottom edge and rounds only the top corners.
         let anchored = cx.global::<ThemeGlobal>().dock.anchored;
@@ -990,7 +1050,7 @@ impl Render for Dock {
             .pr(px(10.))
             .gap(px(2.))
             // A single glass surface for the launcher, apps and desktops.
-            .bg(glass_fill(&t))
+            .bg(dock_fill(&t))
             .border_color(hsla(t.color.hairline))
             .shadow(glass_shadow(&t))
             .map(|slab| {
@@ -1050,8 +1110,63 @@ mod tests {
     }
 
     #[test]
+    fn app_targets_are_contiguous_and_bounded() {
+        assert_eq!(slot_index(0., 0), None);
+        assert_eq!(slot_index(-0.1, 2), None);
+        assert_eq!(slot_index(0., 2), Some(0));
+        assert_eq!(slot_index(SLOT - 0.1, 2), Some(0));
+        assert_eq!(slot_index(SLOT, 2), Some(1));
+        assert_eq!(slot_index(SLOT * 2., 2), None);
+    }
+
+    #[test]
+    fn marks_remain_distinct_and_fit_inside_the_icon() {
+        for count in [0, 1, 2, 3, 10] {
+            let (marks, width) = mark_widths(count, true, 1.);
+            assert_eq!(marks, count.min(3));
+            assert!(width + 7. * marks.saturating_sub(1) as f32 <= ICON);
+            assert!(mark_widths(count, false, 1.).1 < mark_widths(count, true, 0.).1);
+        }
+    }
+
+    #[test]
+    fn tracking_settles_before_reveal_and_snaps_across_large_jumps() {
+        let now = Instant::now();
+        let mut motion = Motion::new(now);
+        motion.retarget(Some(0.), now);
+        motion.retarget(Some(SLOT), now + WAVE_DURATION / 2);
+        let (wave, moving) = motion.sample(now + WAVE_DURATION);
+        assert!(!moving);
+        assert_eq!(wave.x, SLOT);
+        assert_eq!(wave.strength, 1.);
+        motion.retarget(Some(6. * SLOT), now + WAVE_DURATION);
+        assert_eq!(motion.sample(now + WAVE_DURATION).0.x, 6. * SLOT);
+        motion.enabled = false;
+        motion.retarget(None, now + WAVE_DURATION);
+        assert_eq!(motion.sample(now + WAVE_DURATION).0.strength, 0.);
+        assert!(!motion.sample(now + WAVE_DURATION).1);
+    }
+
+    #[test]
+    fn rapid_reversal_continues_from_the_visible_position() {
+        let now = Instant::now();
+        let mut motion = Motion::new(now);
+        motion.retarget(Some(SLOT), now);
+        let at = now + WAVE_DURATION / 3;
+        let before = motion.sample(at).0;
+        motion.retarget(None, at);
+        assert_eq!(before.strength, motion.sample(at).0.strength);
+        let back = at + WAVE_DURATION / 3;
+        let fading = motion.sample(back).0;
+        motion.retarget(Some(0.), back);
+        assert_eq!(fading.x, motion.sample(back).0.x);
+        assert_eq!(fading.strength, motion.sample(back).0.strength);
+        assert!(!motion.sample(back + WAVE_DURATION).1);
+    }
+
+    #[test]
     fn magnification_peaks_at_the_pointer_and_falls_off_to_the_neighbors() {
-        let wave = Wave { x: 2. * (SLOT + GAP), strength: 1. };
+        let wave = Wave { x: 2. * SLOT, strength: 1. };
         assert!(wave.amount(2) > wave.amount(1));
         assert_eq!(wave.amount(1), wave.amount(3));
         assert!(wave.amount(1) > wave.amount(0));
@@ -1061,7 +1176,8 @@ mod tests {
     #[test]
     fn easing_settles_without_requesting_more_frames() {
         let now = Instant::now();
-        let motion = Motion { from: Wave::default(), to: Wave { x: 0., strength: 1. }, started: now, enabled: true };
+        let mut motion = Motion::new(now);
+        motion.retarget(Some(0.), now);
         let (initial, animating) = motion.sample(now);
         assert!(animating);
         assert_eq!(initial.strength, 0.);

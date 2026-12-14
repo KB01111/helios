@@ -4,6 +4,7 @@
 //! subtree until they are notified.
 
 mod apps;
+mod aurora;
 mod cards;
 mod control_center;
 mod desktop;
@@ -13,6 +14,7 @@ mod media;
 mod notifications;
 mod osd;
 mod palette;
+mod places;
 mod plugin_surface;
 pub(crate) mod switcher;
 mod telemetry;
@@ -131,10 +133,9 @@ pub fn recompose_theme(cx: &mut App) {
     }
 }
 
-/// The theme's sky: a gradient from `wallpaperTop` to `wallpaperBottom`, one restrained falloff along the upper
-/// horizon and, when the theme has a visible `star` color, a sparse, dim scatter of stars (Blue Space; Ink has none). Its own entity, cached, so it is painted once and reused until the theme or the
-/// window size changes. Nothing on it moves, so it costs nothing while windows cover it.
+/// Wallpaper owns its own cached layers and animation frames, independently of HomeView.
 pub struct Wallpaper {
+    aurora: aurora::Aurora,
     horizon: Option<Arc<gpui::RenderImage>>,
     horizon_task: Option<gpui::Task<()>>,
     store: Entity<Store>,
@@ -148,10 +149,11 @@ impl Wallpaper {
             return;
         }
         let renderer = cx.svg_renderer();
-        let image =
-            cx.background_spawn(
-                async move { renderer.render_single_frame(include_bytes!("../../assets/horizon.svg"), 1.) },
-            );
+        let image = cx.background_spawn(async move {
+            let (w, h) = crate::win32::primary_screen_pixels();
+            let scale = (w as f32 / 1920.).max(h as f32 / 1152.).clamp(1., 2.);
+            renderer.render_single_frame(include_bytes!("../../assets/horizon.svg"), scale)
+        });
         self.horizon_task = Some(cx.spawn(async move |this, cx| {
             if let Ok(image) = image.await {
                 let _ = this.update(cx, |this, cx| {
@@ -164,6 +166,7 @@ impl Wallpaper {
 
     pub(crate) fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
         Self {
+            aurora: aurora::Aurora::default(),
             horizon: None,
             horizon_task: None,
             _subscriptions: vec![
@@ -227,8 +230,14 @@ fn stars() -> impl Iterator<Item = (f32, f32, f32)> {
 }
 
 impl Render for Wallpaper {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
+        if self.store.read(cx).state.wallpaper == crate::wallpaper::WallpaperSource::Aurora
+            && t.color.catchlight.alpha() > 0.
+        {
+            return self.aurora.render(window, cx).into_any_element();
+        }
+        self.aurora.release(window);
         if let Some(picture) = self.store.read(cx).wallpaper.as_ref() {
             return Self::picture(&t, picture).into_any_element();
         }
@@ -298,7 +307,7 @@ pub struct HomeView {
     palette: Entity<palette::Palette>,
     osd: Entity<osd::VolumeOsd>,
     /// Right-click context menu on the desktop background (available across the whole desktop, even with widgets hidden).
-    desktop_menu: Option<widgets::MenuState>,
+    desktop_menu: Option<places::DesktopMenu>,
     /// A touch that started at a screen edge, and where (see `edge.rs`).
     swipe: Option<(crate::edge::Edge, (f32, f32))>,
     _subscriptions: Vec<Subscription>,
@@ -307,6 +316,8 @@ pub struct HomeView {
 impl HomeView {
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
+        let plate = theme(cx).metrics.icon_plate;
+        store.update(cx, |store, cx| store.fit_icons(window.scale_factor(), plate, window, cx));
         let grid = cx.new(|cx| apps::AppGrid::new(store.clone(), window, cx));
         let dock = cx.new(|cx| dock::Dock::new(store.clone(), window, cx));
         let initial = if store.read(cx).show_grid() {
@@ -377,7 +388,7 @@ impl HomeView {
                 }
                 StoreEvent::ResetView => {
                     if let Some(menu) = this.desktop_menu.take() {
-                        menu.restore_focus(window, cx);
+                        menu.state.restore_focus(window, cx);
                     }
                     cx.notify();
                 }
@@ -393,11 +404,19 @@ impl HomeView {
             // The reserved app-bar space follows the bar and dock sizes: a theme edit or a display-scale change moves it.
             cx.observe_global_in::<ThemeGlobal>(window, |this, window, cx| {
                 let scale = window.scale_factor();
-                this.store.update(cx, |store, cx| store.apply_takeover(scale, cx));
+                let plate = theme(cx).metrics.icon_plate;
+                this.store.update(cx, |store, cx| {
+                    store.fit_icons(scale, plate, window, cx);
+                    store.apply_takeover(scale, cx);
+                });
             }),
             cx.observe_window_bounds(window, |this, window, cx| {
                 let scale = window.scale_factor();
-                this.store.update(cx, |store, cx| store.apply_takeover(scale, cx));
+                let plate = theme(cx).metrics.icon_plate;
+                this.store.update(cx, |store, cx| {
+                    store.fit_icons(scale, plate, window, cx);
+                    store.apply_takeover(scale, cx);
+                });
             }),
             // Quick Access is a transient surface: switching away closes it and forgets where it was summoned from.
             // A check started with `HELIOS_SHELL_QUERY` keeps it open, since a background launch loses the foreground.
@@ -451,6 +470,11 @@ impl Render for HomeView {
         let canvas_width = desktop::canvas_width(&t, cells.0);
         let collapsed = self.store.read(cx).widgets_collapsed;
         let show_grid = self.store.read(cx).show_grid();
+        let available = f32::from(viewport.width)
+            - m.margin_x
+            - if collapsed { m.margin_x } else { m.margin_x.min(desktop::EDGE) + canvas_width + 32. };
+        let places = places::layout(available, body_height - widget_lift, self.store.read(cx).state.hide_places);
+        let menu_closed = self.desktop_menu.is_none();
         let drawer_open = self.store.read(cx).drawer.is_some();
         let palette_open = self.store.read(cx).palette_open;
         let mut ui = div().font_family(SharedString::from(t.font.ui.clone())).font_features(crate::theme::tabular());
@@ -458,7 +482,19 @@ impl Render for HomeView {
 
         let full_screen = !self.store.read(cx).state.windowed;
         let (width, height) = (f32::from(viewport.width), f32::from(viewport.height));
+        let reactive = self.store.read(cx).state.wallpaper == crate::wallpaper::WallpaperSource::Aurora
+            && !palette_open
+            && !drawer_open
+            && menu_closed;
+        let wallpaper = self.wallpaper.clone();
         ui.id("home")
+            .when(reactive, |ui| {
+                ui.on_mouse_move(move |event, window, cx| {
+                    if event.pressed_button.is_none() && window.is_window_active() {
+                        wallpaper.update(cx, |wall, cx| wall.aurora.follow(event.position, window, cx));
+                    }
+                })
+            })
             .key_context("HeliosShell")
             .track_focus(&self.focus)
             // Edge swipes, seen before the views under the finger take the touch.
@@ -479,8 +515,13 @@ impl Render for HomeView {
                     });
                 }
             }))
-            .on_key_down(move |event, window, cx| {
+            .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
+                if menu_closed && !drawer_open && !palette_open && key.key == "f10" && key.modifiers.shift {
+                    this.open_desktop_menu(places::Page::Desktop, point(px(width / 2.), px(height / 2.)), window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if !drawer_open
                     && !palette_open
                     && key.key == "tab"
@@ -495,7 +536,7 @@ impl Render for HomeView {
                     }
                     cx.stop_propagation();
                 }
-            })
+            }))
             .on_action(cx.listener(|this, _: &ToggleTelemetry, _, cx| {
                 this.store.update(cx, |store, cx| store.toggle_telemetry(cx));
             }))
@@ -549,8 +590,7 @@ impl Render for HomeView {
                         MouseButton::Right,
                         cx.listener(|this, event: &MouseDownEvent, window, cx| {
                             window.prevent_default();
-                            this.desktop_menu = Some(widgets::MenuState::open(event.position, window, cx));
-                            cx.notify();
+                            this.open_desktop_menu(places::Page::Desktop, event.position, window, cx);
                         }),
                     )
                     .child(
@@ -567,6 +607,7 @@ impl Render for HomeView {
                                     .min_h_0()
                                     .flex()
                                     .flex_col()
+                                    .when_some(places, |column, labels| column.child(self.places(&t, labels, cx)))
                                     // The active workspace's plugin cards, above its apps.
                                     .child(self.plugin_cards.clone())
                                     .when(show_grid, |column| {
@@ -625,12 +666,12 @@ impl Render for HomeView {
             .when(drawer_open, |this| this.child(div().absolute().inset_0().child(self.drawer.clone())))
             .when(palette_open, |this| this.child(div().absolute().inset_0().child(self.palette.clone())))
             .children(self.desktop_menu.as_ref().map(|menu| {
-                let items = desktop::desktop_menu_items(&self.store, cx);
+                let (title, items) = self.place_menu(menu, cx);
                 let entity = cx.entity().downgrade();
-                widgets::render_menu(&t, "desktop-menu", "Desktop options", menu, items, window, move |window, cx| {
+                widgets::render_menu(&t, "desktop-menu", title, &menu.state, items, window, move |window, cx| {
                     let _ = entity.update(cx, |this, cx| {
                         if let Some(menu) = this.desktop_menu.take() {
-                            menu.restore_focus(window, cx);
+                            menu.state.restore_focus(window, cx);
                         }
                         cx.notify();
                     });

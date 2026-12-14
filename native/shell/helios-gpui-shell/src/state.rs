@@ -111,7 +111,9 @@ pub struct ShellState {
     /// Missing in existing profiles, which keep showing their desktop pins.
     #[serde(default)]
     pub hide_work_shortcuts: bool,
-    /// What the desktop draws under everything: the Blue Space sky or the Windows wallpaper.
+    #[serde(default)]
+    pub hide_places: bool,
+    /// The saved desktop background. Crash recovery always uses the static sky.
     pub wallpaper: WallpaperSource,
     /// The system-wide Quick Access shortcut in GPUI's form (`alt-space`, `ctrl-shift-k`); empty disables the
     /// global shortcut and keeps the in-window fallback (`ctrl-shift-p`). Read at start.
@@ -174,7 +176,8 @@ impl Default for ShellState {
             wake: "07:00".into(),
             widgets: WidgetLayout::calm(),
             hide_work_shortcuts: true,
-            wallpaper: WallpaperSource::default(),
+            hide_places: false,
+            wallpaper: WallpaperSource::Aurora,
             quick_access_shortcut: crate::hotkey::DEFAULT.into(),
             win_key: crate::winkey::WinKeyMode::default(),
             tray_icons: crate::tray::TrayMode::default(),
@@ -499,6 +502,8 @@ mod tests {
         let path = dir.join(FILE_NAME);
         let mut state = ShellState::load(&path);
         assert!(!state.show_grid(&[]));
+        assert!(!state.hide_places);
+        state.hide_places = true;
         assert!(state.widgets.automatic());
         let slots = state.widgets.arrange(4, 3);
         assert_eq!(slots.len(), 2);

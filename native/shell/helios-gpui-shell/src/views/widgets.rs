@@ -42,13 +42,19 @@ pub fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) 
 #[derive(Clone)]
 pub struct MenuItem {
     pub label: SharedString,
+    glyph: Option<&'static str>,
     pub enabled: bool,
     pub action: Action,
 }
 
 impl MenuItem {
     pub fn new(label: impl Into<SharedString>, action: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        Self { label: label.into(), enabled: true, action: Rc::new(action) }
+        Self { label: label.into(), glyph: None, enabled: true, action: Rc::new(action) }
+    }
+
+    pub fn with_icon(mut self, glyph: &'static str) -> Self {
+        self.glyph = Some(glyph);
+        self
     }
 
     pub fn enabled(mut self, enabled: bool) -> Self {
@@ -146,6 +152,7 @@ pub fn render_menu(
                     action(window, cx);
                 })
             })
+            .when_some(item.glyph, |row, symbol| row.gap(px(9.)).child(icon(symbol, 15., hsla(t.color.text_body))))
             .child(div().min_w_0().truncate().child(item.label.clone()))
     });
     let rows = rows.collect::<Vec<_>>();
