@@ -754,7 +754,7 @@ impl Palette {
                     })
                     .detach();
                 }
-                Command::AllApps => store.set_drawer(Some(Default::default()), cx),
+                Command::AllApps => store.set_drawer(true, cx),
                 Command::Mode(mode) => {
                     store.clear_summoner();
                     store.set_mode(mode, cx);

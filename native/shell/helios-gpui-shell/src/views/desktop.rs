@@ -31,7 +31,7 @@ use crate::wallpaper::WallpaperSource;
 use crate::widget_grid::{Footprint, Slot, WidgetKind};
 use crate::win32;
 
-/// Height of the strip below the grid: the Widgets label and Edit, or the Add widget chips and Done while editing.
+/// Height reserved for the editing strip so entering Edit never reflows the canvas.
 pub const HEADER: f32 = 28.;
 /// Leave just enough room for the contact shadow at the edge. The widget canvas and the app grid share it, so they
 /// keep the same distance from the screen edge when the widgets are showing.
@@ -278,7 +278,6 @@ impl DesktopCanvas {
     fn header(
         &self,
         t: &Theme,
-        editing: bool,
         automatic: bool,
         hidden: Vec<(WidgetKind, bool)>,
         unplaced: Vec<WidgetKind>,
@@ -303,21 +302,6 @@ impl DesktopCanvas {
                 .on_click(move |_, _, cx| store.update(cx, |store, cx| store.set_editing_widgets(false, cx)))
                 .child("Done")
         };
-        let edit = {
-            let store = store.clone();
-            chip(t)
-                .id("widgets-edit")
-                .rounded(px(13.))
-                .role(Role::Button)
-                .aria_label("Edit widgets")
-                .tab_index(0)
-                .focus_visible(|s| s.border_color(hsla(t.color.accent_bright)))
-                .cursor_pointer()
-                .hover(chip_hover(t))
-                .tooltip(tooltip("Move, resize, add or hide widgets"))
-                .on_click(move |_, _, cx| store.update(cx, |store, cx| store.set_editing_widgets(true, cx)))
-                .child("Edit")
-        };
         let mode_store = self.store.clone();
         let arrange = chip(t)
             .id("widget-arrangement")
@@ -338,10 +322,6 @@ impl DesktopCanvas {
                 })
             })
             .child(if automatic { "Auto" } else { "Manual" });
-        let collapse_store = self.store.clone();
-        let collapse = icon_button(t, "collapse-widgets", glyph::CHEVRON, "Hide widgets", move |_, cx| {
-            collapse_store.update(cx, |store, cx| store.collapse_widgets(true, cx));
-        });
         let waiting = unplaced.into_iter().map(|kind| {
             chip(t)
                 .id(ElementId::Name(format!("waiting-{kind:?}").into()))
@@ -383,23 +363,19 @@ impl DesktopCanvas {
             .items_center()
             .justify_between()
             .gap(px(8.))
-            .when(!editing, |row| row.child(div().flex_1()))
             .child(arrange)
-            .when(editing, |this| {
-                this.child(
-                    div()
-                        .id("widget-edit-chips")
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .overflow_x_scroll()
-                        .children(waiting.chain(add_chips).map(|chip| chip.flex_none())),
-                )
-                .child(div().flex_none().child(done))
-            })
-            .when(!editing, |this| this.child(div().flex().items_center().gap(px(4.)).child(edit).child(collapse)))
+            .child(
+                div()
+                    .id("widget-edit-chips")
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .overflow_x_scroll()
+                    .children(waiting.chain(add_chips).map(|chip| chip.flex_none())),
+            )
+            .child(div().flex_none().child(done))
     }
 }
 
@@ -417,7 +393,7 @@ fn configure_item(kind: WidgetKind, store: &Entity<Store>) -> Option<MenuItem> {
             let _ = win32::shell_open("taskmgr.exe", None, None, None);
         }),
         WidgetKind::QuickLaunch => MenuItem::new("Choose apps…", move |_, cx| {
-            store.update(cx, |store, cx| store.set_drawer(Some(Default::default()), cx));
+            store.update(cx, |store, cx| store.set_drawer(true, cx));
         }),
         WidgetKind::Workspace | WidgetKind::Night => MenuItem::new("Configure in Settings…", move |_, cx| {
             store.update(cx, |store, cx| store.open_settings(Some("desktop"), cx));
@@ -574,18 +550,17 @@ impl Render for DesktopCanvas {
             })
         });
 
-        let unplaced: Vec<WidgetKind> = layout
-            .widgets
-            .iter()
-            .filter(|w| !w.hidden && !slots.iter().any(|s| s.kind == w.kind))
-            .map(|w| w.kind)
-            .collect();
-        let hidden = if editing {
-            layout.hidden().into_iter().map(|kind| (kind, layout.clone().show(kind, columns, rows))).collect()
-        } else {
-            Vec::new()
-        };
-        let header = self.header(&t, editing, layout.automatic(), hidden, unplaced);
+        let header = editing.then(|| {
+            let unplaced = layout
+                .widgets
+                .iter()
+                .filter(|w| !w.hidden && !slots.iter().any(|s| s.kind == w.kind))
+                .map(|w| w.kind)
+                .collect();
+            let hidden =
+                layout.hidden().into_iter().map(|kind| (kind, layout.clone().show(kind, columns, rows))).collect();
+            self.header(&t, layout.automatic(), hidden, unplaced)
+        });
         let _ = window;
         div()
             .id("widget-canvas")
@@ -627,7 +602,7 @@ impl Render for DesktopCanvas {
                     .children(widgets)
                     .children(ghost),
             )
-            .child(header)
+            .children(header)
             .children(menu)
     }
 }
@@ -1076,7 +1051,7 @@ impl Render for QuickLaunchWidget {
         });
         let drawer_store = self.store.clone();
         let all = icon_button(&t, "quick-all", glyph::ALL_APPS, "All apps", move |_, cx| {
-            drawer_store.update(cx, |store, cx| store.set_drawer(Some(Default::default()), cx));
+            drawer_store.update(cx, |store, cx| store.set_drawer(true, cx));
         });
         card(&t, Hue::Accent)
             .child(card_header(&t, glyph::ALL_APPS, "Quick launch", Hue::Accent, all))

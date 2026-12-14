@@ -294,6 +294,7 @@ pub struct HomeView {
     widgets: Entity<desktop::DesktopCanvas>,
     dock: Entity<dock::Dock>,
     drawer: Entity<apps::Drawer>,
+    before_search: Option<FocusHandle>,
     palette: Entity<palette::Palette>,
     osd: Entity<osd::VolumeOsd>,
     /// A touch that started at a screen edge, and where (see `edge.rs`).
@@ -305,22 +306,54 @@ impl HomeView {
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         let grid = cx.new(|cx| apps::AppGrid::new(store.clone(), window, cx));
-        window.focus(&grid.read(cx).focus_handle(cx), cx);
+        let dock = cx.new(|cx| dock::Dock::new(store.clone(), window, cx));
+        let initial = if store.read(cx).show_grid() {
+            grid.read(cx).focus_handle(cx)
+        } else {
+            dock.read(cx).launcher_focus.clone()
+        };
+        window.focus(&initial, cx);
         let subscriptions = vec![
             cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
             // Only layout-level changes repaint the root: the drawer opening or closing.
             cx.subscribe_in(&store, window, |this, _, event, window, cx| match event {
                 StoreEvent::Drawer | StoreEvent::Palette => {
                     let store = this.store.read(cx);
-                    if store.palette_open {
-                        window.focus(&this.palette.read(cx).focus_handle(cx), cx);
-                    } else if store.drawer.is_some() {
-                        window.focus(&this.drawer.read(cx).focus_handle(cx), cx);
-                    } else if this.palette.read(cx).focus_handle(cx).contains_focused(window, cx)
-                        || this.drawer.read(cx).focus_handle(cx).contains_focused(window, cx)
-                        || window.focused(cx).is_none()
-                    {
-                        window.focus(&this.grid.read(cx).focus_handle(cx), cx);
+                    let palette = this.palette.read(cx).focus_handle(cx);
+                    let drawer = this.drawer.read(cx).focus_handle(cx);
+                    // Quick Access can hand off to All apps. Remember the original control across both events.
+                    if store.palette_open || store.drawer.is_some() {
+                        if this.before_search.is_none() {
+                            this.before_search =
+                                window.focused(cx).or_else(|| Some(this.dock.read(cx).launcher_focus.clone()));
+                        }
+                        window.focus(if store.palette_open { &palette } else { &drawer }, cx);
+                    } else {
+                        let previous = this.before_search.take();
+                        if palette.contains_focused(window, cx)
+                            || drawer.contains_focused(window, cx)
+                            || window.focused(cx).is_none()
+                        {
+                            let target = previous
+                                .filter(|h| h.is_rendered(window))
+                                .unwrap_or_else(|| this.dock.read(cx).launcher_focus.clone());
+                            window.focus(&target, cx);
+                        }
+                    }
+                    cx.notify();
+                }
+                StoreEvent::Mode
+                | StoreEvent::ShortcutVisibility
+                | StoreEvent::Workspace
+                | StoreEvent::WorkspaceAvailability => {
+                    let grid = this.grid.read(cx).focus_handle(cx);
+                    if this.store.read(cx).show_grid() {
+                        if *event == StoreEvent::ShortcutVisibility {
+                            window.focus(&grid, cx);
+                        }
+                    } else if grid.contains_focused(window, cx) {
+                        let launcher = this.dock.read(cx).launcher_focus.clone();
+                        window.focus(&launcher, cx);
                     }
                     cx.notify();
                 }
@@ -374,7 +407,8 @@ impl HomeView {
             osd: cx.new(|cx| osd::VolumeOsd::new(store.clone(), window, cx)),
             top_bar: cx.new(|cx| top_bar::TopBar::new(store.clone(), window, cx)),
             widgets: cx.new(|cx| desktop::DesktopCanvas::new(store.clone(), window, cx)),
-            dock: cx.new(|cx| dock::Dock::new(store.clone(), window, cx)),
+            dock,
+            before_search: None,
             drawer: cx.new(|cx| apps::Drawer::new(store.clone(), cx)),
             palette: cx.new(|cx| palette::Palette::new(store.clone(), cx)),
             plugin_cards: cx.new(|cx| plugin_surface::PluginSurface::workspace(store.clone(), cx)),
@@ -406,6 +440,7 @@ impl Render for HomeView {
         }
         let canvas_width = desktop::canvas_width(&t, cells.0);
         let collapsed = self.store.read(cx).widgets_collapsed;
+        let show_grid = self.store.read(cx).show_grid();
         let drawer_open = self.store.read(cx).drawer.is_some();
         let palette_open = self.store.read(cx).palette_open;
         let mut ui = div().font_family(SharedString::from(t.font.ui.clone())).font_features(crate::theme::tabular());
@@ -458,7 +493,7 @@ impl Render for HomeView {
                 this.store.update(cx, |store, cx| store.toggle_windowed(window, cx));
             }))
             .on_action(cx.listener(|this, _: &OpenDrawer, _, cx| {
-                this.store.update(cx, |store, cx| store.set_drawer(Some(Default::default()), cx));
+                this.store.update(cx, |store, cx| store.set_drawer(true, cx));
             }))
             .on_action(cx.listener(|this, _: &OpenQuickAccess, _, cx| {
                 this.store.update(cx, |store, cx| {
@@ -470,7 +505,7 @@ impl Render for HomeView {
                 this.store.update(cx, |store, cx| {
                     // Escape with nothing left open hands the foreground back to the app Quick Access came from.
                     if store.drawer.is_some() {
-                        store.set_drawer(None, cx);
+                        store.set_drawer(false, cx);
                     } else {
                         store.return_to_summoner();
                     }
@@ -513,9 +548,14 @@ impl Render for HomeView {
                                     .flex_col()
                                     // The active workspace's plugin cards, above its apps.
                                     .child(self.plugin_cards.clone())
-                                    .child(
-                                        div().flex_1().min_h_0().child(AnyView::from(self.grid.clone()).cached(full())),
-                                    ),
+                                    .when(show_grid, |column| {
+                                        column.child(
+                                            div()
+                                                .flex_1()
+                                                .min_h_0()
+                                                .child(AnyView::from(self.grid.clone()).cached(full())),
+                                        )
+                                    }),
                             )
                             .when(!collapsed, |row| {
                                 row.child(

@@ -183,9 +183,7 @@ pub struct WidgetLayout {
 }
 
 impl Default for WidgetLayout {
-    /// The first desktop: a clock, the mode and quick controls across the top, the System strip, then Projects and
-    /// Now playing. Quick launch starts hidden (the desktop icons already launch apps), and so does Good night, which
-    /// only has something to say at bedtime; both are one right-click away.
+    /// Keep the original layout for legacy deserialization and stock-layout detection in sanitized().
     fn default() -> Self {
         let place = |kind: WidgetKind, column, row, hidden| PlacedWidget {
             kind,
@@ -212,6 +210,18 @@ impl Default for WidgetLayout {
 }
 
 impl WidgetLayout {
+    /// Only for a new profile. Keep every other widget available in Edit.
+    pub fn calm() -> Self {
+        let mut layout = Self::default();
+        for widget in &mut layout.widgets {
+            widget.hidden = !matches!(widget.kind, WidgetKind::Projects | WidgetKind::Telemetry);
+            if widget.kind == WidgetKind::Projects {
+                widget.row = 0;
+            }
+        }
+        layout
+    }
+
     /// Repairs a layout read from disk: one entry per kind, supported footprints only, and every kind present
     /// (new kinds from a newer Helios arrive hidden, so an update never rearranges someone's desktop).
     pub fn sanitized(mut self) -> Self {

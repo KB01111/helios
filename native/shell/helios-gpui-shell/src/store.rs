@@ -50,6 +50,7 @@ pub enum StoreEvent {
     /// The widget layout or the Edit widgets mode changed.
     Widgets,
     WidgetVisibility,
+    ShortcutVisibility,
     /// The media session (track, playback state, timeline or art) changed.
     Media,
     /// The default speaker's volume or mute changed (see [`Store::last_volume`]).
@@ -75,6 +76,8 @@ pub enum StoreEvent {
     Tray,
     /// The desktop switched to another workspace (emitted with `Apps`); [`Store::workspace_step`] says which way.
     Workspace,
+    /// The selected workspace became available or disappeared in a hub snapshot.
+    WorkspaceAvailability,
 }
 
 /// Where the Control Center puts keyboard focus when something else opens it.
@@ -106,9 +109,35 @@ impl DockApp {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Default)]
 pub struct Drawer {
     pub query: String,
+    pub results: Arc<[AppEntry]>,
+    pub selected: usize,
+}
+
+impl Drawer {
+    pub fn set_open(current: &mut Option<Self>, open: bool, apps: &[AppEntry]) -> bool {
+        if current.is_some() == open {
+            return false;
+        }
+        *current = open.then(|| Self { results: apps.into(), ..Self::default() });
+        true
+    }
+
+    /// Navigation, rendering and Enter share one ranked list, even between frames.
+    pub fn search(&mut self, query: String, apps: &[AppEntry]) {
+        let mut found: Vec<_> =
+            apps.iter().filter_map(|app| crate::palette::score(&query, &app.name).map(|score| (score, app))).collect();
+        found.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+        self.results = found.into_iter().map(|(_, app)| app.clone()).collect();
+        self.query = query;
+        self.selected = 0;
+    }
+
+    pub fn selected_app(&self) -> Option<&AppEntry> {
+        self.results.get(self.selected)
+    }
 }
 
 pub struct Store {
@@ -487,6 +516,9 @@ impl Store {
                     }
                     store.save();
                 }
+                if let Some(drawer) = &mut store.drawer {
+                    drawer.search(drawer.query.clone(), &apps);
+                }
                 store.apps = apps;
                 store.apps_loaded = true;
                 store.update_dock(cx);
@@ -510,8 +542,11 @@ impl Store {
 
     /// The workspace the desktop shows, while the hub still has it.
     pub fn active_workspace(&self) -> Option<&SharedWorkspace> {
-        let id = self.state.workspace.as_deref()?;
-        self.workspaces.iter().find(|workspace| workspace.id == id)
+        self.state.active_workspace(&self.workspaces)
+    }
+
+    pub fn show_grid(&self) -> bool {
+        self.state.show_grid(&self.workspaces)
     }
 
     /// Shows a workspace's items on the desktop (`None`: the apps pinned to the desktop).
@@ -1346,9 +1381,13 @@ impl Store {
                     cx.emit(StoreEvent::Projects);
                 }
                 if store.workspaces != workspaces {
+                    let was_available = store.active_workspace().is_some();
                     store.workspaces = workspaces;
                     // The desktop shows the active workspace's items, and the dock its desktops.
                     cx.emit(StoreEvent::Apps);
+                    if was_available != store.active_workspace().is_some() {
+                        cx.emit(StoreEvent::WorkspaceAvailability);
+                    }
                 }
             });
         })
@@ -1470,6 +1509,14 @@ impl Store {
         }
     }
 
+    pub fn toggle_work_shortcuts(&mut self, cx: &mut Context<Self>) {
+        if self.state.mode == ShellMode::Work {
+            self.state.hide_work_shortcuts = !self.state.hide_work_shortcuts;
+            self.save();
+            cx.emit(StoreEvent::ShortcutVisibility);
+        }
+    }
+
     pub fn toggle_desktop_app(&mut self, id: &str, cx: &mut Context<Self>) {
         self.state.toggle_app(id);
         self.save();
@@ -1493,14 +1540,12 @@ impl Store {
         }
     }
 
-    pub fn set_drawer(&mut self, drawer: Option<Drawer>, cx: &mut Context<Self>) {
-        if drawer.is_some() {
+    pub fn set_drawer(&mut self, open: bool, cx: &mut Context<Self>) {
+        if open {
             self.set_palette(false, cx);
         }
-        if self.drawer != drawer {
-            let opening = self.drawer.is_none();
-            self.drawer = drawer;
-            self.follow_touch_keyboard(opening && self.drawer.is_some());
+        if Drawer::set_open(&mut self.drawer, open, &self.apps) {
+            self.follow_touch_keyboard(open);
             cx.emit(StoreEvent::Drawer);
         }
     }
@@ -1524,7 +1569,7 @@ impl Store {
 
     pub fn set_palette(&mut self, open: bool, cx: &mut Context<Self>) {
         if open {
-            self.set_drawer(None, cx);
+            self.set_drawer(false, cx);
             self.refresh_windows_now(cx);
             if !self.palette_open {
                 self.load_recent_files(cx);
@@ -1667,15 +1712,18 @@ impl Store {
 
     pub fn collapse_widgets(&mut self, collapsed: bool, cx: &mut Context<Self>) {
         if self.widgets_collapsed != collapsed {
-            self.set_editing_widgets(false, cx);
+            if collapsed {
+                self.set_editing_widgets(false, cx);
+            }
             self.widgets_collapsed = collapsed;
             cx.emit(StoreEvent::WidgetVisibility);
         }
     }
 
     pub fn set_editing_widgets(&mut self, editing: bool, cx: &mut Context<Self>) {
-        // Editing happens on the canvas, which is hidden while the widgets are collapsed (Quick Access can ask anyway).
-        let editing = editing && !self.widgets_collapsed;
+        if editing {
+            self.collapse_widgets(false, cx);
+        }
         if self.editing_widgets != editing {
             self.editing_widgets = editing;
             cx.emit(StoreEvent::Widgets);
@@ -1700,7 +1748,7 @@ impl Store {
     pub fn reset_view(&mut self, cx: &mut Context<Self>) {
         self.collapse_widgets(false, cx);
         self.set_editing_widgets(false, cx);
-        self.set_drawer(None, cx);
+        self.set_drawer(false, cx);
         self.set_palette(false, cx);
         self.summoned_from = None;
         self.set_mode(ShellMode::Work, cx);

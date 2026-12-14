@@ -230,6 +230,14 @@ mod tests {
     };
 
     #[test]
+    fn disabled_transparency_keeps_cards_and_launcher_opaque() {
+        let t = adapt(Theme::default(), &System { transparency: false, ..Default::default() });
+        for color in [t.color.glass_base, t.color.glass_elevated, t.color.tile_rest] {
+            assert_eq!(color.alpha(), 1.);
+        }
+    }
+
+    #[test]
     fn the_default_system_changes_nothing() {
         assert_eq!(adapt(Theme::default(), &System::default()), Theme::default());
     }
