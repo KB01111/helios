@@ -143,7 +143,7 @@ impl TopBar {
         }
     }
 
-    fn toggle_menu(&mut self, kind: BarMenu, window: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_menu(&mut self, kind: BarMenu, from_mouse: bool, window: &mut Window, cx: &mut Context<Self>) {
         let now = Instant::now();
         if let Some((menu, open_kind)) = self.menu.take() {
             self.menu_closed = Some((now, open_kind));
@@ -152,7 +152,7 @@ impl TopBar {
                 cx.notify();
                 return;
             }
-        } else if !should_open_bar_menu(self.menu_closed, kind, now) {
+        } else if !should_open_bar_menu(self.menu_closed, kind, now, from_mouse) {
             return;
         }
         let t = floating_theme(cx);
@@ -365,12 +365,12 @@ impl TopBar {
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
                     window.prevent_default();
-                    this.toggle_menu(kind, window, cx);
+                    this.toggle_menu(kind, true, window, cx);
                 }),
             )
             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                 if matches!(event, gpui::ClickEvent::Keyboard(_)) {
-                    this.toggle_menu(kind, window, cx);
+                    this.toggle_menu(kind, false, window, cx);
                 }
             }))
     }
@@ -628,8 +628,9 @@ impl Render for TopBar {
 
 const MENU_REOPEN_GUARD: Duration = Duration::from_millis(250);
 
-fn should_open_bar_menu(closed: Option<(Instant, BarMenu)>, kind: BarMenu, now: Instant) -> bool {
-    closed.is_none_or(|(at, previous)| previous != kind || now.saturating_duration_since(at) > MENU_REOPEN_GUARD)
+fn should_open_bar_menu(closed: Option<(Instant, BarMenu)>, kind: BarMenu, now: Instant, from_mouse: bool) -> bool {
+    !from_mouse
+        || closed.is_none_or(|(at, previous)| previous != kind || now.saturating_duration_since(at) > MENU_REOPEN_GUARD)
 }
 
 /// Anchors top-bar menus below the bar instead of over the clicked button and neighboring tabs/controls.
@@ -651,14 +652,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bar_menu_reopen_guard_blocks_same_button_bounce_but_allows_other_menu() {
+    fn bar_menu_reopen_guard_only_blocks_same_button_mouse_bounce() {
         let now = Instant::now();
-        assert!(!should_open_bar_menu(Some((now, BarMenu::Helios)), BarMenu::Helios, now + Duration::from_millis(50)));
-        assert!(should_open_bar_menu(Some((now, BarMenu::Helios)), BarMenu::Power, now + Duration::from_millis(50)));
+        let closed = Some((now, BarMenu::Helios));
+        let soon = now + Duration::from_millis(50);
+        assert!(!should_open_bar_menu(closed, BarMenu::Helios, soon, true));
+        assert!(should_open_bar_menu(closed, BarMenu::Helios, soon, false));
+        assert!(should_open_bar_menu(closed, BarMenu::Power, soon, true));
         assert!(should_open_bar_menu(
-            Some((now, BarMenu::Helios)),
+            closed,
             BarMenu::Helios,
-            now + MENU_REOPEN_GUARD + Duration::from_millis(1)
+            now + MENU_REOPEN_GUARD + Duration::from_millis(1),
+            true
         ));
     }
 

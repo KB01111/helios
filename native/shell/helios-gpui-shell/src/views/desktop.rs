@@ -108,10 +108,10 @@ impl Render for DragGhost {
 
 /// Context menu items for right-clicking empty desktop space (shown whether widgets are visible or hidden).
 pub(super) fn desktop_menu_items(store: &Entity<Store>, cx: &App) -> Vec<MenuItem> {
-    let (editing, collapsed, hidden, wallpaper) = {
-        let s = store.read(cx);
-        (s.editing_widgets, s.widgets_collapsed, s.state.widgets.hidden(), s.state.wallpaper)
-    };
+    let s = store.read(cx);
+    let (editing, collapsed, wallpaper) = (s.editing_widgets, s.widgets_collapsed, s.state.wallpaper);
+    let layout = &s.state.widgets;
+    let (columns, rows) = s.widget_canvas;
     let edit_store = store.clone();
     let edit_item = MenuItem::new(if editing { "Done editing" } else { "Edit widgets" }, move |_, cx| {
         edit_store.update(cx, |store, cx| store.set_editing_widgets(!editing, cx));
@@ -142,14 +142,17 @@ pub(super) fn desktop_menu_items(store: &Entity<Store>, cx: &App) -> Vec<MenuIte
     items.push(edit_item);
     items.push(wallpaper_item);
     items.extend(theme_items);
-    items.extend(hidden.into_iter().map(|kind| {
+    items.extend(layout.hidden().into_iter().map(|kind| {
+        let fits = layout.clone().show(kind, columns, rows);
         let store = store.clone();
         MenuItem::new(format!("Add {}", kind.title()), move |_, cx| {
             store.update(cx, |store, cx| {
-                store.collapse_widgets(false, cx);
-                store.edit_widgets(cx, |layout, c, r| layout.show(kind, c, r));
+                if store.edit_widgets(cx, |layout, c, r| layout.show(kind, c, r)) {
+                    store.collapse_widgets(false, cx);
+                }
             });
         })
+        .enabled(fits)
     }));
     items
 }

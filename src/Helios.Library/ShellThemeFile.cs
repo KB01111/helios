@@ -127,7 +127,9 @@ public static class ShellThemeFile
             int length = file.ReadAtLeast(bytes, bytes.Length, false);
             if (length > MaxBytes)
                 return false;
-            using var document = JsonDocument.Parse(bytes.AsMemory(0, length));
+            ReadOnlySpan<byte> bom = "\uFEFF"u8;
+            int start = bytes.AsSpan(0, length).StartsWith(bom) ? bom.Length : 0;
+            using var document = JsonDocument.Parse(bytes.AsMemory(start, length - start));
             var root = document.RootElement;
             if (!ValidObject(root, ThemeRules.Value))
                 return false;
