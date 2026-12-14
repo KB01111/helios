@@ -34,13 +34,15 @@ impl MediaCard {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let alive = this.update_in(cx, |_, window, cx| {
-                    let advancing = ticker_store
-                        .read(cx)
-                        .now_playing
-                        .as_ref()
-                        .is_some_and(|playing| playing.playing && playing.timeline.is_some());
+                    let state = ticker_store.read(cx);
                     let visible = win32::hwnd_of(window).is_none_or(|hwnd| !win32::desktop_occluded(hwnd));
-                    if advancing && visible {
+                    if should_tick(
+                        state.widgets_collapsed,
+                        state.editing_widgets,
+                        state.state.widgets.get(WidgetKind::Media).is_some_and(|w| !w.hidden),
+                        state.now_playing.as_ref().is_some_and(|playing| playing.playing && playing.timeline.is_some()),
+                        visible,
+                    ) {
                         cx.notify();
                     }
                 });
@@ -362,5 +364,24 @@ impl Render for MediaCard {
             .child(card_header(&t, glyph::MUSIC, "Now playing", Hue::Accent, player_chip))
             .child(body)
             .into_any_element()
+    }
+}
+
+fn should_tick(collapsed: bool, editing: bool, widget_shown: bool, advancing: bool, window_visible: bool) -> bool {
+    !collapsed && !editing && widget_shown && advancing && window_visible
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_tick;
+
+    #[test]
+    fn media_card_only_ticks_when_shown_visible_and_advancing() {
+        assert!(should_tick(false, false, true, true, true));
+        assert!(!should_tick(true, false, true, true, true));
+        assert!(!should_tick(false, true, true, true, true));
+        assert!(!should_tick(false, false, false, true, true));
+        assert!(!should_tick(false, false, true, false, true));
+        assert!(!should_tick(false, false, true, true, false));
     }
 }

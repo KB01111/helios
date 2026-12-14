@@ -335,6 +335,8 @@ impl Render for AppGrid {
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            window.prevent_default();
                             this.selected = index;
                             let menu = MenuState::open(event.position, window, cx);
                             this.menu = Some((menu, context.clone()));
@@ -589,6 +591,8 @@ impl Render for Drawer {
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            window.prevent_default();
                             this.store.update(cx, |store, _| {
                                 if let Some(drawer) = &mut store.drawer {
                                     drawer.selected = index;

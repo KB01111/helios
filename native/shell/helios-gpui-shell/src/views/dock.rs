@@ -838,6 +838,8 @@ impl Render for Dock {
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            window.prevent_default();
                             this.open_menu(context.clone(), event.position, window, cx);
                         }),
                     )

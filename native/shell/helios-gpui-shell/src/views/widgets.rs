@@ -151,6 +151,7 @@ pub fn render_menu(
     let rows = rows.collect::<Vec<_>>();
     let outside = close.clone();
     let escape = close.clone();
+    let escape_key = close.clone();
     deferred(
         anchored().position(menu.anchor).snap_to_window_with_margin(px(8.)).child(
             div()
@@ -164,19 +165,17 @@ pub fn render_menu(
                 })
                 .on_key_down(move |event, window, cx| {
                     match event.keystroke.key.as_str() {
-                        key @ ("up" | "down") if !enabled.is_empty() => {
-                            let current = selection.get().and_then(|i| enabled.iter().position(|&n| n == i));
-                            let next = match (key, current) {
-                                ("up", Some(i)) => (i + enabled.len() - 1) % enabled.len(),
-                                ("down", Some(i)) => (i + 1) % enabled.len(),
-                                ("up", None) => enabled.len() - 1,
-                                _ => 0,
-                            };
-                            selection.set(Some(enabled[next]));
-                            bring_into_view.scroll_to_item(enabled[next]);
-                            window.refresh();
+                        "escape" => {
+                            escape_key(window, cx);
                         }
-                        "enter" => {
+                        key @ ("up" | "down" | "home" | "end") => {
+                            if let Some(next) = menu_step(key, selection.get(), &enabled) {
+                                selection.set(Some(next));
+                                bring_into_view.scroll_to_item(next);
+                                window.refresh();
+                            }
+                        }
+                        "enter" | "space" => {
                             if let Some(item) = selection.get().and_then(|i| items.get(i)).filter(|i| i.enabled) {
                                 close(window, cx);
                                 (item.action)(window, cx);
@@ -217,6 +216,22 @@ impl EnabledHover for gpui::Stateful<gpui::Div> {
     fn when_enabled(self, enabled: bool, hover: gpui::Hsla) -> Self {
         if enabled { self.cursor_pointer().hover(move |s| s.bg(hover)) } else { self }
     }
+}
+
+/// Arrow, Home and End keys in a menu: the next enabled item index, wrapping at the ends.
+fn menu_step(key: &str, current: Option<usize>, enabled: &[usize]) -> Option<usize> {
+    if enabled.is_empty() {
+        return None;
+    }
+    let pos = current.and_then(|index| enabled.iter().position(|&n| n == index));
+    let next = match (key, pos) {
+        ("up", Some(i)) => (i + enabled.len() - 1) % enabled.len(),
+        ("down", Some(i)) => (i + 1) % enabled.len(),
+        ("up" | "end", _) => enabled.len() - 1,
+        ("down" | "home", _) => 0,
+        _ => return None,
+    };
+    Some(enabled[next])
 }
 
 /// Arrow keys in a tab list (the mode tabs): the index to select after `key`, or `None` for any other key. Wraps.
@@ -282,8 +297,21 @@ pub fn icon_button(
 
 #[cfg(test)]
 mod tests {
-    use super::{tab_key, tab_step};
+    use super::{menu_step, tab_key, tab_step};
     use gpui::Keystroke;
+
+    #[test]
+    fn menu_navigation_skips_disabled_items_and_supports_home_and_end() {
+        let enabled = [1, 3, 4];
+        assert_eq!(menu_step("down", Some(1), &enabled), Some(3));
+        assert_eq!(menu_step("down", Some(4), &enabled), Some(1));
+        assert_eq!(menu_step("up", Some(1), &enabled), Some(4));
+        assert_eq!(menu_step("home", Some(3), &enabled), Some(1));
+        assert_eq!(menu_step("end", Some(1), &enabled), Some(4));
+        assert_eq!(menu_step("down", None, &enabled), Some(1));
+        assert_eq!(menu_step("up", None, &enabled), Some(4));
+        assert_eq!(menu_step("down", None, &[]), None);
+    }
 
     #[test]
     fn arrow_keys_move_through_the_tabs_and_wrap() {

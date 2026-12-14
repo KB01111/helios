@@ -24,9 +24,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyView, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement,
-    Pixels, Point, Render, SharedString, StyleRefinement, Styled, Subscription, Window, canvas, div, linear_color_stop,
-    linear_gradient, point, px, size,
+    AnyView, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString, StyleRefinement, Styled, Subscription, Window,
+    canvas, div, linear_color_stop, linear_gradient, point, px, size,
 };
 use helios_ipc::shell::ShellMessage;
 use helios_theme::Theme;
@@ -297,6 +297,8 @@ pub struct HomeView {
     before_search: Option<FocusHandle>,
     palette: Entity<palette::Palette>,
     osd: Entity<osd::VolumeOsd>,
+    /// Right-click context menu on the desktop background (available across the whole desktop, even with widgets hidden).
+    desktop_menu: Option<widgets::MenuState>,
     /// A touch that started at a screen edge, and where (see `edge.rs`).
     swipe: Option<(crate::edge::Edge, (f32, f32))>,
     _subscriptions: Vec<Subscription>,
@@ -318,6 +320,7 @@ impl HomeView {
             // Only layout-level changes repaint the root: the drawer opening or closing.
             cx.subscribe_in(&store, window, |this, _, event, window, cx| match event {
                 StoreEvent::Drawer | StoreEvent::Palette => {
+                    this.desktop_menu = None;
                     let store = this.store.read(cx);
                     let palette = this.palette.read(cx).focus_handle(cx);
                     let drawer = this.drawer.read(cx).focus_handle(cx);
@@ -372,6 +375,12 @@ impl HomeView {
                     this.store.update(cx, |store, cx| store.set_windowed(true, window, cx));
                     window.minimize_window();
                 }
+                StoreEvent::ResetView => {
+                    if let Some(menu) = this.desktop_menu.take() {
+                        menu.restore_focus(window, cx);
+                    }
+                    cx.notify();
+                }
                 StoreEvent::WidgetVisibility => cx.notify(),
                 StoreEvent::Windowed => {
                     // The island sits in the bar only while the desktop fills the screen.
@@ -411,6 +420,7 @@ impl HomeView {
             before_search: None,
             drawer: cx.new(|cx| apps::Drawer::new(store.clone(), cx)),
             palette: cx.new(|cx| palette::Palette::new(store.clone(), cx)),
+            desktop_menu: None,
             plugin_cards: cx.new(|cx| plugin_surface::PluginSurface::workspace(store.clone(), cx)),
             grid,
             store,
@@ -506,6 +516,8 @@ impl Render for HomeView {
                     // Escape with nothing left open hands the foreground back to the app Quick Access came from.
                     if store.drawer.is_some() {
                         store.set_drawer(false, cx);
+                    } else if store.editing_widgets {
+                        store.set_editing_widgets(false, cx);
                     } else {
                         store.return_to_summoner();
                     }
@@ -524,14 +536,23 @@ impl Render for HomeView {
             .child(
                 div()
                     .absolute()
-                    .inset_0()
+                    .top(px(m.top_bar_height))
+                    .bottom(px(m.dock_reserve()))
+                    .left_0()
+                    .right_0()
                     .flex()
                     .flex_col()
                     .pl(px(m.margin_x))
                     .pr(px(if collapsed { m.margin_x } else { m.margin_x.min(desktop::EDGE) }))
-                    .pt(px(body_top))
-                    // Explicit dock clearance: nothing in the body can reach under the dock.
-                    .pb(px(m.dock_reserve()))
+                    .pt(px(m.margin_top))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            window.prevent_default();
+                            this.desktop_menu = Some(widgets::MenuState::open(event.position, window, cx));
+                            cx.notify();
+                        }),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -603,6 +624,18 @@ impl Render for HomeView {
             )
             .when(drawer_open, |this| this.child(div().absolute().inset_0().child(self.drawer.clone())))
             .when(palette_open, |this| this.child(div().absolute().inset_0().child(self.palette.clone())))
+            .children(self.desktop_menu.as_ref().map(|menu| {
+                let items = desktop::desktop_menu_items(&self.store, cx);
+                let entity = cx.entity().downgrade();
+                widgets::render_menu(&t, "desktop-menu", "Desktop options", menu, items, window, move |window, cx| {
+                    let _ = entity.update(cx, |this, cx| {
+                        if let Some(menu) = this.desktop_menu.take() {
+                            menu.restore_focus(window, cx);
+                        }
+                        cx.notify();
+                    });
+                })
+            }))
     }
 }
 

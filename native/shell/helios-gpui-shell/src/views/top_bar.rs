@@ -59,6 +59,8 @@ pub struct TopBar {
     twenty_four_hour: bool,
     battery: Option<Battery>,
     menu: Option<(MenuState, BarMenu)>,
+    /// When a bar menu last closed: a click on its trigger that closed it as an outside click must not reopen it.
+    menu_closed: Option<(Instant, BarMenu)>,
     _tick: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -135,14 +137,36 @@ impl TopBar {
             twenty_four_hour: win32::uses_24_hour_clock(),
             battery: quick::battery(),
             menu: None,
+            menu_closed: None,
             _tick: tick,
             _subscriptions: subscriptions,
         }
     }
 
-    fn open_menu(&mut self, kind: BarMenu, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_menu(&mut self, kind: BarMenu, window: &mut Window, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        if let Some((menu, open_kind)) = self.menu.take() {
+            self.menu_closed = Some((now, open_kind));
+            menu.restore_focus(window, cx);
+            if open_kind == kind {
+                cx.notify();
+                return;
+            }
+        } else if !should_open_bar_menu(self.menu_closed, kind, now) {
+            return;
+        }
+        let t = floating_theme(cx);
+        let at = bar_menu_anchor(kind, &t.metrics, window.viewport_size().width);
         self.menu = Some((MenuState::open(at, window, cx), kind));
         cx.notify();
+    }
+
+    fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((menu, kind)) = self.menu.take() {
+            self.menu_closed = Some((Instant::now(), kind));
+            menu.restore_focus(window, cx);
+            cx.notify();
+        }
     }
 
     fn modes(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -339,13 +363,14 @@ impl TopBar {
             .tooltip(tooltip(label))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
-                    this.open_menu(kind, event.position, window, cx);
+                cx.listener(move |this, _, window, cx| {
+                    window.prevent_default();
+                    this.toggle_menu(kind, window, cx);
                 }),
             )
             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                if let gpui::ClickEvent::Keyboard(event) = event {
-                    this.open_menu(kind, event.bounds.bottom_left(), window, cx);
+                if matches!(event, gpui::ClickEvent::Keyboard(_)) {
+                    this.toggle_menu(kind, window, cx);
                 }
             }))
     }
@@ -494,12 +519,7 @@ impl Render for TopBar {
                 BarMenu::Power => "Power",
             };
             render_menu(&t, "bar-menu", label, menu, items, window, move |window, cx| {
-                let _ = entity.update(cx, |this, cx| {
-                    if let Some((menu, _)) = this.menu.take() {
-                        menu.restore_focus(window, cx);
-                    }
-                    cx.notify();
-                });
+                let _ = entity.update(cx, |this, cx| this.close_menu(window, cx));
             })
         });
         let helios = self.bar_button(&t, "helios-menu", "Helios", BarMenu::Helios, cx).child(icon(
@@ -603,5 +623,53 @@ impl Render for TopBar {
             .child(div().flex_1().min_w_0().overflow_hidden().flex().justify_end().child(right))
             .child(self.control_center.clone())
             .children(menu)
+    }
+}
+
+const MENU_REOPEN_GUARD: Duration = Duration::from_millis(250);
+
+fn should_open_bar_menu(closed: Option<(Instant, BarMenu)>, kind: BarMenu, now: Instant) -> bool {
+    closed.is_none_or(|(at, previous)| previous != kind || now.saturating_duration_since(at) > MENU_REOPEN_GUARD)
+}
+
+/// Anchors top-bar menus below the bar instead of over the clicked button and neighboring tabs/controls.
+fn bar_menu_anchor(
+    kind: BarMenu,
+    metrics: &helios_theme::Metrics,
+    viewport_width: gpui::Pixels,
+) -> gpui::Point<gpui::Pixels> {
+    let y = px(metrics.top_bar_height + 6.);
+    let x = match kind {
+        BarMenu::Helios => px(metrics.margin_x),
+        BarMenu::Power => (viewport_width - px(metrics.margin_x)).max(px(0.)),
+    };
+    gpui::point(x, y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bar_menu_reopen_guard_blocks_same_button_bounce_but_allows_other_menu() {
+        let now = Instant::now();
+        assert!(!should_open_bar_menu(Some((now, BarMenu::Helios)), BarMenu::Helios, now + Duration::from_millis(50)));
+        assert!(should_open_bar_menu(Some((now, BarMenu::Helios)), BarMenu::Power, now + Duration::from_millis(50)));
+        assert!(should_open_bar_menu(
+            Some((now, BarMenu::Helios)),
+            BarMenu::Helios,
+            now + MENU_REOPEN_GUARD + Duration::from_millis(1)
+        ));
+    }
+
+    #[test]
+    fn bar_menus_open_below_the_top_bar() {
+        let metrics = helios_theme::Metrics::default();
+        let helios = bar_menu_anchor(BarMenu::Helios, &metrics, px(1600.));
+        let power = bar_menu_anchor(BarMenu::Power, &metrics, px(1600.));
+        assert!(f32::from(helios.y) > metrics.top_bar_height);
+        assert!(f32::from(power.y) > metrics.top_bar_height);
+        assert_eq!(helios.x, px(metrics.margin_x));
+        assert_eq!(power.x, px(1600. - metrics.margin_x));
     }
 }
