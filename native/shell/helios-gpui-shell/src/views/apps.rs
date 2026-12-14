@@ -284,6 +284,7 @@ impl AppGrid {
                     let origin = self.scroll.bounds_for_item(self.selected).map(|b| b.center()).unwrap_or_default();
                     let menu = MenuState::open(origin, window, cx);
                     self.menu = Some((menu, app));
+                    cx.stop_propagation();
                     cx.notify();
                 }
             }

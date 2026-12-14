@@ -5,8 +5,8 @@ use super::{Wallpaper, aurora, space};
 use crate::glide::Glide;
 use crate::wallpaper::WallpaperSource;
 use gpui::{
-    AppContext, Context, Div, ImageSource, ParentElement, Pixels, Point, RenderImage, Styled, Task, Window, div, img,
-    px,
+    AppContext, Context, Div, ImageSource, ObjectFit, ParentElement, Pixels, Point, RenderImage, Styled, StyledImage,
+    Task, Window, div, img, px,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -243,7 +243,7 @@ impl Live {
         let Some(baked) = &self.baked else { return surface };
 
         let snap = |value: f32| px((value * scale).round() / scale);
-        // Exact texel size when the texture matches the display; otherwise stretch to the overscan.
+        // Exact texel size when the texture matches the display; otherwise cover the overscan.
         let fit = |texels: u32, length: f32| {
             let exact = texels as f32 / scale;
             if (exact - length * OVERSCAN).abs() <= 2. / scale { exact } else { length * OVERSCAN }
@@ -256,6 +256,7 @@ impl Live {
                 .top(snap(h * y * depth - (eh - h) / 2.))
                 .w(px(ew))
                 .h(px(eh))
+                .object_fit(ObjectFit::Cover)
         });
         let meteor = self.meteor.as_ref().zip(baked.meteor.as_ref()).zip(meteor_t).map(|((meteor, sprite), t)| {
             let travel = 1. - (1. - t).powf(1.6);
