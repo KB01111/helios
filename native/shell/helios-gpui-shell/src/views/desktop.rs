@@ -117,6 +117,7 @@ pub(super) fn desktop_menu_items(store: &Entity<Store>, cx: &App) -> Vec<MenuIte
         edit_store.update(cx, |store, cx| store.set_editing_widgets(!editing, cx));
     });
     let wallpapers = [
+        (WallpaperSource::Space, "Use Deep space (OLED)"),
         (WallpaperSource::Aurora, "Use Aurora (OLED)"),
         (WallpaperSource::BlueSpace, "Use the Helios sky"),
         (WallpaperSource::Windows, "Use the Windows wallpaper"),

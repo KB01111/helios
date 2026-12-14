@@ -10,12 +10,14 @@ mod control_center;
 mod desktop;
 mod dock;
 mod dock_preview;
+mod live;
 mod media;
 mod notifications;
 mod osd;
 mod palette;
 mod places;
 mod plugin_surface;
+mod space;
 pub(crate) mod switcher;
 mod telemetry;
 mod top_bar;
@@ -135,7 +137,7 @@ pub fn recompose_theme(cx: &mut App) {
 
 /// Wallpaper owns its own cached layers and animation frames, independently of HomeView.
 pub struct Wallpaper {
-    aurora: aurora::Aurora,
+    live: live::Live,
     horizon: Option<Arc<gpui::RenderImage>>,
     horizon_task: Option<gpui::Task<()>>,
     store: Entity<Store>,
@@ -166,7 +168,7 @@ impl Wallpaper {
 
     pub(crate) fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
         Self {
-            aurora: aurora::Aurora::default(),
+            live: live::Live::default(),
             horizon: None,
             horizon_task: None,
             _subscriptions: vec![
@@ -232,12 +234,11 @@ fn stars() -> impl Iterator<Item = (f32, f32, f32)> {
 impl Render for Wallpaper {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
-        if self.store.read(cx).state.wallpaper == crate::wallpaper::WallpaperSource::Aurora
-            && t.color.catchlight.alpha() > 0.
-        {
-            return self.aurora.render(window, cx).into_any_element();
+        let scene = live::Scene::of(self.store.read(cx).state.wallpaper);
+        if let Some(scene) = scene.filter(|_| t.color.catchlight.alpha() > 0.) {
+            return self.live.render(scene, window, cx).into_any_element();
         }
-        self.aurora.release(window);
+        self.live.release(window);
         if let Some(picture) = self.store.read(cx).wallpaper.as_ref() {
             return Self::picture(&t, picture).into_any_element();
         }
@@ -482,7 +483,7 @@ impl Render for HomeView {
 
         let full_screen = !self.store.read(cx).state.windowed;
         let (width, height) = (f32::from(viewport.width), f32::from(viewport.height));
-        let reactive = self.store.read(cx).state.wallpaper == crate::wallpaper::WallpaperSource::Aurora
+        let reactive = live::Scene::of(self.store.read(cx).state.wallpaper).is_some()
             && !palette_open
             && !drawer_open
             && menu_closed;
@@ -491,7 +492,7 @@ impl Render for HomeView {
             .when(reactive, |ui| {
                 ui.on_mouse_move(move |event, window, cx| {
                     if event.pressed_button.is_none() && window.is_window_active() {
-                        wallpaper.update(cx, |wall, cx| wall.aurora.follow(event.position, window, cx));
+                        wallpaper.update(cx, |wall, cx| wall.live.follow(event.position, window, cx));
                     }
                 })
             })

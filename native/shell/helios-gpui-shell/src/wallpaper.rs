@@ -24,6 +24,8 @@ pub enum WallpaperSource {
     BlueSpace,
     /// OLED-friendly procedural ribbons with pointer parallax.
     Aurora,
+    /// OLED-friendly deep space: a true-black starfield with parallax and the odd shooting star.
+    Space,
     /// The picture Windows uses for the desktop.
     Windows,
 }
@@ -282,6 +284,7 @@ mod tests {
     #[test]
     fn source_is_saved_in_camel_case() {
         assert_eq!(serde_json::from_str::<WallpaperSource>("\"aurora\"").unwrap(), WallpaperSource::Aurora);
+        assert_eq!(serde_json::from_str::<WallpaperSource>("\"space\"").unwrap(), WallpaperSource::Space);
         assert_eq!(serde_json::to_string(&WallpaperSource::Windows).unwrap(), "\"windows\"");
         assert_eq!(serde_json::from_str::<WallpaperSource>("\"blueSpace\"").unwrap(), WallpaperSource::BlueSpace);
     }

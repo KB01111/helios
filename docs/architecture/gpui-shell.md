@@ -204,7 +204,17 @@ Besides Wi-Fi, Bluetooth, sound and brightness, two tiles change system state:
     `%APPDATA%\Microsoft\Windows\Themes\TranscodedWallpaper` (falling back to `SPI_GETDESKWALLPAPER`) on a worker,
     scaled to cover the primary display and capped at 3840 px. A veil scaled by the picture's mean brightness and
     deeper bands under the menu bar and the dock keep text readable. The folder is watched, so a new wallpaper or a
-    slideshow step appears without a restart. Stored as `wallpaper` (`blueSpace` / `windows`) in `shell-state.json`.
+    slideshow step appears without a restart. Stored as `wallpaper` (`blueSpace` / `aurora` / `space` / `windows`)
+    in `shell-state.json`.
+  - *Live wallpapers* (`views/live.rs`, `aurora.rs`, `space.rs`): **Aurora** (light ribbons, the default for new
+    profiles) and **Deep space** (a starfield with a galactic band, HDR-style overexposed star cores that burn to
+    white, bloom and diffraction spikes, plus an occasional shooting star). Both are OLED-first: everything below one
+    code value is exactly black. Two layers are generated once on a worker at the display's physical resolution plus
+    5% parallax overscan (capped at 4096 px / 4096×2304 px of area), so texels map 1:1 to pixels; a DPI or display
+    change regenerates them. The layers follow the pointer at different depths and settle when it stops; frames run
+    only while something moves. Shooting stars (16–50 s apart, about 1 s each) and parallax stay off when Windows
+    animations are disabled. Contrast themes fall back to the static sky. The renderer's swapchain is 8-bit SDR, so
+    stars peak at SDR white, not true HDR nits.
   - *Brightness OSD* (`power.rs`, `views/osd.rs`): `RegisterPowerSettingNotification` for
     `GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS` delivers each change of the built-in display's brightness as
     `PBT_POWERSETTINGCHANGE`; the pill shows the level under the same conditions as the volume pill (the first report
