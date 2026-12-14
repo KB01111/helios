@@ -204,7 +204,17 @@ Besides Wi-Fi, Bluetooth, sound and brightness, two tiles change system state:
     `%APPDATA%\Microsoft\Windows\Themes\TranscodedWallpaper` (falling back to `SPI_GETDESKWALLPAPER`) on a worker,
     scaled to cover the primary display and capped at 3840 px. A veil scaled by the picture's mean brightness and
     deeper bands under the menu bar and the dock keep text readable. The folder is watched, so a new wallpaper or a
-    slideshow step appears without a restart. Stored as `wallpaper` (`blueSpace` / `windows`) in `shell-state.json`.
+    slideshow step appears without a restart. Stored as `wallpaper` (`blueSpace` / `aurora` / `space` / `windows`)
+    in `shell-state.json`.
+  - *Live wallpapers* (`views/live.rs`, `aurora.rs`, `space.rs`): **Aurora** (light ribbons, the default for new
+    profiles) and **Deep space** (a starfield with a galactic band, HDR-style overexposed star cores that burn to
+    white, bloom and diffraction spikes, plus an occasional shooting star). Both are OLED-first: everything below one
+    code value is exactly black. Two layers are generated once on a worker at the display's physical resolution plus
+    5% parallax overscan (capped at 4096 px / 4096×2304 px of area), so texels map 1:1 to pixels; a DPI or display
+    change regenerates them. The layers follow the pointer at different depths and settle when it stops; frames run
+    only while something moves. Shooting stars (16–50 s apart, about 1 s each) and parallax stay off when Windows
+    animations are disabled. Contrast themes fall back to the static sky. The renderer's swapchain is 8-bit SDR, so
+    stars peak at SDR white, not true HDR nits.
   - *Brightness OSD* (`power.rs`, `views/osd.rs`): `RegisterPowerSettingNotification` for
     `GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS` delivers each change of the built-in display's brightness as
     `PBT_POWERSETTINGCHANGE`; the pill shows the level under the same conditions as the volume pill (the first report
@@ -476,7 +486,7 @@ palette and Quick Access hand off to Windows-owned surfaces rather than imitatin
 - **Margins:** 24 px at the sides and 20 px at the top.
 - **Top bar** keeps the Helios menu and mode tabs on the left and system controls on the right, directly over the wallpaper. A short accent line marks the selected mode. PixelPerch owns the center when active. Otherwise a single floating clock shows the time and date. Up to four tray icons appear beside the status controls, with the rest in overflow. Hover the amber dot to read a shell notice.
 - **Control Center** (`views/control_center.rs`, system side in `quick.rs`): Wi-Fi, a Bluetooth toggle (WinRT `Windows.Devices.Radios`), the Helios window mode and G-Helper on ASUS laptops (found running, from a Start menu shortcut or in the usual folders; opened from its own folder so a tray copy shows its window). Sound (Core Audio endpoint volume and mute) and brightness (WMI, built-in panels only) sliders, and links into Windows Settings. Values are read on worker threads each time it opens. Every tile, slider and link is a focus stop: Tab and Shift+Tab cycle inside the panel, arrows move between controls and change a focused slider by one 5 % segment (Page Up/Down four, Home/End off/full), Enter or Space presses a tile, and Escape closes it and returns focus to where it was (or to the app Quick Access was summoned from). Opened from the dock it focuses the first tile; from Quick Access's Sound command, the volume slider.
-- **Dock:** a floating Layer 1 glass pill with the popover radius (16 px), running dots under open apps (the focused one in the accent), and restrained magnification (at most 1.18× with a 3 px lift on the artwork, one shared 160 ms motion for the whole row, click targets fixed).
+- **Dock:** the launcher end of the glass takes a light accent tint from the bar palette. Up to three marks indicate open windows. A longer first mark identifies the foreground app. The 52 px targets touch edge to edge and stay put as the artwork lifts up to 5 px and grows from 34 to 41 px. Pointer tracking takes 78 ms independently of the 160 ms lift. Turning off dock zoom or Windows animation effects keeps a static highlight. With an app focused, use the arrows or Home and End to navigate, Enter to activate and Shift+F10 for its menu. The row scrolls to reveal the selected app.
 - **Work** starts new profiles with the desktop shortcuts hidden and two single-row cards, Projects and System. The Helios menu's **Show desktop shortcuts** restores the grid, including its Quick Access, All apps and sort controls. Hiding or sorting shortcuts keeps the pins in their saved order. This choice applies only to the Work desktop. Workspace items remain visible. Profiles without `hideWorkShortcuts` keep their grid and saved layout.
 - **All apps** opens from the dock's Helios mark or Ctrl+Space, even with both shortcuts and widgets hidden. Type to filter, move with the arrows and press Enter to launch. Escape returns focus to the previous control or the dock mark if it disappeared.
 - **Widgets** use 140 px cells with 10 px gaps at normal text size with stock geometry. Enlarged text and custom dimensions keep their theme geometry. The Helios menu offers **Hide widgets**, **Show widgets** and **Edit widgets**. Edit and Home both restore the column.

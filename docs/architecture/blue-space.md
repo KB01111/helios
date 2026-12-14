@@ -104,7 +104,7 @@ The hero banner and the scrolling card rail are gone. The right-hand side of the
 
 - **Footprints:** Small 1×1, Medium 2×1, Large 2×2 cells. A widget offers only the sizes it supports.
 - **Right-click a widget:** resize, Configure (where there is something to configure), Pin in place / Unpin, Hide,
-  Edit widgets. Right-click the canvas to enter Edit widgets or add a hidden widget.
+  Edit widgets. Right-click the canvas and choose **Widgets and appearance** to edit or add a hidden widget.
 - **Edit widgets:** widgets become labeled outlines over the visible cell grid. Drag one: an accent outline marks a
   free landing spot and a red one a blocked spot. Pinned widgets stay put. Hidden widgets come back from the Add chips.
 - **Defaults:** a new desktop shows Clock, Mode, Controls, System, Projects and Now playing. Quick launch and Good

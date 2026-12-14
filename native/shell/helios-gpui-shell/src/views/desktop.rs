@@ -116,15 +116,20 @@ pub(super) fn desktop_menu_items(store: &Entity<Store>, cx: &App) -> Vec<MenuIte
     let edit_item = MenuItem::new(if editing { "Done editing" } else { "Edit widgets" }, move |_, cx| {
         edit_store.update(cx, |store, cx| store.set_editing_widgets(!editing, cx));
     });
-    let wallpaper_store = store.clone();
-    let wallpaper_item = match wallpaper {
-        WallpaperSource::BlueSpace => MenuItem::new("Use the Windows wallpaper", move |_, cx| {
-            wallpaper_store.update(cx, |store, cx| store.set_wallpaper_source(WallpaperSource::Windows, cx));
-        }),
-        WallpaperSource::Windows => MenuItem::new("Use the Helios sky", move |_, cx| {
-            wallpaper_store.update(cx, |store, cx| store.set_wallpaper_source(WallpaperSource::BlueSpace, cx));
-        }),
-    };
+    let wallpapers = [
+        (WallpaperSource::Space, "Use Deep space (OLED)"),
+        (WallpaperSource::Aurora, "Use Aurora (OLED)"),
+        (WallpaperSource::BlueSpace, "Use the Helios sky"),
+        (WallpaperSource::Windows, "Use the Windows wallpaper"),
+    ]
+    .into_iter()
+    .filter(|(source, _)| *source != wallpaper)
+    .map(|(source, label)| {
+        let store = store.clone();
+        MenuItem::new(label, move |_, cx| {
+            store.update(cx, |store, cx| store.set_wallpaper_source(source, cx));
+        })
+    });
     let current = theme(cx).preset_name();
     let theme_items = helios_theme::PRESETS.into_iter().filter(|preset| Some(*preset) != current).map(|preset| {
         let store = store.clone();
@@ -140,7 +145,7 @@ pub(super) fn desktop_menu_items(store: &Entity<Store>, cx: &App) -> Vec<MenuIte
         }));
     }
     items.push(edit_item);
-    items.push(wallpaper_item);
+    items.extend(wallpapers);
     items.extend(theme_items);
     items.extend(layout.hidden().into_iter().map(|kind| {
         let fits = layout.clone().show(kind, columns, rows);
