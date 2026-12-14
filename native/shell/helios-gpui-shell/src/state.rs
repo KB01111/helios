@@ -69,7 +69,8 @@ impl SharedProjects {
         if bytes.len() as u64 > LIMIT {
             return None;
         }
-        serde_json::from_slice(&bytes).ok()
+        let slice = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+        serde_json::from_slice(slice).ok()
     }
 }
 
@@ -230,7 +231,7 @@ impl ShellState {
         let parsed = (metadata.len() <= MAX_FILE_BYTES)
             .then(|| std::fs::read_to_string(path).ok())
             .flatten()
-            .and_then(|text| serde_json::from_str::<Self>(&text).ok());
+            .and_then(|text| serde_json::from_str::<Self>(text.strip_prefix('\u{feff}').unwrap_or(&text)).ok());
         let (mut state, quarantined) = match parsed {
             Some(state) => (state, None),
             None => {
@@ -620,6 +621,28 @@ mod tests {
         std::fs::write(worktree.join(".git"), format!("gitdir: {}", dir.join(".git").display())).unwrap();
         assert_eq!(git_branch(&worktree).as_deref(), Some("cef04c8"));
         assert_eq!(git_branch(&dir.join("missing")), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn loads_state_and_projects_saved_with_utf8_bom() {
+        let dir = scratch("bom");
+        let state_path = dir.join(FILE_NAME);
+        std::fs::write(&state_path, "\u{feff}{\"telemetryVisible\":true,\"island\":false}").unwrap();
+        let (loaded, aside) = ShellState::load_checked(&state_path);
+        assert_eq!(aside, None);
+        assert!(loaded.telemetry_visible);
+        assert!(!loaded.island);
+
+        let projects_path = dir.join(PROJECTS_FILE_NAME);
+        std::fs::write(
+            &projects_path,
+            "\u{feff}{\"projects\":[{\"path\":\"C:\\\\src\\\\app\",\"name\":\"app\"}],\"codingApp\":null}",
+        )
+        .unwrap();
+        let snapshot = SharedProjects::load(&projects_path).expect("BOM-prefixed projects load");
+        assert_eq!(snapshot.projects.len(), 1);
+        assert_eq!(snapshot.projects[0].name, "app");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

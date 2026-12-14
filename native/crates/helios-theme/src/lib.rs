@@ -466,7 +466,7 @@ impl Theme {
     }
 
     pub fn from_json(text: &str) -> Result<Self, ThemeError> {
-        let mut document: Value = serde_json::from_str(text)?;
+        let mut document: Value = serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(text))?;
         if let Value::Object(fields) = &mut document {
             if fields.remove("$schema").is_some_and(|schema| !schema.is_string()) {
                 return Err(ThemeError::Json(<serde_json::Error as de::Error>::custom("$schema must be a string")));
@@ -531,7 +531,10 @@ impl Theme {
             .ok_or_else(|| ThemeError::Json(<serde_json::Error as de::Error>::custom(format!("no preset {name:?}"))))?;
         let mut document = match std::fs::metadata(path) {
             Ok(metadata) if metadata.len() > MAX_FILE_BYTES => return Err(ThemeError::TooLarge(metadata.len())),
-            Ok(_) => serde_json::from_str::<Value>(&std::fs::read_to_string(path)?)?,
+            Ok(_) => {
+                let raw = std::fs::read_to_string(path)?;
+                serde_json::from_str::<Value>(raw.strip_prefix('\u{feff}').unwrap_or(&raw))?
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => serde_json::json!({ "version": THEME_VERSION }),
             Err(error) => return Err(error.into()),
         };
@@ -1030,6 +1033,12 @@ mod tests {
             assert_eq!(documented["color"], preset["color"], "x-presets.{name}.color");
             assert_eq!(documented["font"], preset["font"], "x-presets.{name}.font");
         }
+    }
+
+    #[test]
+    fn loads_theme_saved_with_utf8_bom() {
+        let theme = Theme::from_json("\u{feff}{ \"name\": \"Ink\" }").unwrap();
+        assert_eq!(theme.name, INK);
     }
 
     #[test]

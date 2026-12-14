@@ -38,6 +38,8 @@ pub struct TrayIsland {
     opened: u64,
     /// The chevron, which Escape returns focus to.
     chevron: FocusHandle,
+    overflow_focus: FocusHandle,
+    focus_on_open: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -62,6 +64,8 @@ impl TrayIsland {
             closed_at: None,
             opened: 0,
             chevron: cx.focus_handle(),
+            overflow_focus: cx.focus_handle(),
+            focus_on_open: false,
             _subscriptions: subscriptions,
         }
     }
@@ -69,9 +73,11 @@ impl TrayIsland {
     fn toggle_overflow(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         if self.overflow.take().is_some() {
             self.closed_at = Some(Instant::now());
+            self.focus_on_open = false;
         } else if self.closed_at.is_none_or(|at| at.elapsed() > Duration::from_millis(250)) {
             self.overflow = Some(at);
             self.opened += 1;
+            self.focus_on_open = true;
         }
         cx.notify();
     }
@@ -79,6 +85,7 @@ impl TrayIsland {
     fn close_overflow(&mut self, cx: &mut Context<Self>) {
         if self.overflow.take().is_some() {
             self.closed_at = Some(Instant::now());
+            self.focus_on_open = false;
             cx.notify();
         }
     }
@@ -192,19 +199,26 @@ impl Render for TrayIsland {
         let entity = cx.entity();
         let none = |_: Click, _: &mut Window, _: &mut gpui::App| {};
         let bar_icons: Vec<_> = bar.iter().map(|item| icon_button(&t, item, image(item), none)).collect();
-        if overflow.is_empty() {
+        let overflow_items: Vec<_> = overflow
+            .into_iter()
+            .map(|item| {
+                let icon = image(item);
+                (item, icon)
+            })
+            .collect();
+        if overflow_items.is_empty() {
             self.overflow = None;
         }
         let open = self.overflow.is_some();
 
-        let chevron = (!overflow.is_empty()).then(|| {
+        let chevron = (!overflow_items.is_empty()).then(|| {
             let toggle = entity.clone();
             let keyboard = entity.clone();
             div()
                 .id("tray-overflow")
                 .track_focus(&self.chevron)
                 .role(Role::Button)
-                .aria_label(format!("Show hidden icons ({})", overflow.len()))
+                .aria_label(format!("Show hidden icons ({})", overflow_items.len()))
                 .aria_expanded(open)
                 .tab_index(0)
                 .border_1()
@@ -234,12 +248,18 @@ impl Render for TrayIsland {
         });
 
         let popover = self.overflow.map(|at| {
+            if std::mem::take(&mut self.focus_on_open) {
+                window.focus(&self.overflow_focus, cx);
+            }
             let close = entity.clone();
             let close_after = entity.clone();
+            let escape_key = entity.clone();
+            let escape_action = entity.clone();
             let after = move |click: Click, _: &mut Window, cx: &mut gpui::App| {
                 close_after.update(cx, |this, cx| this.after_click(click, cx))
             };
-            let cells: Vec<_> = overflow.iter().map(|item| icon_button(&t, item, image(item), after.clone())).collect();
+            let cells: Vec<_> =
+                overflow_items.iter().map(|(item, icon)| icon_button(&t, item, icon.clone(), after.clone())).collect();
             let width = COLUMNS as f32 * (BUTTON + 4.) + 20.;
             let viewport = window.viewport_size();
             deferred(
@@ -250,6 +270,7 @@ impl Render for TrayIsland {
                     .child(
                         popover_surface(&t)
                             .id("tray-overflow-panel")
+                            .track_focus(&self.overflow_focus)
                             .role(Role::Dialog)
                             .aria_label("Hidden icons")
                             .occlude()
@@ -259,6 +280,22 @@ impl Render for TrayIsland {
                             .flex_col()
                             .gap(px(8.))
                             .on_mouse_down_out(move |_, _, cx| close.update(cx, |this, cx| this.close_overflow(cx)))
+                            .on_action(move |_: &crate::CloseOverlay, window, cx| {
+                                cx.stop_propagation();
+                                escape_action.update(cx, |this, cx| {
+                                    this.close_overflow(cx);
+                                    window.focus(&this.chevron, cx);
+                                });
+                            })
+                            .on_key_down(move |event, window, cx| {
+                                if event.keystroke.key == "escape" {
+                                    cx.stop_propagation();
+                                    escape_key.update(cx, |this, cx| {
+                                        this.close_overflow(cx);
+                                        window.focus(&this.chevron, cx);
+                                    });
+                                }
+                            })
                             .child(div().flex().flex_wrap().gap(px(4.)).children(cells))
                             .child(
                                 div()

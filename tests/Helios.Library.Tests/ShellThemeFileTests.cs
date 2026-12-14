@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json.Nodes;
 using Helios.Library;
 
@@ -10,10 +11,13 @@ public sealed class ShellThemeFileTests : IDisposable
 
     public void Dispose() => Directory.Delete(_root, recursive: true);
 
-    [Fact]
-    public void DesktopPaletteReadsLiveOverridesAndRejectsAnInvalidEdit()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DesktopPaletteReadsLiveOverrides(bool withBom)
     {
-        File.WriteAllText(ThemePath, """{"name":"Ink","color":{"surfaceMatte":"#2b2c2d","glassElevated":"#313233ee","accent":"#26b486"}}""");
+        File.WriteAllText(ThemePath, """{"name":"Ink","color":{"surfaceMatte":"#2b2c2d","glassElevated":"#313233ee","accent":"#26b486"}}""",
+            new UTF8Encoding(withBom));
         Assert.True(ShellThemeFile.TryReadDesktopTheme(ThemePath, out var palette, out var accent));
         Assert.Equal("#2B2C2D", palette.SurfaceMatte);
         Assert.Equal("#313233EE", palette.GlassElevated);

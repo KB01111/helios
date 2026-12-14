@@ -28,6 +28,7 @@ const POLL: Duration = Duration::from_secs(60);
 
 pub struct NotificationBell {
     focus: FocusHandle,
+    previous_focus: Option<FocusHandle>,
     access: Option<Access>,
     toasts: Vec<Toast>,
     /// Where the center opens (under the bell), while it is open.
@@ -107,6 +108,7 @@ impl NotificationBell {
         .detach();
         let mut bell = Self {
             focus: cx.focus_handle(),
+            previous_focus: None,
             access: None,
             toasts: Vec::new(),
             open: None,
@@ -242,6 +244,7 @@ impl NotificationBell {
         } else if self.closed_at.is_none_or(|at| at.elapsed() > Duration::from_millis(250)) {
             self.open = Some(at);
             self.opened += 1;
+            self.focus_on_open = true;
             self.refresh(cx);
         }
         cx.notify();
@@ -250,7 +253,22 @@ impl NotificationBell {
     fn close(&mut self, cx: &mut Context<Self>) {
         if self.open.take().is_some() {
             self.closed_at = Some(Instant::now());
+            self.focus_on_open = false;
             cx.notify();
+        }
+    }
+
+    fn close_restoring_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let had_focus = self.focus.contains_focused(window, cx);
+        self.close(cx);
+        if had_focus {
+            if let Some(previous) = self.previous_focus.take() {
+                window.focus(&previous, cx);
+            } else {
+                window.blur(cx);
+            }
+        } else {
+            self.previous_focus = None;
         }
     }
 
@@ -525,10 +543,7 @@ impl Render for NotificationBell {
             .on_click(move |event, _, cx| {
                 if let gpui::ClickEvent::Keyboard(event) = event {
                     let at = event.bounds.bottom_left();
-                    keyboard.update(cx, |this, cx| {
-                        this.toggle(at, cx);
-                        this.focus_on_open = this.open.is_some();
-                    });
+                    keyboard.update(cx, |this, cx| this.toggle(at, cx));
                 }
             })
             .child(icon(if quiet { glyph::BELL_OFF } else { glyph::BELL }, 14., hsla(t.color.text_body)))
@@ -555,10 +570,14 @@ impl Render for NotificationBell {
 
         let popover = self.open.map(|at| {
             if std::mem::take(&mut self.focus_on_open) {
+                if !self.focus.contains_focused(window, cx) {
+                    self.previous_focus = window.focused(cx);
+                }
                 window.focus(&self.focus, cx);
             }
             let close = entity.clone();
             let escape = entity.clone();
+            let escape_action = entity.clone();
             let viewport = window.viewport_size();
             let now = now();
             let header = div()
@@ -684,10 +703,16 @@ impl Render for NotificationBell {
                             .flex()
                             .flex_col()
                             .gap(px(10.))
-                            .on_mouse_down_out(move |_, _, cx| close.update(cx, |this, cx| this.close(cx)))
-                            .on_key_down(move |event, _, cx| {
+                            .on_mouse_down_out(move |_, window, cx| {
+                                close.update(cx, |this, cx| this.close_restoring_focus(window, cx))
+                            })
+                            .on_action(move |_: &crate::CloseOverlay, window, cx| {
+                                cx.stop_propagation();
+                                escape_action.update(cx, |this, cx| this.close_restoring_focus(window, cx));
+                            })
+                            .on_key_down(move |event, window, cx| {
                                 if event.keystroke.key == "escape" {
-                                    escape.update(cx, |this, cx| this.close(cx));
+                                    escape.update(cx, |this, cx| this.close_restoring_focus(window, cx));
                                     cx.stop_propagation();
                                 }
                             })

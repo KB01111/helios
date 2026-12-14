@@ -106,15 +106,61 @@ impl Render for DragGhost {
     }
 }
 
-enum MenuTarget {
-    Widget(WidgetKind),
-    Canvas,
+/// Context menu items for right-clicking empty desktop space (shown whether widgets are visible or hidden).
+pub(super) fn desktop_menu_items(store: &Entity<Store>, cx: &App) -> Vec<MenuItem> {
+    let s = store.read(cx);
+    let (editing, collapsed, wallpaper) = (s.editing_widgets, s.widgets_collapsed, s.state.wallpaper);
+    let layout = &s.state.widgets;
+    let (columns, rows) = s.widget_canvas;
+    let edit_store = store.clone();
+    let edit_item = MenuItem::new(if editing { "Done editing" } else { "Edit widgets" }, move |_, cx| {
+        edit_store.update(cx, |store, cx| store.set_editing_widgets(!editing, cx));
+    });
+    let wallpaper_store = store.clone();
+    let wallpaper_item = match wallpaper {
+        WallpaperSource::BlueSpace => MenuItem::new("Use the Windows wallpaper", move |_, cx| {
+            wallpaper_store.update(cx, |store, cx| store.set_wallpaper_source(WallpaperSource::Windows, cx));
+        }),
+        WallpaperSource::Windows => MenuItem::new("Use the Helios sky", move |_, cx| {
+            wallpaper_store.update(cx, |store, cx| store.set_wallpaper_source(WallpaperSource::BlueSpace, cx));
+        }),
+    };
+    let current = theme(cx).preset_name();
+    let theme_items = helios_theme::PRESETS.into_iter().filter(|preset| Some(*preset) != current).map(|preset| {
+        let store = store.clone();
+        MenuItem::new(format!("Use the {preset} theme"), move |_, cx| {
+            store.update(cx, |store, cx| store.set_theme_preset(preset, cx));
+        })
+    });
+    let mut items = Vec::new();
+    if collapsed {
+        let show_store = store.clone();
+        items.push(MenuItem::new("Show widgets", move |_, cx| {
+            show_store.update(cx, |store, cx| store.collapse_widgets(false, cx));
+        }));
+    }
+    items.push(edit_item);
+    items.push(wallpaper_item);
+    items.extend(theme_items);
+    items.extend(layout.hidden().into_iter().map(|kind| {
+        let fits = layout.clone().show(kind, columns, rows);
+        let store = store.clone();
+        MenuItem::new(format!("Add {}", kind.title()), move |_, cx| {
+            store.update(cx, |store, cx| {
+                if store.edit_widgets(cx, |layout, c, r| layout.show(kind, c, r)) {
+                    store.collapse_widgets(false, cx);
+                }
+            });
+        })
+        .enabled(fits)
+    }));
+    items
 }
 
 pub struct DesktopCanvas {
     store: Entity<Store>,
     views: Vec<(WidgetKind, AnyView)>,
-    menu: Option<(MenuState, MenuTarget)>,
+    menu: Option<(MenuState, WidgetKind)>,
     /// The top-left cell a dragged widget would land on, while one is dragged over the grid.
     drop_cell: Option<(WidgetKind, u8, u8)>,
     _subscriptions: Vec<Subscription>,
@@ -153,7 +199,7 @@ impl DesktopCanvas {
 
     fn open_menu(
         &mut self,
-        target: MenuTarget,
+        target: WidgetKind,
         position: gpui::Point<gpui::Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -162,7 +208,7 @@ impl DesktopCanvas {
         cx.notify();
     }
 
-    fn menu_items(&self, target: &MenuTarget, cx: &mut Context<Self>) -> Vec<MenuItem> {
+    fn menu_items(&self, kind: WidgetKind, cx: &mut Context<Self>) -> Vec<MenuItem> {
         let store = self.store.clone();
         let editing = store.read(cx).editing_widgets;
         let edit_item = {
@@ -171,80 +217,43 @@ impl DesktopCanvas {
                 store.update(cx, |store, cx| store.set_editing_widgets(!editing, cx));
             })
         };
-        match *target {
-            MenuTarget::Canvas => {
-                let hidden = store.read(cx).state.widgets.hidden();
-                let wallpaper = store.read(cx).state.wallpaper;
-                let wallpaper_store = store.clone();
-                let wallpaper_item = match wallpaper {
-                    WallpaperSource::BlueSpace => MenuItem::new("Use the Windows wallpaper", move |_, cx| {
-                        wallpaper_store
-                            .update(cx, |store, cx| store.set_wallpaper_source(WallpaperSource::Windows, cx));
-                    }),
-                    WallpaperSource::Windows => MenuItem::new("Use the Helios sky", move |_, cx| {
-                        wallpaper_store
-                            .update(cx, |store, cx| store.set_wallpaper_source(WallpaperSource::BlueSpace, cx));
-                    }),
+        let (layout, (columns, rows)) = {
+            let store = store.read(cx);
+            (store.state.widgets.clone(), store.widget_canvas)
+        };
+        let current = layout.get(kind).map(|w| w.size).unwrap_or(kind.default_footprint());
+        let pinned = layout.get(kind).is_some_and(|w| w.pinned);
+        let mut items: Vec<MenuItem> = kind
+            .footprints()
+            .iter()
+            .copied()
+            .filter(|_| kind.footprints().len() > 1)
+            .map(|size| {
+                let store = store.clone();
+                let label = if size == current {
+                    format!("{} \u{2713}", size.label())
+                } else {
+                    format!("Resize to {}", size.label().to_lowercase())
                 };
-                // The other preset, by name: Ink and Blue Space are the two looks.
-                let current = theme(cx).preset_name();
-                let theme_items =
-                    helios_theme::PRESETS.into_iter().filter(|preset| Some(*preset) != current).map(|preset| {
-                        let store = store.clone();
-                        MenuItem::new(format!("Use the {preset} theme"), move |_, cx| {
-                            store.update(cx, |store, cx| store.set_theme_preset(preset, cx));
-                        })
-                    });
-                let mut items = vec![edit_item, wallpaper_item];
-                items.extend(theme_items);
-                items.extend(hidden.into_iter().map(|kind| {
-                    let store = store.clone();
-                    MenuItem::new(format!("Add {}", kind.title()), move |_, cx| {
-                        store.update(cx, |store, cx| store.edit_widgets(cx, |layout, c, r| layout.show(kind, c, r)));
-                    })
-                }));
-                items
-            }
-            MenuTarget::Widget(kind) => {
-                let (layout, (columns, rows)) = {
-                    let store = store.read(cx);
-                    (store.state.widgets.clone(), store.widget_canvas)
-                };
-                let current = layout.get(kind).map(|w| w.size).unwrap_or(kind.default_footprint());
-                let pinned = layout.get(kind).is_some_and(|w| w.pinned);
-                let mut items: Vec<MenuItem> = kind
-                    .footprints()
-                    .iter()
-                    .copied()
-                    .filter(|_| kind.footprints().len() > 1)
-                    .map(|size| {
-                        let store = store.clone();
-                        let label = if size == current {
-                            format!("{} \u{2713}", size.label())
-                        } else {
-                            format!("Resize to {}", size.label().to_lowercase())
-                        };
-                        MenuItem::new(label, move |_, cx| {
-                            store.update(cx, |store, cx| store.edit_widgets(cx, |l, c, r| l.resize(kind, size, c, r)));
-                        })
-                        .enabled(size != current && layout.can_resize(kind, size, columns, rows))
-                    })
-                    .collect();
-                if let Some(configure) = configure_item(kind, &store) {
-                    items.push(configure);
-                }
-                let pin_store = store.clone();
-                items.push(MenuItem::new(if pinned { "Unpin" } else { "Pin in place" }, move |_, cx| {
-                    pin_store.update(cx, |store, cx| store.edit_widgets(cx, |l, c, r| l.toggle_pinned(kind, c, r)));
-                }));
-                let hide_store = store.clone();
-                items.push(MenuItem::new("Hide", move |_, cx| {
-                    hide_store.update(cx, |store, cx| store.edit_widgets(cx, |l, _, _| l.hide(kind)));
-                }));
-                items.push(edit_item);
-                items
-            }
+                MenuItem::new(label, move |_, cx| {
+                    store.update(cx, |store, cx| store.edit_widgets(cx, |l, c, r| l.resize(kind, size, c, r)));
+                })
+                .enabled(size != current && layout.can_resize(kind, size, columns, rows))
+            })
+            .collect();
+        if let Some(configure) = configure_item(kind, &store) {
+            items.push(configure);
         }
+        let pin_store = store.clone();
+        items.push(MenuItem::new(if pinned { "Unpin" } else { "Pin in place" }, move |_, cx| {
+            pin_store.update(cx, |store, cx| store.edit_widgets(cx, |l, c, r| l.toggle_pinned(kind, c, r)));
+        }));
+        let hide_store = store.clone();
+        items.push(MenuItem::new("Hide", move |_, cx| {
+            hide_store.update(cx, |store, cx| store.edit_widgets(cx, |l, _, _| l.hide(kind)));
+        }));
+        items.push(edit_item);
+        items
     }
 
     fn drag_moved(&mut self, event: &DragMoveEvent<DraggedWidget>, cx: &mut Context<Self>) {
@@ -434,7 +443,8 @@ impl Render for DesktopCanvas {
                 MouseButton::Right,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    this.open_menu(MenuTarget::Widget(kind), event.position, window, cx);
+                    window.prevent_default();
+                    this.open_menu(kind, event.position, window, cx);
                 }),
             );
             if editing {
@@ -533,13 +543,10 @@ impl Render for DesktopCanvas {
             )
         });
 
-        let menu = self.menu.as_ref().map(|(menu, target)| {
-            let items = self.menu_items(target, cx);
+        let menu = self.menu.as_ref().map(|(menu, kind)| {
+            let items = self.menu_items(*kind, cx);
             let entity = cx.entity().downgrade();
-            let label = match target {
-                MenuTarget::Widget(kind) => format!("{} widget options", kind.title()),
-                MenuTarget::Canvas => "Desktop options".to_string(),
-            };
+            let label = format!("{} widget options", kind.title());
             render_menu(&t, "widget-menu", label, menu, items, window, move |window, cx| {
                 let _ = entity.update(cx, |this, cx| {
                     if let Some((menu, _)) = this.menu.take() {
@@ -568,12 +575,6 @@ impl Render for DesktopCanvas {
             .flex()
             .flex_col()
             .gap(px(HEADER_GAP))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
-                    this.open_menu(MenuTarget::Canvas, event.position, window, cx);
-                }),
-            )
             .on_drag_move(cx.listener(|this, event: &DragMoveEvent<DraggedWidget>, _, cx| this.drag_moved(event, cx)))
             .on_drop(cx.listener(|this, dragged: &DraggedWidget, _, cx| this.dropped(dragged, cx)))
             .child(
@@ -896,6 +897,7 @@ impl Render for PowerWidget {
                 .id(id)
                 .role(Role::Button)
                 .aria_label(label)
+                .tab_index(0)
                 .flex_1()
                 .h_full()
                 .flex()
@@ -907,6 +909,7 @@ impl Render for PowerWidget {
                 .bg(gpui::white().opacity(0.03))
                 .border_1()
                 .border_color(hsla(t.color.hairline))
+                .focus_visible(|s| s.border_color(hsla(t.color.accent_bright)))
                 .cursor_pointer()
                 .hover(chip_hover(&t))
                 .tooltip(tooltip(label))
@@ -999,6 +1002,7 @@ impl Render for QuickLaunchWidget {
                 .role(Role::Button)
                 .aria_label(app.name.clone())
                 .aria_description("Open app")
+                .tab_index(0)
                 .w(gpui::relative(0.25))
                 .h(px(68.))
                 .flex()
@@ -1007,6 +1011,9 @@ impl Render for QuickLaunchWidget {
                 .justify_center()
                 .gap(px(6.))
                 .rounded(px(t.metrics.control_radius))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .focus_visible(|s| s.border_color(hsla(t.color.accent_bright)))
                 .cursor_pointer()
                 .hover(|s| s.bg(gpui::white().opacity(0.06)))
                 .tooltip(tooltip(app.name.clone()))
