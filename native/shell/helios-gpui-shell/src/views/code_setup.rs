@@ -137,13 +137,15 @@ impl CodeSetup {
                 glyph: default.and_then(|(value, _)| self.app_glyph(value)).unwrap_or(Glyph::Static(glyph::SETTINGS)),
             });
             picks.extend(self.apps.iter().take(PICK_LIMIT).cloned());
-            // The saved app is always listed, so opening the list never preselects Default in its place.
+            // The saved choice is always listed, so opening the list never preselects Default in its place: its
+            // Start entry when that is past the limit, else a row of its own (an updated or off-Start path).
             let current = self.draft[picker.role].trim();
-            if !current.is_empty()
-                && !picks.iter().any(|p| p.value == current)
-                && let Some(pick) = self.apps.iter().find(|p| p.value == current)
-            {
-                picks.push(pick.clone());
+            if !current.is_empty() && !picks.iter().any(|p| p.value == current) {
+                picks.push(self.apps.iter().find(|p| p.value == current).cloned().unwrap_or_else(|| Pick {
+                    value: current.to_owned(),
+                    name: self.role_name(picker.role),
+                    glyph: self.app_glyph(current).unwrap_or_else(|| self.role_glyph(picker.role)),
+                }));
             }
         } else {
             let mut scored: Vec<(u32, &Pick)> = self
@@ -676,6 +678,24 @@ mod tests {
         assert_eq!(setup.picks()[setup.picker.as_ref().unwrap().selected].name, "Zed");
         setup.key("enter", None, false);
         assert_eq!(setup.draft[0], r"C:\Zed\zed.exe");
+        assert!(!setup.dirty());
+    }
+
+    #[test]
+    fn a_saved_path_start_does_not_list_is_kept_when_reopened() {
+        let old = r"C:\Zed\0.150\zed.exe";
+        let mut setup = CodeSetup::new(
+            [old.into(), String::new(), String::new()],
+            [None, None, None],
+            vec![pick(r"C:\Zed\0.151\zed.exe", "Zed")],
+        );
+        setup.choices = [Choice::App("Zed".into()), Choice::Default, Choice::Default];
+        setup.key("enter", None, false);
+        let picks = setup.picks();
+        let selected = &picks[setup.picker.as_ref().unwrap().selected];
+        assert_eq!((selected.value.as_str(), selected.name.as_str()), (old, "Zed"));
+        setup.key("enter", None, false);
+        assert_eq!(setup.draft[0], old, "Enter keeps the saved choice");
         assert!(!setup.dirty());
     }
 
