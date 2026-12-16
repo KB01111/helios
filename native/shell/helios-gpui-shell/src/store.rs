@@ -1070,16 +1070,23 @@ impl Store {
     }
 
     /// Saves the Code workspace's apps (`codeEditor`, `codeBrowser`, `codeAi`) and nothing else; starts nothing.
-    pub fn save_code_apps(&mut self, apps: [String; 3], cx: &mut Context<Self>) {
+    pub fn save_code_apps(&mut self, apps: [String; 3], cx: &mut Context<Self>) -> std::io::Result<()> {
         let [editor, browser, ai] = apps.map(|value| value.trim().to_owned());
         if [&editor, &browser, &ai] == [&self.state.code_editor, &self.state.code_browser, &self.state.code_ai] {
-            return;
+            return Ok(());
         }
-        self.state.code_editor = editor;
-        self.state.code_browser = browser;
-        self.state.code_ai = ai;
-        self.save();
+        let editor = std::mem::replace(&mut self.state.code_editor, editor);
+        let browser = std::mem::replace(&mut self.state.code_browser, browser);
+        let ai = std::mem::replace(&mut self.state.code_ai, ai);
+        let result = self.state.save(&self.state_path);
+        if let Err(error) = &result {
+            self.state.code_editor = editor;
+            self.state.code_browser = browser;
+            self.state.code_ai = ai;
+            self.notice = Some(format!("Could not save shell-state.json: {error}"));
+        }
         cx.emit(StoreEvent::Hub);
+        result
     }
 
     fn code_roles(&self) -> Vec<(helios_tiling::template::Role, Option<String>)> {
@@ -1094,8 +1101,10 @@ impl Store {
         // A chosen app that is gone leaves its role empty (and the workspace says so); it is never swapped for
         // another app.
         for ((_, app), value) in roles.iter_mut().zip(chosen) {
-            if matches!(self.code_choice(value), crate::tiler::Choice::Missing(_)) {
-                *app = None;
+            if !value.trim().is_empty() {
+                *app = crate::tiler::resolve_choice(value, &apps, self.apps_loaded, |path| {
+                    std::path::Path::new(path).is_file()
+                });
             }
         }
         roles

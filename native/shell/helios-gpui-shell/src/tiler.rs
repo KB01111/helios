@@ -88,8 +88,10 @@ struct Awaiting {
 pub enum Event {
     /// Shown, restored from minimized, uncloaked, or worth another look (a window that was not ready yet).
     Shown(WindowId),
-    /// Destroyed, hidden or cloaked.
+    /// Destroyed.
     Gone(WindowId),
+    /// Hidden or cloaked; the handle can still be shown again.
+    Hidden(WindowId),
     Minimized(WindowId),
     Foreground(WindowId),
     /// The user started moving or resizing a window with the mouse.
@@ -161,9 +163,11 @@ pub struct Tiler {
     saved: SavedLayouts,
     saved_changed: bool,
     /// The app for each Code role; refreshed by the Win32 side before a template runs.
-    pub roles: Vec<(Role, Option<String>)>,
+    roles: Vec<(Role, Option<String>)>,
     /// Apps a template started, until their window arrives or [`LAUNCH_WAIT`] runs out.
     awaiting: Vec<Awaiting>,
+    /// Windows already used to fill a role, including across minimize and restore.
+    claimed: HashSet<WindowId>,
     /// The tile being dragged, and the last drop target shown for it.
     dragging: Option<WindowId>,
     drag_target: Option<Cue>,
@@ -352,6 +356,7 @@ impl Tiler {
         self.floating.clear();
         self.maximized.clear();
         self.awaiting.clear();
+        self.claimed.clear();
     }
 
     fn release(&mut self, window: WindowId, desk: &mut impl Desk) {
@@ -369,7 +374,13 @@ impl Tiler {
 
     /// Adds a window to its display's workspace if it should tile. True when added.
     fn adopt(&mut self, window: WindowId, desk: &impl Desk) -> bool {
-        if self.floating.contains(&window) || self.tiled(window) || self.journal.refused(window) {
+        if self.tiled(window) {
+            if self.claim_awaited(window, desk) {
+                self.follow_template(window, desk);
+            }
+            return false;
+        }
+        if self.floating.contains(&window) || self.journal.refused(window) {
             return false;
         }
         let Some(candidate) = desk.candidate(window) else {
@@ -384,6 +395,8 @@ impl Tiler {
         let space = self.spaces.entry(display).or_insert_with(Space::new);
         space.tiles.add(window);
         space.dirty = true;
+        self.claim_awaited(window, desk);
+        self.follow_template(window, desk);
         true
     }
 
@@ -439,14 +452,14 @@ impl Tiler {
                 return;
             }
             Event::Shown(window) => {
-                if self.adopt(window, desk) {
-                    self.claim_awaited(window, desk);
-                    self.follow_template(window, desk);
-                }
+                self.adopt(window, desk);
             }
-            Event::Gone(window) => {
+            Event::Gone(window) | Event::Hidden(window) => {
                 self.remove(window);
                 self.floating.remove(&window);
+                if matches!(event, Event::Gone(_)) {
+                    self.claimed.remove(&window);
+                }
                 self.journal.forget(window);
                 self.maximized.remove(&window);
             }
@@ -670,6 +683,15 @@ impl Tiler {
         notice
     }
 
+    pub fn set_roles(&mut self, roles: Vec<(Role, Option<String>)>) {
+        self.roles = roles;
+        self.awaiting.retain(|wait| {
+            self.roles.iter().any(|(role, app)| {
+                *role == wait.role && app.as_ref().is_some_and(|app| saved::app_key(app) == saved::app_key(&wait.app))
+            })
+        });
+    }
+
     fn open_template(&mut self, template: Template, foreground: Option<WindowId>, desk: &mut impl Desk) -> String {
         let key = foreground
             .and_then(|w| desk.display_of(w))
@@ -681,6 +703,9 @@ impl Tiler {
         self.gather_roles(&template, &key, desk);
         let windows = self.space_apps(&key, desk);
         let plan = template::plan(&template, &self.roles, &windows);
+        // Windows the plan already assigned must not consume a wait for another role on restore.
+        let filled = template.roles.len() - plan.launch.len() - plan.missing.len();
+        self.claimed.extend(plan.order.iter().take(filled).copied());
         let space = self.spaces.get_mut(&key).expect("space");
         space.name = template.id.into();
         space.dirty = true;
@@ -794,18 +819,23 @@ impl Tiler {
 
     /// A window of an app a template started: it takes its role on the template's display, even when the app
     /// opened it on another one.
-    fn claim_awaited(&mut self, window: WindowId, desk: &impl Desk) {
-        let Some(app) = desk.app_of(window) else { return };
+    fn claim_awaited(&mut self, window: WindowId, desk: &impl Desk) -> bool {
+        if self.awaiting.is_empty() || self.claimed.contains(&window) {
+            return false;
+        }
+        let Some(app) = desk.app_of(window) else { return false };
         let now = desk.now();
         let Some(index) = self.awaiting.iter().position(|a| a.until > now && template::same_app(&a.app, &app)) else {
-            return;
+            return false;
         };
+        let Some(from) = self.space_of(window).map(str::to_owned) else { return false };
         let awaited = self.awaiting.remove(index);
-        let Some(from) = self.space_of(window).map(str::to_owned) else { return };
+        self.claimed.insert(window);
         let target_shown = desk.displays().iter().any(|d| d.key == awaited.space);
         if from != awaited.space && target_shown && self.spaces.contains_key(&awaited.space) {
             self.move_tile(window, &from, &awaited.space);
         }
+        true
     }
 
     /// When the next started app's wait runs out.
@@ -1020,8 +1050,29 @@ pub fn choice(value: &str, apps: &[StartApp], apps_known: bool, exists: impl Fn(
         return Choice::App(apps[index].name.to_owned());
     }
     let name = display_name(value);
-    let path = value.contains('\\') && value.to_lowercase().ends_with(".exe");
-    if !apps_known || (path && exists(value)) { Choice::App(name) } else { Choice::Missing(name) }
+    if !apps_known || (executable_path(value) && exists(value)) { Choice::App(name) } else { Choice::Missing(name) }
+}
+
+fn executable_path(value: &str) -> bool {
+    value.contains(['\\', '/']) && !value.starts_with(r"shell:AppsFolder\") && value.to_lowercase().ends_with(".exe")
+}
+
+/// Resolves an explicit choice without substituting a default when the app is gone.
+pub fn resolve_choice(
+    value: &str,
+    apps: &[StartApp],
+    apps_known: bool,
+    exists: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let value = value.trim();
+    if executable_path(value) {
+        if exists(value) {
+            return Some(value.to_owned());
+        }
+        let current = role_app(&apps[find_app(value, apps)?]);
+        return (!executable_path(&current) || exists(&current)).then_some(current);
+    }
+    matches!(choice(value, apps, apps_known, exists), Choice::App(_)).then(|| value.to_owned())
 }
 
 /// A readable name for a value no Start menu entry matches: the executable's name, or the package's app name.
@@ -1640,6 +1691,18 @@ mod tests {
         assert_eq!(roles[2].1.as_deref(), Some("ChatGPT.exe"));
     }
 
+    #[test]
+    fn explicit_choices_keep_live_paths_and_recover_moved_apps() {
+        let old = r"C:\Apps\Zed\0.150\zed.exe";
+        let current = r"C:\Apps\Zed\0.151\zed.exe";
+        let apps = [StartApp { name: "Zed", id: "dev.zed.Zed", target: Some(current) }];
+        assert!(matches!(choice(old, &apps, true, |_| false), Choice::App(_)));
+        assert_eq!(resolve_choice(old, &apps, true, |path| path == current).as_deref(), Some(current));
+        assert_eq!(resolve_choice(old, &apps, true, |_| true).as_deref(), Some(old));
+        assert_eq!(resolve_choice(old, &apps, true, |_| false), None);
+        assert_eq!(resolve_choice(r"C:\Apps\Other.exe", &apps, true, |path| path == current), None);
+    }
+
     fn code_roles(editor: &str, browser: &str, ai: &str) -> Vec<(Role, Option<String>)> {
         vec![(Role::Editor, Some(editor.into())), (Role::Browser, Some(browser.into())), (Role::Ai, Some(ai.into()))]
     }
@@ -1707,10 +1770,75 @@ mod tests {
         tiler.handle(Event::Shown(2), &mut desk);
         tiler.verify(&mut desk);
         assert_eq!(tiler.spaces["A"].tiles.windows(), &[1, 2], "one Edge window, one tile");
+        for event in [Event::Minimized(2), Event::Hidden(2)] {
+            tiler.handle(event, &mut desk);
+            tiler.handle(Event::Shown(2), &mut desk);
+            assert!(tiler.next_deadline().is_some(), "restoring the browser leaves the AI role waiting");
+        }
         // A second Edge window takes the AI tile.
         desk.open(3, "edge.exe");
         tiler.handle(Event::Shown(3), &mut desk);
         assert_eq!(tiler.spaces["A"].tiles.windows(), &[1, 2, 3]);
+        assert_eq!(tiler.next_deadline(), None);
+    }
+
+    #[test]
+    fn all_adoption_paths_claim_waits_on_the_template_display() {
+        for method in ["foreground", "retile", "toggle float", "shown after app identification"] {
+            let mut desk = FakeDesk::new();
+            desk.displays.push(Display { key: "B".into(), work_area: Rect::new(1920, 0, 1920, 1080), scale: 1. });
+            desk.open(1, "code.exe");
+            desk.open(2, "edge.exe");
+            let mut tiler = tiler();
+            tiler.set_roles(code_roles("code.exe", "edge.exe", "claude.exe"));
+            tiler.enable(&mut desk);
+            tiler.command(Command::Workspace("code".into()), &mut desk);
+            desk.open(3, "claude.exe");
+            desk.on.insert(3, "B".into());
+            match method {
+                "foreground" => tiler.handle(Event::Foreground(3), &mut desk),
+                "retile" => {
+                    tiler.command(Command::Retile, &mut desk);
+                }
+                "toggle float" => {
+                    tiler.command(Command::ToggleFloat, &mut desk);
+                }
+                _ => {
+                    desk.apps.remove(&3);
+                    tiler.handle(Event::Foreground(3), &mut desk);
+                    assert_eq!(tiler.space_of(3), Some("B"));
+                    desk.apps.insert(3, "claude.exe".into());
+                }
+            }
+            if method != "shown after app identification" {
+                assert_eq!(tiler.next_deadline(), None, "{method} should claim the wait before Shown");
+            }
+            tiler.handle(Event::Shown(3), &mut desk);
+            assert_eq!(tiler.space_of(3), Some("A"), "{method}");
+            assert_eq!(tiler.next_deadline(), None, "{method}");
+        }
+    }
+
+    #[test]
+    fn changing_roles_cancels_replaced_and_cleared_waits_but_keeps_unchanged_ones() {
+        let mut desk = FakeDesk::new();
+        let mut tiler = tiler();
+        tiler.set_roles(code_roles(r"C:\Old\code.exe", "edge.exe", "claude.exe"));
+        tiler.enable(&mut desk);
+        tiler.command(Command::Workspace("code".into()), &mut desk);
+
+        let mut roles = code_roles(r"C:\New\code.exe", "edge.exe", "claude.exe");
+        roles[2].1 = None;
+        tiler.set_roles(roles);
+        let notice = tiler.command(Command::Workspace("code".into()), &mut desk).unwrap();
+        assert!(notice.contains("still waiting for the browser"), "{notice}");
+        assert_eq!(desk.launched, [r"C:\Old\code.exe", "edge.exe", "claude.exe", r"C:\New\code.exe"]);
+
+        desk.open(1, "edge.exe");
+        tiler.handle(Event::Shown(1), &mut desk);
+        desk.open(2, r"C:\New\code.exe");
+        tiler.handle(Event::Shown(2), &mut desk);
+        assert_eq!(tiler.next_deadline(), None, "there are no waits left for the old choices");
     }
 
     #[test]

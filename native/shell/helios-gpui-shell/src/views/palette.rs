@@ -903,10 +903,12 @@ impl Palette {
             }
             Outcome::Save | Outcome::Open => {
                 let draft = setup.draft.clone();
-                setup.saved = draft.clone();
                 let open = outcome == Outcome::Open;
                 self.store.update(cx, |store, cx| {
-                    store.save_code_apps(draft, cx);
+                    if store.save_code_apps(draft, cx).is_err() {
+                        return;
+                    }
+                    setup.saved = store.code_apps();
                     if open {
                         store.set_palette(false, cx);
                         store.clear_summoner();

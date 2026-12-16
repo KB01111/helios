@@ -175,7 +175,8 @@ unsafe extern "system" fn on_win_event(
     let window = hwnd.0 as usize as WindowId;
     let event = match event {
         EVENT_OBJECT_SHOW | EVENT_OBJECT_UNCLOAKED | EVENT_SYSTEM_MINIMIZEEND => Event::Shown(window),
-        EVENT_OBJECT_DESTROY | EVENT_OBJECT_HIDE | EVENT_OBJECT_CLOAKED => Event::Gone(window),
+        EVENT_OBJECT_DESTROY => Event::Gone(window),
+        EVENT_OBJECT_HIDE | EVENT_OBJECT_CLOAKED => Event::Hidden(window),
         EVENT_SYSTEM_MINIMIZESTART => Event::Minimized(window),
         EVENT_SYSTEM_FOREGROUND => Event::Foreground(window),
         EVENT_SYSTEM_MOVESIZESTART => Event::MoveSizeStart(window),
@@ -911,7 +912,7 @@ fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox:
                     Request::Enable(false) => session.report(Report::Stopped),
                     Request::Enable(true) => {}
                     Request::Gaps(gaps) => session.tiler.set_gaps(&gaps, &mut session.desk),
-                    Request::Roles(roles) => session.tiler.roles = roles,
+                    Request::Roles(roles) => session.tiler.set_roles(roles),
                     Request::Command(command) => {
                         if owned {
                             session.command(command);
