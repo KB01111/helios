@@ -137,6 +137,14 @@ impl CodeSetup {
                 glyph: default.and_then(|(value, _)| self.app_glyph(value)).unwrap_or(Glyph::Static(glyph::SETTINGS)),
             });
             picks.extend(self.apps.iter().take(PICK_LIMIT).cloned());
+            // The saved app is always listed, so opening the list never preselects Default in its place.
+            let current = self.draft[picker.role].trim();
+            if !current.is_empty()
+                && !picks.iter().any(|p| p.value == current)
+                && let Some(pick) = self.apps.iter().find(|p| p.value == current)
+            {
+                picks.push(pick.clone());
+            }
         } else {
             let mut scored: Vec<(u32, &Pick)> = self
                 .apps
@@ -471,6 +479,11 @@ pub fn render(setup: &CodeSetup, store: &Entity<Store>, t: &Theme, cx: &mut Cont
                 .flex_col()
                 .child(
                     div()
+                        .id("code-setup-filter")
+                        .role(Role::SearchInput)
+                        .aria_label(format!("Filter apps for the {} role", ROLE_NAMES[picker.role]))
+                        .aria_value(picker.query.clone())
+                        .aria_placeholder("Type to filter installed apps")
                         .mx(px(16.))
                         .mt(px(10.))
                         .h(px(32.))
@@ -635,6 +648,19 @@ mod tests {
         assert_eq!(setup.saved[0], "", "nothing is saved until Save");
         assert!(setup.picker.is_none());
         assert_eq!(setup.row(), Row::Role(0), "focus is back on the role it changed");
+    }
+
+    #[test]
+    fn a_saved_app_past_the_list_limit_is_still_listed_and_preselected() {
+        let mut apps: Vec<Pick> = (0..PICK_LIMIT).map(|i| pick(&format!(r"C:\A\{i}.exe"), &format!("A{i}"))).collect();
+        apps.push(pick(r"C:\Zed\zed.exe", "Zed"));
+        let mut setup =
+            CodeSetup::new([r"C:\Zed\zed.exe".into(), String::new(), String::new()], [None, None, None], apps);
+        setup.key("enter", None, false);
+        assert_eq!(setup.picks()[setup.picker.as_ref().unwrap().selected].name, "Zed");
+        setup.key("enter", None, false);
+        assert_eq!(setup.draft[0], r"C:\Zed\zed.exe");
+        assert!(!setup.dirty());
     }
 
     #[test]
