@@ -116,7 +116,8 @@ GPUI is the way in to what you do every day; only deep settings start the WinUI 
   palette. Escape (from the palette, from a Control Center opened by it, or on the bare desktop) gives the
   foreground back to that window. Launching, switching, a mouse click in the shell or the shell losing activation
   forgets it; losing activation also closes the palette.
-- `HELIOS_SHELL_OPEN=quick-access` opens it at start, for screenshots.
+- `HELIOS_SHELL_OPEN=quick-access` opens it at start, for screenshots; `HELIOS_SHELL_OPEN=code-workspace` opens it on
+  Configure Code workspace.
 
 ## Workspaces and plugins
 
@@ -407,11 +408,30 @@ crate; `tiler.rs` is the controller and `tiler_win32.rs` runs it on its own thre
 - **Layouts persist** in `tiling-layouts.json`, keyed by workspace and display (the monitor's device interface name,
   not its position). Slots are app identities, never window handles. When a display disappears, its windows move to
   the primary display; when a saved display is missing, the workspace's most recent layout is used.
-- **Code workspace:** Alt+Space → *Code workspace* (or Ctrl+Alt+Win+C) opens the editor on the left, the default
-  browser (`AssocQueryStringW` for `https`) top right and the chosen AI app bottom right. It launches only what is
-  not already open, and places windows in role order as they appear. The editor, browser and AI app can be set in
-  `shell-state.json` (`codeEditor`, `codeBrowser`, `codeAi`); otherwise the coding app, the default browser and the
-  first installed known AI app are used. Your browser profile, logins and extensions are the browser's own.
+- **Code workspace:** Alt+Space → *Code workspace* (or Ctrl+Alt+Win+C) opens the editor on the left, the browser top
+  right and the AI app bottom right, on the display of the window in front. Nothing is embedded: each role is the
+  user's own app, with its own profiles, sign-ins and extensions.
+  - **Choosing the apps:** Alt+Space → *Configure Code workspace* replaces the results with three rows (Editor,
+    Browser, AI), a small preview of the three tiles, and *Save*, *Open Code workspace* and *Reset to defaults*.
+    Enter on a role lists the installed apps (the Start menu's, typed to filter) with *Default (…)* first. Each row
+    says what the role gets: the default and its app, the chosen app, or a chosen app that is no longer installed.
+    *Save* writes `codeEditor`, `codeBrowser` and `codeAi` in `shell-state.json` (the same atomic write as every
+    other setting; nothing else changes) and starts nothing. *Open Code workspace* saves unsaved changes first.
+    *Reset to defaults* empties the three choices, which leaves the keys out of the file again. Escape closes the
+    app list, then returns to Quick Access's results on the same command, then closes Quick Access. The hub is not
+    needed. A value is the app's executable path, or its AppUserModelID for a packaged app.
+  - **Defaults:** with nothing chosen, the editor is the hub's coding app (else the first known editor installed),
+    the browser is the one Windows opens `https` links with (`AssocQueryStringW`), and the AI app is the first of
+    Claude, ChatGPT, Microsoft Copilot, Copilot and Perplexity that is installed.
+  - **Running it:** an open window of a role's app is reused (same AppUserModelID or path, or the same executable
+    in a newer version folder), including one tiled on another display, which moves over unless that display runs
+    the Code workspace itself. Only roles without a window are started, each app once per run, and each started app
+    is waited for up to 45 s: running the workspace again meanwhile starts nothing new, and its window takes its tile
+    on the workspace's display even if the app opens it elsewhere. When the wait runs out, the notice names the role
+    that stayed empty and the rest stays in place; there are no retries. A window the user floated keeps floating
+    and is not started again. One app chosen for two roles is started once, and one window never fills two tiles: the
+    second role takes a second window of that app when one opens. A chosen app that is no longer installed leaves its
+    role empty with a notice; it is never swapped for another app.
 
 Shortcuts are registered only while tiling is on. Each one uses Ctrl+Alt+Win, so no Windows shortcut is taken, and a
 chord that another app already holds is reported, not stolen.
@@ -426,7 +446,8 @@ chord that another app already holds is reported, not stolen.
 | Ctrl+Alt+Win+R | Retile |
 | Ctrl+Alt+Win+C | Code workspace |
 
-The palette has *Tile windows* / *Stop tiling windows*, *Code workspace*, *Retile* and *Tiling gaps*. The shell
+The palette has *Tile windows* / *Stop tiling windows*, *Code workspace*, *Configure Code workspace*, *Retile* and
+*Tiling gaps*. The shell
 reports its tiling state to the hub as a `tiling` message with a revision; the hub drops stale or out-of-order
 revisions.
 
@@ -443,6 +464,10 @@ tree only if it has an id and a role, so every interactive surface sets both and
   and the highlighted result claims the accessibility focus (`aria_active_descendant`), so Narrator reads each
   result as you move. All apps is a dialog holding the same kind of combo box ("Search apps") around its grid, and
   context menus work the same way, each named for what it acts on ("Firefox options", "Power");
+- Configure Code workspace turns Quick Access into a dialog of that name: the roles and actions are a list box whose
+  highlighted row is the active descendant, each named for its role or action with what it holds as its description
+  ("Editor", "Zed, left"). The preview is an image whose name reads the layout. Choosing an app is the same list box
+  pattern, with the current choice described as such.
 - the Control Center is a dialog: tiles are buttons (Bluetooth and Mute are switches with their state), sliders
   report value, range and step and accept Increment, Decrement and SetValue, and the Settings shortcuts are links;
 - cards and widgets label their buttons and list items.

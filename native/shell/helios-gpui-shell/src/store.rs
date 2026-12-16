@@ -1017,18 +1017,97 @@ impl Store {
         cx.emit(StoreEvent::Hub);
     }
 
-    fn code_roles(&self) -> Vec<(helios_tiling::template::Role, Option<String>)> {
-        let apps: Vec<crate::tiler::StartApp> = self
-            .apps
+    fn start_apps(&self) -> Vec<crate::tiler::StartApp<'_>> {
+        self.apps
             .iter()
+            // Workspace folders and sites are not apps a role can be.
+            .filter(|app| {
+                app.launch.is_none() || app.target.as_deref().is_some_and(|t| t.to_lowercase().ends_with(".exe"))
+            })
             .map(|app| crate::tiler::StartApp { name: &app.name, id: &app.id, target: app.target.as_deref() })
-            .collect();
-        crate::tiler::resolve_roles(
-            [&self.state.code_editor, &self.state.code_browser, &self.state.code_ai],
+            .collect()
+    }
+
+    /// The saved Code workspace choices: editor, browser, AI app (empty: the default).
+    pub fn code_apps(&self) -> [String; 3] {
+        [self.state.code_editor.clone(), self.state.code_browser.clone(), self.state.code_ai.clone()]
+    }
+
+    /// The app each role gets when nothing is chosen, with its readable name.
+    pub fn code_defaults(&self) -> [Option<(String, String)>; 3] {
+        let apps = self.start_apps();
+        let roles = crate::tiler::resolve_roles(
+            ["", "", ""],
             self.coding_app.as_ref().map(|app| app.target.as_str()),
             crate::tiler_win32::default_browser().as_deref(),
             &apps,
-        )
+        );
+        let named = |value: Option<String>| {
+            value.map(|value| {
+                let name = crate::tiler::find_app(&value, &apps)
+                    .map_or_else(|| crate::tiler::display_name(&value), |i| apps[i].name.to_owned());
+                (value, name)
+            })
+        };
+        let mut roles = roles.into_iter().map(|(_, value)| named(value));
+        [roles.next().flatten(), roles.next().flatten(), roles.next().flatten()]
+    }
+
+    /// What a saved or drafted value is now: the default, an installed app, or one that is gone.
+    pub fn code_choice(&self, value: &str) -> crate::tiler::Choice {
+        crate::tiler::choice(value, &self.start_apps(), self.apps_loaded, |path| std::path::Path::new(path).is_file())
+    }
+
+    /// The installed apps a role can be, with the value saved for each (what the tiler matches windows by).
+    pub fn code_candidates(&self) -> Vec<(crate::win32::AppEntry, String)> {
+        let apps = self.start_apps();
+        apps.iter()
+            .map(|app| {
+                let entry = self.apps.iter().find(|a| a.id == app.id).expect("from self.apps").clone();
+                (entry, crate::tiler::role_app(app))
+            })
+            .collect()
+    }
+
+    /// Saves the Code workspace's apps (`codeEditor`, `codeBrowser`, `codeAi`) and nothing else; starts nothing.
+    pub fn save_code_apps(&mut self, apps: [String; 3], cx: &mut Context<Self>) -> std::io::Result<()> {
+        let [editor, browser, ai] = apps.map(|value| value.trim().to_owned());
+        if [&editor, &browser, &ai] == [&self.state.code_editor, &self.state.code_browser, &self.state.code_ai] {
+            return Ok(());
+        }
+        let editor = std::mem::replace(&mut self.state.code_editor, editor);
+        let browser = std::mem::replace(&mut self.state.code_browser, browser);
+        let ai = std::mem::replace(&mut self.state.code_ai, ai);
+        let result = self.state.save(&self.state_path);
+        if let Err(error) = &result {
+            self.state.code_editor = editor;
+            self.state.code_browser = browser;
+            self.state.code_ai = ai;
+            self.notice = Some(format!("Could not save shell-state.json: {error}"));
+        }
+        cx.emit(StoreEvent::Hub);
+        result
+    }
+
+    fn code_roles(&self) -> Vec<(helios_tiling::template::Role, Option<String>)> {
+        let apps = self.start_apps();
+        let chosen = [&self.state.code_editor, &self.state.code_browser, &self.state.code_ai];
+        let mut roles = crate::tiler::resolve_roles(
+            chosen.map(String::as_str),
+            self.coding_app.as_ref().map(|app| app.target.as_str()),
+            crate::tiler_win32::default_browser().as_deref(),
+            &apps,
+        );
+        // A chosen app that is gone leaves its role empty (and the workspace says so); it is never swapped for
+        // another app.
+        for ((_, app), value) in roles.iter_mut().zip(chosen) {
+            if !value.trim().is_empty() {
+                *app = crate::tiler::resolve_choice(value, &apps, self.apps_loaded, |path| {
+                    std::path::Path::new(path).is_file()
+                });
+            }
+        }
+        roles
     }
 
     /// Return to Windows: tiling stops, the taskbar comes back, the setting is off, and Helios becomes a minimized

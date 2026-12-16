@@ -137,6 +137,25 @@ mod tests {
     }
 
     #[test]
+    fn one_app_in_two_roles_never_gives_one_window_two_tiles() {
+        let chosen = vec![
+            (Role::Editor, Some(CODE_EXE.into())),
+            (Role::Browser, Some(FIREFOX.into())),
+            (Role::Ai, Some(FIREFOX.into())),
+        ];
+        let plan = plan(&CODE, &chosen, &[(1, CODE_EXE.into()), (2, FIREFOX.into())]);
+        assert_eq!(plan.order, vec![1, 2]);
+        assert_eq!(plan.launch, vec![(Role::Ai, FIREFOX.into())], "the second role waits for a window of its own");
+        let plan = plan_with(&chosen, &[(1, CODE_EXE.into()), (2, FIREFOX.into()), (3, FIREFOX.into())]);
+        assert_eq!(plan.order, vec![1, 2, 3]);
+        assert!(plan.launch.is_empty());
+    }
+
+    fn plan_with(apps: &[(Role, Option<String>)], windows: &[(WindowId, String)]) -> Plan {
+        plan(&CODE, apps, windows)
+    }
+
+    #[test]
     fn an_updated_app_in_a_new_folder_is_the_same_app() {
         assert!(same_app(r"C:\Apps\Zed\0.150\zed.exe", r"c:/apps/zed/0.151/ZED.EXE"));
         assert!(!same_app(CLAUDE, "Other_pzs8sxrjxfjjc!Claude"));
