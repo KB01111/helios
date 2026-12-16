@@ -5,6 +5,11 @@
 //! the last known values for painting. The pure rules at the top are what the tests cover.
 
 use std::path::{Path, PathBuf};
+#[cfg(any(windows, test))]
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 /// Number of segments in a Control Center slider. Each segment is a step of 1/20 (5 %).
 pub const SEGMENTS: usize = 20;
@@ -27,6 +32,23 @@ pub struct VolumeChange {
     pub muted: bool,
     /// A silent initial reading or a Control Center write, neither of which should echo in the OSD.
     pub from_helios: bool,
+}
+
+#[cfg(any(windows, test))]
+pub enum VolumeUpdate {
+    Live(VolumeChange),
+    Baseline { change: VolumeChange, live_seen: Arc<AtomicBool> },
+}
+
+#[cfg(any(windows, test))]
+impl VolumeUpdate {
+    pub fn current(self) -> Option<VolumeChange> {
+        match self {
+            Self::Live(change) => Some(change),
+            // Check at delivery: a callback can race both the read and the enqueue of the baseline.
+            Self::Baseline { change, live_seen } => (!live_seen.load(Ordering::Acquire)).then_some(change),
+        }
+    }
 }
 
 /// The event context Helios passes with its own volume writes, so its watcher can tell them apart.
@@ -128,8 +150,8 @@ mod imp {
     use windows::core::{GUID, HSTRING, PCWSTR, PWSTR, implement};
 
     use super::{
-        Battery, HELIOS_AUDIO_CONTEXT, OutputDevice, VolumeChange, battery_from, g_helper_candidates, is_g_helper,
-        sort_outputs,
+        Arc, AtomicBool, Battery, HELIOS_AUDIO_CONTEXT, Ordering, OutputDevice, VolumeChange, VolumeUpdate,
+        battery_from, g_helper_candidates, is_g_helper, sort_outputs,
     };
 
     const CONTEXT: GUID = GUID::from_u128(HELIOS_AUDIO_CONTEXT);
@@ -228,24 +250,24 @@ mod imp {
 
     #[implement(IAudioEndpointVolumeCallback)]
     struct VolumeCallback {
-        changes: futures::channel::mpsc::UnboundedSender<VolumeChange>,
+        changes: futures::channel::mpsc::UnboundedSender<VolumeUpdate>,
+        live_seen: Arc<AtomicBool>,
         events: std::sync::mpsc::Sender<AudioEvent>,
     }
 
     impl IAudioEndpointVolumeCallback_Impl for VolumeCallback_Impl {
         fn OnNotify(&self, data: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> windows::core::Result<()> {
             // SAFETY: Core Audio passes a valid notification for the duration of the call (or null).
-            if let Some(data) = unsafe { data.as_ref() }
-                && self
-                    .changes
-                    .unbounded_send(VolumeChange {
-                        volume: data.fMasterVolume.clamp(0., 1.),
-                        muted: data.bMuted.as_bool(),
-                        from_helios: data.guidEventContext == CONTEXT,
-                    })
-                    .is_err()
-            {
-                let _ = self.events.send(AudioEvent::Shutdown);
+            if let Some(data) = unsafe { data.as_ref() } {
+                self.live_seen.store(true, Ordering::Release);
+                let change = VolumeChange {
+                    volume: data.fMasterVolume.clamp(0., 1.),
+                    muted: data.bMuted.as_bool(),
+                    from_helios: data.guidEventContext == CONTEXT,
+                };
+                if self.changes.unbounded_send(VolumeUpdate::Live(change)).is_err() {
+                    let _ = self.events.send(AudioEvent::Shutdown);
+                }
             }
             Ok(())
         }
@@ -309,7 +331,7 @@ mod imp {
 
     /// Pushes every volume or mute change of the default speaker into `changes`, following the default device as it
     /// moves. Exits and unregisters all COM callbacks promptly when the returned handle is dropped or `changes` closes.
-    pub fn watch_audio(changes: futures::channel::mpsc::UnboundedSender<VolumeChange>) -> Option<AudioWatcher> {
+    pub fn watch_audio(changes: futures::channel::mpsc::UnboundedSender<VolumeUpdate>) -> Option<AudioWatcher> {
         let (events_tx, device_events) = std::sync::mpsc::channel::<AudioEvent>();
         let worker_events = events_tx.clone();
         let spawned = std::thread::Builder::new().name("helios-shell-audio".into()).spawn(move || {
@@ -330,19 +352,27 @@ mod imp {
                     if changes.is_closed() {
                         break;
                     }
-                    let callback: IAudioEndpointVolumeCallback =
-                        VolumeCallback { changes: changes.clone(), events: worker_events.clone() }.into();
+                    let live_seen = Arc::new(AtomicBool::new(false));
+                    let callback: IAudioEndpointVolumeCallback = VolumeCallback {
+                        changes: changes.clone(),
+                        live_seen: live_seen.clone(),
+                        events: worker_events.clone(),
+                    }
+                    .into();
                     let registered = endpoint().ok().filter(|endpoint| {
                         // SAFETY: registers a live callback; balanced by the unregister call below.
                         unsafe { endpoint.RegisterControlChangeNotify(&callback).is_ok() }
                     });
                     if let Some(audio) = registered.as_ref().and_then(read_audio)
                         && changes
-                            .unbounded_send(VolumeChange {
-                                volume: audio.volume,
-                                muted: audio.muted,
-                                // Seed the status icon silently. Later output changes still show the OSD.
-                                from_helios: initial,
+                            .unbounded_send(VolumeUpdate::Baseline {
+                                change: VolumeChange {
+                                    volume: audio.volume,
+                                    muted: audio.muted,
+                                    // Seed the status icon silently. Later output changes still show the OSD.
+                                    from_helios: initial,
+                                },
+                                live_seen,
                             })
                             .is_err()
                     {
@@ -791,6 +821,22 @@ mod tests {
 
         let failed = imp::toggle_muted_with(|| Err("no audio endpoint"), |_| Ok(()));
         assert_eq!(failed, Err("no audio endpoint"));
+    }
+
+    #[test]
+    fn live_notification_supersedes_only_its_own_baseline() {
+        let change = VolumeChange { volume: 0.3, muted: false, from_helios: true };
+        let live_seen = Arc::new(AtomicBool::new(false));
+        let baseline = || VolumeUpdate::Baseline { change, live_seen: live_seen.clone() };
+        assert_eq!(baseline().current(), Some(change));
+
+        let pending = baseline();
+        live_seen.store(true, Ordering::Release);
+        let live = VolumeChange { volume: 0.8, from_helios: false, ..change };
+        assert_eq!(VolumeUpdate::Live(live).current(), Some(live));
+        assert_eq!(pending.current(), None);
+        assert_eq!(baseline().current(), None);
+        assert_eq!(VolumeUpdate::Baseline { change, live_seen: Arc::default() }.current(), Some(change));
     }
 
     #[cfg(windows)]

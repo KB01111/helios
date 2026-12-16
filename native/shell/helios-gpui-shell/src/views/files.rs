@@ -90,10 +90,11 @@ impl Browser {
 
     fn matches(&self) -> impl Iterator<Item = &Found> {
         let filter = self.query.to_lowercase();
-        self.listing
-            .iter()
-            .flat_map(|l| &l.items)
-            .filter(move |entry| filter.is_empty() || entry.name().to_lowercase().contains(&filter))
+        self.listing.iter().flat_map(|l| &l.items).filter(move |entry| {
+            let name = entry.name();
+            (filter.starts_with('.') || !name.starts_with('.'))
+                && (filter.is_empty() || name.to_lowercase().contains(&filter))
+        })
     }
 
     fn navigate(&mut self, destination: Option<Location>) {
@@ -121,6 +122,7 @@ pub(super) struct Files {
     scroll: ScrollHandle,
     browser: Browser,
     folder: Option<PathBuf>,
+    read_error: Option<String>,
     message: Option<String>,
     load: Option<Task<()>>,
     menu: Option<MenuState>,
@@ -135,6 +137,7 @@ impl Files {
             scroll: ScrollHandle::new(),
             browser: Browser::default(),
             folder: None,
+            read_error: None,
             message: None,
             load: None,
             menu: None,
@@ -147,13 +150,14 @@ impl Files {
         self.menu = None;
         self.browser.listing = None;
         self.browser.selected = 0;
+        self.read_error = None;
         self.message = None;
         self.folder = None;
         self.scroll = ScrollHandle::new();
         let location = self.browser.here().clone();
         let worker = cx.background_spawn(async move {
             location.path().map(|path| {
-                let listing = file_search::read_folder(&path, "");
+                let listing = file_search::read_folder(&path);
                 (path, listing)
             })
         });
@@ -166,10 +170,10 @@ impl Files {
                         this.folder = Some(path);
                         match listing {
                             Ok(list) => this.browser.listing = Some(list),
-                            Err(error) => this.message = Some(format!("Could not read folder: {error}")),
+                            Err(error) => this.read_error = Some(format!("Could not read folder: {error}")),
                         }
                     }
-                    Err(error) => this.message = Some(format!("Could not locate folder: {error}")),
+                    Err(error) => this.read_error = Some(format!("Could not locate folder: {error}")),
                 }
                 cx.notify();
             });
@@ -366,16 +370,17 @@ impl Render for Files {
                 .child(div().flex_1().min_w_0().truncate().child(name))
                 .when(item.folder, |row| row.child(icon(glyph::CHEVRON, 14., body)))
         });
-        let status = self.message.clone().unwrap_or_else(|| match &browser.listing {
-            None => "Loading…".into(),
-            Some(list) if list.truncated => "Partial list · Open in Explorer for all items".into(),
-            Some(_) if count == 0 && browser.query.is_empty() => "No visible items".into(),
-            Some(_) if count == 0 => "No matching items".into(),
-            Some(_) => format!(
-                "{count} {} · Type to filter · Double-click or press Enter to open",
-                if count == 1 { "item" } else { "items" }
-            ),
-        });
+        let status =
+            self.message.clone().or_else(|| self.read_error.clone()).unwrap_or_else(|| match &browser.listing {
+                None => "Loading…".into(),
+                Some(list) if list.truncated => "Partial list · Open in Explorer for all items".into(),
+                Some(_) if count == 0 && browser.query.is_empty() => "No visible items".into(),
+                Some(_) if count == 0 => "No matching items".into(),
+                Some(_) => format!(
+                    "{count} {} · Type to filter · Double-click or press Enter to open",
+                    if count == 1 { "item" } else { "items" }
+                ),
+            });
         div()
             .id("desktop-browser")
             .size_full()
@@ -480,7 +485,7 @@ mod tests {
     fn filtering_preserves_the_original_path_and_selection_order() {
         let mut browser = Browser {
             listing: Some(Listing {
-                items: ["alpha", "Report.pdf", "second report.txt"]
+                items: ["alpha", "Report.pdf", "second report.txt", ".Report"]
                     .map(|name| Found { path: PathBuf::from("Downloads").join(name), folder: false })
                     .to_vec(),
                 truncated: false,
@@ -491,6 +496,10 @@ mod tests {
         let names = browser.matches().map(Found::name).collect::<Vec<_>>();
         assert_eq!(names, ["Report.pdf", "second report.txt"]);
         assert_eq!(browser.matches().next().unwrap().path, PathBuf::from("Downloads/Report.pdf"));
+        browser.query.clear();
+        assert_eq!(browser.matches().count(), 3, "hide dotfiles by default");
+        browser.query = ".rePORT".into();
+        assert_eq!(browser.matches().map(Found::name).collect::<Vec<_>>(), [".Report"]);
         browser.query = "Downloads".into();
         assert_eq!(browser.matches().count(), 0, "only search the name");
     }

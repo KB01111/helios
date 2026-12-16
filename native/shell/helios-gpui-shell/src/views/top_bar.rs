@@ -221,6 +221,7 @@ impl TopBar {
         }
         let t = floating_theme(cx);
         if kind == BarMenu::Windows {
+            self.store.update(cx, |store, cx| store.refresh_windows_now(cx));
             self.window_snapshot = self.store.read(cx).windows().to_vec();
         }
         let at = bar_menu_anchor(kind, &t.metrics, window.viewport_size().width);
