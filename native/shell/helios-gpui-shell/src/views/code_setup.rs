@@ -23,6 +23,8 @@ const ROLE_NAMES: [&str; 3] = ["Editor", "Browser", "AI"];
 const ROLE_PLACES: [&str; 3] = ["left", "top right", "bottom right"];
 const ROW_HEIGHT: f32 = 44.;
 const VISIBLE_PICKS: usize = 6;
+/// Most rows the app list builds per render. Typing narrows any catalog to a few rows, so this only bounds the
+/// unfiltered list (and the work of laying out its icons); the saved choice is listed even when it falls past it.
 const PICK_LIMIT: usize = 60;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
