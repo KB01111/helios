@@ -25,7 +25,7 @@ pub fn lit_segments(value: f32) -> usize {
 pub struct VolumeChange {
     pub volume: f32,
     pub muted: bool,
-    /// Helios made this change (a Control Center slider), so there is no need to echo it in the OSD.
+    /// A silent initial reading or a Control Center write, neither of which should echo in the OSD.
     pub from_helios: bool,
 }
 
@@ -325,7 +325,7 @@ mod imp {
                 // SAFETY: as above.
                 let device_registered =
                     unsafe { devices.RegisterEndpointNotificationCallback(&device_callback).is_ok() };
-                let mut publish_on_bind = false;
+                let mut initial = true;
                 loop {
                     if changes.is_closed() {
                         break;
@@ -336,13 +336,13 @@ mod imp {
                         // SAFETY: registers a live callback; balanced by the unregister call below.
                         unsafe { endpoint.RegisterControlChangeNotify(&callback).is_ok() }
                     });
-                    if publish_on_bind
-                        && let Some(audio) = registered.as_ref().and_then(read_audio)
+                    if let Some(audio) = registered.as_ref().and_then(read_audio)
                         && changes
                             .unbounded_send(VolumeChange {
                                 volume: audio.volume,
                                 muted: audio.muted,
-                                from_helios: false,
+                                // Seed the status icon silently. Later output changes still show the OSD.
+                                from_helios: initial,
                             })
                             .is_err()
                     {
@@ -352,7 +352,7 @@ mod imp {
                         }
                         break;
                     }
-                    publish_on_bind = true;
+                    initial = false;
                     // Wait for a default-device change or shutdown, periodically rechecking `changes.is_closed()`.
                     let shutdown = loop {
                         if changes.is_closed() {

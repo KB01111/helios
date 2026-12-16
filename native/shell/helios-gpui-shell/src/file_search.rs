@@ -80,24 +80,37 @@ pub fn split(path: &str) -> (PathBuf, String) {
 pub fn list(path: &str) -> Vec<Found> {
     let (folder, filter) = split(path);
     let filter = filter.to_lowercase();
-    let Ok(entries) = std::fs::read_dir(&folder) else { return Vec::new() };
+    read_folder(&folder, &filter).map(|listing| listing.items).unwrap_or_default()
+}
+
+#[derive(Debug)]
+pub struct Listing {
+    pub items: Vec<Found>,
+    pub truncated: bool,
+}
+
+/// A single bounded read, shared by path completion and the desktop Files view.
+/// Keep the original OS path intact even when its display name is lossy.
+pub fn read_folder(folder: &Path, filter: &str) -> std::io::Result<Listing> {
+    let mut entries = std::fs::read_dir(folder)?;
     let mut found: Vec<Found> = entries
+        .by_ref()
         .take(MAX_ENTRIES)
         .filter_map(Result::ok)
         .filter(|entry| !hidden(entry))
         // Dotfiles (tool settings) crowd a home folder; they show once the filter asks for them.
         .filter(|entry| filter.starts_with('.') || !entry.file_name().to_string_lossy().starts_with('.'))
-        .filter(|entry| filter.is_empty() || entry.file_name().to_string_lossy().to_lowercase().contains(&filter))
+        .filter(|entry| filter.is_empty() || entry.file_name().to_string_lossy().to_lowercase().contains(filter))
         .map(|entry| Found { folder: entry.file_type().is_ok_and(|t| t.is_dir()), path: entry.path() })
         .collect();
     found.sort_by(|a, b| {
-        let starts = |f: &Found| !filter.is_empty() && f.name().to_lowercase().starts_with(&filter);
+        let starts = |f: &Found| !filter.is_empty() && f.name().to_lowercase().starts_with(filter);
         b.folder
             .cmp(&a.folder)
             .then(starts(b).cmp(&starts(a)))
             .then_with(|| a.name().to_lowercase().cmp(&b.name().to_lowercase()))
     });
-    found
+    Ok(Listing { items: found, truncated: entries.next().is_some() })
 }
 
 #[cfg(windows)]
@@ -212,6 +225,25 @@ mod tests {
         let dotted: Vec<String> = list(&format!(r"{}\.ca", dir.display())).iter().map(Found::name).collect();
         assert_eq!(dotted, [".cache"]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn desktop_listing_distinguishes_empty_missing_and_truncated() {
+        let dir = std::env::temp_dir().join(format!("helios-listing-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        assert!(read_folder(&dir, "").unwrap().items.is_empty());
+        for i in 0..MAX_ENTRIES {
+            std::fs::write(dir.join(i.to_string()), []).unwrap();
+        }
+        let full = read_folder(&dir, "").unwrap();
+        assert_eq!(full.items.len(), MAX_ENTRIES);
+        assert!(!full.truncated);
+        std::fs::write(dir.join("extra"), []).unwrap();
+        let capped = read_folder(&dir, "").unwrap();
+        assert!(capped.truncated);
+        assert_eq!(capped.items.len(), MAX_ENTRIES);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(read_folder(&dir, "").is_err());
     }
 
     #[test]

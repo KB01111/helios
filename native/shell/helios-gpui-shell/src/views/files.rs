@@ -1,0 +1,505 @@
+//! An on-demand folder browser in the space normally occupied by desktop shortcuts.
+use std::path::PathBuf;
+
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    AppContext, ClipboardItem, Context, ElementId, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, Role, ScrollHandle, StatefulInteractiveElement,
+    Styled, Task, Window, div, px,
+};
+use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads};
+
+use super::{
+    HomeView,
+    places::known_folder,
+    widgets::{MenuItem, MenuState, render_menu, tooltip},
+};
+use crate::{
+    file_search::{self, Found, Listing},
+    palette,
+    store::Store,
+    theme::{chip, chip_hover, glass_fill, glyph, hsla, icon, theme},
+    win32,
+};
+
+impl HomeView {
+    pub(super) fn open_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let home = cx.entity().downgrade();
+        let files = cx.new(|cx| Files::new(self.store.clone(), home, cx));
+        let focus = files.read(cx).focus.clone();
+        window.focus(&focus, cx);
+        self.files = Some(files);
+        cx.notify();
+    }
+
+    pub(super) fn close_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.files.take().is_none() {
+            return;
+        }
+        let target = if self.store.read(cx).show_grid() {
+            self.grid.read(cx).focus_handle(cx)
+        } else {
+            self.dock.read(cx).launcher_focus.clone()
+        };
+        window.focus(&target, cx);
+        cx.notify();
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Location {
+    Desktop,
+    Downloads,
+    Documents,
+    Folder(PathBuf),
+}
+
+impl Location {
+    fn path(&self) -> std::io::Result<PathBuf> {
+        match self {
+            Self::Desktop => known_folder(&FOLDERID_Desktop),
+            Self::Downloads => known_folder(&FOLDERID_Downloads),
+            Self::Documents => known_folder(&FOLDERID_Documents),
+            Self::Folder(path) => Ok(path.clone()),
+        }
+    }
+
+    fn title(&self) -> String {
+        match self {
+            Self::Desktop => "Desktop".into(),
+            Self::Downloads => "Downloads".into(),
+            Self::Documents => "Documents".into(),
+            Self::Folder(path) => path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Browser {
+    // An empty stack is the user's Desktop. Back never leaves a known folder for its filesystem parent.
+    history: Vec<Location>,
+    listing: Option<Listing>,
+    query: String,
+    selected: usize,
+}
+
+impl Browser {
+    fn here(&self) -> &Location {
+        self.history.last().unwrap_or(&Location::Desktop)
+    }
+
+    fn matches(&self) -> impl Iterator<Item = &Found> {
+        let filter = self.query.to_lowercase();
+        self.listing
+            .iter()
+            .flat_map(|l| &l.items)
+            .filter(move |entry| filter.is_empty() || entry.name().to_lowercase().contains(&filter))
+    }
+
+    fn navigate(&mut self, destination: Option<Location>) {
+        match destination {
+            Some(Location::Desktop) => self.history.clear(),
+            Some(location) => {
+                if !matches!(location, Location::Folder(_)) {
+                    self.history.clear();
+                }
+                self.history.push(location);
+            }
+            None => {
+                self.history.pop();
+            }
+        }
+        self.query.clear();
+        self.selected = 0;
+    }
+}
+
+pub(super) struct Files {
+    store: Entity<Store>,
+    home: gpui::WeakEntity<HomeView>,
+    focus: FocusHandle,
+    scroll: ScrollHandle,
+    browser: Browser,
+    folder: Option<PathBuf>,
+    message: Option<String>,
+    load: Option<Task<()>>,
+    menu: Option<MenuState>,
+}
+
+impl Files {
+    fn new(store: Entity<Store>, home: gpui::WeakEntity<HomeView>, cx: &mut Context<Self>) -> Self {
+        let mut files = Self {
+            store,
+            home,
+            focus: cx.focus_handle().tab_stop(true),
+            scroll: ScrollHandle::new(),
+            browser: Browser::default(),
+            folder: None,
+            message: None,
+            load: None,
+            menu: None,
+        };
+        files.refresh(cx);
+        files
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.browser.listing = None;
+        self.browser.selected = 0;
+        self.message = None;
+        self.folder = None;
+        self.scroll = ScrollHandle::new();
+        let location = self.browser.here().clone();
+        let worker = cx.background_spawn(async move {
+            location.path().map(|path| {
+                let listing = file_search::read_folder(&path, "");
+                (path, listing)
+            })
+        });
+        // Replacing this task cancels delivery of an earlier directory read.
+        self.load = Some(cx.spawn(async move |this, cx| {
+            let result = worker.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok((path, listing)) => {
+                        this.folder = Some(path);
+                        match listing {
+                            Ok(list) => this.browser.listing = Some(list),
+                            Err(error) => this.message = Some(format!("Could not read folder: {error}")),
+                        }
+                    }
+                    Err(error) => this.message = Some(format!("Could not locate folder: {error}")),
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn navigate(&mut self, destination: Option<Location>, window: &mut Window, cx: &mut Context<Self>) {
+        self.browser.navigate(destination);
+        window.focus(&self.focus, cx);
+        self.refresh(cx);
+    }
+
+    fn launch(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.store.update(cx, |store, _| store.clear_summoner());
+        self.message = win32::shell_open(path, None, None, None).err().map(|e| format!("Could not open item: {e}"));
+        cx.notify();
+    }
+
+    fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(item) = self.browser.matches().nth(index).cloned() else { return };
+        self.browser.selected = index;
+        window.focus(&self.focus, cx);
+        if item.folder {
+            self.navigate(Some(Location::Folder(item.path)), window, cx);
+        } else {
+            self.launch(item.path, cx);
+        }
+    }
+
+    fn copy_path(&mut self, cx: &mut Context<Self>) {
+        if let Some(item) = self.browser.matches().nth(self.browser.selected) {
+            cx.write_to_clipboard(ClipboardItem::new_string(item.path.to_string_lossy().into_owned()));
+            self.message = Some("Path copied".into());
+            cx.notify();
+        }
+    }
+
+    pub(super) fn dismiss_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(menu) = self.menu.take() {
+            menu.restore_focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn show_menu(&mut self, index: usize, at: super::Anchor, window: &mut Window, cx: &mut Context<Self>) {
+        self.browser.selected = index;
+        window.focus(&self.focus, cx);
+        self.menu = Some(MenuState::open(at, window, cx));
+        cx.notify();
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
+        let selected = self.browser.selected;
+        let browser = &mut self.browser;
+        match key.key.as_str() {
+            "c" if key.modifiers.control => self.copy_path(cx),
+            "f10" if key.modifiers.shift && browser.matches().nth(selected).is_some() => {
+                let origin = self.scroll.bounds_for_item(selected).map(|b| b.center()).unwrap_or_default();
+                self.show_menu(selected, origin, window, cx);
+            }
+            _ if key.modifiers.control || key.modifiers.alt || key.modifiers.platform => return,
+            "enter" => self.activate(selected, window, cx),
+            "f5" => self.refresh(cx),
+            "backspace" if browser.query.is_empty() => self.navigate(None, window, cx),
+            k @ ("up" | "down" | "home" | "end" | "pageup" | "pagedown") => {
+                let next = palette::step(browser.selected, browser.matches().count(), k, 8);
+                browser.selected = next;
+                self.scroll.scroll_to_item(next);
+                if browser.listing.is_some() {
+                    self.message = None;
+                }
+            }
+            _ if browser.listing.is_some() => {
+                match key.key.as_str() {
+                    "backspace" => {
+                        browser.query.pop();
+                    }
+                    "space" => browser.query.push(' '),
+                    _ => {
+                        let Some(text) = key.key_char.as_deref().filter(|s| !s.chars().any(char::is_control)) else {
+                            return;
+                        };
+                        browser.query.push_str(text);
+                    }
+                }
+                browser.selected = 0;
+                self.scroll.scroll_to_item(0);
+                self.message = None;
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+}
+
+impl Render for Files {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        let ring = hsla(t.color.accent_bright);
+        let body = hsla(t.color.text_body);
+        let browser = &self.browser;
+        let button = |label: &'static str| {
+            chip(&t)
+                .id(label)
+                .role(Role::Button)
+                .aria_label(label)
+                .tab_index(0)
+                .h(px(32.))
+                .cursor_pointer()
+                .hover(chip_hover(&t))
+                .focus_visible(move |s| s.border_color(ring))
+                .tooltip(tooltip(label))
+        };
+        let locations =
+            [("Desktop", Location::Desktop), ("Downloads", Location::Downloads), ("Documents", Location::Documents)]
+                .map(|(title, location)| {
+                    let active = browser.here() == &location;
+                    button(title)
+                        .when(active, |s| s.bg(hsla(t.color.accent).opacity(0.24)).border_color(ring))
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| this.navigate(Some(location.clone()), window, cx)),
+                        )
+                        .child(title)
+                });
+        let count = browser.matches().count();
+        let menu = self.menu.as_ref().map(|state| {
+            let open = cx.entity().downgrade();
+            let copy = open.clone();
+            let close = open.clone();
+            let items = vec![
+                MenuItem::new("Open", move |window, cx| {
+                    let _ = open.update(cx, |this, cx| this.activate(this.browser.selected, window, cx));
+                })
+                .with_icon(glyph::EXPLORER),
+                MenuItem::new("Copy path", move |_, cx| {
+                    let _ = copy.update(cx, |this, cx| this.copy_path(cx));
+                })
+                .with_icon(glyph::FILE),
+            ];
+            render_menu(&t, "file-menu", "File options", state, items, window, move |window, cx| {
+                let _ = close.update(cx, |this, cx| {
+                    this.dismiss_menu(window, cx);
+                });
+            })
+        });
+        let rows = browser.matches().enumerate().map(|(index, item)| {
+            let selected = browser.selected == index;
+            let name = item.name();
+            div()
+                .id(ElementId::NamedInteger("file".into(), index as u64))
+                .role(Role::ListBoxOption)
+                .aria_label(name.clone())
+                .aria_description(if item.folder { "Folder" } else { "File" })
+                .aria_selected(selected)
+                .aria_position_in_set(index + 1)
+                .aria_size_of_set(count)
+                .when(selected, |row| row.aria_active_descendant().bg(hsla(t.color.accent).opacity(0.22)))
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(px(38.))
+                .gap(px(10.))
+                .px(px(10.))
+                .rounded(px(t.metrics.control_radius))
+                .cursor_pointer()
+                .hover(|s| s.bg(hsla(t.color.text_primary).opacity(0.10)))
+                .tooltip(tooltip(item.path.to_string_lossy().into_owned()))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        this.show_menu(index, event.position, window, cx);
+                    }),
+                )
+                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                    if event.click_count() == 2 || matches!(event, gpui::ClickEvent::Keyboard(_)) {
+                        this.activate(index, window, cx);
+                    } else {
+                        this.browser.selected = index;
+                        this.message = None;
+                        window.focus(&this.focus, cx);
+                        cx.notify();
+                    }
+                }))
+                .child(icon(
+                    if item.folder { glyph::FOLDER } else { glyph::FILE },
+                    17.,
+                    if item.folder { ring } else { body },
+                ))
+                .child(div().flex_1().min_w_0().truncate().child(name))
+                .when(item.folder, |row| row.child(icon(glyph::CHEVRON, 14., body)))
+        });
+        let status = self.message.clone().unwrap_or_else(|| match &browser.listing {
+            None => "Loading…".into(),
+            Some(list) if list.truncated => "Partial list · Open in Explorer for all items".into(),
+            Some(_) if count == 0 && browser.query.is_empty() => "No visible items".into(),
+            Some(_) if count == 0 => "No matching items".into(),
+            Some(_) => format!(
+                "{count} {} · Type to filter · Double-click or press Enter to open",
+                if count == 1 { "item" } else { "items" }
+            ),
+        });
+        div()
+            .id("desktop-browser")
+            .size_full()
+            .flex()
+            .flex_col()
+            .p(px(14.))
+            .gap(px(10.))
+            .bg(glass_fill(&t))
+            .rounded(px(t.metrics.popover_radius))
+            .border_1()
+            .border_color(hsla(t.color.hairline))
+            .text_size(px(t.type_scale.body))
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .child(
+                div().flex().items_center().gap(px(6.)).flex_wrap().children(locations).child(div().flex_1()).child(
+                    button("Close files")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let _ = this.home.update(cx, |home, cx| home.close_files(window, cx));
+                        }))
+                        .child(icon(glyph::CLOSE, 16., body)),
+                ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .when(!browser.history.is_empty(), |row| {
+                        row.child(
+                            button("Back")
+                                .child("Back")
+                                .on_click(cx.listener(|this, _, window, cx| this.navigate(None, window, cx))),
+                        )
+                    })
+                    .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(
+                        if browser.query.is_empty() {
+                            browser.here().title()
+                        } else {
+                            format!("Filter: {}", browser.query)
+                        },
+                    ))
+                    .child(button("Refresh").child("Refresh").on_click(cx.listener(|this, _, window, cx| {
+                        window.focus(&this.focus, cx);
+                        this.refresh(cx);
+                    })))
+                    .when_some(self.folder.clone(), |row, path| {
+                        row.child(
+                            button("Open in File Explorer")
+                                .on_click(cx.listener(move |this, _, _, cx| this.launch(path.clone(), cx)))
+                                .child(icon(glyph::EXPLORER, 17., body)),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .id("files-list")
+                    .role(Role::ListBox)
+                    .aria_label(browser.here().title())
+                    .track_focus(&self.focus)
+                    .tab_index(0)
+                    .on_key_down(cx.listener(Self::on_key))
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .rounded(px(t.metrics.control_radius))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .focus_visible(move |s| s.border_color(ring))
+                    .children(rows),
+            )
+            .child(div().text_size(px(t.type_scale.label)).text_color(body).child(status))
+            .children(menu)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn back_retraces_subfolders_and_root_changes_discard_the_old_branch() {
+        let mut browser = Browser::default();
+        browser.navigate(Some(Location::Downloads));
+        browser.navigate(Some(Location::Folder(PathBuf::from("Downloads/work"))));
+        browser.query = "report".into();
+        browser.selected = 9;
+        browser.navigate(None);
+        assert_eq!(browser.here(), &Location::Downloads);
+        assert!(browser.query.is_empty());
+        assert_eq!(browser.selected, 0);
+        browser.navigate(Some(Location::Documents));
+        browser.navigate(None);
+        assert_eq!(browser.here(), &Location::Desktop);
+        browser.navigate(None);
+        assert_eq!(browser.here(), &Location::Desktop);
+    }
+
+    #[test]
+    fn filtering_preserves_the_original_path_and_selection_order() {
+        let mut browser = Browser {
+            listing: Some(Listing {
+                items: ["alpha", "Report.pdf", "second report.txt"]
+                    .map(|name| Found { path: PathBuf::from("Downloads").join(name), folder: false })
+                    .to_vec(),
+                truncated: false,
+            }),
+            query: "REpoRT".into(),
+            ..Browser::default()
+        };
+        let names = browser.matches().map(Found::name).collect::<Vec<_>>();
+        assert_eq!(names, ["Report.pdf", "second report.txt"]);
+        assert_eq!(browser.matches().next().unwrap().path, PathBuf::from("Downloads/Report.pdf"));
+        browser.query = "Downloads".into();
+        assert_eq!(browser.matches().count(), 0, "only search the name");
+    }
+
+    #[test]
+    #[ignore = "requires a Windows user profile with all three known folders"]
+    fn windows_can_resolve_the_browse_roots_without_creating_them() {
+        for root in [Location::Desktop, Location::Downloads, Location::Documents] {
+            assert!(root.path().unwrap().is_absolute());
+        }
+    }
+}
