@@ -537,6 +537,40 @@ mod tests {
     }
 
     #[test]
+    fn code_workspace_choices_survive_a_restart_and_leave_other_settings_alone() {
+        let dir = scratch("code-apps");
+        let path = dir.join(FILE_NAME);
+        std::fs::write(
+            &path,
+            r#"{"mode":"work","tiling":true,"tilingGaps":"large","island":false,"pinnedFolders":["D:\\src"],
+                "dockApps":["firefox"],"wake":"06:30","workspace":"code"}"#,
+        )
+        .unwrap();
+        let mut state = ShellState::load(&path);
+        let before = state.clone();
+        assert_eq!([&state.code_editor, &state.code_browser, &state.code_ai], [""; 3], "defaults until chosen");
+        state.code_editor = r"C:\Zed\zed.exe".into();
+        state.code_ai = "Claude_pzs8sxrjxfjjc!Claude".into();
+        state.save(&path).unwrap();
+        let restored = ShellState::load(&path);
+        assert_eq!(restored.code_editor, r"C:\Zed\zed.exe");
+        assert_eq!(restored.code_browser, "", "an unchosen role stays the default");
+        assert_eq!(restored.code_ai, "Claude_pzs8sxrjxfjjc!Claude");
+        assert_eq!(
+            ShellState { code_editor: String::new(), code_ai: String::new(), ..restored.clone() },
+            before,
+            "every other setting is as it was"
+        );
+        // Reset to defaults: the keys leave the file again, as in a profile that never chose.
+        let reset = ShellState { code_editor: String::new(), code_ai: String::new(), ..restored };
+        reset.save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("codeEditor") && !text.contains("codeAi"), "{text}");
+        assert!(!path.with_extension("json.tmp").exists(), "written through a temporary file");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn existing_profiles_keep_shortcuts_and_widget_layout_across_restart() {
         let dir = scratch("saved-layout");
         let path = dir.join(FILE_NAME);

@@ -18,6 +18,7 @@
 //!   by app slot, so they survive new window handles and fall back when a monitor is gone.
 
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use helios_tiling::journal::{Check, Journal};
 use helios_tiling::policy::{self, Candidate};
@@ -65,6 +66,22 @@ pub trait Desk {
     fn restore_maximized(&mut self, window: WindowId, normal: Rect);
     fn activate(&mut self, window: WindowId);
     fn launch(&mut self, app: &str);
+    /// The clock that limits how long a template waits for an app it started.
+    fn now(&self) -> Instant;
+}
+
+/// How long a template waits for an app it started to show a window. Running the template again meanwhile does not
+/// start the app again; past this, the workspace says which role stayed empty and stops waiting.
+pub const LAUNCH_WAIT: Duration = Duration::from_secs(45);
+
+/// An app a template started that has not shown a window Helios tiles yet.
+#[derive(Clone, Debug)]
+struct Awaiting {
+    role: Role,
+    app: String,
+    /// The display the template runs on: the window joins it wherever the app opens it.
+    space: String,
+    until: Instant,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,6 +162,8 @@ pub struct Tiler {
     saved_changed: bool,
     /// The app for each Code role; refreshed by the Win32 side before a template runs.
     pub roles: Vec<(Role, Option<String>)>,
+    /// Apps a template started, until their window arrives or [`LAUNCH_WAIT`] runs out.
+    awaiting: Vec<Awaiting>,
     /// The tile being dragged, and the last drop target shown for it.
     dragging: Option<WindowId>,
     drag_target: Option<Cue>,
@@ -332,6 +351,7 @@ impl Tiler {
         self.pending.clear();
         self.floating.clear();
         self.maximized.clear();
+        self.awaiting.clear();
     }
 
     fn release(&mut self, window: WindowId, desk: &mut impl Desk) {
@@ -420,6 +440,7 @@ impl Tiler {
             }
             Event::Shown(window) => {
                 if self.adopt(window, desk) {
+                    self.claim_awaited(window, desk);
                     self.follow_template(window, desk);
                 }
             }
@@ -654,29 +675,164 @@ impl Tiler {
             .and_then(|w| desk.display_of(w))
             .or_else(|| desk.displays().into_iter().next().map(|d| d.key))
             .unwrap_or_default();
-        let space = self.spaces.entry(key.clone()).or_insert_with(Space::new);
+        let now = desk.now();
+        self.awaiting.retain(|a| a.until > now);
+        self.spaces.entry(key.clone()).or_insert_with(Space::new);
+        self.gather_roles(&template, &key, desk);
+        let windows = self.space_apps(&key, desk);
+        let plan = template::plan(&template, &self.roles, &windows);
+        let space = self.spaces.get_mut(&key).expect("space");
         space.name = template.id.into();
         space.dirty = true;
-        let windows: Vec<(WindowId, String)> =
-            space.tiles.windows().iter().map(|&w| (w, desk.app_of(w).unwrap_or_default())).collect();
-        let plan = template::plan(&template, &self.roles, &windows);
         space.tiles.reorder(&plan.order);
         if let Some(layout) = self.saved.find(template.id, &key) {
             space.tiles.set_master_ratio(layout.master_ratio);
         }
-        for (_, app) in &plan.launch {
-            desk.launch(app);
+        let (mut starting, mut waiting, mut floating) = (Vec::new(), Vec::new(), Vec::new());
+        let mut started: Vec<&str> = Vec::new();
+        for (role, app) in &plan.launch {
+            // The user floated this app's window: it stays where they put it, and no second copy is started.
+            if self
+                .floating
+                .iter()
+                .any(|&w| desk.candidate(w).is_some() && desk.app_of(w).is_some_and(|a| template::same_app(app, &a)))
+            {
+                floating.push(*role);
+                continue;
+            }
+            // Started by an earlier run and still on its way: wait for it (on this display now) instead of
+            // starting it again.
+            if let Some(awaited) = self.awaiting.iter_mut().find(|a| a.role == *role && template::same_app(&a.app, app))
+            {
+                awaited.space.clone_from(&key);
+                waiting.push(*role);
+                continue;
+            }
+            // One app chosen for two roles is started once per run; each role still gets a window of its own.
+            if !started.iter().any(|s| template::same_app(s, app)) {
+                desk.launch(app);
+                started.push(app);
+            }
+            self.awaiting.push(Awaiting {
+                role: *role,
+                app: app.clone(),
+                space: key.clone(),
+                until: now + LAUNCH_WAIT,
+            });
+            starting.push(*role);
         }
         self.remember(&key, desk);
-        if plan.missing.is_empty() {
-            match plan.launch.len() {
-                0 => format!("{} workspace", template.name),
-                n => format!("{} workspace: starting {n} app{}", template.name, if n == 1 { "" } else { "s" }),
-            }
-        } else {
-            let missing: Vec<&str> = plan.missing.iter().map(|r| r.label()).collect();
-            format!("{} workspace: choose your {} in Settings", template.name, missing.join(" and "))
+        let mut parts = Vec::new();
+        if !starting.is_empty() {
+            parts.push(format!("starting the {}", roles_text(&starting)));
         }
+        if !waiting.is_empty() {
+            parts.push(format!("still waiting for the {}", roles_text(&waiting)));
+        }
+        if !floating.is_empty() {
+            parts.push(format!("your {} floats (Ctrl+Alt+Win+F tiles it)", roles_text(&floating)));
+        }
+        if !plan.missing.is_empty() {
+            parts.push(format!(
+                "no {} to place; choose one with Configure Code workspace in Quick Access",
+                roles_text(&plan.missing)
+            ));
+        }
+        if parts.is_empty() {
+            format!("{} workspace", template.name)
+        } else {
+            format!("{} workspace: {}", template.name, parts.join("; "))
+        }
+    }
+
+    /// The tiled windows on a display with their apps, in tile order.
+    fn space_apps(&self, key: &str, desk: &impl Desk) -> Vec<(WindowId, String)> {
+        self.spaces
+            .get(key)
+            .map(|space| space.tiles.windows().iter().map(|&w| (w, desk.app_of(w).unwrap_or_default())).collect())
+            .unwrap_or_default()
+    }
+
+    /// Brings a role's window tiled on another display to the template's display, so running the template never
+    /// starts a second copy of an app that is already open. Another display that runs the same template keeps its
+    /// windows.
+    fn gather_roles(&mut self, template: &Template, key: &str, desk: &impl Desk) {
+        let windows = self.space_apps(key, desk);
+        let plan = template::plan(template, &self.roles, &windows);
+        let mut others: Vec<String> =
+            self.spaces.iter().filter(|(k, s)| *k != key && s.name != template.id).map(|(k, _)| k.clone()).collect();
+        others.sort();
+        for (_, app) in plan.launch {
+            let found = others.iter().find_map(|from| {
+                let space = &self.spaces[from];
+                let window = space
+                    .tiles
+                    .windows()
+                    .iter()
+                    .copied()
+                    .find(|&w| desk.app_of(w).is_some_and(|a| template::same_app(&app, &a)))?;
+                Some((from.clone(), window))
+            });
+            if let Some((from, window)) = found {
+                self.move_tile(window, &from, key);
+            }
+        }
+    }
+
+    fn move_tile(&mut self, window: WindowId, from: &str, to: &str) {
+        if let Some(space) = self.spaces.get_mut(from)
+            && space.tiles.remove(window)
+        {
+            space.dirty = true;
+        }
+        if let Some(space) = self.spaces.get_mut(to) {
+            space.tiles.add(window);
+            space.dirty = true;
+        }
+        self.journal.unsettle(window);
+    }
+
+    /// A window of an app a template started: it takes its role on the template's display, even when the app
+    /// opened it on another one.
+    fn claim_awaited(&mut self, window: WindowId, desk: &impl Desk) {
+        let Some(app) = desk.app_of(window) else { return };
+        let now = desk.now();
+        let Some(index) = self.awaiting.iter().position(|a| a.until > now && template::same_app(&a.app, &app)) else {
+            return;
+        };
+        let awaited = self.awaiting.remove(index);
+        let Some(from) = self.space_of(window).map(str::to_owned) else { return };
+        let target_shown = desk.displays().iter().any(|d| d.key == awaited.space);
+        if from != awaited.space && target_shown && self.spaces.contains_key(&awaited.space) {
+            self.move_tile(window, &from, &awaited.space);
+        }
+    }
+
+    /// When the next started app's wait runs out.
+    pub fn next_deadline(&self) -> Option<Instant> {
+        self.awaiting.iter().map(|a| a.until).min()
+    }
+
+    /// Stops waiting for started apps whose time ran out, and says which roles stayed empty. The rest of the
+    /// workspace keeps its place; nothing is started again.
+    pub fn overdue(&mut self, desk: &impl Desk) -> Option<String> {
+        let now = desk.now();
+        let mut late = Vec::new();
+        self.awaiting.retain(|a| {
+            let keep = a.until > now;
+            if !keep && !late.contains(&a.role) {
+                late.push(a.role);
+            }
+            keep
+        });
+        if late.is_empty() || !self.active {
+            return None;
+        }
+        Some(format!(
+            "Code workspace: the {} did not open a window Helios can tile, so {} left out. The rest is in place.",
+            roles_text(&late),
+            if late.len() == 1 { "its tile is" } else { "their tiles are" }
+        ))
     }
 
     /// Lays out every display that changed. Nothing moves while paused; the displays stay marked and catch up.
@@ -765,6 +921,16 @@ impl Tiler {
     }
 }
 
+/// `editor`, `editor and browser`, `editor, browser and AI app`.
+fn roles_text(roles: &[Role]) -> String {
+    let labels: Vec<&str> = roles.iter().map(|r| r.label()).collect();
+    match labels.split_last() {
+        None => String::new(),
+        Some((last, [])) => (*last).to_owned(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
 pub fn template_by_id(id: &str) -> Option<Template> {
     [template::CODE].into_iter().find(|t| t.id.eq_ignore_ascii_case(id))
 }
@@ -783,7 +949,7 @@ pub struct StartApp<'a> {
 
 /// How a role names its app: the executable when there is one (that is what a window's process reports), else
 /// the AppUserModelID (a packaged app's windows report that).
-fn role_app(app: &StartApp) -> String {
+pub fn role_app(app: &StartApp) -> String {
     app.target.filter(|t| t.to_lowercase().ends_with(".exe")).unwrap_or(app.id).to_owned()
 }
 
@@ -818,6 +984,59 @@ pub fn resolve_roles(
     vec![(Role::Editor, editor), (Role::Browser, browser), (Role::Ai, ai)]
 }
 
+/// The Start menu app a role's value names: by AppUserModelID or parsing name (with or without
+/// `shell:AppsFolder\`), else by the executable its shortcut points at, also after an update into a new version
+/// folder.
+pub fn find_app(value: &str, apps: &[StartApp]) -> Option<usize> {
+    let value = value.trim();
+    let id = value.strip_prefix(r"shell:AppsFolder\").unwrap_or(value);
+    if id.is_empty() {
+        return None;
+    }
+    apps.iter()
+        .position(|a| a.id.eq_ignore_ascii_case(id))
+        .or_else(|| apps.iter().position(|a| template::same_app(value, &role_app(a))))
+}
+
+/// What a role's saved value is now. A choice that is gone is reported, never swapped for another app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Choice {
+    /// Nothing chosen: the default fills the role.
+    Default,
+    /// An installed app, by its Start menu name (or the executable's name for a program the Start menu lacks).
+    App(String),
+    /// Chosen, but no longer installed.
+    Missing(String),
+}
+
+/// Looks up a saved value. `exists` tells whether a typed executable path is on disk (programs that have no Start
+/// menu entry); `apps_known` is false until the Start menu has been read, when nothing counts as missing.
+pub fn choice(value: &str, apps: &[StartApp], apps_known: bool, exists: impl Fn(&str) -> bool) -> Choice {
+    let value = value.trim();
+    if value.is_empty() {
+        return Choice::Default;
+    }
+    if let Some(index) = find_app(value, apps) {
+        return Choice::App(apps[index].name.to_owned());
+    }
+    let name = display_name(value);
+    let path = value.contains('\\') && value.to_lowercase().ends_with(".exe");
+    if !apps_known || (path && exists(value)) { Choice::App(name) } else { Choice::Missing(name) }
+}
+
+/// A readable name for a value no Start menu entry matches: the executable's name, or the package's app name.
+pub fn display_name(value: &str) -> String {
+    let value = value.trim();
+    let value = value.strip_prefix(r"shell:AppsFolder\").unwrap_or(value);
+    // A packaged app's AppUserModelID: `Family_publisherhash!App`.
+    if let Some((family, _)) = value.split_once('!') {
+        return family.split('_').next().unwrap_or(family).to_owned();
+    }
+    let file = value.rsplit(['\\', '/']).next().unwrap_or(value);
+    let stem = if file.to_lowercase().ends_with(".exe") { &file[..file.len() - 4] } else { file };
+    stem.to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -840,7 +1059,11 @@ mod tests {
         maximized: HashMap<WindowId, Rect>,
         remaximized: Vec<(WindowId, Rect)>,
         launched: Vec<String>,
+        /// How long since the test began.
+        elapsed: Duration,
     }
+
+    static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
 
     fn app_window() -> Candidate {
         Candidate { switcher_candidate: true, resizable: true, maximizable: true, ..Candidate::default() }
@@ -922,6 +1145,9 @@ mod tests {
         }
         fn launch(&mut self, app: &str) {
             self.launched.push(app.into());
+        }
+        fn now(&self) -> Instant {
+            *START + self.elapsed
         }
     }
 
@@ -1343,7 +1569,7 @@ mod tests {
         ];
         tiler.enable(&mut desk);
         let notice = tiler.command(Command::Workspace("code".into()), &mut desk).unwrap();
-        assert_eq!(notice, "Code workspace: starting 1 app");
+        assert_eq!(notice, "Code workspace: starting the editor");
         assert_eq!(desk.launched, vec!["code.exe".to_string()]);
         desk.open(3, "code.exe");
         tiler.handle(Event::Shown(3), &mut desk);
@@ -1412,6 +1638,170 @@ mod tests {
         let roles = resolve_roles([r"D:im.exe", "", "ChatGPT.exe"], None, None, &[]);
         assert_eq!(roles[0].1.as_deref(), Some(r"D:im.exe"));
         assert_eq!(roles[2].1.as_deref(), Some("ChatGPT.exe"));
+    }
+
+    fn code_roles(editor: &str, browser: &str, ai: &str) -> Vec<(Role, Option<String>)> {
+        vec![(Role::Editor, Some(editor.into())), (Role::Browser, Some(browser.into())), (Role::Ai, Some(ai.into()))]
+    }
+
+    #[test]
+    fn running_the_code_workspace_again_never_starts_a_second_copy() {
+        let mut desk = FakeDesk::new();
+        desk.open(1, "firefox.exe");
+        let mut tiler = tiler();
+        tiler.roles = code_roles("code.exe", "firefox.exe", "claude.exe");
+        tiler.enable(&mut desk);
+        tiler.command(Command::Workspace("code".into()), &mut desk);
+        assert_eq!(desk.launched, vec!["code.exe".to_string(), "claude.exe".to_string()]);
+        // Again before the apps are up: nothing more starts.
+        desk.elapsed = Duration::from_secs(5);
+        let notice = tiler.command(Command::Workspace("code".into()), &mut desk).unwrap();
+        assert_eq!(notice, "Code workspace: still waiting for the editor and AI app");
+        assert_eq!(desk.launched.len(), 2);
+        // Up and running: a third run reuses every window.
+        desk.open(2, "code.exe");
+        tiler.handle(Event::Shown(2), &mut desk);
+        desk.open(3, "claude.exe");
+        tiler.handle(Event::Shown(3), &mut desk);
+        desk.elapsed = Duration::from_secs(120);
+        assert_eq!(tiler.command(Command::Workspace("code".into()), &mut desk).unwrap(), "Code workspace");
+        assert_eq!(desk.launched.len(), 2);
+        assert_eq!(tiler.overdue(&desk), None, "the windows arrived, so nothing is late");
+        tiler.verify(&mut desk);
+        assert_eq!(desk.frame_of(2).x, 0, "editor on the left");
+        assert_eq!(desk.frame_of(1), Rect::new(1056, 0, 864, 540), "browser top right");
+        assert_eq!(desk.frame_of(3), Rect::new(1056, 540, 864, 540), "AI bottom right");
+    }
+
+    #[test]
+    fn an_app_that_never_opens_is_named_once_and_the_rest_stays() {
+        let mut desk = FakeDesk::new();
+        desk.open(1, "firefox.exe");
+        desk.open(2, "code.exe");
+        let mut tiler = tiler();
+        tiler.roles = code_roles("code.exe", "firefox.exe", "slow.exe");
+        tiler.enable(&mut desk);
+        tiler.command(Command::Workspace("code".into()), &mut desk);
+        assert_eq!(tiler.next_deadline(), Some(desk.now() + LAUNCH_WAIT));
+        desk.elapsed = LAUNCH_WAIT;
+        let notice = tiler.overdue(&desk).unwrap();
+        assert!(notice.contains("the AI app did not open a window"), "{notice}");
+        assert_eq!(tiler.overdue(&desk), None, "said once, no retries");
+        assert_eq!(tiler.next_deadline(), None);
+        assert_eq!(desk.launched, vec!["slow.exe".to_string()]);
+        tiler.verify(&mut desk);
+        assert_eq!(desk.frame_of(2).x, 0, "the editor kept its place");
+        assert_eq!(desk.frame_of(1).x, 1056);
+    }
+
+    #[test]
+    fn one_app_for_two_roles_starts_once_and_never_fills_two_tiles_with_one_window() {
+        let mut desk = FakeDesk::new();
+        desk.open(1, "code.exe");
+        let mut tiler = tiler();
+        tiler.roles = code_roles("code.exe", "edge.exe", "edge.exe");
+        tiler.enable(&mut desk);
+        tiler.command(Command::Workspace("code".into()), &mut desk);
+        assert_eq!(desk.launched, vec!["edge.exe".to_string()], "started once for both roles");
+        desk.open(2, "edge.exe");
+        tiler.handle(Event::Shown(2), &mut desk);
+        tiler.verify(&mut desk);
+        assert_eq!(tiler.spaces["A"].tiles.windows(), &[1, 2], "one Edge window, one tile");
+        // A second Edge window takes the AI tile.
+        desk.open(3, "edge.exe");
+        tiler.handle(Event::Shown(3), &mut desk);
+        assert_eq!(tiler.spaces["A"].tiles.windows(), &[1, 2, 3]);
+    }
+
+    #[test]
+    fn a_role_window_on_another_display_joins_the_workspace_instead_of_a_new_copy() {
+        let mut desk = FakeDesk::new();
+        desk.displays.push(Display { key: "B".into(), work_area: Rect::new(1920, 0, 1920, 1080), scale: 1.5 });
+        desk.open(1, "firefox.exe");
+        desk.open(2, "code.exe");
+        desk.on.insert(2, "B".into());
+        let mut tiler = tiler();
+        tiler.roles = code_roles("code.exe", "firefox.exe", "claude.exe");
+        tiler.enable(&mut desk);
+        desk.foreground = Some(1);
+        tiler.command(Command::Workspace("code".into()), &mut desk);
+        assert_eq!(desk.launched, vec!["claude.exe".to_string()]);
+        assert_eq!(tiler.spaces["A"].tiles.windows(), &[2, 1], "the editor came over from display B");
+        // Claude opens on display B: it still takes the AI tile on A.
+        desk.open(3, "claude.exe");
+        desk.on.insert(3, "B".into());
+        tiler.handle(Event::Shown(3), &mut desk);
+        assert_eq!(tiler.spaces["A"].tiles.windows(), &[2, 1, 3]);
+        assert!(tiler.spaces.get("B").is_none_or(|s| s.tiles.is_empty()));
+    }
+
+    #[test]
+    fn a_floating_role_window_is_left_alone_and_not_started_again() {
+        let mut desk = FakeDesk::new();
+        desk.open(1, "code.exe");
+        desk.open(2, "firefox.exe");
+        desk.open(3, "claude.exe");
+        let mut tiler = tiler();
+        tiler.roles = code_roles("code.exe", "firefox.exe", "claude.exe");
+        tiler.enable(&mut desk);
+        desk.foreground = Some(3);
+        tiler.command(Command::ToggleFloat, &mut desk);
+        let notice = tiler.command(Command::Workspace("code".into()), &mut desk).unwrap();
+        assert!(notice.contains("your AI app floats"), "{notice}");
+        assert!(desk.launched.is_empty());
+        assert!(!tiler.tiled(3));
+    }
+
+    #[test]
+    fn stopping_tiling_forgets_apps_on_their_way() {
+        let mut desk = FakeDesk::new();
+        let mut tiler = tiler();
+        tiler.roles = code_roles("code.exe", "firefox.exe", "claude.exe");
+        tiler.enable(&mut desk);
+        tiler.command(Command::Workspace("code".into()), &mut desk);
+        assert!(tiler.next_deadline().is_some());
+        tiler.disable(&mut desk);
+        assert_eq!(tiler.next_deadline(), None);
+    }
+
+    #[test]
+    fn a_missing_role_is_named_and_points_at_the_configuration() {
+        let mut desk = FakeDesk::new();
+        desk.open(1, "code.exe");
+        let mut tiler = tiler();
+        tiler.roles = vec![(Role::Editor, Some("code.exe".into())), (Role::Browser, None), (Role::Ai, None)];
+        tiler.enable(&mut desk);
+        let notice = tiler.command(Command::Workspace("code".into()), &mut desk).unwrap();
+        assert_eq!(
+            notice,
+            "Code workspace: no browser and AI app to place; choose one with Configure Code workspace in Quick Access"
+        );
+        assert!(desk.launched.is_empty());
+    }
+
+    #[test]
+    fn a_saved_choice_is_found_reported_missing_or_left_to_the_default() {
+        let apps = [
+            StartApp {
+                name: "Visual Studio Code",
+                id: "Microsoft.VisualStudioCode",
+                target: Some(r"C:\VS Code\Code.exe"),
+            },
+            StartApp { name: "Claude", id: "Claude_pzs8sxrjxfjjc!Claude", target: None },
+        ];
+        let never = |_: &str| false;
+        assert_eq!(choice("", &apps, true, never), Choice::Default);
+        assert_eq!(choice(r"C:\VS Code\Code.exe", &apps, true, never), Choice::App("Visual Studio Code".into()));
+        assert_eq!(choice(r"D:\New\VS Code\code.exe", &apps, true, never), Choice::App("Visual Studio Code".into()));
+        assert_eq!(
+            choice(r"shell:AppsFolder\Claude_pzs8sxrjxfjjc!Claude", &apps, true, never),
+            Choice::App("Claude".into())
+        );
+        assert_eq!(choice("Perplexity_abc!App", &apps, true, never), Choice::Missing("Perplexity".into()));
+        assert_eq!(choice(r"C:\Tools\vim.exe", &apps, true, never), Choice::Missing("vim".into()));
+        assert_eq!(choice(r"C:\Tools\vim.exe", &apps, true, |_| true), Choice::App("vim".into()));
+        assert_eq!(choice(r"C:\Tools\vim.exe", &[], false, never), Choice::App("vim".into()), "apps not read yet");
+        assert_eq!(find_app("Microsoft.VisualStudioCode", &apps), Some(0));
     }
 
     #[test]

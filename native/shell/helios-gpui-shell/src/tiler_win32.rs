@@ -495,6 +495,10 @@ impl Desk for Win32Desk {
             eprintln!("helios-gpui-shell: could not start {target}: {error}");
         }
     }
+
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
 }
 
 /// Helios's own processes never tile.
@@ -750,15 +754,29 @@ impl Session {
         if self.verify_at.is_none() && self.tiler.has_pending() {
             self.verify_at = Some(now + VERIFY_AFTER);
         }
+        // A started app's wait ran out: say which role stayed empty, once.
+        if self.tiler.next_deadline().is_some_and(|at| at <= now)
+            && let Some(notice) = self.tiler.overdue(&self.desk)
+        {
+            self.report(Report::Notice(notice));
+        }
         self.save();
         self.publish_status();
         let drag_sample = self.sync_drag_watch();
         let overlay = self.show_cues().map(|wait| Instant::now() + wait);
-        [self.verify_at, self.displays_at, self.rechecks.iter().map(|(at, _)| *at).min(), overlay, drag_sample]
-            .into_iter()
-            .flatten()
-            .min()
-            .map(|at| at.saturating_duration_since(Instant::now()))
+        let launches = self.tiler.next_deadline();
+        [
+            self.verify_at,
+            self.displays_at,
+            self.rechecks.iter().map(|(at, _)| *at).min(),
+            overlay,
+            drag_sample,
+            launches,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        .map(|at| at.saturating_duration_since(Instant::now()))
     }
 }
 

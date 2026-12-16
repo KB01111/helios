@@ -51,6 +51,8 @@ enum Command {
     Tiling,
     /// Editor on the left, browser top right, AI app bottom right.
     CodeWorkspace,
+    /// Choose the Code workspace's editor, browser and AI app (`code_setup.rs`), without leaving Quick Access.
+    ConfigureCodeWorkspace,
     Retile,
     TilingGaps,
     TrayIcons,
@@ -83,7 +85,7 @@ enum Target {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-enum Glyph {
+pub(super) enum Glyph {
     Static(&'static str),
     /// A shell icon, by cache key and parsing name (as the dock and the grid load them).
     Shell {
@@ -230,6 +232,13 @@ fn commands(store: &Store) -> Vec<Entry<Row>> {
             "code coding develop programming editor browser ai workspace layout",
             glyph::CODE,
             Command::CodeWorkspace,
+        ),
+        command(
+            super::code_setup::TITLE,
+            "Choose the editor, browser and AI app it opens",
+            "code coding workspace configure setup settings choose change pick editor browser ai apps default",
+            glyph::SETTINGS,
+            Command::ConfigureCodeWorkspace,
         ),
         command(
             "Retile windows",
@@ -480,6 +489,8 @@ pub struct Palette {
     plugin_commands: Vec<crate::plugins::PluginCommand>,
     /// Counts reads of the plugin commands, so an older answer never replaces a newer one.
     plugin_reads: u64,
+    /// Configure Code workspace, while it is open in place of the results.
+    pub(super) code: Option<super::code_setup::CodeSetup>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -490,7 +501,9 @@ impl Palette {
             cx.subscribe(&store, |this, store, event, cx| {
                 let open = store.read(cx).palette_open;
                 match event {
+                    StoreEvent::Palette if !open => this.code = None,
                     StoreEvent::Palette if open => {
+                        this.code = None;
                         this.opened += 1;
                         this.query.clear();
                         this.results.clear();
@@ -503,6 +516,9 @@ impl Palette {
                         {
                             this.set_query(query, cx);
                         }
+                        if this.opened == 1 && std::env::var("HELIOS_SHELL_OPEN").is_ok_and(|v| v == "code-workspace") {
+                            this.open_code_setup(cx);
+                        }
                     }
                     StoreEvent::Apps
                     | StoreEvent::Running
@@ -514,7 +530,11 @@ impl Palette {
                     | StoreEvent::Takeover
                         if open =>
                     {
-                        this.refresh(cx)
+                        this.refresh(cx);
+                        // The app list or the hub's coding app changed: describe the choices again.
+                        if matches!(event, StoreEvent::Apps | StoreEvent::Projects) && this.code.is_some() {
+                            this.code_reload(cx);
+                        }
                     }
                     StoreEvent::Icons if open => cx.notify(),
                     _ => {}
@@ -533,6 +553,7 @@ impl Palette {
             opened: 0,
             plugin_commands: Vec::new(),
             plugin_reads: 0,
+            code: None,
             _subscriptions: subscriptions,
         }
     }
@@ -685,6 +706,7 @@ impl Palette {
                 store.set_palette(false, cx);
                 open_or_report(store, uri, "Windows Settings", cx);
             }),
+            Target::Command(Command::ConfigureCodeWorkspace) => self.open_code_setup(cx),
             Target::Command(command) => self.run_command(command, window, cx),
             Target::Calculation(text) => {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
@@ -775,6 +797,7 @@ impl Palette {
                     store.clear_summoner();
                     store.tiling_command(crate::tiler::Command::Workspace("code".into()), cx);
                 }
+                Command::ConfigureCodeWorkspace => {}
                 Command::Retile => store.tiling_command(crate::tiler::Command::Retile, cx),
                 Command::TilingGaps => store.cycle_tiling_gaps(cx),
                 Command::TrayIcons => store.toggle_tray_icons(cx),
@@ -828,6 +851,86 @@ impl Palette {
         });
     }
 
+    /// Opens Configure Code workspace in place of the results. The query and the highlighted command stay, so
+    /// Escape comes back to the same row.
+    fn open_code_setup(&mut self, cx: &mut Context<Self>) {
+        let store = self.store.read(cx);
+        let apps = Self::code_picks(store);
+        let mut setup = super::code_setup::CodeSetup::new(store.code_apps(), store.code_defaults(), apps);
+        setup.choices = setup.draft.clone().map(|value| store.code_choice(&value));
+        self.code = Some(setup);
+        cx.notify();
+    }
+
+    fn code_picks(store: &Store) -> Vec<super::code_setup::Pick> {
+        let mut picks: Vec<_> = store
+            .code_candidates()
+            .into_iter()
+            .map(|(app, value)| super::code_setup::Pick {
+                value,
+                glyph: Glyph::Shell { key: app.id.clone(), source: app.launch_uri() },
+                name: app.name,
+            })
+            .collect();
+        picks.sort_by_key(|p| p.name.to_lowercase());
+        picks
+    }
+
+    /// The installed apps or the defaults changed while the page is open: keep the draft, describe it again.
+    fn code_reload(&mut self, cx: &mut Context<Self>) {
+        let store = self.store.read(cx);
+        let (apps, defaults) = (Self::code_picks(store), store.code_defaults());
+        let Some(setup) = self.code.as_mut() else { return };
+        setup.apps = apps;
+        setup.defaults = defaults;
+        setup.choices = setup.draft.clone().map(|value| store.code_choice(&value));
+        cx.notify();
+    }
+
+    pub(super) fn code_activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(outcome) = self.code.as_mut().map(|setup| setup.activate()) else { return };
+        self.code_outcome(outcome, window, cx);
+    }
+
+    fn code_outcome(&mut self, outcome: super::code_setup::Outcome, _window: &mut Window, cx: &mut Context<Self>) {
+        use super::code_setup::Outcome;
+        let Some(setup) = self.code.as_mut() else { return };
+        match outcome {
+            Outcome::Nothing => {}
+            Outcome::Changed => {
+                let store = self.store.read(cx);
+                setup.choices = setup.draft.clone().map(|value| store.code_choice(&value));
+            }
+            Outcome::Save | Outcome::Open => {
+                let draft = setup.draft.clone();
+                setup.saved = draft.clone();
+                let open = outcome == Outcome::Open;
+                self.store.update(cx, |store, cx| {
+                    store.save_code_apps(draft, cx);
+                    if open {
+                        store.set_palette(false, cx);
+                        store.clear_summoner();
+                        store.tiling_command(crate::tiler::Command::Workspace("code".into()), cx);
+                    } else {
+                        store.notice = Some("Code workspace apps saved".into());
+                        cx.emit(StoreEvent::Hub);
+                    }
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    /// Escape on Configure Code workspace: out of the app list, else back to Quick Access's results.
+    fn code_back(&mut self, cx: &mut Context<Self>) {
+        let Some(setup) = self.code.as_mut() else { return };
+        if !setup.back() {
+            self.code = None;
+            self.refresh(cx);
+        }
+        cx.notify();
+    }
+
     fn select(&mut self, index: usize, cx: &mut Context<Self>) {
         if index != self.selected {
             self.selected = index;
@@ -839,6 +942,15 @@ impl Palette {
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         let modifiers = keystroke.modifiers;
+        if let Some(setup) = self.code.as_mut() {
+            if !(modifiers.control || modifiers.alt || modifiers.platform) {
+                let outcome = setup.key(&keystroke.key, keystroke.key_char.as_deref(), modifiers.shift);
+                self.code_outcome(outcome, window, cx);
+                cx.notify();
+            }
+            cx.stop_propagation();
+            return;
+        }
         match keystroke.key.as_str() {
             "enter" => self.run(self.selected, modifiers, window, cx),
             key @ ("up" | "down" | "pageup" | "pagedown") => {
@@ -896,7 +1008,7 @@ impl Focusable for Palette {
     }
 }
 
-fn row_icon(t: &Theme, store: &Entity<Store>, glyph: &Glyph, cx: &mut App) -> gpui::Div {
+pub(super) fn row_icon(t: &Theme, store: &Entity<Store>, glyph: &Glyph, cx: &mut App) -> gpui::Div {
     let well = div()
         .flex_none()
         .size(px(30.))
@@ -914,7 +1026,7 @@ fn row_icon(t: &Theme, store: &Entity<Store>, glyph: &Glyph, cx: &mut App) -> gp
     }
 }
 
-fn hint(t: &Theme, keys: &'static str, label: &'static str) -> gpui::Div {
+pub(super) fn hint(t: &Theme, keys: &'static str, label: &'static str) -> gpui::Div {
     div()
         .flex()
         .items_center()
@@ -1023,6 +1135,8 @@ impl Render for Palette {
         };
         let close_store = self.store.clone();
         let entity = cx.entity();
+        let setup = self.code.as_ref().map(|setup| super::code_setup::render(setup, &self.store, &t, cx));
+        let configuring = setup.is_some();
         div()
             .id("palette-backdrop")
             .size_full()
@@ -1035,19 +1149,25 @@ impl Render for Palette {
             .child(
                 div()
                     .id("palette")
-                    .role(Role::ComboBox)
-                    .aria_label("Quick Access")
-                    .aria_value(self.query.clone())
-                    .aria_placeholder(PLACEHOLDER)
-                    // The results list is always in the tree ("No results" when empty); an empty one counts as collapsed.
-                    .aria_expanded(!self.results.is_empty())
+                    .role(if configuring { Role::Dialog } else { Role::ComboBox })
+                    .aria_label(if configuring { super::code_setup::TITLE } else { "Quick Access" })
+                    .when(!configuring, |panel| {
+                        panel
+                            .aria_value(self.query.clone())
+                            .aria_placeholder(PLACEHOLDER)
+                            // The results list is always in the tree ("No results" when empty); an empty one counts
+                            // as collapsed.
+                            .aria_expanded(!self.results.is_empty())
+                    })
                     .key_context("QuickAccess")
                     .track_focus(&self.focus)
                     .on_key_down(cx.listener(Self::on_key))
                     .on_action(move |_: &crate::CloseOverlay, _, cx| {
                         cx.stop_propagation();
                         entity.update(cx, |this, cx| {
-                            if this.query.is_empty() {
+                            if this.code.is_some() {
+                                this.code_back(cx);
+                            } else if this.query.is_empty() {
                                 this.close(cx);
                                 this.store.update(cx, |store, _| store.return_to_summoner());
                             } else {
@@ -1069,98 +1189,113 @@ impl Render for Palette {
                     .shadow(crate::theme::popover_shadow(&t))
                     .child(crate::theme::edge_reflex(&t, t.metrics.popover_radius))
                     .child(crate::theme::left_reflex(&t, t.metrics.popover_radius))
-                    .child(
-                        div()
-                            .h(px(52.))
-                            .px(px(18.))
-                            .flex()
-                            .items_center()
-                            .gap(px(12.))
-                            .border_b_1()
-                            .border_color(hsla(t.color.divider))
-                            .child(icon(
-                                glyph::SEARCH,
-                                16.,
-                                if focused { hsla(t.color.accent_bright) } else { hsla(t.color.text_secondary) },
-                            ))
+                    .map(|panel| match setup {
+                        Some(children) => panel.children(children),
+                        None => panel
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
+                                    .h(px(52.))
+                                    .px(px(18.))
                                     .flex()
                                     .items_center()
+                                    .gap(px(12.))
+                                    .border_b_1()
+                                    .border_color(hsla(t.color.divider))
+                                    .child(icon(
+                                        glyph::SEARCH,
+                                        16.,
+                                        if focused {
+                                            hsla(t.color.accent_bright)
+                                        } else {
+                                            hsla(t.color.text_secondary)
+                                        },
+                                    ))
                                     .child(
                                         div()
-                                            .truncate()
-                                            .text_size(px(16.))
-                                            .text_color(if self.query.is_empty() {
-                                                hsla(t.color.text_secondary)
-                                            } else {
-                                                hsla(t.color.text_primary)
-                                            })
-                                            .child(query),
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .items_center()
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .text_size(px(16.))
+                                                    .text_color(if self.query.is_empty() {
+                                                        hsla(t.color.text_secondary)
+                                                    } else {
+                                                        hsla(t.color.text_primary)
+                                                    })
+                                                    .child(query),
+                                            )
+                                            // The caret: the field takes typing whenever the palette is open.
+                                            .when(focused && !self.query.is_empty(), |this| {
+                                                this.child(
+                                                    div()
+                                                        .ml(px(1.))
+                                                        .w(px(2.))
+                                                        .h(px(18.))
+                                                        .bg(hsla(t.color.accent_bright)),
+                                                )
+                                            }),
                                     )
-                                    // The caret: the field takes typing whenever the palette is open.
-                                    .when(focused && !self.query.is_empty(), |this| {
+                                    .child(hint(&t, "Esc", "Close")),
+                            )
+                            .child(
+                                div()
+                                    .id("palette-results")
+                                    .role(Role::ListBox)
+                                    .aria_label(if empty { "No results" } else { "Results" })
+                                    .max_h(px(ROW_HEIGHT * VISIBLE_ROWS as f32 + 16.))
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.scroll)
+                                    .p(px(8.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .children(rows)
+                                    .when(empty, |this| {
                                         this.child(
-                                            div().ml(px(1.)).w(px(2.)).h(px(18.)).bg(hsla(t.color.accent_bright)),
+                                            div()
+                                                .h(px(ROW_HEIGHT))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_size(px(13.))
+                                                .text_color(hsla(t.color.text_secondary))
+                                                .child("Nothing matches. Backspace to edit, Escape to clear."),
                                         )
                                     }),
                             )
-                            .child(hint(&t, "Esc", "Close")),
-                    )
-                    .child(
-                        div()
-                            .id("palette-results")
-                            .role(Role::ListBox)
-                            .aria_label(if empty { "No results" } else { "Results" })
-                            .max_h(px(ROW_HEIGHT * VISIBLE_ROWS as f32 + 16.))
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll)
-                            .p(px(8.))
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.))
-                            .children(rows)
-                            .when(empty, |this| {
-                                this.child(
-                                    div()
-                                        .h(px(ROW_HEIGHT))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .text_size(px(13.))
-                                        .text_color(hsla(t.color.text_secondary))
-                                        .child("Nothing matches. Backspace to edit, Escape to clear."),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .h(px(36.))
-                            .px(px(16.))
-                            .flex()
-                            .items_center()
-                            .gap(px(16.))
-                            .border_t_1()
-                            .border_color(hsla(t.color.divider))
-                            .child(hint(&t, "↑↓", "Move"))
-                            .child(hint(&t, "Enter", enter_hint))
-                            .when(selected_kind == Some(Kind::Project), |this| {
-                                this.child(hint(&t, "Ctrl+Enter", "File Explorer")).child(hint(
-                                    &t,
-                                    "Shift+Enter",
-                                    "Terminal",
-                                ))
-                            })
-                            .when(selected_kind == Some(Kind::App), |this| {
-                                this.child(hint(&t, "Ctrl+Shift+Enter", "As administrator"))
-                            })
-                            .child(div().flex_1())
-                            .children(shortcut_hint.map(|hint_text| {
-                                div().text_size(px(11.)).text_color(hsla(t.color.text_secondary)).child(hint_text)
-                            })),
-                    )
+                            .child(
+                                div()
+                                    .h(px(36.))
+                                    .px(px(16.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(16.))
+                                    .border_t_1()
+                                    .border_color(hsla(t.color.divider))
+                                    .child(hint(&t, "↑↓", "Move"))
+                                    .child(hint(&t, "Enter", enter_hint))
+                                    .when(selected_kind == Some(Kind::Project), |this| {
+                                        this.child(hint(&t, "Ctrl+Enter", "File Explorer")).child(hint(
+                                            &t,
+                                            "Shift+Enter",
+                                            "Terminal",
+                                        ))
+                                    })
+                                    .when(selected_kind == Some(Kind::App), |this| {
+                                        this.child(hint(&t, "Ctrl+Shift+Enter", "As administrator"))
+                                    })
+                                    .child(div().flex_1())
+                                    .children(shortcut_hint.map(|hint_text| {
+                                        div()
+                                            .text_size(px(11.))
+                                            .text_color(hsla(t.color.text_secondary))
+                                            .child(hint_text)
+                                    })),
+                            ),
+                    })
                     // Drops in with a short fade and lift, once per opening.
                     .with_animation(
                         ElementId::NamedInteger("palette-enter".into(), self.opened),

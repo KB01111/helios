@@ -6,6 +6,7 @@
 mod apps;
 mod aurora;
 mod cards;
+mod code_setup;
 mod control_center;
 mod desktop;
 mod dock;
@@ -420,9 +421,12 @@ impl HomeView {
                 });
             }),
             // Quick Access is a transient surface: switching away closes it and forgets where it was summoned from.
-            // A check started with `HELIOS_SHELL_QUERY` keeps it open, since a background launch loses the foreground.
+            // A check started with `HELIOS_SHELL_QUERY` or `HELIOS_SHELL_OPEN=code-workspace` keeps it open, since a
+            // background launch loses the foreground.
             cx.observe_window_activation(window, |this, window, cx| {
-                if !window.is_window_active() && std::env::var_os("HELIOS_SHELL_QUERY").is_none() {
+                let check = std::env::var_os("HELIOS_SHELL_QUERY").is_some()
+                    || std::env::var("HELIOS_SHELL_OPEN").is_ok_and(|v| v == "code-workspace");
+                if !window.is_window_active() && !check {
                     this.store.update(cx, |store, cx| {
                         store.clear_summoner();
                         store.set_palette(false, cx);
