@@ -175,6 +175,22 @@ impl CodeSetup {
         }))
     }
 
+    /// Swaps in a refreshed app list, keeping the open list's highlight on the same app (or the closest row).
+    pub fn set_apps(&mut self, apps: Vec<Pick>, defaults: [Option<(String, String)>; 3]) {
+        let highlighted =
+            self.picker.as_ref().and_then(|p| self.picks().get(p.selected).map(|pick| pick.value.clone()));
+        self.apps = apps;
+        self.defaults = defaults;
+        let picks = self.picks();
+        if let (Some(picker), Some(value)) = (self.picker.as_mut(), highlighted) {
+            picker.selected = picks
+                .iter()
+                .position(|p| p.value == value)
+                .unwrap_or(picker.selected.min(picks.len().saturating_sub(1)));
+            picker.scroll.scroll_to_item(picker.selected);
+        }
+    }
+
     fn open_picker(&mut self, role: usize) {
         self.picker = Some(Picker { role, query: String::new(), selected: 0, scroll: ScrollHandle::new() });
         let current = self.draft[role].trim().to_owned();
@@ -661,6 +677,18 @@ mod tests {
         setup.key("enter", None, false);
         assert_eq!(setup.draft[0], r"C:\Zed\zed.exe");
         assert!(!setup.dirty());
+    }
+
+    #[test]
+    fn refreshing_apps_keeps_the_highlight_on_the_same_app() {
+        let mut setup = setup();
+        setup.key("enter", None, false);
+        setup.key("z", Some("z"), false);
+        assert_eq!(setup.picks()[setup.picker.as_ref().unwrap().selected].name, "Zed");
+        setup.set_apps(vec![pick(r"C:\Atom\atom.exe", "Zeta"), pick(r"C:\Zed\zed.exe", "Zed")], setup.defaults.clone());
+        assert_eq!(setup.picks()[setup.picker.as_ref().unwrap().selected].name, "Zed");
+        setup.set_apps(vec![pick(r"C:\Atom\atom.exe", "Zeta")], setup.defaults.clone());
+        assert_eq!(setup.picker.as_ref().unwrap().selected, 0, "a vanished app moves the highlight to a real row");
     }
 
     #[test]

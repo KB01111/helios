@@ -881,8 +881,7 @@ impl Palette {
         let store = self.store.read(cx);
         let (apps, defaults) = (Self::code_picks(store), store.code_defaults());
         let Some(setup) = self.code.as_mut() else { return };
-        setup.apps = apps;
-        setup.defaults = defaults;
+        setup.set_apps(apps, defaults);
         setup.choices = setup.draft.clone().map(|value| store.code_choice(&value));
         cx.notify();
     }
