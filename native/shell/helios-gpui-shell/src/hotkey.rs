@@ -27,6 +27,8 @@ pub const SHELL_BINDINGS: &[(&str, &str)] = &[
     ("ctrl-shift-f", "performance readout"),
     ("f11", "Helios window mode"),
     ("ctrl-space", "All apps drawer"),
+    ("win-v", "Windows clipboard history"),
+    ("win-shift-s", "Windows capture"),
     ("shift-f10", "context menu"),
     // The advertised way out must never open Quick Access instead.
     (RETURN_TO_WINDOWS, "Return to Windows"),

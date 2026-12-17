@@ -155,10 +155,16 @@ fn icon_button(
                 // Enter or Space: the app hears the keyboard, anchored at the icon (not wherever the pointer is).
                 gpui::ClickEvent::Keyboard(key) => (Click::Key, crate::win32::to_screen(window, key.bounds.origin)),
             };
+            cx.stop_propagation();
             tray::activate(&left, click, at);
             after(click, window, cx);
         })
+        .on_mouse_down(MouseButton::Right, |_, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+        })
         .on_mouse_up(MouseButton::Right, move |_, window, cx| {
+            cx.stop_propagation();
             tray::activate(&right, Click::Right, None);
             after_right(Click::Right, window, cx);
         })

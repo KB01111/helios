@@ -77,7 +77,12 @@ const DISPLAYS_SETTLE: Duration = Duration::from_millis(400);
 const RESTORE_SETTLE: Duration = Duration::from_millis(500);
 const WAKE: u32 = WM_APP + 1;
 
+#[path = "../../parking.rs"]
+pub(crate) mod parking;
+
 pub enum Request {
+    Switch(Option<String>, Option<String>),
+    ReleaseWindows,
     Enable(bool),
     Gaps(String),
     Roles(Vec<(Role, Option<String>)>),
@@ -86,6 +91,7 @@ pub enum Request {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Report {
+    WorkspaceChanged,
     Status(Status),
     Notice(String),
     /// The hub's tiler holds the session; this one waits for it.
@@ -258,6 +264,9 @@ impl Desk for Win32Desk {
 
     fn candidate(&self, window: WindowId) -> Option<Candidate> {
         let h = hwnd(window);
+        if parking::parked(h, self.own_pid) {
+            return None;
+        }
         // SAFETY: read-only queries on a window handle; a stale one fails them.
         unsafe {
             if !IsWindow(Some(h)).as_bool() {
@@ -804,6 +813,9 @@ fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox:
     let saved = std::fs::read_to_string(&saved_path).map(|t| SavedLayouts::from_json(&t)).unwrap_or_default();
     // SAFETY: a process id query.
     let own_pid = unsafe { GetCurrentProcessId() };
+    let mut parked = std::collections::HashMap::<WindowId, Option<String>>::new();
+    let mut layouts = std::collections::HashMap::<Option<String>, Tiler>::new();
+    let mut current_gaps = gaps.clone();
     let mut session = Session {
         tiler: Tiler::new(saved, &gaps),
         desk: Win32Desk { own_pid, recording: None },
@@ -882,6 +894,42 @@ fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox:
             }
             while let Ok(request) = inbox.try_recv() {
                 match request {
+                    Request::Switch(from, to) if from != to => {
+                        if !owned && wanted {
+                            continue;
+                        }
+                        let windows = session.desk.windows();
+                        parked.retain(|w, _| parking::parked(hwnd(*w), own_pid));
+                        for w in windows {
+                            if !parked.contains_key(&w)
+                                && session.desk.candidate(w).is_some_and(|c| helios_tiling::policy::should_tile(&c))
+                                && parking::park(hwnd(w), own_pid)
+                            {
+                                parked.insert(w, from.clone());
+                            }
+                        }
+                        parked.retain(|w, space| *space != to || !parking::restore(hwnd(*w), own_pid));
+                        if owned {
+                            session.save();
+                            let next = layouts
+                                .remove(&to)
+                                .unwrap_or_else(|| Tiler::new(SavedLayouts::default(), &current_gaps));
+                            layouts.insert(from, std::mem::replace(&mut session.tiler, next));
+                            session.rechecks.clear();
+                            session.stop_drag_watch();
+                            session.tiler.resume_workspace(&mut session.desk, &current_gaps);
+                        }
+                        session.report(Report::WorkspaceChanged);
+                    }
+                    Request::Switch(..) => {}
+                    Request::ReleaseWindows => {
+                        parked.retain(|w, _| !parking::restore(hwnd(*w), own_pid));
+                        layouts.clear();
+                        session.report(Report::WorkspaceChanged);
+                        if owned {
+                            session.tiler.resume_workspace(&mut session.desk, &current_gaps);
+                        }
+                    }
                     Request::Enable(on) if on != wanted => {
                         wanted = on;
                         if on {
@@ -898,6 +946,7 @@ fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox:
                         } else {
                             if owned {
                                 session.stop();
+                                layouts.clear();
                                 let _ = ReleaseMutex(mutex);
                                 owned = false;
                             }
@@ -911,7 +960,10 @@ fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox:
                     // Already off: still acknowledged, so "stop tiling" can be waited for.
                     Request::Enable(false) => session.report(Report::Stopped),
                     Request::Enable(true) => {}
-                    Request::Gaps(gaps) => session.tiler.set_gaps(&gaps, &mut session.desk),
+                    Request::Gaps(gaps) => {
+                        current_gaps = gaps;
+                        session.tiler.set_gaps(&current_gaps, &mut session.desk)
+                    }
                     Request::Roles(roles) => session.tiler.set_roles(roles),
                     Request::Command(command) => {
                         if owned {
@@ -928,6 +980,9 @@ fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox:
                 }
             }
             sleep = if owned { session.pump() } else { None };
+        }
+        for w in parked.keys() {
+            parking::restore(hwnd(*w), own_pid);
         }
         if owned {
             session.stop();

@@ -215,8 +215,8 @@ impl ShellState {
         workspaces.iter().find(|workspace| workspace.id == id)
     }
 
-    pub fn show_grid(&self, workspaces: &[SharedWorkspace]) -> bool {
-        self.mode != ShellMode::Work || !self.hide_work_shortcuts || self.active_workspace(workspaces).is_some()
+    pub fn show_grid(&self, _workspaces: &[SharedWorkspace]) -> bool {
+        !self.hide_work_shortcuts
     }
 
     #[cfg(test)]
@@ -515,7 +515,7 @@ mod tests {
         assert_eq!(ShellState::load(&path), state);
         for mode in [ShellMode::Play, ShellMode::Games] {
             state.mode = mode;
-            assert!(state.show_grid(&[]));
+            assert!(!state.show_grid(&[]));
         }
         state.mode = ShellMode::Work;
         state.workspace = Some("code".into());
@@ -524,7 +524,7 @@ mod tests {
         )
         .unwrap();
         assert!(!state.show_grid(&[]));
-        assert!(state.show_grid(&snapshot.workspaces));
+        assert!(!state.show_grid(&snapshot.workspaces));
         snapshot.workspaces.retain(|workspace| workspace.id != "code");
         assert!(!state.show_grid(&snapshot.workspaces));
         state.workspace = None;

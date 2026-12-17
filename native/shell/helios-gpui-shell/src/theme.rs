@@ -249,7 +249,7 @@ pub fn glass_fill(t: &Theme) -> gpui::Background {
 /// dock and bar without any background sampling. The tint stays as opaque as the glass, so text over bright or busy
 /// windows keeps its contrast. A contrast theme's catchlight is clear, so its popovers stay one flat system color.
 pub fn elevated_stops(t: &Theme) -> (Hsla, Hsla) {
-    let glass = hsla(t.color.glass_elevated);
+    let glass = plane(t, hsla(t.color.glass_elevated), 0.91);
     let catchlight = hsla(t.color.catchlight);
     // Keep the fill tint subtle even when the edge catchlight is opaque.
     (mix(glass, catchlight, (catchlight.a * 0.24).min(0.10)), glass)
@@ -374,6 +374,14 @@ pub fn section_title(t: &Theme, symbol: &'static str, title: &'static str) -> Di
 }
 
 /// The common matte desktop surface. Hover brightens the hairline and lifts the surface a shade.
+pub fn plane(t: &Theme, base: Hsla, alpha: f32) -> Hsla {
+    if t.color.catchlight.alpha() == 0. || t.color.glass_base.alpha() == 1. {
+        base.alpha(1.)
+    } else {
+        base.alpha(alpha)
+    }
+}
+
 pub fn widget_surface(t: &Theme) -> Div {
     div()
         .relative()
@@ -382,7 +390,7 @@ pub fn widget_surface(t: &Theme) -> Div {
         .rounded(px(t.metrics.card_radius))
         .p(px(t.metrics.card_padding))
         .gap(px(7.))
-        .bg(hsla(t.color.surface_matte.with_alpha(1.)))
+        .bg(plane(t, hsla(t.color.surface_matte), 0.34))
         .border_1()
         .border_color(hsla(t.color.hairline))
 }
@@ -390,7 +398,7 @@ pub fn widget_surface(t: &Theme) -> Div {
 /// The hover state of a widget: the hairline brightens and the glass lifts a shade.
 pub fn widget_hover(t: &Theme) -> impl Fn(gpui::StyleRefinement) -> gpui::StyleRefinement + 'static {
     let rim = hsla(t.color.hairline_hover);
-    let base = hsla(t.color.surface_matte.with_alpha(1.));
+    let base = plane(t, hsla(t.color.surface_matte), 0.34);
     let lifted = if t.color.catchlight.alpha() > 0. { mix(base, gpui::white(), 0.04) } else { base };
     move |s| s.border_color(rim).bg(lifted)
 }

@@ -124,9 +124,14 @@ GPUI is the way in to what you do every day; only deep settings start the WinUI 
 - **Workspaces as desktops.** The hub writes its workspaces into `shell-projects.json` next to the projects
   (`ShellProjectFile.Write`): each item's kind, title, `target` (what the shell matches against its own apps) and
   `launch` (what it opens: the Start entry, `steam://rungameid/N`, `shell:AppsFolder\<AUMID>`, a folder or a URL).
-  Command items stay in the hub, but their plugins are listed in `plugins`. The dock shows a dot per workspace after
-  its apps; choosing one swaps the desktop's tiles for the workspace's items (installed apps keep their Start entry)
-  and is remembered as `workspace` in `shell-state.json`. Desktop goes back to the pins.
+  Command items stay in the hub, but their plugins are listed in `plugins`. The dock shows fixed workspace targets next to the orb.
+  When the hub has no workspace definitions, the base desktop is Work and the other choices are Research and Gaming.
+  The shell saves the selection as `workspace`. Desktop shortcuts remain optional across modes.
+- **Window ownership.** While the desktop guard is active, switching parks eligible windows beyond the virtual
+  screen. The parking journal lives on each HWND and includes its owner shell PID and original coordinates.
+  Closing a window destroys its journal. The guard checks surviving windows on recovery and retries incomplete
+  moves before clearing the recovery record. Each workspace keeps its own in-memory tiling tree when tiling is on.
+  The guard reserves only the top strip. The bottom two physical pixels reveal a temporary dock over maximized apps.
 - **Switching workspaces** (`glide.rs`, `views/dock.rs`, `views/apps.rs`). The tiles and the dock's label change at
   once; focus and content never wait for motion. The selected desktop's capsule glides to its new dot and the grid
   slides 12 px in from the side it moved toward, both in 160 ms on the dock's decelerating curve. A switch during
@@ -254,10 +259,14 @@ Besides Wi-Fi, Bluetooth, sound and brightness, two tiles change system state:
     from another app and a hub "show" raise it on purpose; it settles to the bottom again when it loses activation.
   - Lock, Fast User Switching and Remote Desktop disconnects (`WM_WTSSESSION_CHANGE`, `session.rs`) count as
     occluded, so sampling stops while nobody can see the session.
-- **Windows key** (`winkey.rs`): a tap of Win on its own opens Quick Access instead of Start, by default only while
-  Explorer's taskbar is hidden. `winKey` in `shell-state.json` is `whenTaskbarHidden` (the default), `always` or
-  `windows` (never touch the key). Every Win+ chord reaches Windows. A low-level hook on its own thread recognizes the
-  tap; it swallows only that Win release and replays it after a masking key, so Start stays closed.
+- **Windows key** (`winkey.rs`). A tap opens All apps when Explorer's taskbar is hidden. The same launcher
+  opens from the orb and Ctrl+Space. Alt+Space remains Quick Access. The `winKey` setting accepts
+  `whenTaskbarHidden`, `always` or `windows`. The last option leaves all Win chords to Windows.
+  Win+1 through Win+9 select dock apps, followed by named workspaces. Ctrl+Win+1 selects the base desktop
+  and Ctrl+Win+2 through Ctrl+Win+9 select the first eight named workspaces.
+  Win+V and Win+Shift+S call the supervised island's clipboard and capture actions. The island advertises
+  available actions through `Helios.Island.Actions.v1` on its overlay window. The shell checks the child PID
+  and capability bits before posting message `0x8048` with action 1 or 2. Unsupported actions stay with Windows.
 - **Failure** (`crash.rs`): every panic is appended to `shell-crash.log` with a backtrace. A panic on the UI thread
   aborts so Windows Error Reporting restarts the shell (`RegisterApplicationRestart`, after at least 60 s of run
   time), and the restarted shell says so in its notice line. A `shell-state.json` that cannot be read is kept as

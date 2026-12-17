@@ -185,8 +185,9 @@ impl DesktopCanvas {
         ];
         let subscriptions = vec![
             cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
+            cx.observe_global::<crate::pixelperch::PerchGlobal>(|_, cx| cx.notify()),
             cx.subscribe(&store, |this, _, event, cx| match event {
-                StoreEvent::Widgets => {
+                StoreEvent::Widgets | StoreEvent::Mode => {
                     if !this.store.read(cx).editing_widgets {
                         this.drop_cell = None;
                     }
@@ -427,6 +428,19 @@ impl Render for DesktopCanvas {
             let store = self.store.read(cx);
             (store.editing_widgets, store.widget_canvas, store.state.widgets.clone())
         };
+        let mut layout = layout;
+        if !editing && crate::pixelperch::active(cx).is_some() && layout.automatic() {
+            layout = crate::widget_grid::WidgetLayout::calm();
+            if self.store.read(cx).state.mode != ShellMode::Work {
+                for w in &mut layout.widgets {
+                    w.hidden = w.kind != WidgetKind::QuickLaunch;
+                    w.row = 0;
+                    if !w.hidden {
+                        w.size = Footprint::Medium;
+                    }
+                }
+            }
+        }
         let slots = layout.arrange(columns, rows);
         let step = m.widget_cell + m.card_gap;
         let used_rows = if editing { rows } else { slots.iter().map(|s| s.row + s.size.span().1).max().unwrap_or(0) };
@@ -982,7 +996,10 @@ impl QuickLaunchWidget {
         let subscriptions = vec![
             cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
             cx.subscribe(&store, |_, _, event, cx| {
-                if matches!(event, StoreEvent::Apps | StoreEvent::Icons | StoreEvent::Widgets | StoreEvent::Running) {
+                if matches!(
+                    event,
+                    StoreEvent::Mode | StoreEvent::Apps | StoreEvent::Icons | StoreEvent::Widgets | StoreEvent::Running
+                ) {
                     cx.notify();
                 }
             }),
@@ -996,8 +1013,24 @@ impl Render for QuickLaunchWidget {
         let t = theme(cx);
         let large =
             self.store.read(cx).state.widgets.get(WidgetKind::QuickLaunch).is_none_or(|w| w.size == Footprint::Large);
-        let count = if large { 12 } else { 4 };
-        let apps = self.store.read(cx).quick_launch_apps(count);
+        let play = self.store.read(cx).state.mode != ShellMode::Work;
+        let count = if large && !play { 12 } else { 4 };
+        let mut apps = self.store.read(cx).quick_launch_apps(count);
+        if play {
+            let mut running: Vec<_> = self
+                .store
+                .read(cx)
+                .dock
+                .iter()
+                .filter(|a| !a.windows.is_empty())
+                .filter_map(|a| a.app.clone())
+                .take(count)
+                .collect();
+            apps.retain(|a| !running.iter().any(|r| r.id == a.id));
+            running.extend(apps);
+            running.truncate(count);
+            apps = running;
+        }
         let cells = apps.into_iter().enumerate().map(|(index, app)| {
             let image = self.store.update(cx, |store, _| store.icon(&app.id, &app.launch_uri()));
             let store = self.store.clone();
@@ -1022,7 +1055,23 @@ impl Render for QuickLaunchWidget {
                 .cursor_pointer()
                 .hover(|s| s.bg(gpui::white().opacity(0.06)))
                 .tooltip(tooltip(app.name.clone()))
-                .on_click(move |_, _, cx| store.update(cx, |store, cx| store.launch(&launch, false, cx)))
+                .on_click(move |_, _, cx| {
+                    store.update(cx, |store, cx| {
+                        if play
+                            && let Some(key) = store
+                                .dock
+                                .iter()
+                                .find(|a| {
+                                    a.app.as_ref().is_some_and(|app| app.id == launch.id) && !a.windows.is_empty()
+                                })
+                                .map(|a| a.key.clone())
+                        {
+                            store.activate_dock(&key, cx)
+                        } else {
+                            store.launch(&launch, false, cx)
+                        }
+                    })
+                })
                 .child(
                     div()
                         .size(px(36.))
@@ -1066,7 +1115,13 @@ impl Render for QuickLaunchWidget {
             drawer_store.update(cx, |store, cx| store.set_drawer(true, cx));
         });
         card(&t, Hue::Accent)
-            .child(card_header(&t, glyph::ALL_APPS, "Quick launch", Hue::Accent, all))
+            .child(card_header(
+                &t,
+                glyph::ALL_APPS,
+                if play { "Jump back in" } else { "Quick launch" },
+                Hue::Accent,
+                all,
+            ))
             .child(div().flex().flex_wrap().content_start().children(cells))
     }
 }

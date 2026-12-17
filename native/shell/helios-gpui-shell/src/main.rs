@@ -219,7 +219,6 @@ fn start_quick_access(store: &gpui::Entity<store::Store>, cx: &mut App) {
     });
 }
 
-/// A lone Win tap opens Quick Access where Windows' Start would have nowhere to belong (see `winkey.rs`).
 /// Power status broadcasts reach the shell window's subclass (`zorder.rs`), which forwards them here.
 fn start_power(store: &gpui::Entity<store::Store>, cx: &mut App) {
     if let Some(mut levels) = power::subscribe_brightness() {
@@ -356,7 +355,20 @@ fn start_tray(store: &gpui::Entity<store::Store>, cx: &mut App) {
 }
 
 fn start_win_key(store: &gpui::Entity<store::Store>, cx: &mut App) {
-    let (taps, mut tapped) = unbounded::<isize>();
+    let (pressed, mut receive) = unbounded();
+    if let Ok(registration) = win32::start_hotkey(hotkey::parse("ctrl-space").unwrap(), pressed) {
+        let weak = store.downgrade();
+        cx.spawn(async move |cx| {
+            let _registration = registration;
+            while let Some(hwnd) = receive.next().await {
+                if weak.update(cx, |s, cx| s.summon_overlay(hwnd, true, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+    let (taps, mut tapped) = unbounded();
     let mode = store.read(cx).state.win_key;
     if let Err(error) = winkey::start(mode, taps) {
         eprintln!("helios-gpui-shell: the Win key hook could not start ({error})");
@@ -364,8 +376,25 @@ fn start_win_key(store: &gpui::Entity<store::Store>, cx: &mut App) {
     }
     let weak = store.downgrade();
     cx.spawn(async move |cx| {
-        while let Some(foreground) = tapped.next().await {
-            if weak.update(cx, |store, cx| store.summon(foreground, cx)).is_err() {
+        while let Some((foreground, number)) = tapped.next().await {
+            if weak
+                .update(cx, |store, cx| {
+                    if number == 0 {
+                        store.summon_overlay(foreground, true, cx);
+                    } else if number >= 10 {
+                        if number == 10 {
+                            store.set_workspace(None, cx);
+                        } else if let Some(w) = store.workspaces.get(number - 11) {
+                            store.set_workspace(Some(w.id.clone()), cx);
+                        }
+                    } else if let Some(key) = store.dock.get(number - 1).map(|a| a.id().to_owned()) {
+                        store.activate_dock(&key, cx);
+                    } else if let Some(id) = store.workspaces.get(number - 1 - store.dock.len()).map(|w| w.id.clone()) {
+                        store.set_workspace(Some(id), cx);
+                    }
+                })
+                .is_err()
+            {
                 break;
             }
         }
@@ -615,6 +644,7 @@ fn main() {
         start_controller(&store, window.into(), cx);
         displays::start(&store, cx);
         switcher::start(&store, cx);
+        views::watch_edge(store.clone(), cx);
         // `HELIOS_SHELL_OPEN=quick-access` opens Quick Access at start, and `code-workspace` its Configure Code
         // workspace page, for screenshots and checks.
         if std::env::var("HELIOS_SHELL_OPEN").is_ok_and(|v| v == "quick-access" || v == "code-workspace") {

@@ -31,7 +31,7 @@ use crate::win32;
 const SLOT: f32 = 52.;
 const ICON: f32 = 34.;
 
-const PREVIEW_DELAY: Duration = Duration::from_millis(330);
+const PREVIEW_DELAY: Duration = Duration::from_millis(90);
 const WAVE_DURATION: Duration = Duration::from_millis(160);
 const TRACK_DURATION: Duration = Duration::from_millis(78);
 const PREVIEW_ENTER: Duration = Duration::from_millis(180);
@@ -544,15 +544,23 @@ fn slot_index(x: f32, count: usize) -> Option<usize> {
 /// A quiet tint at the launcher end fades into the island's glass. The
 /// contrast palette disables the tint and preserves the system surface.
 fn dock_fill(t: &helios_theme::Theme) -> gpui::Background {
-    let base = hsla(t.color.glass_base);
+    let base = crate::theme::plane(t, hsla(t.color.glass_base), 0.64);
     let tint = (t.color.catchlight.alpha() * 0.65).min(0.13);
     linear_gradient(115., linear_color_stop(mix(base, hsla(t.color.accent), tint), 0.), linear_color_stop(base, 0.85))
 }
 
-// One mark per window, capped at three. The first expands for the foreground
-// app, so the state remains legible without distinguishing accent colours.
+// Shape encodes window count independently of focus colour.
 fn mark_widths(count: usize, focused: bool, light: f32) -> (usize, f32) {
-    (count.min(3), if focused { 15. + 4. * light } else { 4. + 5. * light })
+    (
+        count.min(1),
+        if count < 2 {
+            4.
+        } else if focused {
+            12.
+        } else {
+            10. + light
+        },
+    )
 }
 
 fn running_mark(t: &helios_theme::Theme, count: usize, focused: bool, light: f32) -> Option<gpui::Div> {
@@ -599,7 +607,11 @@ impl Dock {
                 self.marker_at = None;
                 return None;
             }
-            let mut choices: Vec<(Option<String>, String)> = vec![(None, "Desktop".to_string())];
+            let mut choices: Vec<(Option<String>, String)> = vec![(
+                None,
+                if store.workspaces.first().is_some_and(|w| w.id == "desktop:Research") { "Work" } else { "Desktop" }
+                    .to_string(),
+            )];
             choices.extend(store.workspaces.iter().map(|w| (Some(w.id.clone()), w.name.clone())));
             (choices, store.workspace_index(store.active_workspace().map(|w| w.id.as_str())))
         };
@@ -618,6 +630,7 @@ impl Dock {
         }
         self.marker_at = Some(active);
         let (x, moving) = self.marker.sample(now);
+        let width = MARKER - (x - marker_x(active)).abs().min(MARKER - 6.);
 
         let focused = self.desktop_focus.iter().position(|focus| focus.is_focused(window));
         let named = self.peek.or(focused).filter(|&index| index < count).unwrap_or(active);
@@ -697,8 +710,8 @@ impl Dock {
                         div()
                             .absolute()
                             .top(px(13.))
-                            .left(px(x))
-                            .w(px(MARKER))
+                            .left(px(x + (MARKER - width) / 2.))
+                            .w(px(width))
                             .h(px(6.))
                             .rounded_full()
                             .bg(accent_bright),
@@ -736,6 +749,18 @@ impl Render for Dock {
         let t = bar_theme(cx);
         let accent_bright = hsla(t.color.accent_bright);
         let drawer_open = self.store.read(cx).drawer.is_some();
+        let popup = win32::hwnd_of(window) != self.store.read(cx).hwnd;
+        let open_apps = move |s: &mut Store, cx: &mut Context<Store>| {
+            if popup {
+                s.summon_overlay(
+                    unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as isize,
+                    true,
+                    cx,
+                );
+            } else {
+                s.set_drawer(s.drawer.is_none(), cx);
+            }
+        };
         let entries = self.store.read(cx).dock.clone();
         let pins = self.store.read(cx).state.dock_apps.clone();
         if self.menu.as_ref().is_some_and(|(_, id)| !entries.iter().any(|app| app.id() == id.as_ref()))
@@ -780,7 +805,7 @@ impl Render for Dock {
             .active(move |s| s.bg(tint.opacity(0.24)))
             .when(drawer_open, |s| s.bg(tint.opacity(0.18)))
             .tooltip(tooltip("All apps (Ctrl+Space)"))
-            .on_click(move |_, _, cx| launcher_store.update(cx, |s, cx| s.set_drawer(s.drawer.is_none(), cx)))
+            .on_click(move |_, _, cx| launcher_store.update(cx, open_apps))
             .child(icon(glyph::LOGO, 23., if drawer_open { accent_bright } else { rest_mark }));
 
         let (desktops, marker_moving) =
@@ -958,7 +983,7 @@ impl Render for Dock {
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(text)
                 .hover(move |s| s.bg(gpui::white().opacity(0.06)).text_color(lit))
-                .on_click(move |_, _, cx| pin_store.update(cx, |s, cx| s.set_drawer(true, cx)))
+                .on_click(move |_, _, cx| pin_store.update(cx, open_apps))
                 .child(icon(glyph::ADD, 14., text))
                 .child("Pin apps")
         });
@@ -1051,7 +1076,7 @@ impl Render for Dock {
             .gap(px(2.))
             // A single glass surface for the launcher, apps and desktops.
             .bg(dock_fill(&t))
-            .border_color(hsla(t.color.hairline))
+            .border_color(hsla(t.color.catchlight))
             .shadow(glass_shadow(&t))
             .map(|slab| {
                 if anchored {
@@ -1063,10 +1088,26 @@ impl Render for Dock {
             .child(crate::theme::edge_reflex(&t, radius))
             .child(crate::theme::left_reflex(&t, radius))
             .child(launcher)
+            .children(desktops)
             .child(divider(&t))
             .when(!entries.is_empty(), |this| this.child(rail))
             .children(empty)
-            .children(desktops.map(|desktops| div().flex().items_center().child(divider(&t)).child(desktops)))
+            .child(divider(&t))
+            .child(super::widgets::icon_button(&t, "dock-controls", glyph::CONTROLS, "Controls", {
+                let store = self.store.clone();
+                move |_, cx| {
+                    store.update(cx, |s, cx| {
+                        if popup && let Some(h) = s.hwnd {
+                            win32::bring_forward(h);
+                        }
+                        s.open_control_center(cx)
+                    })
+                }
+            }))
+            .child(super::widgets::icon_button(&t, "dock-settings", glyph::SETTINGS, "Settings", {
+                let store = self.store.clone();
+                move |_, cx| store.update(cx, |s, cx| s.open_settings(None, cx))
+            }))
             .children(menu)
             .children(card)
     }
@@ -1123,9 +1164,9 @@ mod tests {
     fn marks_remain_distinct_and_fit_inside_the_icon() {
         for count in [0, 1, 2, 3, 10] {
             let (marks, width) = mark_widths(count, true, 1.);
-            assert_eq!(marks, count.min(3));
+            assert_eq!(marks, count.min(1));
             assert!(width + 7. * marks.saturating_sub(1) as f32 <= ICON);
-            assert!(mark_widths(count, false, 1.).1 < mark_widths(count, true, 0.).1);
+            assert_eq!(width, if count < 2 { 4. } else { 12. });
         }
     }
 

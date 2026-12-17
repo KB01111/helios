@@ -46,6 +46,28 @@ const QUIT_AFTER: Duration = Duration::from_secs(10);
 /// PixelPerch's window class (`window/overlay.rs`) and its own quit message (`WM_APP + 11`, `events.rs`), which its
 /// updater sends too. It is not `WM_CLOSE`.
 const OVERLAY_CLASS: windows::core::PCWSTR = windows::core::w!("PixelPerchOverlay");
+static ACTION_PID: AtomicU32 = AtomicU32::new(0);
+
+/// Route only to our supervised child. An older island or disabled tab leaves the OS shortcut intact.
+pub fn post_action(action: usize) -> bool {
+    use windows::Win32::{
+        Foundation::{LPARAM, WPARAM},
+        UI::WindowsAndMessaging::{GetPropW, PostMessageW},
+    };
+    let pid = ACTION_PID.load(Ordering::Acquire);
+    if pid == 0 {
+        return false;
+    }
+    let Some(h) = overlay_of(pid) else {
+        return false;
+    };
+    // SAFETY: integer-only capability and message, no foreign pointers.
+    unsafe {
+        GetPropW(h, windows::core::w!("Helios.Island.Actions.v1")).0 as usize & action != 0
+            && PostMessageW(Some(h), 0x8048, WPARAM(action), LPARAM(0)).is_ok()
+    }
+}
+
 const WM_APP_QUIT: u32 = 0x8000 + 11;
 /// How long the island may take to quit when switched off, and when the shell exits (GPUI waits about 200 ms for
 /// its quit observers), before the job ends it.
@@ -503,6 +525,10 @@ pub fn reserved_keys(quick_access: &str) -> String {
     for key in specs.filter_map(|spec| hotkey::parse(spec).ok()) {
         add(key.modifiers, key.vk);
     }
+    for digit in 0x31..=0x39 {
+        add(hotkey::MOD_WIN, digit);
+        add(hotkey::MOD_WIN | hotkey::MOD_CONTROL, digit);
+    }
     for (modifiers, vk, ..) in crate::tiler_win32::shortcuts() {
         add(modifiers, vk);
     }
@@ -802,6 +828,7 @@ impl Supervisor {
         // Stopped while it started: the job may have been ended before this process was in it.
         if self.stopping() {
             child.end();
+            let _ = ACTION_PID.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire);
             self.pid.store(0, Ordering::SeqCst);
             return Run::Stopped;
         }
@@ -826,6 +853,7 @@ impl Supervisor {
                 if self.platform.ready(id, &self.launch.dir, since) {
                     (ready, was_ready) = (true, true);
                     next_check = now + self.timing.health_every;
+                    ACTION_PID.store(id, Ordering::Release);
                     self.report(Report::Ready);
                 } else if now >= deadline {
                     // Stuck, or its island went away and did not come back: ask it to quit, then end it.
@@ -844,6 +872,7 @@ impl Supervisor {
                 }
             }
         };
+        let _ = ACTION_PID.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire);
         self.pid.store(0, Ordering::SeqCst);
         self.report(Report::Down);
         if self.stopping() {
@@ -1461,6 +1490,8 @@ mod tests {
     fn helios_reserves_alt_space_and_its_own_shortcuts() {
         let keys = reserved_keys("alt-space");
         let listed = |modifiers: u32, vk: u32| keys.split(',').any(|pair| pair == format!("{modifiers:x}:{vk:x}"));
+        assert!(listed(8, 0x56) && listed(12, 0x53));
+        assert!((0x31..=0x39).all(|vk| listed(8, vk)));
         assert!(listed(hotkey::MOD_ALT, 0x20), "Quick Access: {keys}");
         assert!(listed(hotkey::MOD_CONTROL, 0x20), "the apps drawer: {keys}");
         assert!(

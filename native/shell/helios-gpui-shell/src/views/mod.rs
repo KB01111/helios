@@ -10,6 +10,8 @@ mod code_setup;
 mod control_center;
 mod desktop;
 mod dock;
+mod edge_dock;
+pub use edge_dock::watch_edge;
 mod dock_preview;
 mod files;
 mod live;
@@ -176,7 +178,7 @@ impl Wallpaper {
             _subscriptions: vec![
                 cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
                 cx.subscribe(&store, |_, _, event, cx| {
-                    if *event == StoreEvent::Wallpaper {
+                    if matches!(event, StoreEvent::Wallpaper | StoreEvent::Drawer | StoreEvent::Palette) {
                         cx.notify();
                     }
                 }),
@@ -187,7 +189,7 @@ impl Wallpaper {
 
     /// The Windows wallpaper under a scrim of the theme's sky: an even veil whose strength follows the picture's
     /// brightness, deepened behind the menu bar and the dock so their text reads on any picture.
-    fn picture(t: &Theme, picture: &crate::wallpaper::Picture) -> gpui::Div {
+    fn picture(t: &Theme, picture: &crate::wallpaper::Picture, overlay: bool) -> gpui::Div {
         use gpui::StyledImage as _;
         let veil = hsla(t.color.wallpaper_top);
         div()
@@ -195,11 +197,15 @@ impl Wallpaper {
             .relative()
             .bg(veil)
             .child(
-                gpui::img(gpui::ImageSource::Render(picture.image.clone()))
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .object_fit(gpui::ObjectFit::Cover),
+                gpui::img(gpui::ImageSource::Render(if overlay {
+                    picture.blurred.clone()
+                } else {
+                    picture.image.clone()
+                }))
+                .absolute()
+                .inset_0()
+                .size_full()
+                .object_fit(gpui::ObjectFit::Cover),
             )
             .child(div().absolute().inset_0().bg(veil.opacity(picture.scrim)))
             .child(div().absolute().top_0().left_0().right_0().h(gpui::relative(0.28)).bg(linear_gradient(
@@ -242,7 +248,12 @@ impl Render for Wallpaper {
         }
         self.live.release(window);
         if let Some(picture) = self.store.read(cx).wallpaper.as_ref() {
-            return Self::picture(&t, picture).into_any_element();
+            return Self::picture(
+                &t,
+                picture,
+                self.store.read(cx).drawer.is_some() || self.store.read(cx).palette_open,
+            )
+            .into_any_element();
         }
         use gpui::StyledImage as _;
         let star = hsla(t.color.star);
@@ -576,6 +587,7 @@ impl Render for HomeView {
                     // Escape with nothing left open hands the foreground back to the app Quick Access came from.
                     if store.drawer.is_some() {
                         store.set_drawer(false, cx);
+                        store.return_to_summoner();
                     } else if store.editing_widgets {
                         store.set_editing_widgets(false, cx);
                     } else {

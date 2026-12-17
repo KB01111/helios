@@ -684,6 +684,11 @@ impl Render for TopBar {
         let status = self.status(cx).into_any_element();
         let divider = || div().flex_none().w(px(1.)).h(px(14.)).bg(hsla(t.color.hairline));
         let right = div()
+            .bg(crate::theme::plane(&t, hsla(t.color.glass_base), 0.64))
+            .border_1()
+            .border_color(hsla(t.color.catchlight))
+            .rounded(px(t.metrics.control_radius))
+            .shadow(glass_shadow(&t))
             .flex()
             .items_center()
             .gap(px(6.))
@@ -770,6 +775,11 @@ impl Render for TopBar {
                 )
             });
         let left = div()
+            .bg(crate::theme::plane(&t, hsla(t.color.glass_base), 0.64))
+            .border_1()
+            .border_color(hsla(t.color.catchlight))
+            .rounded(px(t.metrics.control_radius))
+            .shadow(glass_shadow(&t))
             .flex()
             .items_center()
             .gap(px(8.))
@@ -792,7 +802,7 @@ impl Render for TopBar {
                 .h_full()
                 .px(px(10.))
                 .rounded(px(t.metrics.top_bar_height / 2.))
-                .bg(hsla(t.color.glass_elevated))
+                .bg(crate::theme::plane(&t, hsla(t.color.glass_elevated), 0.66))
                 .border_1()
                 .border_color(hsla(t.color.hairline))
                 .shadow(glass_shadow(&t))

@@ -1335,6 +1335,16 @@ impl App {
     fn tell_tabs(&self) {
         let has = |id| self.panels.iter().any(|p| p.id() == id);
         crate::shelf::drop::set_tabs(has(PanelId::Shelf), has(PanelId::Tools));
+        if crate::helios::HELIOS {
+            // The desktop checks this versioned capability before it consumes a shortcut.
+            let flags = 2usize | usize::from(has(PanelId::Clipboard));
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::SetPropW(
+                    self.hwnd(), windows::core::w!("Helios.Island.Actions.v1"),
+                    Some(windows::Win32::Foundation::HANDLE(flags as *mut _)),
+                );
+            }
+        }
     }
 
     /// Foreground hooks run only when something depends on them.
@@ -1690,6 +1700,20 @@ impl App {
             WM_TIMER if wparam.0 == TIMER_PREVIEW => {
                 if let Some(p) = &mut self.preview {
                     p.on_timer();
+                }
+                Some(LRESULT(0))
+            }
+            0x8048 if crate::helios::HELIOS => {
+                match wparam.0 {
+                    1 if self.picker.is_none() => {
+                        if self.size == SizeClass::Expanded && self.panels[self.active].id() == PanelId::Clipboard {
+                            self.collapse();
+                        } else {
+                            self.show_tab(PanelId::Clipboard);
+                        }
+                    }
+                    2 => self.take_shot(false),
+                    _ => {}
                 }
                 Some(LRESULT(0))
             }

@@ -571,12 +571,18 @@ mod imp {
             if at.is_none() {
                 let _ = GetCursorPos(&mut point);
             }
+            let window = HWND(handle(item.hwnd) as *mut c_void);
+            let mut pid = 0;
+            if GetWindowThreadProcessId(window, Some(&mut pid)) == 0 || pid != item.process {
+                return;
+            }
             if click != Click::Hover && item.process != 0 {
                 let _ = AllowSetForegroundWindow(item.process);
             }
-            let window = HWND(handle(item.hwnd) as *mut c_void);
             for (wparam, lparam) in callback_messages(item.version, item.id, click, point.x, point.y) {
-                let _ = SendNotifyMessageW(window, item.callback, WPARAM(wparam), LPARAM(lparam));
+                if PostMessageW(Some(window), item.callback, WPARAM(wparam), LPARAM(lparam)).is_err() {
+                    let _ = SendNotifyMessageW(window, item.callback, WPARAM(wparam), LPARAM(lparam));
+                }
             }
         }
     }
@@ -1176,6 +1182,64 @@ mod tests {
         assert_eq!(message.version, 4);
         assert_eq!(message.guid, 0x1234_5678_1234_5678_0102_0304_0506_0708);
         assert_eq!(message.key(), TrayKey::Guid(0x1234_5678_1234_5678_0102_0304_0506_0708));
+    }
+
+    #[test]
+    fn native_callbacks_reach_the_application_queue_in_order() {
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        use windows::core::w;
+        // SAFETY: private invisible window, read only its test messages.
+        unsafe {
+            let h = CreateWindowExW(
+                WS_EX_NOACTIVATE,
+                w!("STATIC"),
+                w!("tray fixture"),
+                WS_POPUP,
+                0,
+                0,
+                10,
+                10,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let raw = h.0 as u32;
+            let mut item = TrayItem {
+                key: TrayKey::Window(raw, 1),
+                hwnd: raw,
+                id: 1,
+                callback: WM_APP + 88,
+                version: 4,
+                tip: String::new(),
+                icon: None,
+                hidden: false,
+                process: std::process::id(),
+                exe: None,
+                promoted: false,
+            };
+            let read = || {
+                let mut m = MSG::default();
+                PeekMessageW(&mut m, Some(h), WM_APP + 88, WM_APP + 88, PM_REMOVE)
+                    .as_bool()
+                    .then_some((m.wParam.0, m.lParam.0))
+            };
+            for version in [0, 3, 4] {
+                item.version = version;
+                for click in [Click::Left, Click::Right] {
+                    activate(&item, click, Some((-50, 24)));
+                    for expected in callback_messages(version, 1, click, -50, 24) {
+                        assert_eq!(read(), Some(expected));
+                    }
+                    assert_eq!(read(), None);
+                }
+            }
+            item.process += 1;
+            activate(&item, Click::Left, None);
+            assert_eq!(read(), None);
+            DestroyWindow(h).unwrap();
+        }
     }
 
     #[test]

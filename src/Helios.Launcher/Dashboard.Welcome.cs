@@ -65,7 +65,7 @@ public sealed partial class Dashboard
         {
             case WelcomeStep.Keys:
                 ShowPowerCard("Welcome to Helios",
-                    "The bar, the desktop, your games and the Control Center are one shell. These open almost everything:",
+                    "Seeing duplicate alerts? In Windows Settings > System > Notifications, choose the app and turn off Show notification banners. Keep notifications in Notification Center enabled.",
                     [
                         new("", "Next: pick a bar", () => ShowWelcome(WelcomeStep.Bar), Accent: true),
                         new("", "Skip", () => ClosePowerMenu(), Cue: MenuCue.Back),

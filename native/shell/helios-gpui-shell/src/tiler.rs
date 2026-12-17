@@ -306,6 +306,32 @@ impl Tiler {
         }
     }
 
+    /// Resume the workspace tree and reconcile windows closed or opened while it slept.
+    pub fn resume_workspace(&mut self, desk: &mut impl Desk, gaps: &str) {
+        self.dragging = None;
+        self.drag_target = None;
+        self.cues.push(Cue::Clear);
+        if !self.active {
+            self.enable(desk);
+            return;
+        }
+        self.set_gaps(gaps, desk);
+        let stale: Vec<_> = self
+            .spaces
+            .values()
+            .flat_map(|space| space.tiles.windows().iter().copied())
+            .filter(|w| desk.candidate(*w).is_none_or(|c| !policy::should_tile(&c)))
+            .collect();
+        for w in stale {
+            self.handle(Event::Gone(w), desk);
+        }
+        self.handle(Event::DisplaysChanged, desk);
+        for w in desk.windows() {
+            self.handle(Event::Shown(w), desk);
+        }
+        self.arrange(desk);
+    }
+
     /// Starts tiling: takes in every window that should tile, the frontmost focused, and lays out each display.
     pub fn enable(&mut self, desk: &mut impl Desk) {
         if self.active {
@@ -1313,6 +1339,22 @@ mod tests {
         tiler.disable(&mut desk);
         assert!(desk.remaximized.is_empty());
         assert_eq!(desk.frame_of(1), before);
+    }
+
+    #[test]
+    fn resume_preserves_the_workspace_layout_and_adopts_new_windows() {
+        let mut desk = FakeDesk::new();
+        desk.open(1, "a.exe");
+        desk.open(2, "b.exe");
+        let mut work = tiler();
+        work.enable(&mut desk);
+        work.verify(&mut desk);
+        let before = (desk.frame_of(1), desk.frame_of(2));
+        work.resume_workspace(&mut desk, "none");
+        assert_eq!((desk.frame_of(1), desk.frame_of(2)), before);
+        desk.open(3, "c.exe");
+        work.resume_workspace(&mut desk, "none");
+        assert!(work.tiled(3));
     }
 
     #[test]
