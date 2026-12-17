@@ -705,8 +705,11 @@ impl Session {
     }
 
     fn stop(&mut self) {
-        self.desk.recording = Some(Vec::new());
         self.retired.extend(self.layouts.drain().map(|(_, tree)| tree));
+        // Bring inactive workspaces' parked windows back before tiling stops.
+        self.restoring.extend(self.parked.drain().map(|(w, _)| (w, self.desk.own_pid)));
+        self.restore_windows();
+        self.desk.recording = Some(Vec::new());
         self.release_retired();
         self.tiler.disable(&mut self.desk);
         self.settle_restores();

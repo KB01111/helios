@@ -1517,7 +1517,8 @@ impl Store {
                 }
                 if store.workspaces != workspaces {
                     let was_available = store.active_workspace().is_some();
-                    if store.workspaces.iter().any(|old| !workspaces.iter().any(|new| new.id == old.id))
+                    if store.takeover_phase == crate::takeover::Phase::Active
+                        && store.workspaces.iter().any(|old| !workspaces.iter().any(|new| new.id == old.id))
                         && let Some(tiler) = &store.tiler
                     {
                         tiler.send(crate::tiler_win32::Request::ReleaseWindows);
