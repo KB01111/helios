@@ -11,6 +11,7 @@ mod control_center;
 mod desktop;
 mod dock;
 mod dock_preview;
+mod files;
 mod live;
 mod media;
 mod notifications;
@@ -301,6 +302,7 @@ pub struct HomeView {
     wallpaper: Entity<Wallpaper>,
     top_bar: Entity<top_bar::TopBar>,
     grid: Entity<apps::AppGrid>,
+    files: Option<Entity<files::Files>>,
     plugin_cards: Entity<plugin_surface::PluginSurface>,
     widgets: Entity<desktop::DesktopCanvas>,
     dock: Entity<dock::Dock>,
@@ -334,6 +336,9 @@ impl HomeView {
             cx.subscribe_in(&store, window, |this, _, event, window, cx| match event {
                 StoreEvent::Drawer | StoreEvent::Palette => {
                     this.desktop_menu = None;
+                    if let Some(files) = &this.files {
+                        files.update(cx, |files, cx| files.dismiss_menu(window, cx));
+                    }
                     let store = this.store.read(cx);
                     let palette = this.palette.read(cx).focus_handle(cx);
                     let drawer = this.drawer.read(cx).focus_handle(cx);
@@ -362,6 +367,9 @@ impl HomeView {
                 | StoreEvent::ShortcutVisibility
                 | StoreEvent::Workspace
                 | StoreEvent::WorkspaceAvailability => {
+                    if this.files.is_some() {
+                        this.close_files(window, cx);
+                    }
                     let grid = this.grid.read(cx).focus_handle(cx);
                     if this.store.read(cx).show_grid() {
                         if *event == StoreEvent::ShortcutVisibility {
@@ -389,6 +397,7 @@ impl HomeView {
                     window.minimize_window();
                 }
                 StoreEvent::ResetView => {
+                    this.close_files(window, cx);
                     if let Some(menu) = this.desktop_menu.take() {
                         menu.state.restore_focus(window, cx);
                     }
@@ -447,6 +456,7 @@ impl HomeView {
             desktop_menu: None,
             plugin_cards: cx.new(|cx| plugin_surface::PluginSurface::workspace(store.clone(), cx)),
             grid,
+            files: None,
             store,
             focus,
             _subscriptions: subscriptions,
@@ -557,7 +567,11 @@ impl Render for HomeView {
                     store.set_palette(open, cx);
                 });
             }))
-            .on_action(cx.listener(|this, _: &CloseOverlay, _, cx| {
+            .on_action(cx.listener(move |this, _: &CloseOverlay, window, cx| {
+                if this.files.is_some() && !drawer_open && !palette_open && !this.store.read(cx).editing_widgets {
+                    this.close_files(window, cx);
+                    return;
+                }
                 this.store.update(cx, |store, cx| {
                     // Escape with nothing left open hands the foreground back to the app Quick Access came from.
                     if store.drawer.is_some() {
@@ -612,16 +626,22 @@ impl Render for HomeView {
                                     .min_h_0()
                                     .flex()
                                     .flex_col()
-                                    .when_some(places, |column, labels| column.child(self.places(&t, labels, cx)))
-                                    // The active workspace's plugin cards, above its apps.
-                                    .child(self.plugin_cards.clone())
-                                    .when(show_grid, |column| {
-                                        column.child(
-                                            div()
-                                                .flex_1()
-                                                .min_h_0()
-                                                .child(AnyView::from(self.grid.clone()).cached(full())),
-                                        )
+                                    .when_some(self.files.clone(), |column, files| column.child(files))
+                                    .when(self.files.is_none(), |column| {
+                                        column
+                                            .when_some(places, |column, labels| {
+                                                column.child(self.places(&t, labels, cx))
+                                            })
+                                            // The active workspace's plugin cards, above its apps.
+                                            .child(self.plugin_cards.clone())
+                                            .when(show_grid, |column| {
+                                                column.child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_h_0()
+                                                        .child(AnyView::from(self.grid.clone()).cached(full())),
+                                                )
+                                            })
                                     }),
                             )
                             .when(!collapsed, |row| {

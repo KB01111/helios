@@ -23,6 +23,7 @@ use crate::glide::Glide;
 use crate::pixelperch::{self, Shape};
 use crate::quick::{self, Battery};
 use crate::store::{Store, StoreEvent};
+use crate::takeover::Phase;
 use crate::theme::{ThemeGlobal, floating_theme, glass_shadow, glyph, hsla, icon, mono};
 use crate::win32;
 
@@ -32,6 +33,42 @@ const SLIDE: Duration = Duration::from_millis(180);
 const MODES: [(ShellMode, &str); 3] =
     [(ShellMode::Work, "Work"), (ShellMode::Play, "Play"), (ShellMode::Games, "Games")];
 
+/// Allocate the controls in priority order, reserving room for the center island and mode tabs.
+#[derive(Debug, PartialEq, Eq)]
+struct BarTools {
+    windows: bool,
+    search: bool,
+    count: bool,
+    label: bool,
+}
+
+fn bar_tools(wing: f32, label_size: f32) -> BarTools {
+    let extra = (label_size - 12.).max(0.);
+    BarTools {
+        windows: wing >= 302.,
+        search: wing >= 342.,
+        count: wing >= 378. + 2. * extra,
+        label: wing >= 450. + 8. * extra,
+    }
+}
+
+/// Never present a pending or failed guard request as an active replacement.
+fn taskbar_action(phase: &Phase, requested: bool, windowed: bool) -> (&'static str, bool) {
+    match phase {
+        Phase::Preparing => ("Replacing Windows taskbar…", false),
+        Phase::Restoring => ("Restoring Windows taskbar…", false),
+        Phase::Active => ("Bring back the Windows taskbar", true),
+        Phase::Blocked(_) if requested => ("Taskbar unavailable · Cancel replacement", true),
+        _ if requested => ("Disable taskbar replacement in full screen", true),
+        _ if windowed => ("Replace the Windows taskbar in full screen", true),
+        _ => ("Replace the Windows taskbar", true),
+    }
+}
+
+fn volume_status(change: quick::VolumeChange) -> (u8, bool) {
+    ((change.volume.clamp(0., 1.) * 100.).round() as u8, change.muted)
+}
+
 fn index_of(mode: ShellMode) -> usize {
     MODES.iter().position(|(m, _)| *m == mode).unwrap_or(0)
 }
@@ -39,6 +76,7 @@ fn index_of(mode: ShellMode) -> usize {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BarMenu {
     Helios,
+    Windows,
     Power,
 }
 
@@ -58,6 +96,10 @@ pub struct TopBar {
     date: SharedString,
     twenty_four_hour: bool,
     battery: Option<Battery>,
+    volume: Option<(u8, bool)>,
+    window_count: usize,
+    // Preserve row identity while navigating the menu, even if the foreground (and hence Z order) changes.
+    window_snapshot: Vec<win32::TaskWindow>,
     menu: Option<(MenuState, BarMenu)>,
     /// When a bar menu last closed: a click on its trigger that closed it as an outside click must not reopen it.
     menu_closed: Option<(Instant, BarMenu)>,
@@ -79,9 +121,27 @@ impl TopBar {
                     this.indicator.retarget(target, SLIDE, win32::animations_enabled(), Instant::now());
                     cx.notify();
                 }
-                StoreEvent::Drawer if store.read(cx).drawer.is_some() && this.menu.take().is_some() => cx.notify(),
+                StoreEvent::Drawer | StoreEvent::Palette | StoreEvent::ResetView if this.menu.take().is_some() => {
+                    this.window_snapshot.clear();
+                    cx.notify();
+                }
+                StoreEvent::Running => {
+                    let count = store.read(cx).windows().len();
+                    if count != this.window_count {
+                        this.window_count = count;
+                        cx.notify();
+                    }
+                }
+                StoreEvent::Volume => {
+                    let next = store.read(cx).last_volume.map(volume_status);
+                    if next != this.volume {
+                        this.volume = next;
+                        cx.notify();
+                    }
+                }
                 StoreEvent::Windowed | StoreEvent::Telemetry | StoreEvent::Hub => cx.notify(),
-                StoreEvent::Workspace
+                StoreEvent::Takeover
+                | StoreEvent::Workspace
                 | StoreEvent::WorkspaceAvailability
                 | StoreEvent::Widgets
                 | StoreEvent::WidgetVisibility
@@ -129,6 +189,9 @@ impl TopBar {
             bell: cx.new(|cx| NotificationBell::new(store.clone(), cx)),
             plugins: cx.new(|cx| PluginSurface::bar(store.clone(), cx)),
             control_center_trigger,
+            volume: store.read(cx).last_volume.map(volume_status),
+            window_count: store.read(cx).windows().len(),
+            window_snapshot: Vec::new(),
             mode_focus: std::array::from_fn(|_| cx.focus_handle()),
             store,
             indicator: Glide::at(from_index as f32, Instant::now()),
@@ -146,6 +209,7 @@ impl TopBar {
     fn toggle_menu(&mut self, kind: BarMenu, from_mouse: bool, window: &mut Window, cx: &mut Context<Self>) {
         let now = Instant::now();
         if let Some((menu, open_kind)) = self.menu.take() {
+            self.window_snapshot.clear();
             self.menu_closed = Some((now, open_kind));
             menu.restore_focus(window, cx);
             if open_kind == kind {
@@ -156,6 +220,10 @@ impl TopBar {
             return;
         }
         let t = floating_theme(cx);
+        if kind == BarMenu::Windows {
+            self.store.update(cx, |store, cx| store.refresh_windows_now(cx));
+            self.window_snapshot = self.store.read(cx).windows().to_vec();
+        }
         let at = bar_menu_anchor(kind, &t.metrics, window.viewport_size().width);
         self.menu = Some((MenuState::open(at, window, cx), kind));
         cx.notify();
@@ -163,6 +231,7 @@ impl TopBar {
 
     fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((menu, kind)) = self.menu.take() {
+            self.window_snapshot.clear();
             self.menu_closed = Some((Instant::now(), kind));
             menu.restore_focus(window, cx);
             cx.notify();
@@ -202,6 +271,7 @@ impl TopBar {
                 .border_1()
                 .border_color(gpui::transparent_black())
                 .focus_visible(|s| s.rounded(px(13.)).border_color(focus_ring))
+                .when(active, |s| s.rounded(px(13.)).bg(hsla(t.color.accent).opacity(0.14)))
                 .w(px(SEGMENT_WIDTH))
                 .h(px(30.))
                 .flex()
@@ -285,15 +355,21 @@ impl TopBar {
         let t = floating_theme(cx);
         let open = self.control_center.read(cx).is_open();
         let tint = hsla(t.color.text_body);
+        let sound = match self.volume {
+            Some((_, true)) => "Muted".to_string(),
+            Some((percent, false)) => format!("Volume {percent}%"),
+            None => "Sound".to_string(),
+        };
+        let details = match self.battery {
+            Some(battery) if battery.charging => format!("{sound}, battery {}% charging", battery.percent),
+            Some(battery) => format!("{sound}, battery {}%", battery.percent),
+            None => sound,
+        };
         div()
             .id("control-center-trigger")
             .role(Role::Button)
             .aria_label("Control Center")
-            .aria_description(match self.battery {
-                Some(battery) if battery.charging => format!("Wi-Fi, sound and battery, {}% charging", battery.percent),
-                Some(battery) => format!("Wi-Fi, sound and battery, {}%", battery.percent),
-                None => "Wi-Fi, sound and brightness".to_string(),
-            })
+            .aria_description(format!("Network, {details}"))
             // Would also name the Control Center with aria-controls, which gpui-fast 0.1.20 lacks (see gpui-shell.md).
             .aria_expanded(open)
             .track_focus(&self.control_center_trigger)
@@ -310,13 +386,17 @@ impl TopBar {
             .when(open, |this| this.bg(hsla(t.color.accent).opacity(0.22)))
             .when(!open, |this| this.hover(|s| s.bg(hsla(t.color.text_primary).opacity(0.08))))
             .cursor_pointer()
-            .tooltip(tooltip("Control Center"))
+            .tooltip(tooltip(format!("Control Center · {details}")))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(cx.listener(|this, _, window, cx| {
                 this.control_center.update(cx, |center, cx| center.toggle(window, cx));
             }))
             .child(icon(glyph::WIFI, 17., tint))
-            .child(icon(glyph::VOLUME, 17., tint))
+            .child(if matches!(self.volume, Some((_, true))) {
+                icon(glyph::MUTED, 17., hsla(t.color.warn))
+            } else {
+                icon(glyph::VOLUME, 17., tint)
+            })
             .children(self.battery.map(|battery| {
                 div()
                     .flex()
@@ -417,6 +497,34 @@ impl TopBar {
                         move |_, cx| shortcuts.update(cx, |store, cx| store.toggle_work_shortcuts(cx)),
                     ));
                 }
+                let taskbar = store.clone();
+                let requested = state.replace_taskbar;
+                let (title, enabled) = taskbar_action(&store.read(cx).takeover_phase, requested, windowed);
+                items.push(
+                    MenuItem::new(title, move |window, cx| {
+                        taskbar.update(cx, |s, cx| {
+                            // Recovery can change the preference while the menu is open.
+                            if s.state.replace_taskbar == requested {
+                                s.toggle_replace_taskbar(window.scale_factor(), cx);
+                            }
+                        });
+                    })
+                    .enabled(enabled)
+                    .with_icon(glyph::MONITOR),
+                );
+                if store.read(cx).takeover_phase == Phase::Active {
+                    let peek = store.clone();
+                    items.push(
+                        MenuItem::new("Show Windows taskbar temporarily", move |_, cx| {
+                            peek.update(cx, |s, _| {
+                                if s.peek_taskbar() {
+                                    s.clear_summoner();
+                                }
+                            });
+                        })
+                        .with_icon(glyph::TRAY),
+                    );
+                }
                 let collapsed = store.read(cx).widgets_collapsed;
                 let editing = store.read(cx).editing_widgets;
                 let widgets = store.clone();
@@ -477,6 +585,45 @@ impl TopBar {
                 ]);
                 items
             }
+            BarMenu::Windows => {
+                let mut items = Vec::new();
+                for task in self.window_snapshot.iter().cloned() {
+                    let store = store.clone();
+                    let title =
+                        if task.minimized { format!("{} · minimized", task.title) } else { task.title.clone() };
+                    items.push(
+                        MenuItem::new(title, move |_, cx| {
+                            store.update(cx, |store, cx| {
+                                if !store.focus_window(&task) {
+                                    store.notice = Some(format!(
+                                        "Could not switch to {}. The window may have closed.",
+                                        task.title
+                                    ));
+                                    store.refresh_windows(cx);
+                                    cx.emit(StoreEvent::Hub);
+                                }
+                            });
+                        })
+                        .with_icon(glyph::MONITOR),
+                    );
+                }
+                if items.is_empty() {
+                    items.push(MenuItem::new("No open windows", |_, _| {}).enabled(false));
+                }
+                for (title, target, symbol) in [
+                    ("File Explorer", "shell:MyComputerFolder", glyph::EXPLORER),
+                    ("Task Manager", "taskmgr.exe", glyph::PULSE),
+                ] {
+                    let store = store.clone();
+                    items.push(
+                        MenuItem::new(title, move |_, cx| {
+                            super::places::open(&store, title, target, cx);
+                        })
+                        .with_icon(symbol),
+                    );
+                }
+                items
+            }
             BarMenu::Power => {
                 let display = store.clone();
                 let back = store.clone();
@@ -517,6 +664,7 @@ impl Render for TopBar {
             let label = match kind {
                 BarMenu::Helios => "Helios",
                 BarMenu::Power => "Power",
+                BarMenu::Windows => "Open windows",
             };
             render_menu(&t, "bar-menu", label, menu, items, window, move |window, cx| {
                 let _ = entity.update(cx, |this, cx| this.close_menu(window, cx));
@@ -583,8 +731,52 @@ impl Render for TopBar {
             .child(status)
             .child(divider())
             .child(power);
-        let left = div().flex().items_center().gap(px(10.)).child(helios).child(modes);
         let look = pixelperch::active(cx);
+        let center_width = look.as_ref().map_or(300., |look| pixelperch::island_room(&look.island));
+        let wing = (f32::from(window.viewport_size().width) - center_width) / 2. - t.metrics.margin_x;
+        let tools = bar_tools(wing, t.type_scale.label);
+        let search = div()
+            .id("bar-search")
+            .role(Role::Button)
+            .aria_label("Quick Access")
+            .tab_index(0)
+            .h(px(30.))
+            .px(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .border_1()
+            .border_color(hsla(t.color.hairline))
+            .bg(hsla(t.color.glass_base))
+            .rounded(px(13.))
+            .focus_visible(|s| s.border_color(hsla(t.color.accent_bright)))
+            .cursor_pointer()
+            .hover(|s| s.bg(hsla(t.color.text_primary).opacity(0.08)))
+            .tooltip(tooltip("Quick Access"))
+            .on_click(cx.listener(|this, _, _, cx| this.store.update(cx, |s, cx| s.set_palette(true, cx))))
+            .child(icon(glyph::SEARCH, 16., hsla(t.color.text_body)))
+            .when(tools.label, |s| s.px(px(12.)).text_size(px(t.type_scale.label)).child("Search"));
+        let windows = self
+            .bar_button(&t, "bar-windows", "Open windows", BarMenu::Windows, cx)
+            .gap(px(6.))
+            .child(icon(glyph::TILING, 16., hsla(t.color.text_body)))
+            .aria_description(format!("{} open windows, File Explorer and Task Manager", self.window_count))
+            .when(tools.count, |s| {
+                s.child(
+                    mono(&t)
+                        .text_size(px(t.type_scale.label))
+                        .text_color(hsla(t.color.text_primary))
+                        .child(if self.window_count > 99 { "99+".into() } else { self.window_count.to_string() }),
+                )
+            });
+        let left = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(helios)
+            .child(modes)
+            .when(tools.windows, |s| s.child(divider()).child(windows))
+            .when(tools.search, |s| s.child(search));
         let top = match &look {
             Some(look) if look.island.shape == Shape::Floating => look.island.top,
             Some(_) => 0.,
@@ -642,6 +834,7 @@ fn bar_menu_anchor(
     let y = px(metrics.top_bar_height + 6.);
     let x = match kind {
         BarMenu::Helios => px(metrics.margin_x),
+        BarMenu::Windows => px(metrics.margin_x + 3. * SEGMENT_WIDTH + 56.),
         BarMenu::Power => (viewport_width - px(metrics.margin_x)).max(px(0.)),
     };
     gpui::point(x, y)
@@ -650,6 +843,33 @@ fn bar_menu_anchor(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tools_keep_the_island_clear_and_collapse_labels_first() {
+        assert_eq!(bar_tools(290., 12.), BarTools { windows: false, search: false, count: false, label: false });
+        assert_eq!(bar_tools(320., 12.), BarTools { windows: true, search: false, count: false, label: false });
+        assert_eq!(bar_tools(365., 12.), BarTools { windows: true, search: true, count: false, label: false });
+        assert_eq!(bar_tools(470., 12.), BarTools { windows: true, search: true, count: true, label: true });
+        assert!(!bar_tools(470., 18.).label);
+    }
+
+    #[test]
+    fn taskbar_menu_distinguishes_requested_from_confirmed_and_transitional_states() {
+        assert_eq!(taskbar_action(&Phase::Active, true, false), ("Bring back the Windows taskbar", true));
+        assert_eq!(taskbar_action(&Phase::Off, false, false), ("Replace the Windows taskbar", true));
+        assert!(taskbar_action(&Phase::Off, true, true).0.starts_with("Disable"));
+        assert!(taskbar_action(&Phase::Off, false, true).0.ends_with("in full screen"));
+        assert!(!taskbar_action(&Phase::Preparing, true, false).1);
+        assert!(!taskbar_action(&Phase::Restoring, false, false).1);
+        assert!(taskbar_action(&Phase::Blocked("busy".into()), true, false).0.contains("unavailable"));
+    }
+
+    #[test]
+    fn muted_is_distinct_from_zero_volume() {
+        let reading = quick::VolumeChange { volume: 0., muted: false, from_helios: false };
+        assert_eq!(volume_status(reading), (0, false));
+        assert_eq!(volume_status(quick::VolumeChange { volume: 0.428, muted: true, ..reading }), (43, true));
+    }
 
     #[test]
     fn bar_menu_reopen_guard_only_blocks_same_button_mouse_bounce() {

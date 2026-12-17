@@ -16,6 +16,17 @@ taskbar and work area were looked at, not only the log.
 
 ## 1. Hub closed
 
+- [ ] Open **Files** from the desktop and from **Shift+F10** with places hidden. Check Desktop, Documents and
+      Downloads against the user's configured folders. Open a nested folder, filter by name, copy the selected
+      path with **Ctrl+C** and with the context menu, then open a file. Verify **F5**, **Backspace**, **Esc**,
+      keyboard focus after Quick Access, and the partial-list notice and Explorer link in a folder with over 200 entries.
+- [ ] With several windows open, including two from one app, use **Open windows** to restore a minimized one.
+      Close a window while the list is open and verify the highlighted target never silently changes. Check
+      File Explorer, Task Manager and Search, then mute and switch audio devices and check the bar and volume OSD.
+- [ ] From a window, enable taskbar replacement in the Helios menu. Confirm Windows keeps its taskbar until
+      full screen. Press **F11**, check **Show Windows taskbar temporarily**, then **Bring back the Windows taskbar**.
+      Confirm the actual work area and tray are restored while Helios stays open. Repeat with the guard unavailable
+      and verify Helios never reports an active replacement. Re-enable replacement for recovery checks.
 - [ ] With Desktop Alt+Tab on, open three real apps. A quick Alt+Tab switches to the previous window immediately.
       Hold Alt and cycle with Tab and Shift+Tab on the active display, then select with Alt-up and Enter in separate
       attempts. Esc keeps the starting app focused. A fresh chord reopens immediately. Close a highlighted window

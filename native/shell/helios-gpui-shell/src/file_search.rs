@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-/// The most folder entries read for one path query.
+/// The most raw folder entries considered for results, before one lookahead.
 const MAX_ENTRIES: usize = 200;
 
 /// One file or folder found.
@@ -76,32 +76,66 @@ pub fn split(path: &str) -> (PathBuf, String) {
 }
 
 /// The entries of the folder a typed path names that match its last part (case-insensitive substring), folders
-/// first. Hidden and system entries are left out.
+/// first. Hidden and system entries are left out. A directory read error returns no completions.
 pub fn list(path: &str) -> Vec<Found> {
     let (folder, filter) = split(path);
     let filter = filter.to_lowercase();
-    let Ok(entries) = std::fs::read_dir(&folder) else { return Vec::new() };
-    let mut found: Vec<Found> = entries
-        .take(MAX_ENTRIES)
-        .filter_map(Result::ok)
-        .filter(|entry| !hidden(entry))
-        // Dotfiles (tool settings) crowd a home folder; they show once the filter asks for them.
-        .filter(|entry| filter.starts_with('.') || !entry.file_name().to_string_lossy().starts_with('.'))
-        .filter(|entry| filter.is_empty() || entry.file_name().to_string_lossy().to_lowercase().contains(&filter))
-        .map(|entry| Found { folder: entry.file_type().is_ok_and(|t| t.is_dir()), path: entry.path() })
-        .collect();
+    scan_folder(&folder, Some(&filter)).map(|listing| listing.items).unwrap_or_default()
+}
+
+#[derive(Debug)]
+pub struct Listing {
+    pub items: Vec<Found>,
+    pub truncated: bool,
+}
+
+/// A bounded snapshot for the Files view, including dotfiles that its filter can reveal.
+pub fn read_folder(folder: &Path) -> std::io::Result<Listing> {
+    scan_folder(folder, None)
+}
+
+fn scan_folder(folder: &Path, filter: Option<&str>) -> std::io::Result<Listing> {
+    let (mut found, truncated) = bounded_entries(std::fs::read_dir(folder)?, |entry| {
+        if hidden(&entry, filter.is_some()) {
+            return None;
+        }
+        if let Some(filter) = filter {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if (name.starts_with('.') && !filter.starts_with('.'))
+                || (!filter.is_empty() && !name.to_lowercase().contains(filter))
+            {
+                return None;
+            }
+        }
+        // Keep the original OS path even when its display name is lossy.
+        Some(Found { folder: entry.file_type().is_ok_and(|t| t.is_dir()), path: entry.path() })
+    })?;
+    let filter = filter.unwrap_or_default();
     found.sort_by(|a, b| {
-        let starts = |f: &Found| !filter.is_empty() && f.name().to_lowercase().starts_with(&filter);
+        let starts = |f: &Found| !filter.is_empty() && f.name().to_lowercase().starts_with(filter);
         b.folder
             .cmp(&a.folder)
             .then(starts(b).cmp(&starts(a)))
             .then_with(|| a.name().to_lowercase().cmp(&b.name().to_lowercase()))
     });
-    found
+    Ok(Listing { items: found, truncated })
+}
+
+// Apply the cap before filtering. The one extra entry tells us if the read was truncated.
+fn bounded_entries<T>(
+    mut entries: impl Iterator<Item = std::io::Result<T>>,
+    mut include: impl FnMut(T) -> Option<Found>,
+) -> std::io::Result<(Vec<Found>, bool)> {
+    let mut found = Vec::new();
+    for entry in entries.by_ref().take(MAX_ENTRIES) {
+        found.extend(include(entry?));
+    }
+    Ok((found, entries.next().transpose()?.is_some()))
 }
 
 #[cfg(windows)]
-fn hidden(entry: &std::fs::DirEntry) -> bool {
+fn hidden(entry: &std::fs::DirEntry, _completing: bool) -> bool {
     use std::os::windows::fs::MetadataExt;
     const HIDDEN: u32 = 0x2;
     const SYSTEM: u32 = 0x4;
@@ -109,8 +143,8 @@ fn hidden(entry: &std::fs::DirEntry) -> bool {
 }
 
 #[cfg(not(windows))]
-fn hidden(entry: &std::fs::DirEntry) -> bool {
-    entry.file_name().to_string_lossy().starts_with('.')
+fn hidden(entry: &std::fs::DirEntry, completing: bool) -> bool {
+    completing && entry.file_name().to_string_lossy().starts_with('.')
 }
 
 /// The Advanced Query Syntax for files whose name contains every word of the query (not their contents or folders,
@@ -212,6 +246,42 @@ mod tests {
         let dotted: Vec<String> = list(&format!(r"{}\.ca", dir.display())).iter().map(Found::name).collect();
         assert_eq!(dotted, [".cache"]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn desktop_listing_distinguishes_empty_missing_and_truncated() {
+        let dir = std::env::temp_dir().join(format!("helios-listing-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        assert!(read_folder(&dir).unwrap().items.is_empty());
+        for i in 0..MAX_ENTRIES {
+            std::fs::write(dir.join(format!(".{i}")), []).unwrap();
+        }
+        let full = read_folder(&dir).unwrap();
+        assert_eq!(full.items.len(), MAX_ENTRIES);
+        assert!(!full.truncated);
+        std::fs::write(dir.join("extra"), []).unwrap();
+        let capped = read_folder(&dir).unwrap();
+        assert!(capped.truncated);
+        assert_eq!(capped.items.len(), MAX_ENTRIES);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(read_folder(&dir).is_err());
+    }
+
+    #[test]
+    fn bounded_read_checks_errors_through_lookahead_even_when_nothing_matches() {
+        use std::io::{Error, ErrorKind};
+
+        for fail_at in [0, MAX_ENTRIES - 1, MAX_ENTRIES, MAX_ENTRIES + 1] {
+            let entries =
+                (0..=fail_at).map(|i| if i == fail_at { Err(Error::from(ErrorKind::PermissionDenied)) } else { Ok(i) });
+            let result = bounded_entries(entries, |_| None);
+            if fail_at <= MAX_ENTRIES {
+                assert_eq!(result.unwrap_err().kind(), ErrorKind::PermissionDenied);
+            } else {
+                let (items, truncated) = result.unwrap();
+                assert!(items.is_empty() && truncated);
+            }
+        }
     }
 
     #[test]

@@ -1290,10 +1290,11 @@ impl Store {
 
     /// Follows the default speaker's volume. The OSD decides whether to show each change.
     fn watch_volume(&mut self, cx: &mut Context<Self>) {
-        let (changes, mut received) = unbounded::<VolumeChange>();
+        let (changes, mut received) = unbounded();
         self._audio_watcher = crate::quick::watch_audio(changes);
         cx.spawn(async move |this, cx| {
-            while let Some(change) = received.next().await {
+            while let Some(update) = received.next().await {
+                let Some(change) = update.current() else { continue };
                 let alive = this.update(cx, |store, cx| {
                     store.last_volume = Some(change);
                     cx.emit(StoreEvent::Volume);

@@ -43,7 +43,7 @@ impl Place {
 
 // Keep the strip in the left column. At very small sizes the menu still offers every place.
 pub(super) fn layout(width: f32, height: f32, hidden: bool) -> Option<bool> {
-    (!hidden && width >= 136. && height >= 180.).then_some(width >= 380.)
+    (!hidden && width >= 184. && height >= 180.).then_some(width >= 490.)
 }
 
 #[derive(Clone, Copy)]
@@ -94,44 +94,66 @@ impl HomeView {
 
     pub(super) fn places(&self, t: &Theme, labels: bool, cx: &Context<Self>) -> gpui::Div {
         let ring = hsla(t.color.accent_bright);
-        div().flex().flex_none().gap(px(8.)).mb(px(14.)).children(Place::ALL.map(|place| {
-            let (title, symbol, target) = place.details();
-            let store = self.store.clone();
-            chip(t)
-                .id(title)
-                .role(Role::Button)
-                .aria_label(title)
-                .tab_index(0)
-                .h(px(36.))
-                .bg(hsla(t.color.wallpaper_top).opacity(0.65))
-                .cursor_pointer()
-                .hover(chip_hover(t))
-                .focus_visible(move |s| s.border_color(ring))
-                .tooltip(tooltip(format!("Open {title}")))
-                .on_click(move |_, _, cx| open(&store, title, target, cx))
-                .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "f10" && event.keystroke.modifiers.shift {
-                        cx.stop_propagation();
-                        let size = window.viewport_size();
-                        this.open_desktop_menu(
-                            Page::Place(place),
-                            gpui::point(size.width / 2., size.height / 2.),
-                            window,
-                            cx,
-                        );
-                    }
-                }))
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                        cx.stop_propagation();
-                        window.prevent_default();
-                        this.open_desktop_menu(Page::Place(place), event.position, window, cx);
-                    }),
-                )
-                .child(icon(symbol, 17., hsla(t.color.text_primary)))
-                .when(labels, |button| button.child(title))
-        }))
+        div()
+            .flex()
+            .flex_none()
+            .gap(px(8.))
+            .mb(px(14.))
+            .child(
+                chip(t)
+                    .id("desktop-files")
+                    .role(Role::Button)
+                    .aria_label("Browse files")
+                    .tab_index(0)
+                    .h(px(36.))
+                    .cursor_pointer()
+                    .bg(hsla(t.color.accent).opacity(0.20))
+                    .border_color(hsla(t.color.accent).opacity(0.42))
+                    .hover(chip_hover(t))
+                    .focus_visible(move |s| s.border_color(ring))
+                    .tooltip(tooltip("Browse files on the desktop"))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_files(window, cx)))
+                    .child(icon(glyph::FOLDER, 17., ring))
+                    .when(labels, |button| button.child("Files")),
+            )
+            .children(Place::ALL.map(|place| {
+                let (title, symbol, target) = place.details();
+                let store = self.store.clone();
+                chip(t)
+                    .id(title)
+                    .role(Role::Button)
+                    .aria_label(title)
+                    .tab_index(0)
+                    .h(px(36.))
+                    .bg(hsla(t.color.wallpaper_top).opacity(0.65))
+                    .cursor_pointer()
+                    .hover(chip_hover(t))
+                    .focus_visible(move |s| s.border_color(ring))
+                    .tooltip(tooltip(format!("Open {title}")))
+                    .on_click(move |_, _, cx| open(&store, title, target, cx))
+                    .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "f10" && event.keystroke.modifiers.shift {
+                            cx.stop_propagation();
+                            let size = window.viewport_size();
+                            this.open_desktop_menu(
+                                Page::Place(place),
+                                gpui::point(size.width / 2., size.height / 2.),
+                                window,
+                                cx,
+                            );
+                        }
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            window.prevent_default();
+                            this.open_desktop_menu(Page::Place(place), event.position, window, cx);
+                        }),
+                    )
+                    .child(icon(symbol, 17., hsla(t.color.text_primary)))
+                    .when(labels, |button| button.child(title))
+            }))
     }
 
     pub(super) fn place_menu(&self, menu: &DesktopMenu, cx: &Context<Self>) -> (&'static str, Vec<MenuItem>) {
@@ -177,11 +199,16 @@ impl HomeView {
             items.push(visibility);
             return (name, items);
         }
+        let home = cx.entity().downgrade();
         let search = store.clone();
         let settings = store.clone();
         let mut items = vec![
             MenuItem::new("Quick Access", move |_, cx| search.update(cx, |s, cx| s.set_palette(true, cx)))
                 .with_icon(glyph::SEARCH),
+            MenuItem::new("Browse files here", move |window, cx| {
+                let _ = home.update(cx, |home, cx| home.open_files(window, cx));
+            })
+            .with_icon(glyph::FILE),
             launch("Desktop folder", "shell:Desktop").with_icon(glyph::FOLDER),
             new_folder_item(store).with_icon(glyph::ADD),
         ];
@@ -200,7 +227,7 @@ impl HomeView {
     }
 }
 
-fn open(store: &Entity<Store>, name: &str, target: &str, cx: &mut App) {
+pub(super) fn open(store: &Entity<Store>, name: &str, target: &str, cx: &mut App) {
     store.update(cx, |store, cx| {
         store.clear_summoner();
         if let Err(error) = win32::shell_open(target, None, None, None) {
@@ -253,15 +280,19 @@ fn bin_summary() -> io::Result<String> {
 }
 
 fn new_desktop_folder() -> io::Result<PathBuf> {
+    create_folder(&known_folder(&FOLDERID_Desktop)?)
+}
+
+pub(super) fn known_folder(id: &windows::core::GUID) -> io::Result<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
     // SAFETY: copy the known folder path before releasing the shell-owned allocation.
     let desktop = unsafe {
-        let path = SHGetKnownFolderPath(&FOLDERID_Desktop, KF_FLAG_DEFAULT, None).map_err(io::Error::other)?;
+        let path = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).map_err(io::Error::other)?;
         let owned = std::ffi::OsString::from_wide(path.as_wide());
         windows::Win32::System::Com::CoTaskMemFree(Some(path.0.cast()));
         PathBuf::from(owned)
     };
-    create_folder(&desktop)
+    Ok(desktop)
 }
 
 fn create_folder(parent: &Path) -> io::Result<PathBuf> {
@@ -288,8 +319,8 @@ mod tests {
 
     #[test]
     fn places_fit_or_fall_back_to_the_menu() {
-        assert_eq!(layout(480., 400., false), Some(true));
-        assert_eq!(layout(160., 400., false), Some(false));
+        assert_eq!(layout(520., 400., false), Some(true));
+        assert_eq!(layout(200., 400., false), Some(false));
         assert_eq!(layout(120., 400., false), None);
         assert_eq!(layout(480., 140., false), None);
         assert_eq!(layout(480., 400., true), None);
