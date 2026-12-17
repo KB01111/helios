@@ -988,7 +988,8 @@ fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox:
         let mut wanted = false;
         let mut owned = false;
         let mut waiting_reported = false;
-        let mut sleep: Option<Duration> = None;
+        let mut sleep: Option<Duration> =
+            session.retry.map(|(at, _)| at.saturating_duration_since(Instant::now()));
         'thread: loop {
             let handles = [mutex];
             let waits: &[HANDLE] = if wanted && !owned { &handles } else { &[] };

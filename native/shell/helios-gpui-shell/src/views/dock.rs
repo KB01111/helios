@@ -250,7 +250,11 @@ impl Render for PinGhost {
 
 impl Dock {
     pub(super) fn input_bounds(&self) -> Vec<Bounds<Pixels>> {
-        let mut bounds = vec![self.slab_bounds.bounds()];
+        let mut slab = self.slab_bounds.bounds();
+        // The rail paints zoomed artwork up to 24 DIPs above the slab.
+        slab.origin.y -= px(24.);
+        slab.size.height += px(24.);
+        let mut bounds = vec![slab];
         if let Some((menu, _)) = &self.menu {
             bounds.push(menu.scroll.bounds());
         }

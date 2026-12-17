@@ -508,6 +508,7 @@ impl App {
                 capture::save(shot, self.tx.clone());
             } else {
                 self.picker = Some(Picker::open(shot, self.hwnd(), &self.dev, &self.text, self.cfg.current.active_theme())?);
+                self.tell_tabs(false);
             }
             Ok(())
         });
@@ -521,6 +522,7 @@ impl App {
         let Some(p) = &mut self.picker else { return };
         let Some(end) = p.on_signal(s, lparam, &self.dev, &self.text, self.cfg.current.active_theme()) else { return };
         self.picker = None;
+        self.tell_tabs(!self.paused && self.presence != Presence::Hidden);
         if let Picked::Part(shot) = end {
             capture::save(shot, self.tx.clone());
         }
@@ -1336,7 +1338,7 @@ impl App {
         crate::shelf::drop::set_tabs(has(PanelId::Shelf), has(PanelId::Tools));
         if crate::helios::HELIOS {
             // The desktop checks this versioned capability before it consumes a shortcut.
-            let flags = 2usize | usize::from(visible && has(PanelId::Clipboard));
+            let flags = 2usize | usize::from(visible && self.picker.is_none() && has(PanelId::Clipboard));
             unsafe {
                 let _ = windows::Win32::UI::WindowsAndMessaging::SetPropW(
                     self.hwnd(), windows::core::w!("Helios.Island.Actions.v1"),
@@ -1713,7 +1715,8 @@ impl App {
                             self.held_until = Some(Self::now_ms() + DOCK_HOLD_MS);
                         }
                     }
-                    2 if self.shot_whole.take().is_some() => unsafe {
+                    2 if self.shot_whole == Some(false) => unsafe {
+                        self.shot_whole = None;
                         let _ = KillTimer(Some(self.hwnd()), TIMER_SHOT);
                     },
                     2 if self.picker.is_some() => self.take_shot(false),
@@ -1832,7 +1835,11 @@ impl App {
                     let _ = KillTimer(Some(self.hwnd()), TIMER_COLLAPSE);
                 }
                 self.collapse_pending = false;
-                if self.tab_drag.is_none() && !self.cursor_inside() && !self.panels[self.active].holds_open() {
+                if self.tab_drag.is_none()
+                    && !self.cursor_inside()
+                    && !held_open(self.held_until, Self::now_ms())
+                    && !self.panels[self.active].holds_open()
+                {
                     self.collapse();
                 }
                 Some(LRESULT(0))
@@ -1951,6 +1958,7 @@ impl App {
             }
             WM_DISPLAYCHANGE | WM_DPICHANGED => {
                 self.picker = None;
+                self.tell_tabs(!self.paused && self.presence != Presence::Hidden);
                 self.refresh_monitor();
                 self.on_foreground();
                 taskbar::on_displays_changed();
