@@ -12,6 +12,28 @@ struct Reveal {
     dock: Entity<Dock>,
     slide: Glide,
     closing: bool,
+    region: Vec<[i32; 4]>,
+}
+
+fn set_region(hwnd: windows::Win32::Foundation::HWND, bounds: &[[i32; 4]]) -> bool {
+    use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, RGN_OR, SetWindowRgn};
+    // SAFETY: Windows owns the combined region only after SetWindowRgn succeeds.
+    unsafe {
+        let region = CreateRectRgn(0, 0, 0, 0);
+        if region.is_invalid() {
+            return false;
+        }
+        for &[x, y, right, bottom] in bounds {
+            let part = CreateRectRgn(x, y, right, bottom);
+            let _ = CombineRgn(Some(region), Some(region), Some(part), RGN_OR);
+            let _ = DeleteObject(part.into());
+        }
+        if SetWindowRgn(hwnd, Some(region), true) == 0 {
+            let _ = DeleteObject(region.into());
+            return false;
+        }
+        true
+    }
 }
 
 impl Render for Reveal {
@@ -73,7 +95,27 @@ pub fn watch_edge(store: Entity<Store>, cx: &mut App) {
                 if let Some(handle) = popup {
                     let closed = handle
                         .update(cx, |view, window, cx| {
-                            if eligible && (touched || window.is_window_hovered()) {
+                            let Some(hwnd) = win32::hwnd_of(window) else {
+                                window.remove_window();
+                                return true;
+                            };
+                            let scale = window.scale_factor();
+                            let physical = |v: gpui::Pixels| (f32::from(v) * scale).round() as i32;
+                            let bounds: Vec<_> = view
+                                .dock
+                                .read(cx)
+                                .input_bounds()
+                                .into_iter()
+                                .map(|b| {
+                                    [physical(b.left()), physical(b.top()), physical(b.right()), physical(b.bottom())]
+                                })
+                                .collect();
+                            if bounds != view.region && set_region(hwnd, &bounds) {
+                                view.region = bounds;
+                            }
+                            // SAFETY: hit testing respects the host's native region.
+                            let inside = unsafe { WindowFromPoint(pt) == hwnd };
+                            if eligible && (touched || inside) {
                                 last_inside = now;
                             }
                             let closing = !eligible || now.duration_since(last_inside) > Duration::from_millis(300);
@@ -125,6 +167,7 @@ pub fn watch_edge(store: Entity<Store>, cx: &mut App) {
                         let height = (336. * scale) as i32;
                         if let Some(hwnd) = win32::hwnd_of(window) {
                             win32::set_no_activate(hwnd, true);
+                            set_region(hwnd, &[]);
                             // SAFETY: position only this temporary host, without stealing focus.
                             unsafe {
                                 let _ = SetWindowPos(
@@ -141,7 +184,7 @@ pub fn watch_edge(store: Entity<Store>, cx: &mut App) {
                         let dock = cx.new(|cx| Dock::new(store.clone(), window, cx));
                         let mut slide = Glide::at(0., now);
                         slide.retarget(1., Duration::from_millis(160), win32::animations_enabled(), now);
-                        cx.new(|_| Reveal { dock, slide, closing: false })
+                        cx.new(|_| Reveal { dock, slide, closing: false, region: Vec::new() })
                     })
                     .ok();
             });

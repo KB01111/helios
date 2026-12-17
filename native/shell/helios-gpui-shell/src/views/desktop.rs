@@ -429,7 +429,11 @@ impl Render for DesktopCanvas {
             (store.editing_widgets, store.widget_canvas, store.state.widgets.clone())
         };
         let mut layout = layout;
-        if !editing && crate::pixelperch::active(cx).is_some() && layout.automatic() {
+        if !editing
+            && crate::pixelperch::active(cx).is_some()
+            && (layout == crate::widget_grid::WidgetLayout::default()
+                || layout == crate::widget_grid::WidgetLayout::calm())
+        {
             layout = crate::widget_grid::WidgetLayout::calm();
             if self.store.read(cx).state.mode != ShellMode::Work {
                 for w in &mut layout.widgets {
@@ -1017,6 +1021,7 @@ impl Render for QuickLaunchWidget {
         let count = if large && !play { 12 } else { 4 };
         let mut apps = self.store.read(cx).quick_launch_apps(count);
         if play {
+            let mut seen = std::collections::HashSet::new();
             let mut running: Vec<_> = self
                 .store
                 .read(cx)
@@ -1024,9 +1029,10 @@ impl Render for QuickLaunchWidget {
                 .iter()
                 .filter(|a| !a.windows.is_empty())
                 .filter_map(|a| a.app.clone())
+                .filter(|a| seen.insert(a.id.clone()))
                 .take(count)
                 .collect();
-            apps.retain(|a| !running.iter().any(|r| r.id == a.id));
+            apps.retain(|a| seen.insert(a.id.clone()));
             running.extend(apps);
             running.truncate(count);
             apps = running;

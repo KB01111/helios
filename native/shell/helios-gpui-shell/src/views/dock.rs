@@ -213,6 +213,8 @@ impl Preview {
 pub struct Dock {
     store: Entity<Store>,
     menu: Option<(MenuState, SharedString)>,
+    slab_bounds: ScrollHandle,
+    preview_bounds: ScrollHandle,
     rail: ScrollHandle,
     app_focus: HashMap<String, FocusHandle>,
     hover: Option<Hover>,
@@ -247,6 +249,17 @@ impl Render for PinGhost {
 }
 
 impl Dock {
+    pub(super) fn input_bounds(&self) -> Vec<Bounds<Pixels>> {
+        let mut bounds = vec![self.slab_bounds.bounds()];
+        if let Some((menu, _)) = &self.menu {
+            bounds.push(menu.scroll.bounds());
+        }
+        if self.preview.is_some() {
+            bounds.push(self.preview_bounds.bounds());
+        }
+        bounds
+    }
+
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![
             cx.observe_global::<ThemeGlobal>(|this, cx| {
@@ -297,6 +310,8 @@ impl Dock {
         Self {
             store,
             menu: None,
+            slab_bounds: ScrollHandle::new(),
+            preview_bounds: ScrollHandle::new(),
             rail: ScrollHandle::new(),
             app_focus: HashMap::new(),
             hover: None,
@@ -510,6 +525,8 @@ impl Dock {
             .collect::<Vec<_>>();
         let hidden = preview.more;
         let content = div()
+            .id("dock-preview-bounds")
+            .track_scroll(&self.preview_bounds)
             .flex()
             .flex_col()
             .items_end()
@@ -1066,6 +1083,8 @@ impl Render for Dock {
         let anchored = cx.global::<ThemeGlobal>().dock.anchored;
         let radius = if anchored { PERCH_DOCK_RADIUS } else { dock_radius(&t) };
         div()
+            .id("dock-slab")
+            .track_scroll(&self.slab_bounds)
             .relative()
             .flex()
             .items_center()

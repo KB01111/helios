@@ -202,9 +202,17 @@ mod hook {
                 let swallow = STATE.with(|cell| {
                     let mut state = cell.borrow_mut();
                     let state = state.as_mut()?;
-                    if down && (event.vkCode == super::VK_LWIN || event.vkCode == super::VK_RWIN) {
+                    if down {
                         // SAFETY: reads the asynchronous key state, which already reflects every earlier event.
-                        state.detector.forget_released(|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0);
+                        let held = |vk: u32| unsafe { GetAsyncKeyState(vk as i32) } < 0;
+                        state.detector.forget_released(held);
+                        for (flag, vk) in
+                            state.actions.iter_mut().zip([0x56, 0x53]).chain(state.digits.iter_mut().zip(0x31..))
+                        {
+                            if *flag && !held(vk) {
+                                *flag = false;
+                            }
+                        }
                     }
                     // Taking the tap swallows Win's release and sends it again afterwards; when the window in front is
                     // elevated, Windows silently drops that input and Win would stay held, so Start keeps the tap there.

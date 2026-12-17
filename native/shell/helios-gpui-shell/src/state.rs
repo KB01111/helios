@@ -215,8 +215,8 @@ impl ShellState {
         workspaces.iter().find(|workspace| workspace.id == id)
     }
 
-    pub fn show_grid(&self, _workspaces: &[SharedWorkspace]) -> bool {
-        !self.hide_work_shortcuts
+    pub fn show_grid(&self, workspaces: &[SharedWorkspace]) -> bool {
+        !self.hide_work_shortcuts || self.active_workspace(workspaces).is_some()
     }
 
     #[cfg(test)]
@@ -524,7 +524,7 @@ mod tests {
         )
         .unwrap();
         assert!(!state.show_grid(&[]));
-        assert!(!state.show_grid(&snapshot.workspaces));
+        assert!(state.show_grid(&snapshot.workspaces));
         snapshot.workspaces.retain(|workspace| workspace.id != "code");
         assert!(!state.show_grid(&snapshot.workspaces));
         state.workspace = None;

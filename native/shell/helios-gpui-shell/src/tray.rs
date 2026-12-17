@@ -236,7 +236,7 @@ impl TrayModel {
                 let item = &mut self.items[index];
                 let before = item.clone();
                 if message.hwnd != 0 {
-                    if item.hwnd != message.hwnd && process != 0 {
+                    if process != 0 && (item.hwnd != message.hwnd || item.process != process) {
                         // Another window took over the icon (an app restarted and kept its GUID): it is the owner now.
                         item.process = process;
                         item.exe = exe;
@@ -1366,6 +1366,10 @@ mod tests {
         tip.flags = NIF_GUID | NIF_TIP;
         model.apply(&tip, None, 0, None, false);
         assert_eq!((model.items()[0].process, model.items()[0].promoted), (6, true));
+        // Windows can recycle the numeric handle too.
+        assert!(model.apply(&again, None, 7, Some("replacement.exe".into()), false));
+        let owner = &model.items()[0];
+        assert_eq!((owner.process, owner.exe.as_deref(), owner.promoted), (7, Some("replacement.exe"), false));
     }
 
     #[test]

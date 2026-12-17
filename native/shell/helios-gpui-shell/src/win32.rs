@@ -473,7 +473,7 @@ pub struct TaskWindow {
 fn task_slot(hwnd: HWND, own_pid: u32) -> Option<(u32, String)> {
     // SAFETY: all queries accept a stale handle; no application messages are sent to the candidate.
     unsafe {
-        if crate::tiler_win32::parking::parked(hwnd, own_pid)
+        if crate::tiler_win32::parking::owner(hwnd) != 0
             || hwnd == windows::Win32::UI::WindowsAndMessaging::GetShellWindow()
             || !IsWindowVisible(hwnd).as_bool()
             || GetWindow(hwnd, GW_OWNER).is_ok_and(|o| !o.is_invalid())

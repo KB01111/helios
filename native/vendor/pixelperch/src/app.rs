@@ -176,7 +176,7 @@ pub struct App {
     preview: Option<Preview>,
     picker: Option<Picker>,
     /// The screenshot waiting for the island to close is of the whole screen.
-    shot_whole: bool,
+    shot_whole: Option<bool>,
     /// The wallpaper section a new picture comes from every day.
     daily_from: Option<crate::wallpaper::sources::Section>,
     /// The calendar was opened for want of music, not picked.
@@ -347,7 +347,7 @@ impl App {
             helios_told: Vec::new(),
             preview: None,
             picker: None,
-            shot_whole: false,
+            shot_whole: None,
             daily_from: None,
             stood_in: false,
             tray,
@@ -364,7 +364,6 @@ impl App {
         app.apply_visibility();
         app.update_sources();
         popup::osd::watch();
-        app.tell_tabs();
         crate::shelf::drop::accept(hwnd, app.tx.clone());
         if let Err(e) = crate::clipboard::watch::listen(hwnd) {
             log::debug(&format!("clipboard listener failed: {e}"));
@@ -1121,7 +1120,7 @@ impl App {
             }
             AppEvent::Screenshot { whole } => {
                 self.collapse();
-                self.shot_whole = whole;
+                self.shot_whole = Some(whole);
                 unsafe {
                     SetTimer(Some(self.hwnd()), TIMER_SHOT, SHOT_WAIT_MS, None);
                 }
@@ -1270,7 +1269,6 @@ impl App {
             self.active = active_id.and_then(|id| self.panels.iter().position(|p| p.id() == id)).unwrap_or(0);
         }
         self.update_foreground_watch();
-        self.tell_tabs();
         self.presence = self.compute_presence();
         if self.size != SizeClass::Expanded {
             self.size = self.rest_size();
@@ -1300,6 +1298,7 @@ impl App {
         unsafe {
             let _ = ShowWindow(self.hwnd(), if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
         }
+        self.tell_tabs(show);
         self.set_polling(show);
         for p in self.panels.iter_mut() {
             p.on_visibility(show);
@@ -1332,12 +1331,12 @@ impl App {
     }
 
     /// Dragged files go to the tabs there are.
-    fn tell_tabs(&self) {
+    fn tell_tabs(&self, visible: bool) {
         let has = |id| self.panels.iter().any(|p| p.id() == id);
         crate::shelf::drop::set_tabs(has(PanelId::Shelf), has(PanelId::Tools));
         if crate::helios::HELIOS {
             // The desktop checks this versioned capability before it consumes a shortcut.
-            let flags = 2usize | usize::from(has(PanelId::Clipboard));
+            let flags = 2usize | usize::from(visible && has(PanelId::Clipboard));
             unsafe {
                 let _ = windows::Win32::UI::WindowsAndMessaging::SetPropW(
                     self.hwnd(), windows::core::w!("Helios.Island.Actions.v1"),
@@ -1694,7 +1693,9 @@ impl App {
                 unsafe {
                     let _ = KillTimer(Some(self.hwnd()), TIMER_SHOT);
                 }
-                self.take_shot(self.shot_whole);
+                if let Some(whole) = self.shot_whole.take() {
+                    self.take_shot(whole);
+                }
                 Some(LRESULT(0))
             }
             WM_TIMER if wparam.0 == TIMER_PREVIEW => {
@@ -1708,11 +1709,15 @@ impl App {
                     1 if self.picker.is_none() => {
                         if self.size == SizeClass::Expanded && self.panels[self.active].id() == PanelId::Clipboard {
                             self.collapse();
-                        } else {
-                            self.show_tab(PanelId::Clipboard);
+                        } else if self.show_tab(PanelId::Clipboard) {
+                            self.held_until = Some(Self::now_ms() + DOCK_HOLD_MS);
                         }
                     }
-                    2 => self.take_shot(false),
+                    2 if self.shot_whole.take().is_some() => unsafe {
+                        let _ = KillTimer(Some(self.hwnd()), TIMER_SHOT);
+                    },
+                    2 if self.picker.is_some() => self.take_shot(false),
+                    2 => self.on_event(AppEvent::Screenshot { whole: false }),
                     _ => {}
                 }
                 Some(LRESULT(0))

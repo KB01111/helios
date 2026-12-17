@@ -197,6 +197,23 @@ impl Tiler {
         }
     }
 
+    /// Only the current workspace owns the file contents and role bindings.
+    pub fn switch_to(&mut self, mut next: Self) -> Self {
+        std::mem::swap(&mut self.saved, &mut next.saved);
+        std::mem::swap(&mut self.saved_changed, &mut next.saved_changed);
+        std::mem::swap(&mut self.roles, &mut next.roles);
+        std::mem::replace(self, next)
+    }
+
+    /// Destroy notifications also invalidate sleeping trees, without arranging them.
+    pub fn destroyed(&mut self, window: WindowId) {
+        self.remove(window);
+        self.floating.remove(&window);
+        self.claimed.remove(&window);
+        self.journal.forget(window);
+        self.maximized.remove(&window);
+    }
+
     /// Saved layouts to write, when they changed since the last call.
     pub fn take_saved(&mut self) -> Option<String> {
         std::mem::take(&mut self.saved_changed).then(|| self.saved.to_json())
@@ -312,10 +329,11 @@ impl Tiler {
         self.drag_target = None;
         self.cues.push(Cue::Clear);
         if !self.active {
+            self.gaps = gaps.into();
             self.enable(desk);
             return;
         }
-        self.set_gaps(gaps, desk);
+        self.paused = desk.foreground().and_then(|w| desk.candidate(w)).is_some_and(|c| policy::suspended(&c));
         let stale: Vec<_> = self
             .spaces
             .values()
@@ -323,8 +341,10 @@ impl Tiler {
             .filter(|w| desk.candidate(*w).is_none_or(|c| !policy::should_tile(&c)))
             .collect();
         for w in stale {
-            self.handle(Event::Gone(w), desk);
+            // Destruction is reported separately. Parked and minimized windows retain their journal.
+            self.remove(w);
         }
+        self.set_gaps(gaps, desk);
         self.handle(Event::DisplaysChanged, desk);
         for w in desk.windows() {
             self.handle(Event::Shown(w), desk);
@@ -360,10 +380,33 @@ impl Tiler {
         self.dragging = None;
         self.drag_target = None;
         self.cues.push(Cue::Clear);
+        self.release_available(desk, |_| false);
+        self.spaces.clear();
+        self.pending.clear();
+        self.floating.clear();
+        self.maximized.clear();
+        self.awaiting.clear();
+        self.claimed.clear();
+    }
+
+    pub fn recovery_target(&self, window: WindowId, frame: Rect) -> Option<(Rect, bool)> {
+        let original = self.journal.release_target(window, frame)?;
+        Some(self.maximized.get(&window).map_or((original, false), |normal| (*normal, true)))
+    }
+
+    /// A retired workspace may still have windows parked off screen. Keep their original
+    /// placements until the parking move has been undone and the frame can be verified.
+    pub fn release_available(&mut self, desk: &mut impl Desk, parked: impl Fn(WindowId) -> bool) -> bool {
         let mut windows: Vec<WindowId> = self.spaces.values().flat_map(|s| s.tiles.windows().to_vec()).collect();
         // Minimized tiles left the layout but still have their restore position on a tile.
         windows.extend(self.journal.moved().filter(|w| !windows.contains(w)).collect::<Vec<_>>());
+        let mut pending = false;
         for window in windows {
+            if parked(window) {
+                pending = true;
+                continue;
+            }
+            self.remove(window);
             if desk.candidate(window).is_some_and(|c| c.minimized) {
                 let maximized = self.maximized.remove(&window);
                 if let Some((placed, original)) = self.journal.release_minimized(window, desk.normal_frame(window)) {
@@ -377,12 +420,7 @@ impl Tiler {
             }
             self.release(window, desk);
         }
-        self.spaces.clear();
-        self.pending.clear();
-        self.floating.clear();
-        self.maximized.clear();
-        self.awaiting.clear();
-        self.claimed.clear();
+        pending
     }
 
     fn release(&mut self, window: WindowId, desk: &mut impl Desk) {
@@ -480,12 +518,10 @@ impl Tiler {
             Event::Shown(window) => {
                 self.adopt(window, desk);
             }
-            Event::Gone(window) | Event::Hidden(window) => {
+            Event::Gone(window) => self.destroyed(window),
+            Event::Hidden(window) => {
                 self.remove(window);
                 self.floating.remove(&window);
-                if matches!(event, Event::Gone(_)) {
-                    self.claimed.remove(&window);
-                }
                 self.journal.forget(window);
                 self.maximized.remove(&window);
             }
@@ -683,7 +719,6 @@ impl Tiler {
                 }
             }
             Command::Retile => {
-                self.floating.retain(|w| desk.candidate(*w).is_some());
                 for window in desk.windows().into_iter().rev() {
                     self.adopt(window, desk);
                 }
@@ -1339,6 +1374,77 @@ mod tests {
         tiler.disable(&mut desk);
         assert!(desk.remaximized.is_empty());
         assert_eq!(desk.frame_of(1), before);
+    }
+
+    #[test]
+    fn retired_tree_releases_each_tile_when_it_is_back_on_screen() {
+        let mut desk = FakeDesk::new();
+        desk.open(1, "a.exe");
+        desk.open(2, "b.exe");
+        let original = (desk.frame_of(1), desk.frame_of(2));
+        let mut work = tiler();
+        work.enable(&mut desk);
+        work.verify(&mut desk);
+        let tile = desk.frame_of(2);
+        desk.frames.insert(2, Rect::new(-2000, 0, tile.width, tile.height));
+        assert!(work.release_available(&mut desk, |w| w == 2));
+        assert_eq!(desk.frame_of(1), original.0);
+        desk.frames.insert(2, tile);
+        assert!(!work.release_available(&mut desk, |_| false));
+        assert_eq!(desk.frame_of(2), original.1);
+    }
+
+    #[test]
+    fn a_float_survives_switching_but_not_handle_reuse() {
+        let mut desk = FakeDesk::new();
+        desk.open(1, "a.exe");
+        let mut work = tiler();
+        work.enable(&mut desk);
+        work.command(Command::ToggleFloat, &mut desk);
+        let mut cached = work.switch_to(tiler());
+        desk.open(2, "b.exe");
+        cached.resume_workspace(&mut desk, "none");
+        assert!(!cached.tiled(1));
+        desk.close(1);
+        cached.destroyed(1);
+        desk.open(1, "another.exe");
+        cached.resume_workspace(&mut desk, "none");
+        assert!(cached.tiled(1));
+    }
+
+    #[test]
+    fn resume_rechecks_fullscreen_before_changing_gaps() {
+        let mut desk = FakeDesk::new();
+        desk.open(1, "a.exe");
+        let mut work = tiler();
+        work.enable(&mut desk);
+        desk.open(9, "game.exe");
+        desk.candidates.insert(9, Candidate { fullscreen: true, ..app_window() });
+        desk.foreground = Some(9);
+        let before = desk.moves.len();
+        work.resume_workspace(&mut desk, "large");
+        assert!(work.status(&desk).paused);
+        assert_eq!(desk.moves.len(), before);
+        desk.foreground = Some(1);
+        work.resume_workspace(&mut desk, "large");
+        assert!(!work.status(&desk).paused);
+        assert!(desk.moves.len() > before);
+    }
+
+    #[test]
+    fn resume_retains_the_maximized_restore_for_a_minimized_window() {
+        let mut desk = FakeDesk::new();
+        desk.open(1, "browser.exe");
+        desk.open(2, "editor.exe");
+        let normal = maximize(&mut desk, 1);
+        let mut work = tiler();
+        work.enable(&mut desk);
+        work.verify(&mut desk);
+        desk.candidates.get_mut(&1).unwrap().minimized = true;
+        work.resume_workspace(&mut desk, "none");
+        assert!(!work.tiled(1));
+        work.disable(&mut desk);
+        assert_eq!(desk.remaximized, vec![(1, normal)]);
     }
 
     #[test]
