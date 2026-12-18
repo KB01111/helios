@@ -579,10 +579,20 @@ mod imp {
             if click != Click::Hover && item.process != 0 {
                 let _ = AllowSetForegroundWindow(item.process);
             }
+            let retry_until = std::time::Instant::now() + std::time::Duration::from_millis(20);
             for (wparam, lparam) in callback_messages(item.version, item.id, click, point.x, point.y) {
-                if PostMessageW(Some(window), item.callback, WPARAM(wparam), LPARAM(lparam)).is_err() {
-                    // A sent message could overtake a previously posted callback.
-                    break;
+                loop {
+                    match PostMessageW(Some(window), item.callback, WPARAM(wparam), LPARAM(lparam)) {
+                        Ok(()) => break,
+                        Err(error)
+                            if error.code() == windows::Win32::Foundation::ERROR_NOT_ENOUGH_QUOTA.to_hresult()
+                                && std::time::Instant::now() < retry_until =>
+                        {
+                            // Retry on the posted-message queue so button-up cannot overtake button-down.
+                            std::thread::sleep(std::time::Duration::from_millis(2));
+                        }
+                        Err(_) => return,
+                    }
                 }
             }
         }
