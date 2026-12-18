@@ -81,6 +81,7 @@ enum BarMenu {
 }
 
 pub struct TopBar {
+    desktop: gpui::AnyWindowHandle,
     store: Entity<Store>,
     telemetry: Entity<Telemetry>,
     control_center: Entity<ControlCenter>,
@@ -101,10 +102,16 @@ pub struct TopBar {
     // Preserve row identity while navigating the menu, even if the foreground (and hence Z order) changes.
     window_snapshot: Vec<win32::TaskWindow>,
     menu: Option<(MenuState, BarMenu)>,
+    menu_origin: isize,
     /// When a bar menu last closed: a click on its trigger that closed it as an outside click must not reopen it.
     menu_closed: Option<(Instant, BarMenu)>,
     _tick: Task<()>,
     _subscriptions: Vec<Subscription>,
+}
+
+fn foreground() -> isize {
+    // SAFETY: this is an opaque handle used only to restore focus.
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as isize
 }
 
 impl TopBar {
@@ -112,7 +119,14 @@ impl TopBar {
         let from_index = index_of(store.read(cx).state.mode);
         let control_center_trigger = cx.focus_handle().tab_stop(true);
         let control_center = cx.new(|cx| ControlCenter::new(store.clone(), control_center_trigger.clone(), window, cx));
+        let desktop = window.window_handle();
+        let bell = cx.new(|cx| NotificationBell::new(store.clone(), cx));
+        let plugins = cx.new(|cx| PluginSurface::bar(store.clone(), cx));
         let subscriptions = vec![
+            super::bar_popup::watch(desktop, cx),
+            bell.update(cx, |_, cx| super::bar_popup::watch(desktop, cx)),
+            plugins.update(cx, |_, cx| super::bar_popup::watch(desktop, cx)),
+            control_center.update(cx, |_, cx| super::bar_popup::watch(desktop, cx)),
             cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
             cx.observe(&control_center, |_, _, cx| cx.notify()),
             cx.subscribe(&store, |this, store, event, cx| match event {
@@ -183,11 +197,12 @@ impl TopBar {
             }
         });
         Self {
+            desktop,
             telemetry: cx.new(|cx| Telemetry::new(store.clone(), window, cx)),
             control_center,
             tray: cx.new(|cx| TrayIsland::new(store.clone(), cx)),
-            bell: cx.new(|cx| NotificationBell::new(store.clone(), cx)),
-            plugins: cx.new(|cx| PluginSurface::bar(store.clone(), cx)),
+            bell,
+            plugins,
             control_center_trigger,
             volume: store.read(cx).last_volume.map(volume_status),
             window_count: store.read(cx).windows().len(),
@@ -200,6 +215,7 @@ impl TopBar {
             twenty_four_hour: win32::uses_24_hour_clock(),
             battery: quick::battery(),
             menu: None,
+            menu_origin: 0,
             menu_closed: None,
             _tick: tick,
             _subscriptions: subscriptions,
@@ -225,6 +241,8 @@ impl TopBar {
             self.window_snapshot = self.store.read(cx).windows().to_vec();
         }
         let at = bar_menu_anchor(kind, &t.metrics, window.viewport_size().width);
+        // Remember the app before the popup itself becomes foreground.
+        self.menu_origin = foreground();
         self.menu = Some((MenuState::open(at, window, cx), kind));
         cx.notify();
     }
@@ -469,6 +487,7 @@ impl TopBar {
                 let dock_zoom = store.clone();
                 let dock = cx.global::<ThemeGlobal>().dock;
                 let settings = store.clone();
+                let desktop = self.desktop;
                 let window_mode = store.clone();
                 let readout = store.clone();
                 let home = store.clone();
@@ -478,12 +497,13 @@ impl TopBar {
                     let store = store.read(cx);
                     store.quick_access_hotkey.as_deref().or(store.quick_access_local_shortcut.as_deref())
                 };
+                let origin = self.menu_origin;
                 let quick_label = match quick_shortcut {
                     Some(shortcut) => format!("Quick Access ({shortcut})"),
                     None => "Quick Access".to_string(),
                 };
                 let mut items = vec![
-                    MenuItem::new(quick_label, move |_, cx| quick.update(cx, |store, cx| store.set_palette(true, cx))),
+                    MenuItem::new(quick_label, move |_, cx| quick.update(cx, |store, cx| store.summon(origin, cx))),
                     MenuItem::new("Helios Settings…", move |_, cx| {
                         settings.update(cx, |store, cx| store.open_settings(None, cx));
                     }),
@@ -534,7 +554,12 @@ impl TopBar {
                         widgets.update(cx, |store, cx| store.collapse_widgets(!collapsed, cx));
                     }),
                     MenuItem::new(if editing { "Done editing widgets" } else { "Edit widgets" }, move |_, cx| {
-                        edit.update(cx, |store, cx| store.set_editing_widgets(!editing, cx));
+                        edit.update(cx, |store, cx| {
+                            if !editing && let Some(hwnd) = store.hwnd {
+                                win32::bring_forward(hwnd);
+                            }
+                            store.set_editing_widgets(!editing, cx);
+                        });
                     }),
                     MenuItem::new(
                         if telemetry { "Hide performance readout" } else { "Show performance readout" },
@@ -573,7 +598,11 @@ impl TopBar {
                     }),
                     MenuItem::new(
                         if windowed { "Fill the screen (F11)" } else { "Show in a window (F11)" },
-                        move |window, cx| window_mode.update(cx, |store, cx| store.toggle_windowed(window, cx)),
+                        move |_, cx| {
+                            let _ = desktop.update(cx, |_, window, cx| {
+                                window_mode.update(cx, |store, cx| store.toggle_windowed(window, cx))
+                            });
+                        },
                     ),
                     MenuItem::new(
                         format!("Return to Windows ({})", crate::hotkey::RETURN_TO_WINDOWS_LABEL),
@@ -658,18 +687,6 @@ impl Render for TopBar {
         let t = floating_theme(cx);
         let telemetry_visible = self.store.read(cx).state.telemetry_visible;
         let notice = self.store.read(cx).notice.clone();
-        let menu = self.menu.as_ref().map(|(menu, kind)| {
-            let items = self.menu_items(*kind, cx);
-            let entity = cx.entity().downgrade();
-            let label = match kind {
-                BarMenu::Helios => "Helios",
-                BarMenu::Power => "Power",
-                BarMenu::Windows => "Open windows",
-            };
-            render_menu(&t, "bar-menu", label, menu, items, window, move |window, cx| {
-                let _ = entity.update(cx, |this, cx| this.close_menu(window, cx));
-            })
-        });
         let helios = self.bar_button(&t, "helios-menu", "Helios", BarMenu::Helios, cx).child(icon(
             glyph::LOGO,
             19.,
@@ -752,7 +769,7 @@ impl Render for TopBar {
             .cursor_pointer()
             .hover(|s| s.bg(hsla(t.color.text_primary).opacity(0.08)))
             .tooltip(tooltip("Quick Access"))
-            .on_click(cx.listener(|this, _, _, cx| this.store.update(cx, |s, cx| s.set_palette(true, cx))))
+            .on_click(cx.listener(|this, _, _, cx| this.store.update(cx, |s, cx| s.summon(foreground(), cx))))
             .child(icon(glyph::SEARCH, 16., hsla(t.color.text_body)))
             .when(tools.label, |s| s.px(px(12.)).text_size(px(t.type_scale.label)).child("Search"));
         let windows = self
@@ -802,8 +819,6 @@ impl Render for TopBar {
             // right wing that is too wide for its half clips (its far edge stays put) instead of pushing the centre
             // aside or running into it.
             .child(div().flex_1().min_w_0().overflow_hidden().flex().justify_end().child(right))
-            .child(self.control_center.clone())
-            .children(menu)
     }
 }
 
@@ -827,6 +842,35 @@ fn bar_menu_anchor(
         BarMenu::Power => (viewport_width - px(metrics.margin_x)).max(px(0.)),
     };
     gpui::point(x, y)
+}
+
+impl super::bar_popup::Panel for TopBar {
+    fn active(&self) -> Option<(&gpui::ScrollHandle, &FocusHandle)> {
+        self.menu.as_ref().map(|(m, _)| (&m.scroll, &m.focus))
+    }
+    fn dismiss(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, kind)) = self.menu.take() {
+            self.window_snapshot.clear();
+            self.menu_closed = Some((Instant::now(), kind));
+            cx.notify();
+        }
+    }
+    fn body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let t = floating_theme(cx);
+        let menu = self.menu.as_ref().map(|(menu, kind)| {
+            let items = self.menu_items(*kind, cx);
+            let entity = cx.entity().downgrade();
+            let label = match kind {
+                BarMenu::Helios => "Helios",
+                BarMenu::Power => "Power",
+                BarMenu::Windows => "Open windows",
+            };
+            render_menu(&t, "bar-menu", label, menu, items, window, move |window, cx| {
+                let _ = entity.update(cx, |this, cx| this.close_menu(window, cx));
+            })
+        });
+        menu.unwrap_or_else(|| div().into_any_element())
+    }
 }
 
 #[cfg(test)]

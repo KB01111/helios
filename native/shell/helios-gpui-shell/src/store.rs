@@ -1227,9 +1227,12 @@ impl Store {
     /// Settings live in the WinUI 3 hub. With a hub connected the request goes over the pipe; otherwise protocol
     /// activation starts it (and it exits again when closed).
     pub fn open_settings(&mut self, page: Option<&str>, cx: &mut Context<Self>) {
-        if self.hub.is_some() {
+        // Other shell clients also handshake. Only the Launcher handles Settings.
+        if let Some(session) = self.launcher_session()
+            && let Some(ipc) = &self.ipc
+            && ipc.send_to(session, ShellMessage::OpenSettings { page: page.map(str::to_string) })
+        {
             self.summoned_from = None;
-            self.send(ShellMessage::OpenSettings { page: page.map(str::to_string) });
         } else {
             match win32::open_hub_settings(page) {
                 Ok(()) => self.summoned_from = None,
@@ -1259,7 +1262,7 @@ impl Store {
         if self.project_edit_session == Some(session) {
             self.project_edit_session = None;
         }
-        if let Some(session) = self.project_hub_session() {
+        if let Some(session) = self.launcher_session() {
             self.send_pending_project(session);
         }
         let hub = self.hub_sessions.last_key_value().map(|(_, client)| client.clone());
@@ -1557,7 +1560,7 @@ impl Store {
         .detach();
     }
 
-    fn project_hub_session(&self) -> Option<u64> {
+    fn launcher_session(&self) -> Option<u64> {
         self.hub_sessions.iter().rev().find_map(|(&id, client)| (client == "helios-hub").then_some(id))
     }
 
@@ -1632,7 +1635,7 @@ impl Store {
                 self.pending_projects.push_back((self.next_project_edit, folder.into(), pin));
             }
         }
-        let delivered = self.project_hub_session().is_some_and(|session| self.send_pending_project(session));
+        let delivered = self.launcher_session().is_some_and(|session| self.send_pending_project(session));
         if !delivered
             && self.project_edit_session.is_none()
             && let Err(error) = win32::shell_open("helios-launcher://home", None, None, None)
@@ -1889,6 +1892,11 @@ impl Store {
         if let Some(hwnd) = self.summoned_from.take() {
             self.summon_generation = self.summon_generation.wrapping_add(1);
             win32::restore_foreground(hwnd);
+        } else if !self.editing_widgets
+            && let Some(hwnd) = self.hwnd
+        {
+            // Search can start while the desktop itself still owns focus.
+            crate::zorder::settle(hwnd);
         }
     }
 
@@ -1924,6 +1932,13 @@ impl Store {
             self.collapse_widgets(false, cx);
         }
         if self.editing_widgets != editing {
+            if !editing
+                && !self.palette_open
+                && self.drawer.is_none()
+                && let Some(hwnd) = self.hwnd
+            {
+                crate::zorder::settle(hwnd);
+            }
             self.editing_widgets = editing;
             cx.emit(StoreEvent::Widgets);
         }

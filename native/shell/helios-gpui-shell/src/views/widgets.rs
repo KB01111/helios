@@ -84,7 +84,8 @@ impl MenuItem {
 
 pub struct MenuState {
     anchor: Anchor,
-    focus: FocusHandle,
+    corner: gpui::Anchor,
+    pub(super) focus: FocusHandle,
     previous_focus: Option<FocusHandle>,
     selected: Rc<Cell<Option<usize>>>,
     pub(super) scroll: ScrollHandle,
@@ -94,6 +95,7 @@ impl MenuState {
     pub fn open(anchor: Anchor, window: &mut Window, cx: &mut App) -> Self {
         let menu = Self {
             anchor,
+            corner: gpui::Anchor::TopLeft,
             focus: cx.focus_handle(),
             previous_focus: window.focused(cx),
             selected: Rc::new(Cell::new(None)),
@@ -101,6 +103,11 @@ impl MenuState {
         };
         window.focus(&menu.focus, cx);
         menu
+    }
+
+    pub fn above(mut self) -> Self {
+        self.corner = gpui::Anchor::BottomRight;
+        self
     }
 
     pub fn restore_focus(&self, window: &mut Window, cx: &mut App) {
@@ -179,7 +186,7 @@ pub fn render_menu(
     let escape = close.clone();
     let escape_key = close.clone();
     deferred(
-        anchored().position(menu.anchor).snap_to_window_with_margin(px(8.)).child(
+        anchored().anchor(menu.corner).position(menu.anchor).snap_to_window_with_margin(px(8.)).child(
             div()
                 .id(id)
                 .role(Role::Menu)

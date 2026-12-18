@@ -15,7 +15,7 @@ struct Reveal {
     region: Vec<[i32; 4]>,
 }
 
-fn set_region(hwnd: windows::Win32::Foundation::HWND, bounds: &[[i32; 4]]) -> bool {
+pub(super) fn set_region(hwnd: windows::Win32::Foundation::HWND, bounds: &[[i32; 4]]) -> bool {
     use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, RGN_OR, SetWindowRgn};
     // SAFETY: Windows owns the combined region only after SetWindowRgn succeeds.
     unsafe {

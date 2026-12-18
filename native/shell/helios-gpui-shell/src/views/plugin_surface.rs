@@ -37,6 +37,7 @@ const SHOWN: Duration = Duration::from_secs(5);
 const FASTEST: Duration = Duration::from_secs(1);
 
 pub struct PluginSurface {
+    panel_bounds: gpui::ScrollHandle,
     store: Entity<Store>,
     surface: &'static str,
     /// Bar pills rather than desktop cards.
@@ -111,6 +112,7 @@ impl PluginSurface {
             island: None,
             island_closed: None,
             island_reads: 0,
+            panel_bounds: gpui::ScrollHandle::new(),
             island_focus: cx.focus_handle(),
             island_focus_pending: false,
             island_at_start: compact && std::env::var("HELIOS_SHELL_OPEN").is_ok_and(|v| v == "island"),
@@ -378,6 +380,7 @@ impl PluginSurface {
                     .child(
                         popover_surface(t)
                             .id("plugin-island")
+                            .track_scroll(&self.panel_bounds)
                             .role(Role::Dialog)
                             .aria_label(widget.widget.title.clone())
                             .track_focus(&self.island_focus)
@@ -455,11 +458,11 @@ fn plugin_glyph(name: &str) -> Option<&'static str> {
 }
 
 impl Render for PluginSurface {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = if self.compact { crate::theme::floating_theme(cx) } else { bar_theme(cx) };
         let entity = cx.entity();
         let compact = self.compact;
-        let island = self.island_view(&t, window, cx);
+
         let open = self.island.as_ref().map(|island| island.plugin.clone());
         let views = self.widgets.iter().map(|plugin| {
             let children = children_of(&plugin.widget);
@@ -515,7 +518,6 @@ impl Render for PluginSurface {
             .gap(px(if compact { 6. } else { 12. }))
             .when(!compact && !self.widgets.is_empty(), |row| row.flex_wrap().items_start().pb(px(16.)))
             .children(views)
-            .children(island)
     }
 }
 
@@ -709,6 +711,19 @@ fn node(
                 })
                 .into_any_element()
         }
+    }
+}
+
+impl super::bar_popup::Panel for PluginSurface {
+    fn active(&self) -> Option<(&gpui::ScrollHandle, &FocusHandle)> {
+        self.island.as_ref().is_some_and(|i| i.widget.is_some()).then_some((&self.panel_bounds, &self.island_focus))
+    }
+    fn dismiss(&mut self, cx: &mut Context<Self>) {
+        self.close_island(cx);
+    }
+    fn body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let t = crate::theme::floating_theme(cx);
+        self.island_view(&t, window, cx).unwrap_or_else(|| div().into_any_element())
     }
 }
 

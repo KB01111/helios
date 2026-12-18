@@ -5,6 +5,7 @@
 
 mod apps;
 mod aurora;
+mod bar_popup;
 mod cards;
 mod code_setup;
 mod control_center;

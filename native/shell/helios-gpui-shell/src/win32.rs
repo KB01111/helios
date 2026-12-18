@@ -640,7 +640,16 @@ pub fn bring_forward(hwnd: HWND) {
         if IsIconic(hwnd).as_bool() {
             let _ = ShowWindow(hwnd, SW_RESTORE);
         }
-        SetForegroundWindow(hwnd).as_bool()
+        // The desktop can still own keyboard focus after a popup closes even
+        // though it has settled behind apps. Activation alone is then a no-op.
+        if GetForegroundWindow() == hwnd {
+            use windows::Win32::UI::WindowsAndMessaging::{
+                HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+            };
+            SetWindowPos(hwnd, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE).is_ok()
+        } else {
+            SetForegroundWindow(hwnd).as_bool()
+        }
     };
     if !activated {
         // As in `present_window`: a refused activation must not leave the shell allowed to come forward.
