@@ -96,14 +96,7 @@ pub fn start(name: String, inbound: UnboundedSender<Inbound>) -> io::Result<Shel
                 match server.connect().await {
                     Ok(()) => {
                         session += 1;
-                        use std::os::windows::io::AsRawHandle;
-                        use windows::Win32::{Foundation::HANDLE, System::Pipes::GetNamedPipeClientProcessId};
-                        let mut pid = 0;
-                        // SAFETY: this connected server owns the handle until it moves into serve.
-                        let peer = unsafe { GetNamedPipeClientProcessId(HANDLE(server.as_raw_handle()), &mut pid) }
-                            .ok()
-                            .map(|_| pid);
-                        tokio::spawn(serve(session, server, inbound.clone(), outbound.subscribe(), peer));
+                        tokio::spawn(serve(session, server, inbound.clone(), outbound.subscribe()));
                     }
                     Err(error) => {
                         eprintln!("helios-gpui-shell: pipe connect failed: {error}");
@@ -153,7 +146,6 @@ async fn serve(
     pipe: impl AsyncRead + AsyncWrite,
     inbound: UnboundedSender<Inbound>,
     mut outbound: broadcast::Receiver<Outbound>,
-    peer: Option<u32>,
 ) {
     let (mut reader, mut writer) = tokio::io::split(pipe);
     let client = match tokio::time::timeout(HELLO_TIMEOUT, read_shell_async(&mut reader)).await {
@@ -190,16 +182,6 @@ async fn serve(
         loop {
             match outbound.recv().await {
                 Ok((target, message)) if target.is_none_or(|id| id == session) => {
-                    // A user invoked Settings in the foreground shell. Pass activation only
-                    // to the selected hub's actual pipe peer, never to a client-supplied PID.
-                    if target == Some(session)
-                        && matches!(message, ShellMessage::OpenSettings { .. })
-                        && let Some(pid) = peer
-                    {
-                        unsafe {
-                            let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(pid);
-                        }
-                    }
                     if write_shell_async(&mut writer, &message).await.is_err() {
                         break;
                     }
@@ -230,7 +212,7 @@ mod tests {
             let (mut client, pipe) = duplex(8);
             let (inbound, mut events) = futures::channel::mpsc::unbounded();
             let (outbound, broadcast) = broadcast::channel(4);
-            let server = tokio::spawn(serve(1, pipe, inbound, broadcast, None));
+            let server = tokio::spawn(serve(1, pipe, inbound, broadcast));
 
             let hello = ShellMessage::Hello { protocol: SHELL_PROTOCOL_VERSION, client: "test".into() };
             write_shell_async(&mut client, &hello).await.unwrap();
@@ -267,7 +249,7 @@ mod tests {
             let (mut client, pipe) = duplex(1024);
             let (inbound, mut events) = futures::channel::mpsc::unbounded();
             let (_outbound, broadcast) = broadcast::channel(4);
-            let server = tokio::spawn(serve(1, pipe, inbound, broadcast, None));
+            let server = tokio::spawn(serve(1, pipe, inbound, broadcast));
             hello(&mut client, SHELL_PROTOCOL_VERSION + 1).await;
             server.await.unwrap();
             assert!(read_shell_async(&mut client).await.unwrap().is_none(), "no hello back, just a hang-up");
@@ -284,7 +266,7 @@ mod tests {
             let (mut client, pipe) = duplex(1024);
             let (inbound, mut events) = futures::channel::mpsc::unbounded();
             let (outbound, broadcast) = broadcast::channel(4);
-            let _server = tokio::spawn(serve(7, pipe, inbound, broadcast, None));
+            let _server = tokio::spawn(serve(7, pipe, inbound, broadcast));
             hello(&mut client, SHELL_PROTOCOL_VERSION).await;
             assert!(matches!(read_shell_async(&mut client).await.unwrap(), Some(ShellMessage::Hello { .. })));
             assert!(matches!(events.next().await, Some(Inbound::Connected(7, _))));

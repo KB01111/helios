@@ -67,8 +67,15 @@ pub fn watch_edge(store: Entity<Store>, desktop: WindowHandle<super::HomeView>, 
         let mut near_until = Instant::now();
         let mut previous = None;
         loop {
-            let fast = Instant::now() < near_until;
-            cx.background_executor().timer(Duration::from_millis(if fast { 16 } else { 50 })).await;
+            let active = popup.is_some() || cx.update(|cx| store.read(cx).takeover_phase == Phase::Active);
+            let delay = if !active {
+                500
+            } else if Instant::now() < near_until {
+                16
+            } else {
+                50
+            };
+            cx.background_executor().timer(Duration::from_millis(delay)).await;
             cx.update(|cx| {
                 if (store.read(cx).takeover_phase != Phase::Active || last_inside.elapsed() > Duration::from_secs(30))
                     && let Some(handle) = parked.take()

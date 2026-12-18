@@ -581,7 +581,8 @@ mod imp {
             }
             for (wparam, lparam) in callback_messages(item.version, item.id, click, point.x, point.y) {
                 if PostMessageW(Some(window), item.callback, WPARAM(wparam), LPARAM(lparam)).is_err() {
-                    let _ = SendNotifyMessageW(window, item.callback, WPARAM(wparam), LPARAM(lparam));
+                    // A sent message could overtake a previously posted callback.
+                    break;
                 }
             }
         }

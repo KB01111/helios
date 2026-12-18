@@ -1224,22 +1224,17 @@ impl Store {
         }
     }
 
-    /// Settings live in the WinUI 3 hub. With a hub connected the request goes over the pipe; otherwise protocol
-    /// activation starts it (and it exits again when closed).
+    /// The registered protocol also redirects to the running Launcher.
     pub fn open_settings(&mut self, page: Option<&str>, cx: &mut Context<Self>) {
-        // Other shell clients also handshake. Only the Launcher handles Settings.
-        if let Some(session) = self.launcher_session()
-            && let Some(ipc) = &self.ipc
-            && ipc.send_to(session, ShellMessage::OpenSettings { page: page.map(str::to_string) })
-        {
-            self.summoned_from = None;
-        } else {
-            match win32::open_hub_settings(page) {
-                Ok(()) => self.summoned_from = None,
-                Err(error) => {
-                    self.notice = Some(format!("Could not open Helios settings: {error}"));
-                    cx.emit(StoreEvent::Hub);
-                }
+        match win32::open_hub_settings(page) {
+            Ok(()) => self.summoned_from = None,
+            Err(_) if self.launcher_session().is_some() && self.ipc.is_some() => {
+                self.send(ShellMessage::OpenSettings { page: page.map(str::to_string) });
+                self.summoned_from = None;
+            }
+            Err(error) => {
+                self.notice = Some(format!("Could not open Helios settings: {error}"));
+                cx.emit(StoreEvent::Hub);
             }
         }
     }
@@ -1540,10 +1535,21 @@ impl Store {
                 if store.workspaces != workspaces {
                     let was_available = store.active_workspace().is_some();
                     if store.takeover_phase == crate::takeover::Phase::Active
-                        && store.workspaces.iter().any(|old| !workspaces.iter().any(|new| new.id == old.id))
                         && let Some(tiler) = &store.tiler
                     {
-                        tiler.send(crate::tiler_win32::Request::ReleaseWindows);
+                        use crate::tiler_win32::Request;
+                        let removed: Vec<_> = store
+                            .workspaces
+                            .iter()
+                            .filter(|old| !workspaces.iter().any(|new| new.id == old.id))
+                            .map(|old| old.id.clone())
+                            .collect();
+                        if store.state.workspace.as_ref().is_some_and(|id| removed.contains(id)) {
+                            tiler.send(Request::Switch(store.state.workspace.clone(), None));
+                        }
+                        if !removed.is_empty() {
+                            tiler.send(Request::RemoveWorkspaces(removed));
+                        }
                     }
                     store.workspaces = workspaces;
                     if store.active_workspace().is_none() {
@@ -1973,14 +1979,18 @@ impl Store {
     pub fn refresh_windows(&mut self, cx: &mut Context<Self>) {
         let occluded = self.hwnd.is_none_or(win32::desktop_occluded);
         win32::set_window_scan_skipped(occluded);
-        if occluded {
-            return;
+        if !occluded {
+            self.scan_windows(cx);
         }
-        self.refresh_windows_now(cx);
     }
 
     /// Unconditionally scans open task windows (used when Quick Access opens or recovers from a stale window).
     pub fn refresh_windows_now(&mut self, cx: &mut Context<Self>) {
+        win32::set_window_scan_skipped(self.hwnd.is_none_or(win32::desktop_occluded));
+        self.scan_windows(cx);
+    }
+
+    fn scan_windows(&mut self, cx: &mut Context<Self>) {
         let windows = win32::task_windows();
         if windows != self.windows {
             self.windows = windows;

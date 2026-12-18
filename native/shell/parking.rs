@@ -2,7 +2,12 @@
 //! destruction, so a recycled handle cannot inherit a restore instruction.
 use windows::Win32::Foundation::{CloseHandle, WAIT_ABANDONED_0, WAIT_OBJECT_0};
 use windows::Win32::Foundation::{HANDLE, HWND, RECT};
-use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect, MonitorFromWindow,
+};
+use windows::Win32::System::Threading::{
+    CreateMutexW, OpenProcess, PROCESS_SYNCHRONIZE, ReleaseMutex, WaitForSingleObject,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
@@ -17,6 +22,7 @@ const ORIGINAL: [PCWSTR; 4] =
     [w!("Helios.Park.Left"), w!("Helios.Park.Top"), w!("Helios.Park.Right"), w!("Helios.Park.Bottom")];
 const MAXIMIZED: PCWSTR = w!("Helios.Park.Maximized");
 const RELEASING: PCWSTR = w!("Helios.Park.Releasing");
+const RECOVER: PCWSTR = w!("Helios.Park.Recover");
 
 struct Lock(HANDLE);
 
@@ -114,13 +120,42 @@ pub fn park_with_recovery(h: HWND, pid: u32, recovery: Option<(RECT, bool)>) -> 
 fn clear(h: HWND) {
     // SAFETY: these are our private integer properties.
     unsafe {
-        for key in [OWNER, RESTORING, X, Y, MAXIMIZED, RELEASING].into_iter().chain(ORIGINAL) {
+        for key in [OWNER, RESTORING, X, Y, MAXIMIZED, RELEASING, RECOVER].into_iter().chain(ORIGINAL) {
             let _ = RemovePropW(h, key);
         }
     }
 }
 
+fn can_submit(issuer: u32, caller: u32) -> bool {
+    if issuer == 0 {
+        return true;
+    }
+    if issuer == caller {
+        return false;
+    }
+    // SAFETY: the handle is used for a zero-time process-exit check and closed here.
+    unsafe {
+        match OpenProcess(PROCESS_SYNCHRONIZE, false, issuer) {
+            Ok(process) => {
+                let exited = WaitForSingleObject(process, 0) == WAIT_OBJECT_0;
+                let _ = CloseHandle(process);
+                exited
+            }
+            Err(error) => error.code() == windows::Win32::Foundation::ERROR_INVALID_PARAMETER.to_hresult(),
+        }
+    }
+}
+
 pub fn restore(h: HWND, pid: u32) -> bool {
+    restore_impl(h, pid, false)
+}
+
+#[allow(dead_code)]
+pub fn release(h: HWND, pid: u32) -> bool {
+    restore_impl(h, pid, true)
+}
+
+fn restore_impl(h: HWND, pid: u32, release: bool) -> bool {
     if !parked(h, pid) {
         return true;
     }
@@ -132,9 +167,13 @@ pub fn restore(h: HWND, pid: u32) -> bool {
     unsafe {
         let read = |key| (GetPropW(h, key).0 as isize >> 1) as i32;
         let (x, y) = (read(X), read(Y));
-        let recover =
-            !GetPropW(h, MAXIMIZED).0.is_null() && (pid != std::process::id() || !GetPropW(h, RELEASING).0.is_null());
-        let mut restoring = !GetPropW(h, RESTORING).0.is_null();
+        if release && SetPropW(h, RECOVER, Some(HANDLE(pid as usize as *mut _))).is_err() {
+            return false;
+        }
+        let recover = !GetPropW(h, MAXIMIZED).0.is_null()
+            && (pid != std::process::id() || !GetPropW(h, RECOVER).0.is_null() || !GetPropW(h, RELEASING).0.is_null());
+        let caller = std::process::id();
+        let mut restore_issuer = GetPropW(h, RESTORING).0 as usize as u32;
         // SWP_ASYNCWINDOWPOS only queues a move. Never discard the journal
         // while a stalled owner still has its window outside the desktop.
         for _ in 0..10 {
@@ -144,54 +183,90 @@ pub fn restore(h: HWND, pid: u32) -> bool {
             }
             if GetWindowRect(h, &mut r).is_ok() {
                 // The original position can still be visible before the queued park runs.
-                // Observe the outbound move first, then queue exactly one return across retries.
+                // Observe the outbound move first. A successor can retry a return
+                // when the original process died between tagging it and posting it.
                 let outside = r.right <= GetSystemMetrics(SM_XVIRTUALSCREEN);
-                if !restoring && outside {
-                    if SetPropW(h, RESTORING, Some(HANDLE(pid as usize as *mut _))).is_err() {
+                if outside && can_submit(restore_issuer, caller) {
+                    if SetPropW(h, RESTORING, Some(HANDLE(caller as usize as *mut _))).is_err() {
                         return false;
                     }
                     if !move_to(h, x, y) {
                         let _ = RemovePropW(h, RESTORING);
                         return false;
                     }
-                    restoring = true;
+                    restore_issuer = caller;
                     continue;
                 }
-                if restoring && !outside {
+                if restore_issuer != 0 && !outside {
                     if recover {
                         let [left, top, right, bottom] = ORIGINAL.map(read);
                         let maximized = read(MAXIMIZED) != 0;
-                        if GetPropW(h, RELEASING).0.is_null() {
-                            if SetWindowPos(
-                                h,
-                                None,
-                                left,
-                                top,
-                                right.saturating_sub(left),
-                                bottom.saturating_sub(top),
-                                SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS,
-                            )
-                            .is_err()
+                        let mut normal = RECT { left, top, right, bottom };
+                        let target_monitor = MonitorFromRect(&normal, MONITOR_DEFAULTTONEAREST);
+                        let mut placement =
+                            WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+                        if maximized {
+                            let mut info =
+                                MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                            if GetWindowPlacement(h, &mut placement).is_err()
+                                || !GetMonitorInfoW(target_monitor, &mut info).as_bool()
                             {
                                 return false;
                             }
-                            if maximized {
-                                let _ = ShowWindowAsync(h, SW_MAXIMIZE);
+                            if GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 == 0 {
+                                let dx = info.rcWork.left - info.rcMonitor.left;
+                                let dy = info.rcWork.top - info.rcMonitor.top;
+                                normal.left -= dx;
+                                normal.right -= dx;
+                                normal.top -= dy;
+                                normal.bottom -= dy;
                             }
-                            if SetPropW(h, RELEASING, Some(HANDLE(pid as usize as *mut _))).is_err() {
+                        }
+                        let release_issuer = GetPropW(h, RELEASING).0 as usize as u32;
+                        if can_submit(release_issuer, caller) {
+                            let posted = if maximized {
+                                placement.rcNormalPosition = normal;
+                                placement.flags = WPF_ASYNCWINDOWPLACEMENT;
+                                placement.showCmd = SW_SHOWMAXIMIZED.0 as u32;
+                                SetWindowPlacement(h, &placement)
+                            } else {
+                                SetWindowPos(
+                                    h,
+                                    None,
+                                    left,
+                                    top,
+                                    right.saturating_sub(left),
+                                    bottom.saturating_sub(top),
+                                    SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS,
+                                )
+                            };
+                            if posted.is_err() {
+                                return false;
+                            }
+                            if SetPropW(h, RELEASING, Some(HANDLE(caller as usize as *mut _))).is_err() {
                                 return false;
                             }
                             continue;
                         }
                         let landed = if maximized {
                             IsZoomed(h).as_bool()
+                                && MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) == target_monitor
+                                && [
+                                    placement.rcNormalPosition.left,
+                                    placement.rcNormalPosition.top,
+                                    placement.rcNormalPosition.right,
+                                    placement.rcNormalPosition.bottom,
+                                ]
+                                .into_iter()
+                                .zip([normal.left, normal.top, normal.right, normal.bottom])
+                                .all(|(actual, target)| actual.abs_diff(target) <= 24)
                         } else {
                             [r.left, r.top, r.right, r.bottom]
                                 .into_iter()
                                 .zip([left, top, right, bottom])
                                 .all(|(actual, target)| actual.abs_diff(target) <= 24)
                         };
-                        if !landed {
+                        if release_issuer == 0 || !landed {
                             std::thread::sleep(std::time::Duration::from_millis(5));
                             continue;
                         }
@@ -246,6 +321,8 @@ mod tests {
             // A successor process must also undo the tile, not just the off-screen move.
             let original = RECT { left: 53, top: 45, right: 365, bottom: 170 };
             assert!(park_with_recovery(h, pid + 1, Some((original, false))));
+            // Simulate a process that died after setting RESTORING and before posting the move.
+            SetPropW(h, RESTORING, Some(HANDLE(u32::MAX as usize as *mut _))).unwrap();
             assert!(restore(h, pid + 1));
             assert_eq!(bounds(), original);
             DestroyWindow(h).unwrap();

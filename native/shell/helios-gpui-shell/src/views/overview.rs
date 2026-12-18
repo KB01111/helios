@@ -146,10 +146,10 @@ impl Palette {
                     "Drop on a window to swap. Workspace moves require desktop takeover.".to_owned()
                 }
             } else if self.query.is_empty() {
-                "Search windows, apps or commands   ·   Calculate   ·   /agent for plugin commands   ·   Tab for list · F6 for controls"
+                "Search windows, apps or commands   Â·   Calculate   Â·   /agent for plugin commands   Â·   Tab for list Â· F6 for controls"
                     .to_owned()
             } else {
-                format!("{}   ·   Tab for all results", self.query)
+                format!("{}   Â·   Tab for all results", self.query)
             }));
         if tasks.is_empty() {
             root = root.child(div().px_4().child("No open windows. Type to launch an app."));
@@ -163,8 +163,14 @@ impl Palette {
             if cw > 40. && ch > 64. {
                 // Keep one registration per card across animation frames. After
                 // repeated failures show the title until the card leaves the grid.
-                let (mut image, mut failures) =
-                    old.remove(&key).unwrap_or_else(|| (LiveThumbnail::open(window, &task), 0));
+                let (mut image, mut failures) = old.remove(&key).unwrap_or_default();
+                if image.is_none() && failures < 3 {
+                    image = LiveThumbnail::open(window, &task);
+                    if image.is_none() {
+                        failures += 1;
+                        retry |= failures < 3;
+                    }
+                }
                 if let Some(thumbnail) = &mut image {
                     live = thumbnail.present(
                         gpui::Bounds::new(point(px(x + 8.), px(y + 8.)), gpui::size(px(cw - 28.), px(ch - 56.))),
@@ -237,7 +243,7 @@ impl Palette {
                     .child(div().absolute().bottom_2().left_3().right_3().truncate().child(if live {
                         self.results[i].title.clone()
                     } else {
-                        format!("□  {}", self.results[i].title)
+                        format!("â–¡  {}", self.results[i].title)
                     })),
             );
         }

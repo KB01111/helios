@@ -207,9 +207,19 @@ pub fn run(args: Args) -> i32 {
     TASKBAR_CREATED.store(unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) }, Ordering::Relaxed);
 
     let adopted_state = adopted.as_ref().and_then(|record| record.taskbar_state);
+    let mut parking_owners = adopted.as_ref().map(|record| record.parking_owners.clone()).unwrap_or_default();
+    if let Some(previous) = &adopted
+        && previous.owner_pid != 0
+        && previous.owner_pid != args.owner
+        && !parking_owners.contains(&previous.owner_pid)
+        && !restore_parked(previous.owner_pid)
+    {
+        parking_owners.push(previous.owner_pid);
+    }
     let record = Record {
         version: plan::RECORD_VERSION,
         owner_pid: args.owner,
+        parking_owners,
         owner_started,
         owner_kind: Some(args.kind),
         phase: Phase::Inactive,
@@ -809,7 +819,10 @@ fn restore_record(record: &Record, path: &Path, log: &dyn Fn(&str), limits: Rest
     // waited for Explorer to come back still gets its full budget.
     let mut explorer_since: Option<Instant> = None;
     loop {
-        let recovered = restore_parked(record.owner_pid);
+        let mut recovered = restore_parked(record.owner_pid);
+        for &pid in &record.parking_owners {
+            recovered &= restore_parked(pid);
+        }
         let bars = tray_windows();
         if !bars.is_empty() {
             let since = *explorer_since.get_or_insert_with(Instant::now);
