@@ -378,52 +378,63 @@ impl Workspace {
         }
     }
 
-    /// Try tight shelves in workspace order. Commit only a complete fit, so an overflow
-    /// can use the regular layout without overwriting the original dimensions.
+    /// Find the lowest stack of rows preserving swap order. Greedy wrapping can
+    /// split two tall neighbours across rows and force an unnecessary resize.
     fn pack(&self, area: Rect, gap: i32, out: &mut Vec<Placement>) -> bool {
-        let mut rows = Vec::new();
-        let (mut start, mut width, mut height, mut total) = (0, 0, 0, 0);
-        for (i, id) in self.windows.iter().enumerate() {
-            let Some(r) = self.preferred.get(id) else { return false };
-            if r.width > area.width || r.height > area.height {
-                return false;
-            }
-            if width > 0 && area.width - width - gap < r.width {
-                rows.push((start, i, width, height));
-                if area.height - total - height < gap {
-                    return false;
-                }
-                total += height + gap;
-                start = i;
-                width = 0;
-                height = 0;
-            }
-            if width > 0 {
-                width += gap
-            }
-            width += r.width;
-            height = height.max(r.height);
-            if height > area.height - total {
-                return false;
-            }
-        }
-        rows.push((start, self.len(), width, height));
-        let mut y = area.y + (area.height - total - height) / 2;
-        for (start, end, width, height) in rows {
-            let mut x = area.x + (area.width - width) / 2;
-            for &window in &self.windows[start..end] {
-                let r = self.preferred[&window];
-                let rect = Rect::new(x, y + (height - r.height) / 2, r.width, r.height);
-                out.push(Placement { window, rect, on_screen: true });
-                if window != self.windows[end - 1] {
-                    x += r.width + gap;
+        let Some(sizes) = self.windows.iter().map(|id| self.preferred.get(id)).collect::<Option<Vec<_>>>() else {
+            return false;
+        };
+        for transpose in [false, true] {
+            let axes = |w, h| if transpose { (h, w) } else { (w, h) };
+            let (width, height) = axes(area.width, area.height);
+            // Each suffix stores its total height and the first row's end and dimensions.
+            let mut best = vec![None; sizes.len() + 1];
+            best[sizes.len()] = Some((0, sizes.len(), 0, 0));
+            for start in (0..sizes.len()).rev() {
+                let (mut w, mut h) = (0, 0);
+                for (i, r) in sizes.iter().enumerate().skip(start) {
+                    let (rw, rh) = axes(r.width, r.height);
+                    let spacing = if i == start { 0 } else { gap };
+                    if width - w - spacing < rw {
+                        break;
+                    }
+                    w += spacing + rw;
+                    h = h.max(rh);
+                    let Some((rest, ..)) = best[i + 1] else { continue };
+                    let below = if rest == 0 { 0 } else { gap };
+                    if height - rest - below < h {
+                        continue;
+                    }
+                    let total = h + below + rest;
+                    if best[start].is_none_or(|(old, ..)| total <= old) {
+                        best[start] = Some((total, i + 1, w, h));
+                    }
                 }
             }
-            if end < self.len() {
-                y += height + gap;
+            let Some((total, ..)) = best[0] else { continue };
+            let mut y = (height - total) / 2;
+            let mut start = 0;
+            while start < sizes.len() {
+                let (_, end, w, h) = best[start].unwrap();
+                let mut x = (width - w) / 2;
+                for (&window, r) in self.windows[start..end].iter().zip(&sizes[start..end]) {
+                    let (rw, rh) = axes(r.width, r.height);
+                    let (dx, dy) = axes(x, y + (h - rh) / 2);
+                    let rect = Rect::new(area.x + dx, area.y + dy, r.width, r.height);
+                    out.push(Placement { window, rect, on_screen: true });
+                    x += rw;
+                    if x < (width - w) / 2 + w {
+                        x += gap;
+                    }
+                }
+                start = end;
+                if end < sizes.len() {
+                    y += h + gap;
+                }
             }
+            return true;
         }
-        true
+        false
     }
 
     fn arrange_master(&self, area: Rect, gap: i32, placements: &mut Vec<Placement>) {
@@ -486,6 +497,25 @@ mod tests {
         master.layout = Layout::Master;
         assert_eq!(fallback, master.arrange(small, 10, 0));
         assert_eq!(packed, w.arrange(area, 10, 0));
+    }
+
+    #[test]
+    fn mosaic_reflows_before_resizing() {
+        for (area, sizes) in
+            [((210, 130), [(100, 20), (100, 100), (100, 100)]), ((210, 110), [(100, 100), (100, 50), (100, 50)])]
+        {
+            let mut w = Workspace::new(Layout::Mosaic);
+            for (id, (width, height)) in sizes.into_iter().enumerate() {
+                w.add(id as WindowId);
+                w.prefer(id as WindowId, Rect::new(0, 0, width, height));
+            }
+            let placed = w.arrange(Rect::new(0, 0, area.0, area.1), 10, 0);
+            for (p, size) in placed.iter().zip(sizes) {
+                assert_eq!((p.rect.width, p.rect.height), size);
+            }
+            assert_eq!(placed[2].rect.right(), 210);
+            assert_eq!(placed[2].rect.bottom(), area.1);
+        }
     }
 
     const SCREEN: Rect = Rect::new(0, 0, 1920, 1080);

@@ -35,6 +35,7 @@ impl Palette {
             let active = id == current;
             let accent = hsla(t.color.accent);
             let keyboard_id = id.clone();
+            let accepting = self.overview.held.is_none() || (can_move && !active);
             strip = strip.child(
                 div()
                     .id(("space", i))
@@ -58,9 +59,8 @@ impl Palette {
                     .px_4()
                     .py_2()
                     .rounded_lg()
-                    .cursor_pointer()
+                    .when(accepting, |d| d.cursor_pointer().hover(move |d| d.bg(accent.opacity(0.5))))
                     .bg(if active { accent.opacity(0.35).into() } else { crate::theme::elevated_fill(&t) })
-                    .hover(move |d| d.bg(accent.opacity(0.5)))
                     .child(name)
                     .on_mouse_up(
                         MouseButton::Left,
@@ -134,8 +134,10 @@ impl Palette {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| {
-                    this.overview.held = None;
+                cx.listener(|this, _, _, cx| {
+                    if this.overview.held.take().is_some() {
+                        cx.notify();
+                    }
                 }),
             )
             .child(strip)

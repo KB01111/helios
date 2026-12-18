@@ -274,7 +274,10 @@ Besides Wi-Fi, Bluetooth, sound and brightness, two tiles change system state:
   available actions through `Helios.Island.Actions.v1` on its overlay window. The shell checks the child PID
   and capability bits before posting message `0x8048` with action 1 or 2. Unsupported actions stay with Windows.
 - **Workspace overview** (`views/overview.rs`). Ctrl+Alt+O also opens the grid. For three-finger swipe up,
-  assign Ctrl+Alt+O as the custom shortcut in Windows touchpad advanced gestures. Helios leaves system mappings intact.
+  assign Ctrl+Alt+O as the custom shortcut in Windows touchpad advanced gestures. Alternatively, on Precision
+  Touchpads that report three simultaneous contacts, set swipe up to Nothing in Windows, set
+  `"overviewSwipe": true` in `shell-state.json` and restart Helios. This opt-in listener waits for raw HID
+  messages and leaves system mappings intact. Use only one method to avoid triggering both actions.
   Click a card to focus it, drag between eligible windows to swap, or drop on a workspace during desktop takeover
   to move the window. Minimized windows use DWM previews when available. Protected windows retain title cards. Type to filter, press Tab for the full
   Quick Access list, or enter a calculation. `/agent` searches commands published by enabled Core plugins.
@@ -399,8 +402,9 @@ Helios Desktop tiles ordinary Windows apps itself, with the hub closed. The rule
 crate; `tiler.rs` is the controller and `tiler_win32.rs` runs it on its own thread.
 
 - **Mosaic** is available through Toggle Mosaic layout in Quick Access. It enables tiling if needed and
-  toggles the current workspace between centered rows at natural sizes and Master. When the rows overflow,
-  Master takes over until the windows fit again. The choice lasts for the workspace session.
+  toggles the current workspace between Mosaic and Master. Mosaic keeps window order, minimizes the height
+  of centered rows and tries columns if rows overflow. Master takes over until natural sizes fit again.
+  Edge and Shift drag outlines preview the entire destination layout after a swap. The choice lasts for the workspace session.
 - **Layout:** Master + Stack, ported line for line from the hub's `TilingWorkspace`. The golden fixtures in
   `tests/fixtures/tiling/*.json` run against both (`cargo test -p helios-tiling` and `TilingFixtureTests`), so the
   two never drift. Rounding matches C#'s `Math.Round` (ties to even).
