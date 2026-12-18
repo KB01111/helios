@@ -715,6 +715,8 @@ fn node(
 }
 
 impl super::bar_popup::Panel for PluginSurface {
+    const ROOT_TAB_TRAVERSAL: bool = true;
+
     fn active(&self) -> Option<(&gpui::ScrollHandle, &FocusHandle)> {
         self.island.as_ref().is_some_and(|i| i.widget.is_some()).then_some((&self.panel_bounds, &self.island_focus))
     }

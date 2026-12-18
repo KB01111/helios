@@ -645,7 +645,7 @@ fn main() {
         start_controller(&store, window.into(), cx);
         displays::start(&store, cx);
         switcher::start(&store, cx);
-        views::watch_edge(store.clone(), cx);
+        views::watch_edge(store.clone(), window, cx);
         // `HELIOS_SHELL_OPEN=quick-access` opens Quick Access at start, and `code-workspace` its Configure Code
         // workspace page, for screenshots and checks.
         if std::env::var("HELIOS_SHELL_OPEN").is_ok_and(|v| v == "quick-access" || v == "code-workspace") {

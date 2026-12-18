@@ -116,15 +116,15 @@ pub fn slot_order(slots: &[String], windows: &[(WindowId, String)]) -> Vec<Windo
     order
 }
 
-/// Applies a saved layout to a workspace: its ratio, and its windows in slot order. True when anything changed.
+/// Applies a saved layout to a workspace: its mode, ratio, and windows in slot order. True when anything changed.
 pub fn apply(saved: &SavedLayout, tiles: &mut Workspace, app_of: impl Fn(WindowId) -> Option<String>) -> bool {
-    let before = (tiles.windows().to_vec(), tiles.master_ratio());
+    let before = (tiles.layout, tiles.windows().to_vec(), tiles.master_ratio());
     tiles.layout = saved.layout;
     tiles.set_master_ratio(saved.master_ratio);
     let windows: Vec<(WindowId, String)> =
         tiles.windows().iter().map(|&w| (w, app_of(w).unwrap_or_default())).collect();
     tiles.reorder(&slot_order(&saved.slots, &windows));
-    before != (tiles.windows().to_vec(), tiles.master_ratio())
+    before != (tiles.layout, tiles.windows().to_vec(), tiles.master_ratio())
 }
 
 #[cfg(test)]

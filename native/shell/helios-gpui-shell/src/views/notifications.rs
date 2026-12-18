@@ -575,6 +575,8 @@ impl Render for NotificationBell {
 }
 
 impl super::bar_popup::Panel for NotificationBell {
+    const ROOT_TAB_TRAVERSAL: bool = true;
+
     fn active(&self) -> Option<(&gpui::ScrollHandle, &FocusHandle)> {
         self.open.is_some().then_some((&self.panel_bounds, &self.focus))
     }

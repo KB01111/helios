@@ -175,6 +175,13 @@ pub fn ui_fallbacks() -> FontFallbacks {
     FontFallbacks::from_fonts(vec![crate::fonts::UI.into()])
 }
 
+/// The desktop text defaults, also used by popups that render in their own windows.
+pub fn ui_text(t: &Theme) -> Div {
+    let mut root = div().font_family(t.font.ui.clone()).font_features(tabular()).text_color(hsla(t.color.text_primary));
+    root.text_style().font_fallbacks = Some(ui_fallbacks());
+    root
+}
+
 /// Tabular figures, so the clock and counters never shift sideways as digits change.
 pub fn tabular() -> FontFeatures {
     FontFeatures(Arc::new(vec![("tnum".into(), 1)]))

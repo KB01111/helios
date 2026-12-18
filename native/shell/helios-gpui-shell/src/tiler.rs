@@ -144,8 +144,8 @@ struct Space {
 }
 
 impl Space {
-    fn new() -> Self {
-        Self { tiles: Workspace::new(Layout::Master), name: DEFAULT_WORKSPACE.into(), dirty: true, display: None }
+    fn new(layout: Layout) -> Self {
+        Self { tiles: Workspace::new(layout), name: DEFAULT_WORKSPACE.into(), dirty: true, display: None }
     }
 }
 
@@ -159,6 +159,8 @@ pub struct Tiler {
     gaps: String,
     spaces: HashMap<String, Space>,
     journal: Journal,
+    /// Natural frames for live windows that temporarily left their tiles.
+    preferred: HashMap<WindowId, Rect>,
     /// Floated by the user or after refusing to move. Cleared when the window goes away.
     floating: HashSet<WindowId>,
     /// Waiting for their move to be verified.
@@ -218,6 +220,23 @@ impl Tiler {
         self.claimed.remove(&window);
         self.journal.forget(window);
         self.maximized.remove(&window);
+        self.preferred.remove(&window);
+    }
+
+    /// Detach a live window so its next workspace can still release its original placement.
+    pub fn transfer_window(&mut self, window: WindowId, frame: Option<Rect>, destination: &mut Self) {
+        self.remove(window);
+        self.floating.remove(&window);
+        self.claimed.remove(&window);
+        // The move may have landed before the verification timer fired.
+        if let Some((actual, target)) = frame.zip(self.journal.outstanding(window))
+            && helios_tiling::journal::near(actual, target, helios_tiling::journal::TOLERANCE)
+        {
+            self.journal.verify(window, actual);
+        }
+        self.journal.transfer(window, &mut destination.journal);
+        destination.maximized.extend(self.maximized.remove(&window).map(|normal| (window, normal)));
+        destination.preferred.extend(self.preferred.remove(&window).map(|frame| (window, frame)));
     }
 
     /// Saved layouts to write, when they changed since the last call.
@@ -403,9 +422,8 @@ impl Tiler {
         for &window in front_to_back.iter().rev() {
             self.adopt(window, desk);
         }
-        let keys: Vec<String> = self.spaces.keys().cloned().collect();
-        for key in keys {
-            self.apply_saved(&key, desk);
+        for display in desk.displays().into_iter().rev() {
+            self.apply_saved(&display.key, desk);
         }
         self.arrange(desk);
     }
@@ -422,6 +440,7 @@ impl Tiler {
         self.cues.push(Cue::Clear);
         self.release_available(desk, |_| false);
         self.spaces.clear();
+        self.preferred.clear();
         self.pending.clear();
         self.floating.clear();
         self.maximized.clear();
@@ -430,8 +449,10 @@ impl Tiler {
     }
 
     pub fn recovery_target(&self, window: WindowId, frame: Rect) -> Option<(Rect, bool)> {
-        let original = self.journal.release_target(window, frame)?;
-        Some(self.maximized.get(&window).map_or((original, false), |normal| (*normal, true)))
+        match self.maximized.get(&window) {
+            Some(&normal) => self.journal.verified_original(window, frame).map(|_| (normal, true)),
+            None => self.journal.release_target(window, frame).map(|original| (original, false)),
+        }
     }
 
     /// A retired workspace may still have windows parked off screen. Keep their original
@@ -464,15 +485,19 @@ impl Tiler {
     }
 
     fn release(&mut self, window: WindowId, desk: &mut impl Desk) {
-        let maximized = self.maximized.remove(&window);
+        self.preferred.remove(&window);
         if let Some(current) = desk.frame(window)
-            && let Some(original) = self.journal.release(window, current)
+            && let Some((original, maximized)) = self.recovery_target(window, current)
         {
-            match maximized {
-                Some(normal) => desk.restore_maximized(window, normal),
-                None => desk.place(window, original),
+            if maximized {
+                if desk.maximized_normal(window).is_none() {
+                    desk.restore_maximized(window, original);
+                }
+            } else {
+                desk.place(window, original);
             }
         }
+        self.maximized.remove(&window);
         self.journal.forget(window);
     }
 
@@ -496,13 +521,17 @@ impl Tiler {
         let Some(display) = desk.display_of(window) else {
             return false;
         };
-        let space = self.spaces.entry(display).or_insert_with(Space::new);
-        space.tiles.layout = self.layout;
+        let space = self.spaces.entry(display).or_insert_with(|| Space::new(self.layout));
         space.tiles.add(window);
-        if let Some(frame) = desk.maximized_normal(window).or_else(|| desk.frame(window)) {
+        if let Some(frame) =
+            self.preferred.remove(&window).or_else(|| desk.maximized_normal(window)).or_else(|| desk.frame(window))
+        {
             space.tiles.prefer(window, frame);
         }
         space.dirty = true;
+        if self.journal.pending(window) && !self.pending.contains(&window) {
+            self.pending.push(window);
+        }
         self.claim_awaited(window, desk);
         self.follow_template(window, desk);
         true
@@ -512,10 +541,9 @@ impl Tiler {
         let Some(space) = self.spaces.get_mut(key) else {
             return;
         };
-        if let Some(layout) = self.saved.find(&space.name, key)
-            && saved::apply(layout, &mut space.tiles, |w| desk.app_of(w))
-        {
-            space.dirty = true;
+        if let Some(layout) = self.saved.find(&space.name, key) {
+            space.dirty |= saved::apply(layout, &mut space.tiles, |w| desk.app_of(w));
+            self.layout = space.tiles.layout;
         }
     }
 
@@ -530,7 +558,11 @@ impl Tiler {
         self.pending.retain(|&w| w != window);
         let mut removed = false;
         for space in self.spaces.values_mut() {
+            let preferred = space.tiles.preferred(window);
             if space.tiles.remove(window) {
+                if let Some(frame) = preferred {
+                    self.preferred.insert(window, frame);
+                }
                 space.dirty = true;
                 removed = true;
             }
@@ -568,6 +600,7 @@ impl Tiler {
                 self.floating.remove(&window);
                 self.journal.forget(window);
                 self.maximized.remove(&window);
+                self.preferred.remove(&window);
             }
             Event::Minimized(window) => {
                 self.remove(window);
@@ -588,6 +621,7 @@ impl Tiler {
                 if candidate.as_ref().is_some_and(|c| c.fullscreen) && self.remove(window) {
                     self.journal.forget(window);
                     self.maximized.remove(&window);
+                    self.preferred.remove(&window);
                 } else if !self.tiled(window) && !self.floating.contains(&window) {
                     self.adopt(window, desk);
                 }
@@ -685,9 +719,8 @@ impl Tiler {
             self.spaces.keys().filter(|key| !displays.iter().any(|d| &d.key == *key)).cloned().collect();
         for key in gone {
             let space = self.spaces.remove(&key).expect("space");
-            let target = self.spaces.entry(primary.clone()).or_insert_with(Space::new);
+            let target = self.spaces.entry(primary.clone()).or_insert_with(|| Space::new(self.layout));
             for &window in space.tiles.windows() {
-                target.tiles.layout = self.layout;
                 target.tiles.add(window);
                 if let Some(r) = space.tiles.preferred(window) {
                     target.tiles.prefer(window, r);
@@ -838,7 +871,7 @@ impl Tiler {
             .unwrap_or_default();
         let now = desk.now();
         self.awaiting.retain(|a| a.until > now);
-        self.spaces.entry(key.clone()).or_insert_with(Space::new);
+        self.spaces.entry(key.clone()).or_insert_with(|| Space::new(self.layout));
         self.gather_roles(&template, &key, desk);
         let windows = self.space_apps(&key, desk);
         let plan = template::plan(&template, &self.roles, &windows);
@@ -1417,6 +1450,62 @@ mod tests {
     }
 
     #[test]
+    fn moved_windows_restore_their_original_placements_after_adoption() {
+        let mut desk = FakeDesk::new();
+        desk.open(1, "browser.exe");
+        desk.open(2, "editor.exe");
+        desk.open(3, "terminal.exe");
+        let normal = maximize(&mut desk, 1);
+        let original = desk.frame_of(2);
+        let mut source = tiler();
+        source.enable(&mut desk);
+        // Transfer before verification, as the user can move windows immediately after they land.
+        let mut destination = tiler();
+        for w in [1, 2] {
+            assert_ne!(desk.frame_of(w), if w == 1 { MAIN } else { original });
+            source.transfer_window(w, Some(desk.frame_of(w)), &mut destination);
+            assert!(!source.tiled(w));
+            assert_eq!(source.recovery_target(w, desk.frame_of(w)), None);
+        }
+        desk.order.retain(|&w| w != 3);
+        destination.resume_workspace(&mut desk, "none");
+        assert!(destination.tiled(1) && destination.tiled(2));
+        desk.activate(1);
+        destination.command(Command::Fullscreen, &mut desk);
+        destination.verify(&mut desk);
+        assert_eq!(desk.frame_of(1), MAIN);
+        assert!(desk.maximized_normal(1).is_none(), "the full-size tile is not maximized");
+        destination.disable(&mut desk);
+        assert_eq!(desk.remaximized, vec![(1, normal)]);
+        assert_eq!(desk.frame_of(2), original);
+    }
+
+    #[test]
+    fn a_restored_tile_keeps_its_natural_size_until_destroyed() {
+        let mut desk = FakeDesk::new();
+        desk.open(1, "editor.exe");
+        let original = desk.frame_of(1);
+        let mut tiler = tiler();
+        tiler.enable(&mut desk);
+        tiler.verify(&mut desk);
+        assert_ne!(desk.frame_of(1).width, original.width);
+        desk.candidates.get_mut(&1).unwrap().minimized = true;
+        tiler.handle(Event::Minimized(1), &mut desk);
+        desk.candidates.get_mut(&1).unwrap().minimized = false;
+        tiler.handle(Event::Shown(1), &mut desk);
+        tiler.command(Command::Mosaic, &mut desk);
+        assert_eq!(desk.frame_of(1).width, original.width);
+        tiler.handle(Event::Minimized(1), &mut desk);
+        tiler.handle(Event::Gone(1), &mut desk);
+        desk.close(1);
+        desk.open(1, "another.exe");
+        let new_frame = Rect::new(100, 100, 800, 600);
+        desk.frames.insert(1, new_frame);
+        tiler.handle(Event::Shown(1), &mut desk);
+        assert_eq!(desk.frame_of(1).width, new_frame.width);
+    }
+
+    #[test]
     fn a_maximized_window_the_user_changed_since_is_left_alone() {
         let mut desk = FakeDesk::new();
         desk.open(1, "browser.exe");
@@ -1641,6 +1730,21 @@ mod tests {
         let cues = tiler.take_cues();
         assert_eq!(cues, vec![Cue::Focus { rect: desk.frame_of(2), scale: 1.0 }]);
         assert_eq!(desk.moves.len(), moves + 2, "each window is placed once; only the overlay animates");
+    }
+
+    #[test]
+    fn saved_mosaic_survives_adoption_and_toggles_back_to_master() {
+        let mut desk = FakeDesk::new();
+        desk.open(1, "editor.exe");
+        let mut saved = SavedLayouts::default();
+        saved.save(DEFAULT_WORKSPACE, "A", &Workspace::new(Layout::Mosaic), |w| desk.app_of(w));
+        let mut tiler = Tiler::new(saved, "none");
+        tiler.enable(&mut desk);
+        desk.open(2, "terminal.exe");
+        tiler.handle(Event::Shown(2), &mut desk);
+        assert_eq!(desk.frame_of(2).width, 640);
+        assert_eq!(tiler.command(Command::Mosaic, &mut desk).as_deref(), Some("Master layout"));
+        assert_eq!(tiler.spaces["A"].tiles.layout, Layout::Master);
     }
 
     #[test]

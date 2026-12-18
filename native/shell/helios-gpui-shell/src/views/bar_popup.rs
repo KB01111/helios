@@ -1,5 +1,5 @@
 //! Keep the desktop at HWND_BOTTOM. Give only the open dropdown a topmost input region.
-use crate::win32;
+use crate::{theme, win32};
 use gpui::{
     AnyElement, AnyWindowHandle, Context, Entity, FocusHandle, ScrollHandle, Subscription, Window,
     WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, prelude::*,
@@ -7,6 +7,8 @@ use gpui::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub(super) trait Panel: Sized + 'static {
+    const ROOT_TAB_TRAVERSAL: bool = false;
+
     fn active(&self) -> Option<(&ScrollHandle, &FocusHandle)>;
     fn dismiss(&mut self, cx: &mut Context<Self>);
     fn body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement;
@@ -103,6 +105,22 @@ impl<T: Panel> Render for Popup<T> {
                 this.region = Some(rect);
             }
         });
-        div().size_full().child(self.owner.update(cx, |v, cx| v.body(window, cx))).into_any_element()
+        let t = theme::theme(cx);
+        theme::ui_text(&t)
+            .size_full()
+            .when(T::ROOT_TAB_TRAVERSAL, |root| {
+                root.on_key_down(|event, window, cx| {
+                    if event.keystroke.key == "tab" {
+                        cx.stop_propagation();
+                        if event.keystroke.modifiers.shift {
+                            window.focus_prev(cx);
+                        } else {
+                            window.focus_next(cx);
+                        }
+                    }
+                })
+            })
+            .child(self.owner.update(cx, |v, cx| v.body(window, cx)))
+            .into_any_element()
     }
 }

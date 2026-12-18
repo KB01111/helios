@@ -644,6 +644,9 @@ impl Session {
     fn park(tree: &Tiler, desk: &Win32Desk, w: WindowId) -> bool {
         let recovery = desk.frame(w).and_then(|frame| {
             let (target, maximized) = tree.recovery_target(w, frame)?;
+            if maximized && desk.maximized_normal(w).is_some() {
+                return None;
+            }
             let mut outer = RECT { left: target.x, top: target.y, right: target.right(), bottom: target.bottom() };
             if !maximized {
                 // Convert the visible frame to outer bounds, just as Win32Desk::place does.
@@ -1068,12 +1071,22 @@ fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox:
                             && pid != 0
                             && process_of(hwnd(w)) == pid
                             && session.desk.candidate(w).is_some_and(|c| helios_tiling::policy::should_tile(&c))
-                            && Session::park(&session.tiler, &session.desk, w)
                         {
-                            session.parked.insert(w, to);
-                            session.tiler.destroyed(w);
-                            session.tiler.arrange(&mut session.desk);
-                            session.report(Report::WorkspaceChanged);
+                            let frame = session.desk.frame(w);
+                            if Session::park(&session.tiler, &session.desk, w) {
+                                if session.tiler.active() {
+                                    let next = session
+                                        .layouts
+                                        .entry(to.clone())
+                                        .or_insert_with(|| Tiler::new(SavedLayouts::default(), &current_gaps));
+                                    session.tiler.transfer_window(w, frame, next);
+                                }
+                                session.parked.insert(w, to);
+                                session.tiler.arrange(&mut session.desk);
+                                session.report(Report::WorkspaceChanged);
+                            } else {
+                                session.report(Report::Notice("Cannot move this window to another workspace.".into()));
+                            }
                         } else {
                             session.report(Report::Notice("Cannot move this window to another workspace.".into()));
                         }

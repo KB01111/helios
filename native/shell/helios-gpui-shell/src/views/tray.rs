@@ -73,7 +73,7 @@ impl TrayIsland {
         }
     }
 
-    fn toggle_overflow(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+    fn toggle_overflow(&mut self, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
         if self.overflow.take().is_some() {
             self.closed_at = Some(Instant::now());
         } else if self.closed_at.is_none_or(|at| at.elapsed() > Duration::from_millis(250)) {
@@ -81,10 +81,11 @@ impl TrayIsland {
             self.opened += 1;
             let owner = cx.entity();
             let opened = self.opened;
+            let desktop = window.window_handle();
             cx.defer(move |cx| {
                 if owner.read(cx).opened == opened
                     && owner.read(cx).overflow.is_some()
-                    && open_panel(owner.clone(), opened, cx).is_err()
+                    && open_panel(owner.clone(), opened, desktop, cx).is_err()
                 {
                     owner.update(cx, |this, cx| this.close_overflow(cx));
                 }
@@ -254,12 +255,12 @@ impl Render for TrayIsland {
                 })
                 .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                     window.prevent_default();
-                    toggle.update(cx, |this, cx| this.toggle_overflow(event.position, cx));
+                    toggle.update(cx, |this, cx| this.toggle_overflow(event.position, window, cx));
                 })
-                .on_click(move |event, _, cx| {
+                .on_click(move |event, window, cx| {
                     if let gpui::ClickEvent::Keyboard(event) = event {
                         let at = event.bounds.bottom_left();
-                        keyboard.update(cx, |this, cx| this.toggle_overflow(at, cx));
+                        keyboard.update(cx, |this, cx| this.toggle_overflow(at, window, cx));
                     }
                 })
                 .child(icon(glyph::TRAY, 14., hsla(t.color.text_body)))
@@ -305,13 +306,25 @@ fn panel_bounds(x: Pixels, bar: f32, viewport: gpui::Size<Pixels>, count: usize)
     Bounds::new(gpui::point(left, top), size(px(PANEL_WIDTH), height))
 }
 
-fn open_panel(owner: Entity<TrayIsland>, opened: u64, cx: &mut gpui::App) -> anyhow::Result<()> {
+fn open_panel(
+    owner: Entity<TrayIsland>,
+    opened: u64,
+    desktop: gpui::AnyWindowHandle,
+    cx: &mut gpui::App,
+) -> anyhow::Result<()> {
     let island = owner.read(cx);
     let Some(at) = island.overflow else { return Ok(()) };
     let t = floating_theme(cx);
-    let bounds = panel_bounds(at.x, t.metrics.top_bar_height, island.viewport, island.count);
+    let mut bounds = panel_bounds(at.x, t.metrics.top_bar_height, island.viewport, island.count);
+    let (origin, display_id) = desktop.update(cx, |_, window, cx| {
+        let (x, y) = crate::win32::to_screen(window, gpui::point(px(0.), px(0.))).unwrap_or_default();
+        let scale = window.scale_factor();
+        (gpui::point(px(x as f32 / scale), px(y as f32 / scale)), window.display(cx).map(|display| display.id()))
+    })?;
+    bounds.origin += origin;
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
+        display_id,
         kind: WindowKind::PopUp,
         titlebar: None,
         is_movable: false,
@@ -391,13 +404,22 @@ impl Render for TrayPanel {
                     this.close_overflow(cx);
                 });
             })
-            .on_key_down(move |event, _window, cx| {
-                if event.keystroke.key == "escape" {
+            .on_key_down(move |event, window, cx| match event.keystroke.key.as_str() {
+                "escape" => {
                     cx.stop_propagation();
                     escape_key.update(cx, |this, cx| {
                         this.close_overflow(cx);
                     });
                 }
+                "tab" => {
+                    cx.stop_propagation();
+                    if event.keystroke.modifiers.shift {
+                        window.focus_prev(cx);
+                    } else {
+                        window.focus_next(cx);
+                    }
+                }
+                _ => {}
             })
             .child(div().flex_none().flex().flex_wrap().gap(px(4.)).children(cells))
             .child(

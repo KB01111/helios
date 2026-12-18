@@ -58,7 +58,7 @@ impl Render for Reveal {
     }
 }
 
-pub fn watch_edge(store: Entity<Store>, cx: &mut App) {
+pub fn watch_edge(store: Entity<Store>, desktop: WindowHandle<super::HomeView>, cx: &mut App) {
     cx.spawn(async move |cx| {
         let mut popup: Option<WindowHandle<Reveal>> = None;
         let mut parked: Option<WindowHandle<Reveal>> = None;
@@ -199,17 +199,27 @@ pub fn watch_edge(store: Entity<Store>, cx: &mut App) {
                     return;
                 }
                 // Borderless and snapped windows can cover the dock without being maximized.
-                // Probe the icon row before showing the host, never through the host itself.
-                let theme = crate::theme::bar_theme(cx);
-                let m = &theme.metrics;
-                let scale = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(shell) } as f32 / 96.;
-                let y = h - ((m.dock_bottom_margin + m.dock_height / 2.) * scale).round() as i32;
-                let offset = (150. * scale) as i32;
-                let covered = [-offset, 0, offset].into_iter().any(|dx| unsafe {
-                    let hit = WindowFromPoint(POINT { x: w / 2 + dx, y });
-                    let mut pid = 0;
-                    !hit.is_invalid() && GetWindowThreadProcessId(hit, Some(&mut pid)) != 0 && pid != std::process::id()
-                });
+                // Hit test the measured slab at the pointer's x-coordinate before showing the host.
+                let Ok(covered) = desktop.update(cx, |home, window, cx| {
+                    let slab = home.dock.read(cx).slab_bounds();
+                    let Some((left, y)) = win32::to_screen(window, gpui::point(slab.left(), slab.center().y)) else {
+                        return false;
+                    };
+                    let width = (f32::from(slab.size.width) * window.scale_factor()).round() as i32;
+                    if !(left..left + width).contains(&pt.x) {
+                        return false;
+                    }
+                    // SAFETY: reads the window and owning process at a screen point.
+                    unsafe {
+                        let hit = WindowFromPoint(POINT { x: pt.x, y });
+                        let mut pid = 0;
+                        !hit.is_invalid()
+                            && GetWindowThreadProcessId(hit, Some(&mut pid)) != 0
+                            && pid != std::process::id()
+                    }
+                }) else {
+                    return;
+                };
                 if !covered {
                     return;
                 }
@@ -219,6 +229,7 @@ pub fn watch_edge(store: Entity<Store>, cx: &mut App) {
                 }
                 let s = store.read(cx);
                 let width = 360. + 52. * s.dock.len() as f32 + 24. * s.workspaces.len() as f32;
+                let scale = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(shell) } as f32 / 96.;
                 let current = Some((w, h, width, scale));
                 if let Some(handle) = parked.take() {
                     let reused = handle.update(cx, |view, window, cx| {

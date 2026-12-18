@@ -578,15 +578,15 @@ impl Palette {
         if let Some(q) = overview::agent_query(&self.query) {
             return palette::rank(self.plugin_commands.iter().map(plugin_entry).collect(), q, LIMIT);
         }
+        let found = self.found.as_ref().filter(|(query, _)| *query == self.query).map(|(_, found)| found.as_slice());
+        if self.path_query().is_some() {
+            return found.unwrap_or_default().iter().take(LIMIT).map(|f| found_entry(f, "")).collect();
+        }
         if store.overview && !self.overview.list {
             let windows = palette::rank(window_entries(store), &self.query, usize::MAX);
             if self.query.is_empty() || (!windows.is_empty() && calculation_entry(&self.query).is_none()) {
                 return windows;
             }
-        }
-        let found = self.found.as_ref().filter(|(query, _)| *query == self.query).map(|(_, found)| found.as_slice());
-        if self.path_query().is_some() {
-            return found.unwrap_or_default().iter().take(LIMIT).map(|f| found_entry(f, "")).collect();
         }
         let mut entries = candidates(store, &self.query);
         entries.extend(self.plugin_commands.iter().map(plugin_entry));
