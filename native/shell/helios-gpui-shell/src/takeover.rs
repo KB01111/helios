@@ -1,6 +1,6 @@
 //! "Replace the Windows taskbar": while the shell is the full-screen desktop and `replaceTaskbar` is on, Explorer's
-//! primary taskbar is hidden and the primary monitor's work area becomes the space between the Helios top bar and the
-//! dock, so maximized apps stop below the bar and above the dock instead of under them, as under a Linux panel.
+//! primary taskbar is hidden and the primary work area starts immediately below the Helios menu bar.
+//! The dock reveals over apps at the bottom edge. True fullscreen windows can still use the entire monitor.
 //!
 //! The work is done by `helios-guard.exe` beside the shell (see `native/shell/helios-guard`): it is started with this
 //! process as its owner, so a crash, a kill or an update of the shell puts the taskbar back at once. This module owns
@@ -27,9 +27,6 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{HSTRING, PCWSTR};
 
-/// Logical pixels between a maximized window and the bar or the dock, beyond the space the shell keeps free itself.
-const WINDOW_GAP: f32 = 8.0;
-
 /// The guard waits up to 3 s for a guard still finishing an earlier takeover and then has 5 s to verify its own.
 pub const ACK_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -51,12 +48,9 @@ pub mod exit {
 pub const RECORD_FILE_NAME: &str = "taskbar-guard.json";
 pub const RECOVERED_FILE_NAME: &str = "taskbar-recovered.json";
 
-/// Physical pixels kept for the bar and the dock: the same space the shell keeps clear for its own content (the bar
-/// and the margin under it; the dock, its margin and the clearance above it), a small gap, at the display scale.
+/// Match the rendered strip in physical pixels, excluding the desktop's widget margin.
 pub fn reserve(metrics: &helios_theme::Metrics, scale: f32) -> (i32, i32) {
-    let top = metrics.margin_top + metrics.top_bar_height + WINDOW_GAP;
-    let bottom = 0.;
-    ((top * scale).round() as i32, (bottom * scale).round() as i32)
+    ((metrics.top_bar_height * scale).round() as i32, 0)
 }
 
 /// Where the takeover is, as the shell shows it.
@@ -356,14 +350,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_reserve_leaves_the_bottom_edge_to_maximized_windows() {
-        let metrics = helios_theme::Theme::default().metrics;
-        let (top, bottom) = reserve(&metrics, 1.0);
-        assert_eq!(top, (metrics.margin_top + metrics.top_bar_height + WINDOW_GAP) as i32);
-        assert_eq!(bottom, 0);
-        let (top_150, bottom_150) = reserve(&metrics, 1.5);
-        assert_eq!(top_150, ((metrics.margin_top + metrics.top_bar_height + WINDOW_GAP) * 1.5).round() as i32);
-        assert_eq!(bottom_150, 0);
+    fn maximized_apps_meet_the_menu_bar_without_reserving_the_dock() {
+        let mut metrics = helios_theme::Theme::default().metrics;
+        metrics.top_bar_height = 34.;
+        for (scale, top) in [(1.0, 34), (1.25, 43), (1.5, 51), (2.0, 68)] {
+            assert_eq!(reserve(&metrics, scale), (top, 0));
+        }
+        metrics.top_bar_height = 42.;
+        assert_eq!(reserve(&metrics, 1.5), (63, 0));
     }
 
     #[test]

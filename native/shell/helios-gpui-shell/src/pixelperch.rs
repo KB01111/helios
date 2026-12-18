@@ -559,6 +559,7 @@ follow = \"primary\"
 
 [island]
 shape = \"floating\"
+dodge = \"off\"
 top_offset = 8.0
 
 [taskbar]
@@ -1184,6 +1185,49 @@ impl Drop for Host {
     }
 }
 
+// Windows can push an existing top-edge overlay below a newly registered app bar.
+// PixelPerch lays out its contents relative to the monitor, including any floating gap.
+fn displaced_island(left: i32, right: i32, top: i32, width: i32, bar: i32) -> bool {
+    left >= 0
+        && right <= width
+        && right > left
+        && (width - right - left).abs() <= 1
+        && bar > 0
+        && (1..=bar * 2).contains(&top)
+}
+
+pub fn align_with_bar(bar: i32) {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, GetWindowRect, SM_CXSCREEN, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+        SetWindowPos,
+    };
+    // Only our child computes its hover target from the physical monitor.
+    // Moving a standalone copy can leave its hover zone at the work-area origin.
+    let pid = ACTION_PID.load(Ordering::Acquire);
+    if pid == 0 {
+        return;
+    }
+    let Some(hwnd) = overlay_of(pid) else { return };
+    // SAFETY: the owned overlay keeps its size, activation and stacking order.
+    unsafe {
+        let mut rect = RECT::default();
+        if GetWindowRect(hwnd, &mut rect).is_ok()
+            && displaced_island(rect.left, rect.right, rect.top, GetSystemMetrics(SM_CXSCREEN), bar)
+        {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                rect.left,
+                0,
+                0,
+                0,
+                SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
+            );
+        }
+    }
+}
+
 /// PixelPerch's window in process `pid`. A PixelPerch installed on its own has the same class: only this process's.
 fn overlay_of(pid: u32) -> Option<windows::Win32::Foundation::HWND> {
     use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId};
@@ -1313,6 +1357,15 @@ mod tests {
         "island": { "shape": "floating", "width": 200.0, "height": 34.0, "radius": 17.0, "top": 8.0 },
         "dock": { "shape": "island", "gap": 8.0, "zoom": true }
     }"##;
+
+    #[test]
+    fn align_only_a_displaced_primary_island() {
+        assert!(super::displaced_island(860, 1700, 63, 2560, 54));
+        assert!(super::displaced_island(859, 1700, 54, 2560, 54));
+        for (x, y) in [(860, 0), (860, 500), (3420, 63), (0, 63)] {
+            assert!(!super::displaced_island(x, x + 840, y, 2560, 54));
+        }
+    }
 
     #[test]
     fn reads_the_look_pixelperch_writes() {

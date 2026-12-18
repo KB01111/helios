@@ -36,7 +36,7 @@
                         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                         <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
                             <Border Width="30" Height="30" CornerRadius="15" Background="{ThemeResource HeliosAccent}">
-                                <TextBlock Text="✦" FontSize="16" FontWeight="Bold" Foreground="{ThemeResource HeliosOnAccent}"
+                                <Path Style="{StaticResource HeliosMark}" Width="20" Height="20"
                                            HorizontalAlignment="Center" VerticalAlignment="Center" />
                             </Border>
                             <TextBlock Text="HELIOS" FontSize="15" FontWeight="Bold" CharacterSpacing="220" VerticalAlignment="Center" />

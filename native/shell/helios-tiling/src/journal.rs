@@ -160,6 +160,11 @@ impl Journal {
 
     /// Preview the same verified release for the guard before parking hides the visible frame.
     pub fn release_target(&self, window: WindowId, current: Rect) -> Option<Rect> {
+        self.verified_original(window, current).filter(|&original| original != current)
+    }
+
+    /// The original frame even when it matches the current tile. The caller may need to restore window state.
+    pub fn verified_original(&self, window: WindowId, current: Rect) -> Option<Rect> {
         let mut entry = *self.entries.get(&window)?;
         // A move that already landed but was not verified yet counts as placed.
         if let Some(target) = entry.target
@@ -171,7 +176,7 @@ impl Journal {
             entry.placed = Some(current);
         }
         match (entry.original, entry.placed) {
-            (Some(original), Some(placed)) if near(placed, current, 1) && original != current => Some(original),
+            (Some(original), Some(placed)) if near(placed, current, 1) => Some(original),
             _ => None,
         }
     }
@@ -195,6 +200,13 @@ impl Journal {
     /// The target of a move still waiting to be verified, if any.
     pub fn outstanding(&self, window: WindowId) -> Option<Rect> {
         if self.pending(window) { self.entries.get(&window).and_then(|e| e.target) } else { None }
+    }
+
+    /// Moves a live window's placement history to another workspace journal.
+    pub fn transfer(&mut self, window: WindowId, destination: &mut Self) {
+        if let Some(entry) = self.entries.remove(&window) {
+            destination.entries.insert(window, entry);
+        }
     }
 
     /// The window closed.

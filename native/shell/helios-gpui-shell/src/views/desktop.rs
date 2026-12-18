@@ -110,8 +110,6 @@ impl Render for DragGhost {
 pub(super) fn desktop_menu_items(store: &Entity<Store>, cx: &App) -> Vec<MenuItem> {
     let s = store.read(cx);
     let (editing, collapsed, wallpaper) = (s.editing_widgets, s.widgets_collapsed, s.state.wallpaper);
-    let layout = &s.state.widgets;
-    let (columns, rows) = s.widget_canvas;
     let edit_store = store.clone();
     let edit_item = MenuItem::new(if editing { "Done editing" } else { "Edit widgets" }, move |_, cx| {
         edit_store.update(cx, |store, cx| store.set_editing_widgets(!editing, cx));
@@ -147,25 +145,39 @@ pub(super) fn desktop_menu_items(store: &Entity<Store>, cx: &App) -> Vec<MenuIte
     items.push(edit_item);
     items.extend(wallpapers);
     items.extend(theme_items);
-    items.extend(layout.hidden().into_iter().map(|kind| {
-        let fits = layout.clone().show(kind, columns, rows);
-        let store = store.clone();
-        MenuItem::new(format!("Add {}", kind.title()), move |_, cx| {
-            store.update(cx, |store, cx| {
-                if store.edit_widgets(cx, |layout, c, r| layout.show(kind, c, r)) {
-                    store.collapse_widgets(false, cx);
-                }
-            });
-        })
-        .enabled(fits)
-    }));
+    items.extend(add_widget_items(store, cx));
     items
+}
+
+fn add_widget_items(store: &Entity<Store>, cx: &App) -> Vec<MenuItem> {
+    let s = store.read(cx);
+    let layout = &s.state.widgets;
+    let (columns, rows) = s.widget_canvas;
+    layout
+        .hidden()
+        .into_iter()
+        .map(|kind| {
+            let fits = layout.clone().show(kind, columns, rows);
+            let store = store.clone();
+            MenuItem::new(
+                if fits { format!("Add {}", kind.title()) } else { format!("{} · no room", kind.title()) },
+                move |_, cx| {
+                    store.update(cx, |store, cx| {
+                        if store.edit_widgets(cx, |layout, c, r| layout.show(kind, c, r)) {
+                            store.collapse_widgets(false, cx);
+                        }
+                    });
+                },
+            )
+            .enabled(fits)
+        })
+        .collect()
 }
 
 pub struct DesktopCanvas {
     store: Entity<Store>,
     views: Vec<(WidgetKind, AnyView)>,
-    menu: Option<(MenuState, WidgetKind)>,
+    menu: Option<(MenuState, Option<WidgetKind>)>,
     /// The top-left cell a dragged widget would land on, while one is dragged over the grid.
     drop_cell: Option<(WidgetKind, u8, u8)>,
     _subscriptions: Vec<Subscription>,
@@ -190,6 +202,7 @@ impl DesktopCanvas {
                 StoreEvent::Widgets | StoreEvent::Mode => {
                     if !this.store.read(cx).editing_widgets {
                         this.drop_cell = None;
+                        this.menu = None;
                     }
                     cx.notify();
                 }
@@ -210,7 +223,7 @@ impl DesktopCanvas {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.menu = Some((MenuState::open(position, window, cx), target));
+        self.menu = Some((MenuState::open(position, window, cx), Some(target)));
         cx.notify();
     }
 
@@ -288,15 +301,7 @@ impl DesktopCanvas {
         cx.notify();
     }
 
-    /// `unplaced` are shown widgets the canvas has no room for right now; they come back when it grows or space
-    /// is freed, and Edit mode names them so they never vanish silently.
-    fn header(
-        &self,
-        t: &Theme,
-        automatic: bool,
-        hidden: Vec<(WidgetKind, bool)>,
-        unplaced: Vec<WidgetKind>,
-    ) -> impl IntoElement {
+    fn header(&self, t: &Theme, automatic: bool, cx: &Context<Self>) -> impl IntoElement {
         let store = self.store.clone();
         let done = {
             let store = store.clone();
@@ -337,41 +342,24 @@ impl DesktopCanvas {
                 })
             })
             .child(if automatic { "Auto" } else { "Manual" });
-        let waiting = unplaced.into_iter().map(|kind| {
-            chip(t)
-                .id(ElementId::Name(format!("waiting-{kind:?}").into()))
-                .role(Role::Label)
-                .aria_label(format!("{}: no room on the canvas", kind.title()))
-                .text_color(hsla(t.color.text_secondary))
-                .tooltip(tooltip("No room on the canvas: make space, resize a widget or hide one"))
-                .child(format!("{} · no room", kind.title()))
-        });
-        let add_chips = hidden.into_iter().map(|(kind, fits)| {
-            let store = store.clone();
-            chip(t)
-                .id(ElementId::Name(format!("add-{kind:?}").into()))
-                .when(fits, |button| {
-                    button
-                        .role(Role::Button)
-                        .aria_label(format!("Add {}", kind.title()))
-                        .tab_index(0)
-                        .focus_visible(|s| s.border_color(hsla(t.color.accent_bright)))
-                        .cursor_pointer()
-                        .hover(chip_hover(t))
-                        .on_click(move |_, _, cx| {
-                            store.update(cx, |store, cx| store.edit_widgets(cx, |l, c, r| l.show(kind, c, r)));
-                        })
+        let owner = cx.entity();
+        let add = chip(t)
+            .id("widget-edit-chips")
+            .role(Role::Button)
+            .aria_label("Add widgets")
+            .tab_index(0)
+            .focus_visible(|s| s.border_color(hsla(t.color.accent_bright)))
+            .cursor_pointer()
+            .hover(chip_hover(t))
+            .on_click(move |event, window, cx| {
+                owner.update(cx, |this, cx| {
+                    let at = event.position() - gpui::point(px(0.), px(HEADER + 4.));
+                    this.menu = Some((MenuState::open(at, window, cx).above(), None));
+                    cx.notify();
                 })
-                .when(!fits, |button| {
-                    button
-                        .role(Role::Label)
-                        .aria_label(format!("No room for {}", kind.title()))
-                        .opacity(0.55)
-                        .tooltip(tooltip("Resize or hide another widget to make room"))
-                })
-                .child(icon(glyph::ADD, 11., hsla(t.color.text_secondary)))
-                .child(kind.title())
-        });
+            })
+            .child(icon(glyph::ADD, 11., hsla(t.color.text_secondary)))
+            .child("Widgets");
         div()
             .h(px(HEADER))
             .flex()
@@ -379,17 +367,7 @@ impl DesktopCanvas {
             .justify_between()
             .gap(px(8.))
             .child(arrange)
-            .child(
-                div()
-                    .id("widget-edit-chips")
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .overflow_x_scroll()
-                    .children(waiting.chain(add_chips).map(|chip| chip.flex_none())),
-            )
+            .child(add)
             .child(div().flex_none().child(done))
     }
 }
@@ -567,9 +545,22 @@ impl Render for DesktopCanvas {
         });
 
         let menu = self.menu.as_ref().map(|(menu, kind)| {
-            let items = self.menu_items(*kind, cx);
             let entity = cx.entity().downgrade();
-            let label = format!("{} widget options", kind.title());
+            let (label, items) = if let Some(kind) = kind {
+                (format!("{} widget options", kind.title()), self.menu_items(*kind, cx))
+            } else {
+                let mut items: Vec<_> = layout
+                    .widgets
+                    .iter()
+                    .filter(|w| !w.hidden && !slots.iter().any(|s| s.kind == w.kind))
+                    .map(|w| MenuItem::new(format!("{} · no room", w.kind.title()), |_, _| {}).enabled(false))
+                    .collect();
+                items.extend(add_widget_items(&self.store, cx));
+                if items.is_empty() {
+                    items.push(MenuItem::new("All widgets are visible", |_, _| {}).enabled(false));
+                }
+                ("Add widgets".to_string(), items)
+            };
             render_menu(&t, "widget-menu", label, menu, items, window, move |window, cx| {
                 let _ = entity.update(cx, |this, cx| {
                     if let Some((menu, _)) = this.menu.take() {
@@ -580,17 +571,7 @@ impl Render for DesktopCanvas {
             })
         });
 
-        let header = editing.then(|| {
-            let unplaced = layout
-                .widgets
-                .iter()
-                .filter(|w| !w.hidden && !slots.iter().any(|s| s.kind == w.kind))
-                .map(|w| w.kind)
-                .collect();
-            let hidden =
-                layout.hidden().into_iter().map(|kind| (kind, layout.clone().show(kind, columns, rows))).collect();
-            self.header(&t, layout.automatic(), hidden, unplaced)
-        });
+        let header = editing.then(|| self.header(&t, layout.automatic(), cx));
         let _ = window;
         div()
             .id("widget-canvas")

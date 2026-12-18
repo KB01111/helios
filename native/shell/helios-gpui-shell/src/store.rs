@@ -190,6 +190,7 @@ pub struct Store {
     windows: Vec<TaskWindow>,
     pub drawer: Option<Drawer>,
     /// Quick Access is open.
+    pub overview: bool,
     pub palette_open: bool,
     /// The window that was in front when the Quick Access shortcut brought the shell forward. Escape gives the
     /// foreground back to it; launching or switching to something else forgets it.
@@ -279,6 +280,18 @@ fn skip_app(name: &str) -> bool {
     ["uninstall", "readme", "documentation", "help and support", "release notes", "website", "license"]
         .iter()
         .any(|word| lower.contains(word))
+}
+
+// The dock can render before AppsFolder enumeration completes. The first
+// request is cached by app ID, so use the packaged logo from the first frame.
+fn task_icon_source(app: Option<&AppEntry>, app_id: Option<&str>, exe: &str) -> String {
+    if let Some(app) = app {
+        return app.launch_uri();
+    }
+    match app_id {
+        Some(id) if !id.is_empty() => format!(r"shell:AppsFolder\{id}"),
+        _ => exe.to_owned(),
+    }
 }
 
 // Cover the lifted dock artwork and custom grid icon sizes without asking
@@ -446,6 +459,7 @@ impl Store {
             dock: Rc::default(),
             windows: Vec::new(),
             drawer: None,
+            overview: false,
             palette_open: false,
             summoned_from: None,
             summon_generation: 0,
@@ -847,6 +861,11 @@ impl Store {
             Reaction::Confirmed => {
                 self.takeover_blocked_until = None;
                 self.set_takeover_phase(Phase::Active, cx);
+                if self.state.island
+                    && let Some(takeover) = &self.takeover
+                {
+                    crate::pixelperch::align_with_bar(takeover.reserve().0);
+                }
             }
             Reaction::Retry => {
                 self.release_takeover(cx);
@@ -1013,7 +1032,7 @@ impl Store {
             return;
         }
         let workspace = matches!(command, crate::tiler::Command::Workspace(_));
-        let enable = workspace && !self.state.tiling;
+        let enable = (workspace || matches!(command, crate::tiler::Command::Mosaic)) && !self.state.tiling;
         if enable {
             // Asking for a workspace is asking for tiling.
             self.state.tiling = true;
@@ -1205,19 +1224,17 @@ impl Store {
         }
     }
 
-    /// Settings live in the WinUI 3 hub. With a hub connected the request goes over the pipe; otherwise protocol
-    /// activation starts it (and it exits again when closed).
+    /// The registered protocol also redirects to the running Launcher.
     pub fn open_settings(&mut self, page: Option<&str>, cx: &mut Context<Self>) {
-        if self.hub.is_some() {
-            self.summoned_from = None;
-            self.send(ShellMessage::OpenSettings { page: page.map(str::to_string) });
-        } else {
-            match win32::open_hub_settings(page) {
-                Ok(()) => self.summoned_from = None,
-                Err(error) => {
-                    self.notice = Some(format!("Could not open Helios settings: {error}"));
-                    cx.emit(StoreEvent::Hub);
-                }
+        match win32::open_hub_settings(page) {
+            Ok(()) => self.summoned_from = None,
+            Err(_) if self.launcher_session().is_some() && self.ipc.is_some() => {
+                self.send(ShellMessage::OpenSettings { page: page.map(str::to_string) });
+                self.summoned_from = None;
+            }
+            Err(error) => {
+                self.notice = Some(format!("Could not open Helios settings: {error}"));
+                cx.emit(StoreEvent::Hub);
             }
         }
     }
@@ -1240,7 +1257,7 @@ impl Store {
         if self.project_edit_session == Some(session) {
             self.project_edit_session = None;
         }
-        if let Some(session) = self.project_hub_session() {
+        if let Some(session) = self.launcher_session() {
             self.send_pending_project(session);
         }
         let hub = self.hub_sessions.last_key_value().map(|(_, client)| client.clone());
@@ -1549,7 +1566,7 @@ impl Store {
         .detach();
     }
 
-    fn project_hub_session(&self) -> Option<u64> {
+    fn launcher_session(&self) -> Option<u64> {
         self.hub_sessions.iter().rev().find_map(|(&id, client)| (client == "helios-hub").then_some(id))
     }
 
@@ -1624,7 +1641,7 @@ impl Store {
                 self.pending_projects.push_back((self.next_project_edit, folder.into(), pin));
             }
         }
-        let delivered = self.project_hub_session().is_some_and(|session| self.send_pending_project(session));
+        let delivered = self.launcher_session().is_some_and(|session| self.send_pending_project(session));
         if !delivered
             && self.project_edit_session.is_none()
             && let Err(error) = win32::shell_open("helios-launcher://home", None, None, None)
@@ -1728,7 +1745,28 @@ impl Store {
         self.summon_generation = self.summon_generation.wrapping_add(1);
     }
 
+    pub fn overview_drop(&self, source: &TaskWindow, other: Option<&TaskWindow>, workspace: Option<String>) {
+        use crate::tiler_win32::Request;
+        let Some(thread) = &self.tiler else { return };
+        if let Some(target) = other {
+            thread.send(Request::SwapWindows(source.hwnd as _, source.pid, target.hwnd as _, target.pid));
+        } else if self.takeover_phase == crate::takeover::Phase::Active && self.state.workspace != workspace {
+            thread.send(Request::MoveWindow(source.hwnd as _, source.pid, workspace));
+        }
+    }
+
+    pub fn summon_overview(&mut self, foreground: isize, cx: &mut Context<Self>) {
+        if self.palette_open && !self.overview {
+            self.set_palette(false, cx);
+        }
+        self.overview = true;
+        self.summon_overlay(foreground, false, cx);
+    }
+
     pub fn set_palette(&mut self, open: bool, cx: &mut Context<Self>) {
+        if !open {
+            self.overview = false;
+        }
         if open {
             self.set_drawer(false, cx);
             self.refresh_windows_now(cx);
@@ -1842,9 +1880,7 @@ impl Store {
             return;
         }
         self.summon_generation = self.summon_generation.wrapping_add(1);
-        if foreground != 0 && Some(foreground) != own {
-            self.summoned_from = Some(foreground);
-        }
+        self.summoned_from = (foreground != 0 && Some(foreground) != own).then_some(foreground);
         if let Some(hwnd) = self.hwnd {
             win32::bring_forward(hwnd);
         }
@@ -1860,6 +1896,11 @@ impl Store {
         if let Some(hwnd) = self.summoned_from.take() {
             self.summon_generation = self.summon_generation.wrapping_add(1);
             win32::restore_foreground(hwnd);
+        } else if !self.editing_widgets
+            && let Some(hwnd) = self.hwnd
+        {
+            // Search can start while the desktop itself still owns focus.
+            crate::zorder::settle(hwnd);
         }
     }
 
@@ -1895,6 +1936,13 @@ impl Store {
             self.collapse_widgets(false, cx);
         }
         if self.editing_widgets != editing {
+            if !editing
+                && !self.palette_open
+                && self.drawer.is_none()
+                && let Some(hwnd) = self.hwnd
+            {
+                crate::zorder::settle(hwnd);
+            }
             self.editing_widgets = editing;
             cx.emit(StoreEvent::Widgets);
         }
@@ -1931,14 +1979,18 @@ impl Store {
     pub fn refresh_windows(&mut self, cx: &mut Context<Self>) {
         let occluded = self.hwnd.is_none_or(win32::desktop_occluded);
         win32::set_window_scan_skipped(occluded);
-        if occluded {
-            return;
+        if !occluded {
+            self.scan_windows(cx);
         }
-        self.refresh_windows_now(cx);
     }
 
     /// Unconditionally scans open task windows (used when Quick Access opens or recovers from a stale window).
     pub fn refresh_windows_now(&mut self, cx: &mut Context<Self>) {
+        win32::set_window_scan_skipped(self.hwnd.is_none_or(win32::desktop_occluded));
+        self.scan_windows(cx);
+    }
+
+    fn scan_windows(&mut self, cx: &mut Context<Self>) {
         let windows = win32::task_windows();
         if windows != self.windows {
             self.windows = windows;
@@ -1989,15 +2041,7 @@ impl Store {
 
     pub fn switcher_icon(&mut self, window: &TaskWindow) -> Option<Arc<RenderImage>> {
         let key = window.app_id.as_deref().unwrap_or(&window.exe);
-        let source = self.app_for_window(window).map_or_else(
-            || {
-                window
-                    .app_id
-                    .as_ref()
-                    .map_or_else(|| window.exe.clone(), |app_id| format!(r"shell:AppsFolder\{app_id}"))
-            },
-            AppEntry::launch_uri,
-        );
+        let source = task_icon_source(self.app_for_window(window), window.app_id.as_deref(), &window.exe);
         self.icon(key, &source)
     }
 
@@ -2033,7 +2077,7 @@ impl Store {
             dock.push(DockApp {
                 key: key.to_string(),
                 pinned_exe: None,
-                icon_source: app.as_ref().map_or_else(|| window.exe.clone(), AppEntry::launch_uri),
+                icon_source: task_icon_source(app.as_ref(), window.app_id.as_deref(), &window.exe),
                 title: app.as_ref().map_or_else(|| window.title.clone(), |a| a.name.clone()),
                 windows: vec![window.clone()],
                 focused: window.focused,
@@ -2103,15 +2147,24 @@ pub fn create(
     cx: &mut App,
 ) -> (Entity<Store>, win32::WindowEvents) {
     let store = cx.new(|cx| Store::new(data_dir, ipc, restarted, cx));
-    let (poke, mut pokes) = unbounded::<()>();
+    let (poke, mut pokes) = unbounded::<bool>();
     let events = win32::WindowEvents::install(poke);
     let weak = store.downgrade();
     cx.spawn(async move |cx| {
         // Coalesce bursts (an app opening fires a dozen events) into one rescan per 150 ms.
-        while pokes.next().await.is_some() {
+        while let Some(mut destroyed) = pokes.next().await {
             cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
-            while pokes.try_recv().is_ok() {}
-            if weak.update(cx, |store, cx| store.refresh_windows(cx)).is_err() {
+            while let Ok(next) = pokes.try_recv() {
+                destroyed |= next;
+            }
+            // Delayed WM_CLOSE confirmations still need to update the edge dock over an app.
+            if weak
+                .update(
+                    cx,
+                    |store, cx| if destroyed { store.refresh_windows_now(cx) } else { store.refresh_windows(cx) },
+                )
+                .is_err()
+            {
                 break;
             }
         }
@@ -2150,6 +2203,15 @@ pub fn workspace_entries(items: &[SharedItem], apps: &[AppEntry]) -> Vec<AppEntr
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn packaged_icons_do_not_depend_on_app_enumeration() {
+        let id = "Example_abc!App";
+        let before = super::task_icon_source(None, Some(id), "ApplicationFrameHost.exe");
+        assert_eq!(before, r"shell:AppsFolder\Example_abc!App");
+        assert_eq!(before, super::task_icon_source(Some(&app(id, "Example", None)), Some(id), "Example.exe"));
+        assert_eq!(super::task_icon_source(None, None, "Desktop.exe"), "Desktop.exe");
+    }
+
     #[test]
     fn icon_resolution_covers_zoom_and_large_grid_artwork() {
         assert_eq!(super::icon_edge(1., 44.), 64);

@@ -15,12 +15,31 @@ use super::{Action, Anchor};
 use crate::theme::{hsla, icon, popover_shadow, theme};
 
 /// A floating label above the pointer, shown after a short delay.
-pub struct Tooltip(pub SharedString);
+pub struct Tooltip(SharedString, Rc<ScrollHandle>);
+
+thread_local! {
+    // The edge host clips to a native region. Keep only a weak reference so a
+    // dismissed tooltip never leaves a transparent input target behind.
+    static LABEL: std::cell::RefCell<Option<(gpui::WindowId, std::rc::Weak<ScrollHandle>)>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn tooltip_bounds(window: &Window) -> Option<gpui::Bounds<gpui::Pixels>> {
+    LABEL.with_borrow(|label| {
+        let (id, handle) = label.as_ref()?;
+        if *id != window.window_handle().window_id() {
+            return None;
+        }
+        Some(handle.upgrade()?.bounds())
+    })
+}
 
 impl Render for Tooltip {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
+        LABEL.set(Some((window.window_handle().window_id(), Rc::downgrade(&self.1))));
         div()
+            .id("floating-tooltip")
+            .track_scroll(&self.1)
             .px(px(8.))
             .py(px(4.))
             .rounded(px(t.metrics.control_radius))
@@ -36,7 +55,7 @@ impl Render for Tooltip {
 
 pub fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
     let text = text.into();
-    move |_, cx| cx.new(|_| Tooltip(text.clone())).into()
+    move |_, cx| cx.new(|_| Tooltip(text.clone(), Rc::new(ScrollHandle::new()))).into()
 }
 
 #[derive(Clone)]
@@ -65,7 +84,8 @@ impl MenuItem {
 
 pub struct MenuState {
     anchor: Anchor,
-    focus: FocusHandle,
+    corner: gpui::Anchor,
+    pub(super) focus: FocusHandle,
     previous_focus: Option<FocusHandle>,
     selected: Rc<Cell<Option<usize>>>,
     pub(super) scroll: ScrollHandle,
@@ -73,15 +93,27 @@ pub struct MenuState {
 
 impl MenuState {
     pub fn open(anchor: Anchor, window: &mut Window, cx: &mut App) -> Self {
-        let menu = Self {
-            anchor,
-            focus: cx.focus_handle(),
-            previous_focus: window.focused(cx),
-            selected: Rc::new(Cell::new(None)),
-            scroll: ScrollHandle::new(),
-        };
+        let menu = Self::popup(anchor, cx);
+        let menu = Self { previous_focus: window.focused(cx), ..menu };
         window.focus(&menu.focus, cx);
         menu
+    }
+
+    /// The popup host focuses this handle in its own window. Leave desktop focus intact.
+    pub fn popup(anchor: Anchor, cx: &mut App) -> Self {
+        Self {
+            anchor,
+            corner: gpui::Anchor::TopLeft,
+            focus: cx.focus_handle(),
+            previous_focus: None,
+            selected: Rc::new(Cell::new(None)),
+            scroll: ScrollHandle::new(),
+        }
+    }
+
+    pub fn above(mut self) -> Self {
+        self.corner = gpui::Anchor::BottomRight;
+        self
     }
 
     pub fn restore_focus(&self, window: &mut Window, cx: &mut App) {
@@ -160,7 +192,7 @@ pub fn render_menu(
     let escape = close.clone();
     let escape_key = close.clone();
     deferred(
-        anchored().position(menu.anchor).snap_to_window_with_margin(px(8.)).child(
+        anchored().anchor(menu.corner).position(menu.anchor).snap_to_window_with_margin(px(8.)).child(
             div()
                 .id(id)
                 .role(Role::Menu)

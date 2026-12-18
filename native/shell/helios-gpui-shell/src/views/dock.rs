@@ -115,6 +115,38 @@ fn card_source(window: &win32::TaskWindow) -> (isize, u32, bool) {
     (window.hwnd, window.pid, window.minimized)
 }
 
+// The preview and rail overlap. Test geometry instead of depending on which
+// element receives its hover-exit event first.
+fn over_picker(anchor: Bounds<Pixels>, cards: Bounds<Pixels>, point: Point<Pixels>) -> bool {
+    anchor.contains(&point) || cards.contains(&point)
+}
+
+fn preview_task(windows: &[win32::TaskWindow], hwnd: isize, pid: u32) -> Option<&win32::TaskWindow> {
+    windows.iter().find(|task| task.hwnd == hwnd && task.pid == pid)
+}
+
+/// Only target the windows shown by the selected dock group. Never close by
+/// process name: Explorer also hosts the Windows desktop and other surfaces.
+fn close_tasks(store: &mut Store, targets: &[(isize, u32)], cx: &mut Context<Store>) {
+    let mut failed = false;
+    for &(hwnd, pid) in targets {
+        if let Some(task) = preview_task(store.windows(), hwnd, pid) {
+            failed |= !task.request_close();
+        }
+    }
+    if failed {
+        store.notice = Some("Windows could not deliver a close request.".into());
+        cx.emit(StoreEvent::Hub);
+    }
+    // WM_CLOSE is asynchronous. Let the usual WinEvents confirm closures,
+    // with one follow-up scan for the edge dock over an occluded desktop.
+    cx.spawn(async move |store, cx| {
+        cx.background_executor().timer(Duration::from_millis(250)).await;
+        let _ = store.update(cx, Store::refresh_windows_now);
+    })
+    .detach();
+}
+
 struct PreviewMotion {
     from: f32,
     visible: bool,
@@ -249,8 +281,12 @@ impl Render for PinGhost {
 }
 
 impl Dock {
+    pub(super) fn slab_bounds(&self) -> Bounds<Pixels> {
+        self.slab_bounds.bounds()
+    }
+
     pub(super) fn input_bounds(&self) -> Vec<Bounds<Pixels>> {
-        let mut slab = self.slab_bounds.bounds();
+        let mut slab = self.slab_bounds();
         // The rail paints zoomed artwork up to 24 DIPs above the slab.
         slab.origin.y -= px(24.);
         slab.size.height += px(24.);
@@ -346,6 +382,27 @@ impl Dock {
         cx.notify();
     }
 
+    fn leave_unless_picking(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if window.is_window_hovered()
+            && self.preview.as_ref().is_some_and(|p| {
+                p.motion.visible && over_picker(p.anchor, self.preview_bounds.bounds(), window.mouse_position())
+            })
+        {
+            return;
+        }
+        self.leave_hover(cx);
+    }
+
+    fn choose_window(&mut self, hwnd: isize, pid: u32, cx: &mut Context<Self>) {
+        self.dismiss(cx);
+        self.store.update(cx, |store, cx| {
+            let selected = preview_task(store.windows(), hwnd, pid).cloned();
+            if !selected.is_some_and(|task| store.focus_window(&task)) {
+                store.refresh_windows_now(cx);
+            }
+        });
+    }
+
     fn leave_hover(&mut self, cx: &mut Context<Self>) {
         self.show_card = None;
         if self.hover.take().is_some() {
@@ -379,7 +436,7 @@ impl Dock {
             Some((index, app.id(), f32::from(position.x - first.center().x)))
         });
         let Some((index, id, x)) = hit else {
-            self.leave_hover(cx);
+            self.leave_unless_picking(window, cx);
             return;
         };
         if self.hover.as_ref().is_none_or(|hover| hover.id != id) {
@@ -415,6 +472,11 @@ impl Dock {
         if !window.is_window_hovered() || !slot.contains(&window.mouse_position()) {
             return;
         }
+        self.show_preview(slot, window, cx);
+    }
+
+    fn show_preview(&mut self, slot: Bounds<Pixels>, window: &Window, cx: &mut Context<Self>) {
+        let Some(hover) = self.hover.as_ref() else { return };
         let store = self.store.read(cx);
         let Some(app) = store.dock.get(hover.index).filter(|app| app.id() == hover.id) else { return };
         let mut preview = Preview {
@@ -486,6 +548,8 @@ impl Dock {
                     }
                 }
                 let rim = hsla(t.color.hairline);
+                let accent = hsla(t.color.accent_bright);
+                let warn = hsla(t.color.warn);
                 let title = div()
                     .h(px(32.))
                     .flex()
@@ -494,10 +558,49 @@ impl Dock {
                     .px(px(10.))
                     .when(card.source.is_some(), |this| this.border_b_1().border_color(rim))
                     .children(preview.icon.clone().map(|icon| img(ImageSource::Render(icon)).size(px(16.)).flex_none()))
-                    .child(div().min_w_0().truncate().child(card.title.clone()));
-                let fallback =
-                    if card.source.is_some_and(|(_, _, min)| min) { "Minimized" } else { "Preview unavailable" };
+                    .child(div().flex_1().min_w_0().truncate().child(card.title.clone()))
+                    .when_some(card.source, |row, (hwnd, pid, _)| {
+                        row.child(
+                            div()
+                                .id(("close-dock-window", hwnd as u64))
+                                .role(Role::Button)
+                                .aria_label(format!("Close {}", card.title))
+                                .tab_index(0)
+                                .flex_none()
+                                .size(px(24.))
+                                .rounded(px(6.))
+                                .border_1()
+                                .border_color(gpui::transparent_black())
+                                .focus_visible(move |style| style.border_color(accent))
+                                .hover(move |style| style.bg(warn.opacity(0.24)))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .tooltip(tooltip("Close window"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.dismiss(cx);
+                                    this.store.update(cx, |store, cx| close_tasks(store, &[(hwnd, pid)], cx));
+                                }))
+                                .child(icon(glyph::CLOSE, 12., hsla(t.color.text_body))),
+                        )
+                    });
                 div()
+                    .id(("dock-preview", card.source.map_or(0, |(hwnd, _, _)| hwnd as u64)))
+                    .when_some(card.source, |button, (hwnd, pid, _)| {
+                        button
+                            .role(Role::Button)
+                            .aria_label(card.title.clone())
+                            .tab_index(0)
+                            .cursor_pointer()
+                            .hover(move |style| style.border_color(accent))
+                            .focus_visible(move |style| style.border_color(accent))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.choose_window(hwnd, pid, cx);
+                            }))
+                    })
                     .w(width)
                     .opacity(reveal)
                     .bg(hsla(t.color.glass_elevated).opacity(1.))
@@ -522,15 +625,24 @@ impl Dock {
                                 .items_center()
                                 .justify_center()
                                 .text_color(hsla(t.color.text_secondary))
-                                .when(!image_visible, |this| this.child(fallback)),
+                                .when(!image_visible, |this| this.child("Preview unavailable")),
                         )
                     })
             })
             .collect::<Vec<_>>();
         let hidden = preview.more;
+        let group: SharedString = preview.id.clone().into();
         let content = div()
             .id("dock-preview-bounds")
             .track_scroll(&self.preview_bounds)
+            // Include the gap in both GPUI hit testing and the edge popup's native region.
+            .pb(slot.top() - bottom)
+            .occlude()
+            .on_hover(cx.listener(|this, over, window, cx| {
+                if !over {
+                    this.leave_unless_picking(window, cx);
+                }
+            }))
             .flex()
             .flex_col()
             .items_end()
@@ -538,6 +650,17 @@ impl Dock {
             .when(hidden > 0, |this| {
                 this.child(
                     div()
+                        .id("dock-more-windows")
+                        .role(Role::Button)
+                        .aria_label("All windows")
+                        .tab_index(0)
+                        .border_1()
+                        .border_color(gpui::transparent_black())
+                        .focus_visible(|s| s.border_color(hsla(t.color.accent_bright)))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_menu(group.clone(), slot.origin, window, cx);
+                        }))
                         .px(px(8.))
                         .py(px(2.))
                         .rounded(px(t.metrics.control_radius))
@@ -552,7 +675,7 @@ impl Dock {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
         }
         Some(
-            deferred(anchored().anchor(gpui::Anchor::BottomLeft).position(point(left, bottom)).child(content))
+            deferred(anchored().anchor(gpui::Anchor::BottomLeft).position(point(left, slot.top())).child(content))
                 .into_any_element(),
         )
     }
@@ -935,7 +1058,24 @@ impl Render for Dock {
                     .h(px(48.))
                     .flex_none()
                     .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                        if let Some(slot) = this.slot(index)
+                            && this
+                                .store
+                                .read(cx)
+                                .dock
+                                .get(index)
+                                .is_some_and(|app| app.id() == activate.as_ref() && app.windows.len() > 1)
+                        {
+                            if event.is_keyboard() {
+                                this.open_menu(activate.clone(), slot.origin, window, cx);
+                                return;
+                            }
+                            this.show_card = None;
+                            this.hover = Some(Hover { id: activate.to_string(), index });
+                            this.show_preview(slot, window, cx);
+                            return;
+                        }
                         this.dismiss(cx);
                         this.store.update(cx, |s, cx| s.activate_dock(activate.as_ref(), cx));
                     }))
@@ -1043,6 +1183,21 @@ impl Render for Dock {
                     }
                 }));
             }
+            if !entry.windows.is_empty() {
+                let targets: Vec<_> = entry.windows.iter().map(|w| (w.hwnd, w.pid)).collect();
+                let store = self.store.clone();
+                let label = if targets.len() == 1 {
+                    "Close application".to_string()
+                } else {
+                    format!("Close application ({} windows)", targets.len())
+                };
+                items.push(
+                    MenuItem::new(label, move |_, cx| {
+                        store.update(cx, |store, cx| close_tasks(store, &targets, cx));
+                    })
+                    .with_icon(glyph::CLOSE),
+                );
+            }
             let label = format!("{} options", entry.title);
             Some(render_menu(&t, "dock-menu", label, menu, items, window, move |window, cx| {
                 let _ = entity.update(cx, |this, cx| {
@@ -1067,9 +1222,9 @@ impl Render for Dock {
             .overflow_y_hidden()
             .flex()
             .items_center()
-            .on_hover(cx.listener(|this, hovered, _, cx| {
+            .on_hover(cx.listener(|this, hovered, window, cx| {
                 if !hovered {
-                    this.leave_hover(cx);
+                    this.leave_unless_picking(window, cx);
                 }
             }))
             .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
@@ -1139,6 +1294,34 @@ impl Render for Dock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picker_retains_hover_across_gap_and_sibling_cards() {
+        let anchor = Bounds::new(point(px(300.), px(300.)), size(px(48.), px(48.)));
+        let cards = Bounds::new(point(px(50.), px(125.)), size(px(550.), px(175.)));
+        for (x, y) in [(310., 320.), (310., 300.), (310., 290.), (310., 278.), (90., 200.), (590., 200.)] {
+            assert!(over_picker(anchor, cards, point(px(x), px(y))));
+        }
+        assert!(!over_picker(anchor, cards, point(px(385.), px(320.))));
+    }
+
+    #[test]
+    fn preview_selects_the_minimized_sibling_even_after_z_order_changes() {
+        let task = |hwnd, minimized| win32::TaskWindow {
+            hwnd,
+            pid: 42,
+            exe: "explorer.exe".into(),
+            app_id: None,
+            title: "Explorer".into(),
+            focused: false,
+            minimized,
+        };
+        let mut windows = [task(1, false), task(2, true), task(3, true)];
+        windows.swap(1, 2);
+        assert_eq!(preview_task(&windows, 2, 42), Some(&windows[2]));
+        assert!(preview_task(&windows, 2, 99).is_none());
+        assert!(preview_task(&windows, 4, 42).is_none());
+    }
 
     #[test]
     fn preview_reverses_from_its_current_opacity_and_stops_after_exit() {

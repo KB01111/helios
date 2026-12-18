@@ -94,9 +94,6 @@ public sealed partial class Dashboard
                 island.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent);
                 island.BorderThickness = new Thickness(0);
             }
-            // Monochrome: the brand mark gives up the accent, which stays for focus and selection.
-            BrandDisc.Background = ThemeBrush("HeliosChip");
-            BrandGlyph.Foreground = ThemeBrush("TextFillColorPrimaryBrush");
         }
         else
         {
@@ -113,8 +110,6 @@ public sealed partial class Dashboard
                 island.ClearValue(Control.BackgroundProperty);
                 island.ClearValue(Control.BorderThicknessProperty);
             }
-            BrandDisc.ClearValue(Border.BackgroundProperty);
-            BrandGlyph.ClearValue(TextBlock.ForegroundProperty);
         }
         UpdateClockVisibility();
         if (BarClockIsland.Visibility == Visibility.Visible && BarClockTime.Text.Length == 0)

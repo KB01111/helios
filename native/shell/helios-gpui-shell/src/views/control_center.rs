@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AccessibleAction, Anchor as Corner, Animation, AnimationExt, Context, ElementId, Entity, FocusHandle, FontWeight,
-    ImageSource, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, Orientation, ParentElement, Render, Role,
+    ImageSource, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, Orientation, ParentElement, Role,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Toggled, Window, anchored, deferred, div,
     ease_out_quint, img, point, px,
 };
@@ -303,6 +303,8 @@ fn volume_event_action(change: VolumeChange, writing: bool) -> VolumeEventAction
 }
 
 pub struct ControlCenter {
+    desktop: gpui::AnyWindowHandle,
+    panel_bounds: gpui::ScrollHandle,
     store: Entity<Store>,
     focus: FocusHandle,
     trigger: FocusHandle,
@@ -432,7 +434,9 @@ impl ControlCenter {
         let open_with = std::env::var("HELIOS_SHELL_OPEN").unwrap_or_default();
         let open_at_start = matches!(open_with.as_str(), "control-center" | "wifi" | "apps" | "bluetooth");
         let mut center = Self {
+            desktop: window.window_handle(),
             store,
+            panel_bounds: gpui::ScrollHandle::new(),
             focus: cx.focus_handle(),
             trigger,
             open: false,
@@ -1931,8 +1935,14 @@ impl ControlCenter {
     }
 }
 
-impl Render for ControlCenter {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl super::bar_popup::Panel for ControlCenter {
+    fn active(&self) -> Option<(&gpui::ScrollHandle, &FocusHandle)> {
+        self.open.then_some((&self.panel_bounds, &self.focus))
+    }
+    fn dismiss(&mut self, cx: &mut Context<Self>) {
+        self.close(cx);
+    }
+    fn body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         if !self.open {
             return div().into_any_element();
         }
@@ -1989,6 +1999,7 @@ impl Render for ControlCenter {
             (None, _) => "Settings".into(),
         };
         let toggle_bluetooth = entity.clone();
+        let desktop = self.desktop;
         let toggle_window = self.store.clone();
         let mut tiles = vec![
             tile(
@@ -2042,7 +2053,11 @@ impl Render for ControlCenter {
                 if windowed { "Windowed" } else { "Full screen" },
                 !windowed,
             )
-            .on_click(move |_, window, cx| toggle_window.update(cx, |store, cx| store.toggle_windowed(window, cx)))
+            .on_click(move |_, _, cx| {
+                let _ = desktop.update(cx, |_, window, cx| {
+                    toggle_window.update(cx, |store, cx| store.toggle_windowed(window, cx))
+                });
+            })
             .into_any_element(),
         ];
         match self.g_helper.clone() {
@@ -2436,6 +2451,7 @@ impl Render for ControlCenter {
                 .child(
                     popover_surface(&t)
                         .id("control-center")
+                        .track_scroll(&self.panel_bounds)
                         .role(Role::Dialog)
                         .aria_label("Control Center")
                         .track_focus(&self.focus)

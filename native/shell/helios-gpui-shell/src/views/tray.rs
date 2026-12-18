@@ -10,9 +10,10 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor as Corner, Animation, AnimationExt, Context, ElementId, Entity, FocusHandle, ImageSource,
+    Animation, AnimationExt, AppContext, Bounds, Context, ElementId, Entity, FocusHandle, ImageSource,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point, Render, RenderImage, Role,
-    StatefulInteractiveElement, Styled, Subscription, Window, anchored, deferred, div, ease_out_quint, img, px,
+    StatefulInteractiveElement, Styled, Subscription, Window, WindowBackgroundAppearance, WindowBounds, WindowKind,
+    WindowOptions, div, ease_out_quint, img, px, size,
 };
 
 use super::widgets::tooltip;
@@ -38,8 +39,9 @@ pub struct TrayIsland {
     opened: u64,
     /// The chevron, which Escape returns focus to.
     chevron: FocusHandle,
-    overflow_focus: FocusHandle,
-    focus_on_open: bool,
+    capacity: usize,
+    viewport: gpui::Size<Pixels>,
+    count: usize,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -64,20 +66,30 @@ impl TrayIsland {
             closed_at: None,
             opened: 0,
             chevron: cx.focus_handle(),
-            overflow_focus: cx.focus_handle(),
-            focus_on_open: false,
+            capacity: 0,
+            viewport: Default::default(),
+            count: 0,
             _subscriptions: subscriptions,
         }
     }
 
-    fn toggle_overflow(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+    fn toggle_overflow(&mut self, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
         if self.overflow.take().is_some() {
             self.closed_at = Some(Instant::now());
-            self.focus_on_open = false;
         } else if self.closed_at.is_none_or(|at| at.elapsed() > Duration::from_millis(250)) {
             self.overflow = Some(at);
             self.opened += 1;
-            self.focus_on_open = true;
+            let owner = cx.entity();
+            let opened = self.opened;
+            let desktop = window.window_handle();
+            cx.defer(move |cx| {
+                if owner.read(cx).opened == opened
+                    && owner.read(cx).overflow.is_some()
+                    && open_panel(owner.clone(), opened, desktop, cx).is_err()
+                {
+                    owner.update(cx, |this, cx| this.close_overflow(cx));
+                }
+            });
         }
         cx.notify();
     }
@@ -85,7 +97,6 @@ impl TrayIsland {
     fn close_overflow(&mut self, cx: &mut Context<Self>) {
         if self.overflow.take().is_some() {
             self.closed_at = Some(Instant::now());
-            self.focus_on_open = false;
             cx.notify();
         }
     }
@@ -198,6 +209,7 @@ impl Render for TrayIsland {
         let center = crate::pixelperch::active(cx).map_or(220., |look| crate::pixelperch::island_room(&look.island));
         let wing = (f32::from(window.viewport_size().width) - center) / 2. - t.metrics.margin_x;
         let capacity = tray_capacity(wing);
+        self.capacity = capacity;
         if bar.len() > capacity {
             overflow.splice(0..0, bar.drain(capacity..));
         }
@@ -205,26 +217,22 @@ impl Render for TrayIsland {
         let entity = cx.entity();
         let none = |_: Click, _: &mut Window, _: &mut gpui::App| {};
         let bar_icons: Vec<_> = bar.iter().map(|item| icon_button(&t, item, image(item), none)).collect();
-        let overflow_items: Vec<_> = overflow
-            .into_iter()
-            .map(|item| {
-                let icon = image(item);
-                (item, icon)
-            })
-            .collect();
-        if overflow_items.is_empty() {
+        self.viewport = window.viewport_size();
+        self.count = overflow.len();
+        if overflow.is_empty() {
             self.overflow = None;
         }
         let open = self.overflow.is_some();
 
-        let chevron = (!overflow_items.is_empty()).then(|| {
+        let chevron = (!overflow.is_empty()).then(|| {
             let toggle = entity.clone();
             let keyboard = entity.clone();
+            let outside = entity.clone();
             div()
                 .id("tray-overflow")
                 .track_focus(&self.chevron)
                 .role(Role::Button)
-                .aria_label(format!("Show hidden icons ({})", overflow_items.len()))
+                .aria_label(format!("Show hidden icons ({})", overflow.len()))
                 .aria_expanded(open)
                 .tab_index(0)
                 .border_1()
@@ -240,97 +248,22 @@ impl Render for TrayIsland {
                 .when(open, |this| this.bg(hsla(t.color.accent).opacity(0.22)))
                 .hover(|s| s.bg(gpui::white().opacity(0.06)))
                 .tooltip(tooltip("Show hidden icons"))
+                .when(open, |button| {
+                    button.on_mouse_down_out(move |_, _, cx| {
+                        outside.update(cx, |this, cx| this.close_overflow(cx));
+                    })
+                })
                 .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                     window.prevent_default();
-                    toggle.update(cx, |this, cx| this.toggle_overflow(event.position, cx));
+                    toggle.update(cx, |this, cx| this.toggle_overflow(event.position, window, cx));
                 })
-                .on_click(move |event, _, cx| {
+                .on_click(move |event, window, cx| {
                     if let gpui::ClickEvent::Keyboard(event) = event {
                         let at = event.bounds.bottom_left();
-                        keyboard.update(cx, |this, cx| this.toggle_overflow(at, cx));
+                        keyboard.update(cx, |this, cx| this.toggle_overflow(at, window, cx));
                     }
                 })
                 .child(icon(glyph::TRAY, 14., hsla(t.color.text_body)))
-        });
-
-        let popover = self.overflow.map(|at| {
-            if std::mem::take(&mut self.focus_on_open) {
-                window.focus(&self.overflow_focus, cx);
-            }
-            let close = entity.clone();
-            let close_after = entity.clone();
-            let escape_key = entity.clone();
-            let escape_action = entity.clone();
-            let after = move |click: Click, _: &mut Window, cx: &mut gpui::App| {
-                close_after.update(cx, |this, cx| this.after_click(click, cx))
-            };
-            let cells: Vec<_> =
-                overflow_items.iter().map(|(item, icon)| icon_button(&t, item, icon.clone(), after.clone())).collect();
-            let width = COLUMNS as f32 * (BUTTON + 4.) + 20.;
-            let viewport = window.viewport_size();
-            deferred(
-                anchored()
-                    .anchor(Corner::TopRight)
-                    .position(gpui::point(at.x.min(viewport.width) + px(BUTTON), px(t.metrics.top_bar_height + 6.)))
-                    .snap_to_window_with_margin(px(8.))
-                    .child(
-                        popover_surface(&t)
-                            .id("tray-overflow-panel")
-                            .track_focus(&self.overflow_focus)
-                            .role(Role::Dialog)
-                            .aria_label("Hidden icons")
-                            .occlude()
-                            .w(px(width))
-                            .p(px(10.))
-                            .flex()
-                            .flex_col()
-                            .gap(px(8.))
-                            .on_mouse_down_out(move |_, _, cx| close.update(cx, |this, cx| this.close_overflow(cx)))
-                            .on_action(move |_: &crate::CloseOverlay, window, cx| {
-                                cx.stop_propagation();
-                                escape_action.update(cx, |this, cx| {
-                                    this.close_overflow(cx);
-                                    window.focus(&this.chevron, cx);
-                                });
-                            })
-                            .on_key_down(move |event, window, cx| {
-                                if event.keystroke.key == "escape" {
-                                    cx.stop_propagation();
-                                    escape_key.update(cx, |this, cx| {
-                                        this.close_overflow(cx);
-                                        window.focus(&this.chevron, cx);
-                                    });
-                                }
-                            })
-                            .child(div().flex().flex_wrap().gap(px(4.)).children(cells))
-                            .child(
-                                div()
-                                    .id("tray-settings")
-                                    .role(Role::Link)
-                                    .aria_label("Choose which icons show on the bar")
-                                    .tab_index(0)
-                                    .text_size(px(11.))
-                                    .text_color(hsla(t.color.text_secondary))
-                                    .cursor_pointer()
-                                    .hover(|s| s.text_color(hsla(t.color.text_primary)))
-                                    .on_click(|_, _, _| {
-                                        let _ = crate::win32::shell_open("ms-settings:taskbar", None, None, None);
-                                    })
-                                    .child("Choose which icons show on the bar…"),
-                            )
-                            .with_animation(
-                                ElementId::NamedInteger("tray-overflow-enter".into(), self.opened),
-                                Animation::new(Duration::from_millis(if crate::win32::animations_enabled() {
-                                    160
-                                } else {
-                                    1
-                                }))
-                                .with_easing(ease_out_quint()),
-                                |panel, delta| panel.opacity(delta).mt(px(-6. * (1. - delta))),
-                            ),
-                    ),
-            )
-            .with_priority(2)
         });
 
         let escape = entity.clone();
@@ -352,7 +285,164 @@ impl Render for TrayIsland {
             .gap(px(2.))
             .children(chevron)
             .children(bar_icons)
-            .children(popover)
+            .into_any_element()
+    }
+}
+
+// The desktop stays pinned below apps. Only this small window enters the topmost band.
+struct TrayPanel {
+    owner: Entity<TrayIsland>,
+    opened: u64,
+    focus: FocusHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+const PANEL_WIDTH: f32 = COLUMNS as f32 * (BUTTON + 4.) + 20.;
+fn panel_bounds(x: Pixels, bar: f32, viewport: gpui::Size<Pixels>, count: usize) -> Bounds<Pixels> {
+    let left = (x + px(BUTTON) - px(PANEL_WIDTH)).min(viewport.width - px(PANEL_WIDTH + 8.)).max(px(8.));
+    let top = px(bar + 6.);
+    let height =
+        px(56. + count.div_ceil(COLUMNS) as f32 * (BUTTON + 4.)).min(viewport.height - top - px(8.)).max(px(1.));
+    Bounds::new(gpui::point(left, top), size(px(PANEL_WIDTH), height))
+}
+
+fn open_panel(
+    owner: Entity<TrayIsland>,
+    opened: u64,
+    desktop: gpui::AnyWindowHandle,
+    cx: &mut gpui::App,
+) -> anyhow::Result<()> {
+    let island = owner.read(cx);
+    let Some(at) = island.overflow else { return Ok(()) };
+    let t = floating_theme(cx);
+    let mut bounds = panel_bounds(at.x, t.metrics.top_bar_height, island.viewport, island.count);
+    let (origin, display_id) = desktop.update(cx, |_, window, cx| {
+        let (x, y) = crate::win32::to_screen(window, gpui::point(px(0.), px(0.))).unwrap_or_default();
+        let scale = window.scale_factor();
+        (gpui::point(px(x as f32 / scale), px(y as f32 / scale)), window.display(cx).map(|display| display.id()))
+    })?;
+    bounds.origin += origin;
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        display_id,
+        kind: WindowKind::PopUp,
+        titlebar: None,
+        is_movable: false,
+        is_resizable: false,
+        is_minimizable: false,
+        window_background: WindowBackgroundAppearance::Transparent,
+        ..Default::default()
+    };
+    cx.open_window(options, |window, cx| {
+        if let Some(hwnd) = crate::win32::hwnd_of(window) {
+            use windows::Win32::UI::WindowsAndMessaging::*;
+            // SAFETY: this is the new popup, never the desktop or the foreground app.
+            unsafe {
+                let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+                let _ = SetForegroundWindow(hwnd);
+            }
+        }
+        cx.new(|cx: &mut Context<TrayPanel>| {
+            let focus = cx.focus_handle();
+            window.focus(&focus, cx);
+            let subscriptions = vec![
+                cx.observe(&owner, |_, _, cx| cx.notify()),
+                cx.observe_window_activation(window, |this, window, cx| {
+                    if !window.is_window_active() {
+                        this.owner.update(cx, |island, cx| {
+                            if island.opened == this.opened {
+                                island.close_overflow(cx);
+                            }
+                        });
+                    }
+                }),
+            ];
+            TrayPanel { owner, opened, focus, _subscriptions: subscriptions }
+        })
+    })?;
+    Ok(())
+}
+
+impl Render for TrayPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let entity = self.owner.clone();
+        let island = entity.read(cx);
+        if island.overflow.is_none() || island.opened != self.opened {
+            window.remove_window();
+            return div().into_any_element();
+        }
+        let store = island.store.read(cx);
+        let (bar, mut overflow) = tray::split(&store.tray);
+        overflow.splice(0..0, bar.into_iter().skip(island.capacity));
+        let t = floating_theme(cx);
+        let close_after = entity.clone();
+        let escape_key = entity.clone();
+        let escape_action = entity.clone();
+        let after = move |click: Click, _: &mut Window, cx: &mut gpui::App| {
+            close_after.update(cx, |this, cx| this.after_click(click, cx))
+        };
+        let cells: Vec<_> = overflow
+            .into_iter()
+            .map(|item| icon_button(&t, item, store.tray_image(&item.key), after.clone()))
+            .collect();
+        popover_surface(&t)
+            .id("tray-overflow-panel")
+            .track_focus(&self.focus)
+            .role(Role::Dialog)
+            .aria_label("Hidden icons")
+            .occlude()
+            .w_full()
+            .max_h(window.viewport_size().height)
+            .overflow_y_scroll()
+            .p(px(10.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .on_action(move |_: &crate::CloseOverlay, _window, cx| {
+                cx.stop_propagation();
+                escape_action.update(cx, |this, cx| {
+                    this.close_overflow(cx);
+                });
+            })
+            .on_key_down(move |event, window, cx| match event.keystroke.key.as_str() {
+                "escape" => {
+                    cx.stop_propagation();
+                    escape_key.update(cx, |this, cx| {
+                        this.close_overflow(cx);
+                    });
+                }
+                "tab" => {
+                    cx.stop_propagation();
+                    if event.keystroke.modifiers.shift {
+                        window.focus_prev(cx);
+                    } else {
+                        window.focus_next(cx);
+                    }
+                }
+                _ => {}
+            })
+            .child(div().flex_none().flex().flex_wrap().gap(px(4.)).children(cells))
+            .child(
+                div()
+                    .id("tray-settings")
+                    .role(Role::Link)
+                    .aria_label("Choose which icons show on the bar")
+                    .tab_index(0)
+                    .text_size(px(11.))
+                    .text_color(hsla(t.color.text_secondary))
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(hsla(t.color.text_primary)))
+                    .on_click(|_, _, _| {
+                        let _ = crate::win32::shell_open("ms-settings:taskbar", None, None, None);
+                    })
+                    .child("Choose which icons show on the bar…"),
+            )
+            .with_animation(
+                ElementId::NamedInteger("tray-overflow-enter".into(), self.opened),
+                Animation::new(Duration::from_millis(if crate::win32::animations_enabled() { 160 } else { 1 }))
+                    .with_easing(ease_out_quint()),
+                |panel, delta| panel.opacity(delta).mt(px(-6. * (1. - delta))),
+            )
             .into_any_element()
     }
 }
@@ -360,6 +450,17 @@ impl Render for TrayIsland {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overflow_stays_below_bar_and_scrolls_within_the_screen() {
+        let viewport = size(px(1280.), px(720.));
+        let first = panel_bounds(px(1279.), 42., viewport, COLUMNS);
+        assert_eq!(first.right(), px(1272.));
+        assert_eq!(first.top(), px(48.));
+        let second = panel_bounds(px(900.), 42., viewport, COLUMNS + 1);
+        assert_eq!(second.size.height - first.size.height, px(BUTTON + 4.));
+        assert_eq!(panel_bounds(px(900.), 42., viewport, 200).bottom(), px(712.));
+    }
 
     #[test]
     fn small_wings_move_icons_into_overflow_in_whole_steps() {

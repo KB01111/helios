@@ -145,6 +145,16 @@ mod tests {
     }
 
     #[test]
+    fn floating_island_hover_uses_the_monitor_edge_even_with_a_reserved_bar() {
+        let pill = RectI { left: 1160, top: 12, right: 1400, bottom: 51 };
+        let zone = hover_zone(pill, 0);
+        assert!(zone.contains(1280, 0));
+        assert!(zone.contains(1280, 22));
+        assert!(!zone.contains(1280, 84));
+        assert!(!zone.contains(1100, 22));
+    }
+
+    #[test]
     fn hover_zone_reaches_the_monitor_top() {
         let w = RectI { left: 600, top: 10, right: 1300, bottom: 335 };
         let z = hover_zone(w, 0);

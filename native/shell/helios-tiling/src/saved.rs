@@ -20,13 +20,20 @@ pub struct SavedLayout {
     pub workspace: String,
     /// A stable display key from the controller (the monitor's device interface name), not `\\.\DISPLAYn`.
     pub display: String,
-    #[serde(default)]
+    #[serde(default, serialize_with = "serialize_legacy_layout")]
     pub layout: Layout,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    mosaic: bool,
     #[serde(default = "default_ratio")]
     pub master_ratio: f64,
     /// App ids in tile order: the first is the main window.
     #[serde(default)]
     pub slots: Vec<String>,
+}
+
+// Older shells can still read every record and use its Master arrangement.
+fn serialize_legacy_layout<S: serde::Serializer>(_: &Layout, serializer: S) -> Result<S::Ok, S::Error> {
+    Layout::Master.serialize(serializer)
 }
 
 fn default_ratio() -> f64 {
@@ -58,6 +65,12 @@ impl SavedLayouts {
                 layouts: saved
                     .layouts
                     .into_iter()
+                    .map(|mut layout| {
+                        if layout.mosaic {
+                            layout.layout = Layout::Mosaic;
+                        }
+                        layout
+                    })
                     .filter(|l| !l.workspace.is_empty() && !l.display.is_empty() && l.master_ratio.is_finite())
                     .collect(),
             },
@@ -66,7 +79,11 @@ impl SavedLayouts {
     }
 
     pub fn to_json(&self) -> String {
-        serde_json::to_string_pretty(&Self { version: VERSION, layouts: self.layouts.clone() }).unwrap_or_default()
+        let mut layouts = self.layouts.clone();
+        for layout in &mut layouts {
+            layout.mosaic = layout.layout == Layout::Mosaic;
+        }
+        serde_json::to_string_pretty(&Self { version: VERSION, layouts }).unwrap_or_default()
     }
 
     /// Remembers a workspace's arrangement on a display. `app_of` names each window's app; windows without one
@@ -82,6 +99,7 @@ impl SavedLayouts {
             workspace: workspace.to_owned(),
             display: display.to_owned(),
             layout: tiles.layout,
+            mosaic: tiles.layout == Layout::Mosaic,
             master_ratio: tiles.master_ratio(),
             slots: tiles.windows().iter().filter_map(|&w| app_of(w)).map(|app| app_key(&app)).collect(),
         };
@@ -116,20 +134,49 @@ pub fn slot_order(slots: &[String], windows: &[(WindowId, String)]) -> Vec<Windo
     order
 }
 
-/// Applies a saved layout to a workspace: its ratio, and its windows in slot order. True when anything changed.
+/// Applies a saved layout to a workspace: its mode, ratio, and windows in slot order. True when anything changed.
 pub fn apply(saved: &SavedLayout, tiles: &mut Workspace, app_of: impl Fn(WindowId) -> Option<String>) -> bool {
-    let before = (tiles.windows().to_vec(), tiles.master_ratio());
+    let before = (tiles.layout, tiles.windows().to_vec(), tiles.master_ratio());
     tiles.layout = saved.layout;
     tiles.set_master_ratio(saved.master_ratio);
     let windows: Vec<(WindowId, String)> =
         tiles.windows().iter().map(|&w| (w, app_of(w).unwrap_or_default())).collect();
     tiles.reorder(&slot_order(&saved.slots, &windows));
-    before != (tiles.windows().to_vec(), tiles.master_ratio())
+    before != (tiles.layout, tiles.windows().to_vec(), tiles.master_ratio())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mosaic_records_keep_the_version_one_layout_readable() {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        enum LegacyLayout {
+            Master,
+        }
+        #[derive(Deserialize)]
+        struct LegacyRecord {
+            layout: LegacyLayout,
+            workspace: String,
+        }
+        #[derive(Deserialize)]
+        struct LegacyFile {
+            layouts: Vec<LegacyRecord>,
+        }
+
+        let mut saved = SavedLayouts::default();
+        saved.save("work", "A", &Workspace::new(Layout::Master), |_| None);
+        saved.save("research", "B", &Workspace::new(Layout::Mosaic), |_| None);
+
+        let json = saved.to_json();
+        let legacy: LegacyFile = serde_json::from_str(&json).unwrap();
+        assert_eq!(legacy.layouts.len(), 2);
+        assert!(legacy.layouts.iter().all(|record| matches!(record.layout, LegacyLayout::Master)));
+        assert_eq!(legacy.layouts[1].workspace, "work");
+        assert_eq!(SavedLayouts::from_json(&json).find("research", "B").unwrap().layout, Layout::Mosaic);
+    }
 
     fn app(window: WindowId) -> Option<String> {
         Some(match window {

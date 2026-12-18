@@ -47,6 +47,26 @@ pub fn record_foreground(hwnd: HWND) {
     }
 }
 
+/// The bar may already have activated the shell when its click handler runs.
+pub fn last_external_window() -> Option<isize> {
+    let recent = FOREGROUND.lock().ok()?.clone();
+    recent.into_iter().find_map(|(raw, pid)| {
+        if pid == std::process::id() {
+            return None;
+        }
+        let hwnd = HWND(raw as _);
+        let mut current = 0;
+        // SAFETY: query only. Reject stale or reused window handles.
+        unsafe {
+            GetWindowThreadProcessId(hwnd, Some(&mut current));
+            (pid == current
+                && windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd).as_bool()
+                && !windows::Win32::UI::WindowsAndMessaging::IsIconic(hwnd).as_bool())
+            .then_some(raw)
+        }
+    })
+}
+
 fn id(window: &TaskWindow) -> WindowId {
     (window.hwnd, window.pid)
 }

@@ -13,9 +13,8 @@
 //!   contrast theme draws them in the system Highlight color with no translucent fill; Transparency effects off drops
 //!   the fill too. A full-screen game pauses tiling and hides the overlay at once.
 //!
-//! The drawing is four thin click-through, topmost, layered tool windows per marker (plus one translucent fill for
-//! the drop target), so the overlay never takes focus, never appears in Alt+Tab and costs one small window move per
-//! frame while it glides.
+//! Focus uses thin edge strips. Drop zones use rounded window regions on click-through
+//! layered tool windows that never take focus or appear in Alt+Tab.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
@@ -258,12 +257,13 @@ mod win {
         placed: Option<[i32; 4]>,
         alpha: Option<u8>,
         rgb: Option<u32>,
+        shape: Option<[i32; 4]>,
         may_be_visible: bool,
     }
 
     impl Strip {
         const fn new() -> Self {
-            Self { hwnd: None, placed: None, alpha: None, rgb: None, may_be_visible: false }
+            Self { shape: None, hwnd: None, placed: None, alpha: None, rgb: None, may_be_visible: false }
         }
 
         fn ensure(&mut self) -> Option<HWND> {
@@ -297,6 +297,51 @@ mod win {
                 };
             }
             self.hwnd
+        }
+
+        /// Clip the target to a rounded fill or hollow ring. Only resize the native
+        /// region when dimensions, DPI or stroke change, never while idle.
+        fn rounded(&mut self, shown: Shown, alpha: f32, rgb: u32, stroke: i32) -> bool {
+            use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRoundRectRgn, DeleteObject, RGN_DIFF, SetWindowRgn};
+            let rect = shown.rect.map(|v| v.round() as i32);
+            let [_, _, w, h] = rect;
+            if w <= 2 * stroke || h <= 2 * stroke || alpha <= 0. {
+                self.hide();
+                return true;
+            }
+            let Some(hwnd) = self.ensure() else { return false };
+            let diameter = ((24. * shown.scale).round() as i32).min(w).min(h);
+            let shape = [w, h, diameter, stroke];
+            if self.shape != Some(shape) {
+                // SAFETY: regions are ours until SetWindowRgn succeeds. The temporary
+                // cutout is always released on the creating thread.
+                unsafe {
+                    let outer = CreateRoundRectRgn(0, 0, w + 1, h + 1, diameter, diameter);
+                    if outer.is_invalid() {
+                        return false;
+                    }
+                    if stroke > 0 {
+                        let d = (diameter - 2 * stroke).max(1);
+                        let inner = CreateRoundRectRgn(stroke, stroke, w + 1 - stroke, h + 1 - stroke, d, d);
+                        if inner.is_invalid() {
+                            let _ = DeleteObject(outer.into());
+                            return false;
+                        }
+                        let result = CombineRgn(Some(outer), Some(outer), Some(inner), RGN_DIFF);
+                        let _ = DeleteObject(inner.into());
+                        if result.0 == 0 {
+                            let _ = DeleteObject(outer.into());
+                            return false;
+                        }
+                    }
+                    if SetWindowRgn(hwnd, Some(outer), true) == 0 {
+                        let _ = DeleteObject(outer.into());
+                        return false;
+                    }
+                }
+                self.shape = Some(shape);
+            }
+            self.show(rect, alpha, rgb)
         }
 
         /// Returns whether the requested native state has been applied.
@@ -375,7 +420,8 @@ mod win {
         paint: Paint,
         animate: bool,
         focus: [Strip; 4],
-        target: [Strip; 4],
+        zones: Vec<Strip>,
+        target: Strip,
         fill: Strip,
         retries: u8,
     }
@@ -398,7 +444,8 @@ mod win {
                 paint: paint(None, true),
                 animate: true,
                 focus: [const { Strip::new() }; 4],
-                target: [const { Strip::new() }; 4],
+                zones: Vec::new(),
+                target: Strip::new(),
                 fill: Strip::new(),
                 retries: 0,
             }
@@ -415,16 +462,36 @@ mod win {
             self.plan.apply(cue, self.animate, Instant::now());
         }
 
+        pub fn zones(&mut self, zones: &[(super::Rect, f64)]) {
+            self.zones.resize_with(zones.len(), Strip::new);
+            for (strip, &(r, scale)) in self.zones.iter_mut().zip(zones) {
+                let shown = Shown {
+                    rect: [r.x as f32, r.y as f32, r.width as f32, r.height as f32],
+                    scale,
+                    alpha: 1.,
+                    swap: false,
+                };
+                strip.rounded(shown, 0.48, self.paint.edge, thickness(scale, false));
+            }
+        }
+
         /// Draws the current frame; returns when to tick again (`None`: idle until the next cue).
         pub fn tick(&mut self) -> Option<std::time::Duration> {
             let (focus, target, next) = self.plan.tick(self.animate, Instant::now());
-            let focus_ok = Self::draw(&mut self.focus, focus, self.paint.edge, false);
-            let target_ok = Self::draw(&mut self.target, target, self.paint.edge, true);
+            let focus_ok = Self::draw(&mut self.focus, focus, self.paint.edge);
+            let target_ok = if let Some(shown) = target {
+                self.target.rounded(
+                    shown,
+                    shown.alpha * if shown.swap { 0.9 } else { 0.55 },
+                    self.paint.edge,
+                    thickness(shown.scale, shown.swap),
+                )
+            } else {
+                self.target.hide();
+                true
+            };
             let fill_ok = match (target, self.paint.fill) {
-                (Some(shown), Some(rgb)) if shown.swap => {
-                    let [x, y, w, h] = shown.rect.map(|v| v.round() as i32);
-                    self.fill.show([x, y, w, h], shown.alpha * FILL_ALPHA, rgb)
-                }
+                (Some(shown), Some(rgb)) => self.fill.rounded(shown, shown.alpha * FILL_ALPHA, rgb, 0),
                 _ => {
                     self.fill.hide();
                     true
@@ -437,10 +504,9 @@ mod win {
             next
         }
 
-        fn draw(strips: &mut [Strip; 4], shown: Option<Shown>, rgb: u32, target: bool) -> bool {
+        fn draw(strips: &mut [Strip; 4], shown: Option<Shown>, rgb: u32) -> bool {
             if let Some(shown) = shown {
-                // The snap-back marker is quieter than a swap target.
-                let alpha = if target && !shown.swap { shown.alpha * 0.55 } else { shown.alpha * 0.9 };
+                let alpha = shown.alpha * 0.9;
                 let mut complete = true;
                 for (strip, rect) in strips.iter_mut().zip(edges(shown.rect, thickness(shown.scale, shown.swap))) {
                     complete &= strip.show(rect, alpha, rgb);

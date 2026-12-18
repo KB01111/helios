@@ -368,6 +368,7 @@ fn start_win_key(store: &gpui::Entity<store::Store>, cx: &mut App) {
         })
         .detach();
     }
+    touch::start_overview(store, cx);
     let (taps, mut tapped) = unbounded();
     let mode = store.read(cx).state.win_key;
     if let Err(error) = winkey::start(mode, taps) {
@@ -380,7 +381,7 @@ fn start_win_key(store: &gpui::Entity<store::Store>, cx: &mut App) {
             if weak
                 .update(cx, |store, cx| {
                     if number == 0 {
-                        store.summon_overlay(foreground, true, cx);
+                        store.summon_overview(foreground, cx);
                     } else if number >= 10 {
                         if number == 10 {
                             store.set_workspace(None, cx);
@@ -644,7 +645,7 @@ fn main() {
         start_controller(&store, window.into(), cx);
         displays::start(&store, cx);
         switcher::start(&store, cx);
-        views::watch_edge(store.clone(), cx);
+        views::watch_edge(store.clone(), window, cx);
         // `HELIOS_SHELL_OPEN=quick-access` opens Quick Access at start, and `code-workspace` its Configure Code
         // workspace page, for screenshots and checks.
         if std::env::var("HELIOS_SHELL_OPEN").is_ok_and(|v| v == "quick-access" || v == "code-workspace") {

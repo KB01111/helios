@@ -21,6 +21,8 @@ use crate::store::{ControlCenterFocus, Store, StoreEvent};
 use crate::theme::{ThemeGlobal, glyph, hsla, icon, mono, theme};
 use crate::win32::{self, AppEntry, TaskWindow};
 
+#[path = "overview.rs"]
+mod overview;
 const WIDTH: f32 = 640.;
 const ROW_HEIGHT: f32 = 48.;
 const VISIBLE_ROWS: usize = 8;
@@ -54,6 +56,7 @@ enum Command {
     /// Choose the Code workspace's editor, browser and AI app (`code_setup.rs`), without leaving Quick Access.
     ConfigureCodeWorkspace,
     Retile,
+    Mosaic,
     TilingGaps,
     TrayIcons,
     /// Windows' own flyouts and dialogs, opened as they are: nothing here imitates them.
@@ -239,6 +242,13 @@ fn commands(store: &Store) -> Vec<Entry<Row>> {
             "code coding workspace configure setup settings choose change pick editor browser ai apps default",
             glyph::SETTINGS,
             Command::ConfigureCodeWorkspace,
+        ),
+        command(
+            "Toggle Mosaic layout",
+            "Keep natural sizes or return to Master",
+            "tile layout",
+            glyph::MONITOR,
+            Command::Mosaic,
         ),
         command(
             "Retile windows",
@@ -476,6 +486,7 @@ pub struct Palette {
     store: Entity<Store>,
     focus: FocusHandle,
     scroll: ScrollHandle,
+    overview: overview::Grid,
     query: String,
     selected: usize,
     results: Vec<Entry<Row>>,
@@ -501,7 +512,7 @@ impl Palette {
             cx.subscribe(&store, |this, store, event, cx| {
                 let open = store.read(cx).palette_open;
                 match event {
-                    StoreEvent::Palette if !open => this.code = None,
+                    StoreEvent::Palette if !open => {this.code = None;this.overview=Default::default();},
                     StoreEvent::Palette if open => {
                         this.code = None;
                         this.opened += 1;
@@ -545,6 +556,7 @@ impl Palette {
             store,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            overview: Default::default(),
             query: String::new(),
             selected: 0,
             results: Vec::new(),
@@ -563,9 +575,18 @@ impl Palette {
     /// The results for the current query: a typed path lists its folder (in that order); anything else is ranked
     /// with the files Windows Search found, after a calculator result when the query is a sum.
     fn compute(&self, store: &Store) -> Vec<Entry<Row>> {
+        if let Some(q) = overview::agent_query(&self.query) {
+            return palette::rank(self.plugin_commands.iter().map(plugin_entry).collect(), q, LIMIT);
+        }
         let found = self.found.as_ref().filter(|(query, _)| *query == self.query).map(|(_, found)| found.as_slice());
         if self.path_query().is_some() {
             return found.unwrap_or_default().iter().take(LIMIT).map(|f| found_entry(f, "")).collect();
+        }
+        if store.overview && !self.overview.list {
+            let windows = palette::rank(window_entries(store), &self.query, usize::MAX);
+            if self.query.is_empty() || (!windows.is_empty() && calculation_entry(&self.query).is_none()) {
+                return windows;
+            }
         }
         let mut entries = candidates(store, &self.query);
         entries.extend(self.plugin_commands.iter().map(plugin_entry));
@@ -591,6 +612,9 @@ impl Palette {
     fn look_up(&mut self, cx: &mut Context<Self>) {
         self.generation += 1;
         let generation = self.generation;
+        if overview::agent_query(&self.query).is_some() {
+            return;
+        }
         let query = self.query.clone();
         let path = self.path_query();
         if path.is_none() && !crate::file_search::searchable(&query) {
@@ -650,6 +674,8 @@ impl Palette {
     }
 
     fn set_query(&mut self, query: String, cx: &mut Context<Self>) {
+        self.overview.held = None;
+        self.overview.list = false;
         self.query = query;
         self.selected = 0;
         self.scroll.set_offset(point(px(0.), px(0.)));
@@ -798,6 +824,7 @@ impl Palette {
                     store.tiling_command(crate::tiler::Command::Workspace("code".into()), cx);
                 }
                 Command::ConfigureCodeWorkspace => {}
+                Command::Mosaic => store.tiling_command(crate::tiler::Command::Mosaic, cx),
                 Command::Retile => store.tiling_command(crate::tiler::Command::Retile, cx),
                 Command::TilingGaps => store.cycle_tiling_gaps(cx),
                 Command::TrayIcons => store.toggle_tray_icons(cx),
@@ -953,6 +980,12 @@ impl Palette {
             return;
         }
         match keystroke.key.as_str() {
+            "tab" if self.store.read(cx).overview && self.path_query().is_none() => {
+                self.overview.list = !self.overview.list;
+                self.results = self.compute(self.store.read(cx));
+                self.selected = 0;
+                cx.notify();
+            }
             "enter" => self.run(self.selected, modifiers, window, cx),
             key @ ("up" | "down" | "pageup" | "pagedown") => {
                 let next = palette::step(self.selected, self.results.len(), key, VISIBLE_ROWS - 1);
@@ -1049,6 +1082,14 @@ impl Render for Palette {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let focused = self.focus.is_focused(window);
+        if self.store.read(cx).overview
+            && self.code.is_none()
+            && !self.overview.list
+            && (self.query.is_empty() || matches!(self.results.first().map(|r| r.kind), Some(Kind::Window)))
+        {
+            return self.grid(window, cx).into_any_element();
+        }
+        self.overview.images.clear();
         let shortcut_hint = {
             let store = self.store.read(cx);
             if let Some(global) = &store.quick_access_hotkey {
@@ -1305,6 +1346,7 @@ impl Render for Palette {
                         |panel, delta| panel.opacity(delta).mt(px(-6. * (1. - delta))),
                     ),
             )
+            .into_any_element()
     }
 }
 

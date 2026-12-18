@@ -5,6 +5,7 @@
 
 mod apps;
 mod aurora;
+mod bar_popup;
 mod cards;
 mod code_setup;
 mod control_center;
@@ -503,8 +504,7 @@ impl Render for HomeView {
         let menu_closed = self.desktop_menu.is_none();
         let drawer_open = self.store.read(cx).drawer.is_some();
         let palette_open = self.store.read(cx).palette_open;
-        let mut ui = div().font_family(SharedString::from(t.font.ui.clone())).font_features(crate::theme::tabular());
-        ui.text_style().font_fallbacks = Some(crate::theme::ui_fallbacks());
+        let ui = crate::theme::ui_text(&t);
 
         let full_screen = !self.store.read(cx).state.windowed;
         let (width, height) = (f32::from(viewport.width), f32::from(viewport.height));
@@ -602,7 +602,6 @@ impl Render for HomeView {
             }))
             .size_full()
             .relative()
-            .text_color(hsla(t.color.text_primary))
             .bg(hsla(t.color.wallpaper_top))
             .child(div().absolute().inset_0().child(AnyView::from(self.wallpaper.clone()).cached(full())))
             .child(

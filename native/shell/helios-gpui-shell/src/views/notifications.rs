@@ -27,6 +27,7 @@ const WIDTH: f32 = 340.;
 const POLL: Duration = Duration::from_secs(60);
 
 pub struct NotificationBell {
+    panel_bounds: gpui::ScrollHandle,
     focus: FocusHandle,
     previous_focus: Option<FocusHandle>,
     access: Option<Access>,
@@ -107,6 +108,7 @@ impl NotificationBell {
         })
         .detach();
         let mut bell = Self {
+            panel_bounds: gpui::ScrollHandle::new(),
             focus: cx.focus_handle(),
             previous_focus: None,
             access: None,
@@ -499,7 +501,7 @@ fn link(
 }
 
 impl Render for NotificationBell {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = floating_theme(cx);
         let entity = cx.entity();
         let count = self.badge();
@@ -568,6 +570,24 @@ impl Render for NotificationBell {
                 )
             });
 
+        div().flex().items_center().child(bell)
+    }
+}
+
+impl super::bar_popup::Panel for NotificationBell {
+    const ROOT_TAB_TRAVERSAL: bool = true;
+
+    fn active(&self) -> Option<(&gpui::ScrollHandle, &FocusHandle)> {
+        self.open.is_some().then_some((&self.panel_bounds, &self.focus))
+    }
+    fn dismiss(&mut self, cx: &mut Context<Self>) {
+        self.close(cx);
+    }
+    fn body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let t = floating_theme(cx);
+        let entity = cx.entity();
+        let count = self.badge();
+        let access = self.access;
         let popover = self.open.map(|at| {
             if std::mem::take(&mut self.focus_on_open) {
                 if !self.focus.contains_focused(window, cx) {
@@ -694,6 +714,7 @@ impl Render for NotificationBell {
                     .child(
                         popover_surface(&t)
                             .id("notifications-panel")
+                            .track_scroll(&self.panel_bounds)
                             .track_focus(&self.focus)
                             .role(Role::Dialog)
                             .aria_label("Notifications")
@@ -742,6 +763,6 @@ impl Render for NotificationBell {
             .with_priority(2)
         });
 
-        div().flex().items_center().child(bell).children(popover)
+        popover.map(IntoElement::into_any_element).unwrap_or_else(|| div().into_any_element())
     }
 }

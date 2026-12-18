@@ -82,6 +82,8 @@ pub(crate) mod parking;
 
 pub enum Request {
     Switch(Option<String>, Option<String>),
+    MoveWindow(WindowId, u32, Option<String>),
+    SwapWindows(WindowId, u32, WindowId, u32),
     ReleaseWindows,
     RemoveWorkspaces(Vec<String>),
     Enable(bool),
@@ -246,6 +248,18 @@ fn process_of(window: HWND) -> u32 {
 }
 
 impl Desk for Win32Desk {
+    fn drag_pointer(&self) -> Option<(i32, i32, bool)> {
+        use windows::Win32::UI::{
+            Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT},
+            WindowsAndMessaging::GetCursorPos,
+        };
+        let mut p = windows::Win32::Foundation::POINT::default();
+        // SAFETY: local output pointer, queried only during a user drag.
+        unsafe {
+            GetCursorPos(&mut p).ok()?;
+            Some((p.x, p.y, GetAsyncKeyState(VK_SHIFT.0 as i32) < 0))
+        }
+    }
     fn windows(&self) -> Vec<WindowId> {
         unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> BOOL {
             // SAFETY: lparam is the Vec passed below, alive for the enumeration.
@@ -687,6 +701,9 @@ impl Session {
     fn park(tree: &Tiler, desk: &Win32Desk, w: WindowId) -> bool {
         let recovery = desk.frame(w).and_then(|frame| {
             let (target, maximized) = tree.recovery_target(w, frame)?;
+            if maximized && desk.maximized_normal(w).is_some() {
+                return None;
+            }
             let mut outer = RECT { left: target.x, top: target.y, right: target.right(), bottom: target.bottom() };
             if !maximized {
                 // Convert the visible frame to outer bounds, just as Win32Desk::place does.
@@ -735,6 +752,34 @@ impl Session {
             self.tiler.set_desktop_workspace(to.as_deref());
         }
         self.report(Report::WorkspaceChanged);
+    }
+
+    fn swap_unmanaged(&mut self, a: WindowId, pa: u32, b: WindowId, pb: u32) -> bool {
+        let same_windows = || process_of(hwnd(a)) == pa && process_of(hwnd(b)) == pb;
+        if !same_windows() {
+            return false;
+        }
+        let (Some(left), Some(right)) = (self.desk.frame(a), self.desk.frame(b)) else { return false };
+        self.desk.recording = Some(Vec::new());
+        self.desk.place(a, right);
+        self.desk.place(b, left);
+        self.settle_restores();
+        let landed = |desk: &Win32Desk, window, target| {
+            desk.frame(window).is_some_and(|frame| journal::near(frame, target, journal::TOLERANCE))
+        };
+        if same_windows() && landed(&self.desk, a, right) && landed(&self.desk, b, left) {
+            return true;
+        }
+        // Rollback goes on the same window queues after the submitted placements.
+        self.desk.recording = Some(Vec::new());
+        if process_of(hwnd(a)) == pa {
+            self.desk.place(a, left);
+        }
+        if process_of(hwnd(b)) == pb {
+            self.desk.place(b, right);
+        }
+        self.settle_restores();
+        false
     }
 
     fn start(&mut self) {
@@ -827,6 +872,12 @@ impl Session {
                 self.drag_watch = Some((window, watch));
             }
         }
+        // A modifier change alone produces no location event. Sample only while
+        // dragging, with no deadline or polling once the drag ends.
+        if let Some((window, DragWatch::Hook(_))) = &self.drag_watch {
+            self.tiler.handle(Event::Moving(*window), &mut self.desk);
+            return Some(Instant::now() + DRAG_SAMPLE);
+        }
         if let Some((window, DragWatch::SampleAt(at))) = &mut self.drag_watch {
             if *at <= Instant::now() {
                 if process_of(hwnd(*window)) == 0 {
@@ -855,6 +906,7 @@ impl Session {
         for cue in self.tiler.take_cues() {
             self.overlay.cue(cue);
         }
+        self.overlay.zones(&self.tiler.drop_zones(&self.desk));
         self.overlay.tick()
     }
 
@@ -1103,6 +1155,71 @@ fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox:
                         }
                     }
                     Request::Switch(..) => {}
+                    Request::MoveWindow(w, pid, to) => {
+                        // The hub can own the session even when local tiling is disabled.
+                        let temporary = !owned
+                            && !wanted
+                            && matches!(
+                                windows::Win32::System::Threading::WaitForSingleObject(mutex, 0),
+                                WAIT_OBJECT_0 | WAIT_ABANDONED_0
+                            );
+                        if (owned || temporary)
+                            && pid != 0
+                            && process_of(hwnd(w)) == pid
+                            && session.desk.candidate(w).is_some_and(|c| helios_tiling::policy::should_tile(&c))
+                        {
+                            let frame = session.desk.frame(w);
+                            if Session::park(&session.tiler, &session.desk, w) {
+                                let next = session
+                                    .layouts
+                                    .entry(to.clone())
+                                    .or_insert_with(|| Tiler::new(SavedLayouts::default(), &current_gaps));
+                                session.tiler.transfer_window(w, frame, next);
+                                session.parked.insert(w, to);
+                                session.tiler.arrange(&mut session.desk);
+                                session.report(Report::WorkspaceChanged);
+                            } else {
+                                session.report(Report::Notice("Cannot move this window to another workspace.".into()));
+                            }
+                        } else {
+                            session.report(Report::Notice("Cannot move this window to another workspace.".into()));
+                        }
+                        if temporary {
+                            let _ = ReleaseMutex(mutex);
+                        }
+                    }
+                    Request::SwapWindows(a, pa, b, pb) => {
+                        if a != b
+                            && pa != 0
+                            && pb != 0
+                            && process_of(hwnd(a)) == pa
+                            && process_of(hwnd(b)) == pb
+                            && [a, b].into_iter().all(|w| {
+                                session.desk.candidate(w).is_some_and(|c| helios_tiling::policy::should_tile(&c))
+                            })
+                        {
+                            let swapped = if owned {
+                                session.tiler.overview_swap(a, b, &mut session.desk)
+                            } else if !wanted
+                                && matches!(
+                                    windows::Win32::System::Threading::WaitForSingleObject(mutex, 0),
+                                    WAIT_OBJECT_0 | WAIT_ABANDONED_0
+                                )
+                            {
+                                let swapped = session.swap_unmanaged(a, pa, b, pb);
+                                let _ = ReleaseMutex(mutex);
+                                swapped
+                            } else {
+                                false
+                            };
+                            if !swapped {
+                                session
+                                    .report(Report::Notice("These windows cannot swap in the current layout.".into()));
+                            }
+                        } else {
+                            session.report(Report::Notice("Only eligible app windows can swap.".into()));
+                        }
+                    }
                     Request::RemoveWorkspaces(removed) => {
                         if pending_switch.is_some() {
                             pending_removals.extend(removed);
