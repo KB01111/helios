@@ -83,6 +83,7 @@ pub(crate) mod parking;
 pub enum Request {
     Switch(Option<String>, Option<String>),
     ReleaseWindows,
+    RemoveWorkspaces(Vec<String>),
     Enable(bool),
     Gaps(String),
     Roles(Vec<(Role, Option<String>)>),
@@ -212,6 +213,7 @@ fn rect(r: RECT) -> Rect {
 /// The desktop through Win32.
 struct Win32Desk {
     own_pid: u32,
+    inactive_windows: HashMap<WindowId, u32>,
     /// While set, every placement is also written here (the restores when tiling stops, so they can be awaited).
     recording: Option<Vec<(WindowId, Rect)>>,
 }
@@ -264,6 +266,9 @@ impl Desk for Win32Desk {
 
     fn candidate(&self, window: WindowId) -> Option<Candidate> {
         let h = hwnd(window);
+        if self.inactive_windows.get(&window).is_some_and(|&pid| pid == process_of(h)) {
+            return None;
+        }
         if parking::owner(h) != 0 {
             return None;
         }
@@ -550,6 +555,8 @@ struct Session {
     layouts: HashMap<Option<String>, Tiler>,
     retired: Vec<Tiler>,
     parked: HashMap<WindowId, Option<String>>,
+    failed_parks: HashMap<WindowId, (u32, Option<String>)>,
+    stop_pending: bool,
     destination: Option<String>,
     restoring: HashMap<WindowId, u32>,
     retry: Option<(Instant, u8)>,
@@ -598,13 +605,22 @@ impl Session {
             if !parking::parked(hwnd(*w), *pid) {
                 return false;
             }
-            if !parking::restore(hwnd(*w), *pid) {
+            let restored = if self.parked.contains_key(w) {
+                parking::restore(hwnd(*w), *pid)
+            } else {
+                parking::release(hwnd(*w), *pid)
+            };
+            if !restored {
                 return true;
             }
             // A second switch may have overtaken the return. Only re-park after
             // completion, preserving the window's real workspace membership.
             if let Some(space) = self.parked.get(w).filter(|space| **space != self.destination) {
-                Self::park(self.layouts.get(space).unwrap_or(&self.tiler), &self.desk, *w);
+                if !Self::park(self.layouts.get(space).unwrap_or(&self.tiler), &self.desk, *w) {
+                    let pid = process_of(hwnd(*w));
+                    self.failed_parks.insert(*w, (pid, space.clone()));
+                    self.desk.inactive_windows.insert(*w, pid);
+                }
             }
             false
         });
@@ -621,9 +637,47 @@ impl Session {
         self.retry = (!self.restoring.is_empty()).then(|| (Instant::now() + VERIFY_AFTER, 12));
     }
 
+    fn acknowledge_stop(&mut self) {
+        self.stop_pending = !self.restoring.is_empty();
+        if !self.stop_pending {
+            self.report(Report::Stopped);
+        }
+    }
+
     fn release_windows(&mut self) {
+        self.failed_parks.clear();
+        self.desk.inactive_windows.clear();
         self.retired.extend(self.layouts.drain().map(|(_, tree)| tree));
         self.restoring.extend(self.parked.drain().map(|(w, _)| (w, self.desk.own_pid)));
+        self.begin_restore();
+    }
+
+    fn remove_workspaces(&mut self, removed: &[String]) {
+        let is_removed = |space: &Option<String>| space.as_ref().is_some_and(|id| removed.contains(id));
+        self.layouts.retain(|space, tree| {
+            if is_removed(space) {
+                self.retired.push(std::mem::take(tree));
+                false
+            } else {
+                true
+            }
+        });
+        self.parked.retain(|w, space| {
+            if is_removed(space) {
+                self.restoring.insert(*w, self.desk.own_pid);
+                false
+            } else {
+                true
+            }
+        });
+        self.failed_parks.retain(|w, (_, space)| {
+            if is_removed(space) {
+                self.desk.inactive_windows.remove(w);
+                false
+            } else {
+                true
+            }
+        });
         self.begin_restore();
     }
 
@@ -654,21 +708,28 @@ impl Session {
         let pid = self.desk.own_pid;
         self.parked.retain(|w, _| parking::parked(hwnd(*w), pid));
         for w in self.desk.windows() {
-            if self.desk.candidate(w).is_some_and(|c| helios_tiling::policy::should_tile(&c))
-                && Self::park(&self.tiler, &self.desk, w)
-            {
-                self.parked.insert(w, from.clone());
+            if self.desk.candidate(w).is_some_and(|c| helios_tiling::policy::should_tile(&c)) {
+                if Self::park(&self.tiler, &self.desk, w) {
+                    self.parked.insert(w, from.clone());
+                } else {
+                    self.failed_parks.insert(w, (process_of(hwnd(w)), from.clone()));
+                }
             }
         }
+        self.failed_parks.retain(|w, (pid, space)| *space != to && *pid != 0 && *pid == process_of(hwnd(*w)));
+        self.desk.inactive_windows = self.failed_parks.iter().map(|(w, (pid, _))| (*w, *pid)).collect();
         self.restoring.extend(self.parked.iter().filter(|(_, space)| **space == to).map(|(w, _)| (*w, pid)));
         self.begin_restore();
         if self.tiler.active() {
             self.save();
-            let next = self.layouts.remove(&to).unwrap_or_else(|| Tiler::new(SavedLayouts::default(), gaps));
+            let mut next = self.layouts.remove(&to).unwrap_or_else(|| Tiler::new(SavedLayouts::default(), gaps));
+            next.set_desktop_workspace(to.as_deref());
             self.layouts.insert(from, self.tiler.switch_to(next));
             self.rechecks.clear();
             self.stop_drag_watch();
             self.tiler.resume_workspace(&mut self.desk, gaps);
+        } else {
+            self.tiler.set_desktop_workspace(to.as_deref());
         }
         self.report(Report::WorkspaceChanged);
     }
@@ -705,10 +766,8 @@ impl Session {
     }
 
     fn stop(&mut self) {
-        self.retired.extend(self.layouts.drain().map(|(_, tree)| tree));
         // Bring inactive workspaces' parked windows back before tiling stops.
-        self.restoring.extend(self.parked.drain().map(|(w, _)| (w, self.desk.own_pid)));
-        self.restore_windows();
+        self.release_windows();
         self.desk.recording = Some(Vec::new());
         self.release_retired();
         self.tiler.disable(&mut self.desk);
@@ -829,6 +888,8 @@ impl Session {
         while let Some(event) = EVENTS.with(|events| events.borrow_mut().pop_front()) {
             match event {
                 Event::Gone(w) => {
+                    self.failed_parks.remove(&w);
+                    self.desk.inactive_windows.remove(&w);
                     for tree in self.layouts.values_mut().chain(&mut self.retired) {
                         tree.destroyed(w);
                     }
@@ -919,16 +980,19 @@ fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox:
     // SAFETY: a process id query.
     let own_pid = unsafe { GetCurrentProcessId() };
     let mut pending_switch = None;
+    let mut pending_removals = Vec::new();
     let mut current_gaps = gaps.clone();
     let mut session = Session {
         parked: HashMap::new(),
+        failed_parks: HashMap::new(),
+        stop_pending: false,
         layouts: HashMap::new(),
         retired: Vec::new(),
         destination: None,
         restoring: HashMap::new(),
         retry: None,
         tiler: Tiler::new(saved, &gaps),
-        desk: Win32Desk { own_pid, recording: None },
+        desk: Win32Desk { own_pid, recording: None, inactive_windows: HashMap::new() },
         hooks: Vec::new(),
         hotkeys: Vec::new(),
         verify_at: None,
@@ -988,8 +1052,7 @@ fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox:
         let mut wanted = false;
         let mut owned = false;
         let mut waiting_reported = false;
-        let mut sleep: Option<Duration> =
-            session.retry.map(|(at, _)| at.saturating_duration_since(Instant::now()));
+        let mut sleep: Option<Duration> = session.retry.map(|(at, _)| at.saturating_duration_since(Instant::now()));
         'thread: loop {
             let handles = [mutex];
             let waits: &[HANDLE] = if wanted && !owned { &handles } else { &[] };
@@ -1003,6 +1066,7 @@ fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox:
                 }
                 if let Some((from, to)) = pending_switch.take() {
                     session.switch(from, to, &current_gaps);
+                    session.remove_workspaces(&std::mem::take(&mut pending_removals));
                 }
                 session.start();
             }
@@ -1036,8 +1100,20 @@ fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox:
                         }
                     }
                     Request::Switch(..) => {}
+                    Request::RemoveWorkspaces(removed) => {
+                        if pending_switch.is_some() {
+                            pending_removals.extend(removed);
+                        } else {
+                            session.remove_workspaces(&removed);
+                            if owned {
+                                session.tiler.resume_workspace(&mut session.desk, &current_gaps);
+                            }
+                            session.report(Report::WorkspaceChanged);
+                        }
+                    }
                     Request::ReleaseWindows => {
                         pending_switch = None;
+                        pending_removals.clear();
                         session.release_windows();
                         session.report(Report::WorkspaceChanged);
                         if owned {
@@ -1047,6 +1123,7 @@ fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox:
                     Request::Enable(on) if on != wanted => {
                         wanted = on;
                         if on {
+                            session.stop_pending = false;
                             match windows::Win32::System::Threading::WaitForSingleObject(mutex, 0) {
                                 r if r == WAIT_OBJECT_0 || r == WAIT_ABANDONED_0 => {
                                     owned = true;
@@ -1065,16 +1142,22 @@ fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox:
                             }
                             if let Some((from, to)) = pending_switch.take() {
                                 session.switch(from, to, &current_gaps);
+                                session.remove_workspaces(&std::mem::take(&mut pending_removals));
                             }
                             if waiting_reported {
                                 session.report(Report::WaitingForHub(false));
                                 waiting_reported = false;
                             }
-                            session.report(Report::Stopped);
+                            session.acknowledge_stop();
                         }
                     }
                     // Already off: still acknowledged, so "stop tiling" can be waited for.
-                    Request::Enable(false) => session.report(Report::Stopped),
+                    Request::Enable(false) => {
+                        if !session.restoring.is_empty() && session.retry.is_none() {
+                            session.begin_restore();
+                        }
+                        session.acknowledge_stop();
+                    }
                     Request::Enable(true) => {}
                     Request::Gaps(gaps) => {
                         current_gaps = gaps;
@@ -1108,6 +1191,13 @@ fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox:
                 }
                 session.retry =
                     (left > 1 && !session.restoring.is_empty()).then(|| (Instant::now() + VERIFY_AFTER, left - 1));
+                if session.stop_pending {
+                    if session.restoring.is_empty() {
+                        session.acknowledge_stop();
+                    } else if session.retry.is_none() {
+                        session.report(Report::Notice("Some windows have not finished restoring.".into()));
+                    }
+                }
             }
             sleep = if owned { session.pump() } else { None };
             if let Some((at, _)) = session.retry {

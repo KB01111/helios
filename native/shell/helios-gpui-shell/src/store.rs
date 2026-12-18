@@ -1518,10 +1518,21 @@ impl Store {
                 if store.workspaces != workspaces {
                     let was_available = store.active_workspace().is_some();
                     if store.takeover_phase == crate::takeover::Phase::Active
-                        && store.workspaces.iter().any(|old| !workspaces.iter().any(|new| new.id == old.id))
                         && let Some(tiler) = &store.tiler
                     {
-                        tiler.send(crate::tiler_win32::Request::ReleaseWindows);
+                        use crate::tiler_win32::Request;
+                        let removed: Vec<_> = store
+                            .workspaces
+                            .iter()
+                            .filter(|old| !workspaces.iter().any(|new| new.id == old.id))
+                            .map(|old| old.id.clone())
+                            .collect();
+                        if store.state.workspace.as_ref().is_some_and(|id| removed.contains(id)) {
+                            tiler.send(Request::Switch(store.state.workspace.clone(), None));
+                        }
+                        if !removed.is_empty() {
+                            tiler.send(Request::RemoveWorkspaces(removed));
+                        }
                     }
                     store.workspaces = workspaces;
                     if store.active_workspace().is_none() {

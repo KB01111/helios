@@ -390,7 +390,7 @@ pub fn widget_surface(t: &Theme) -> Div {
         .rounded(px(t.metrics.card_radius))
         .p(px(t.metrics.card_padding))
         .gap(px(7.))
-        .bg(plane(t, hsla(t.color.surface_matte), 0.34))
+        .bg(plane(t, hsla(t.color.surface_matte), 0.82))
         .border_1()
         .border_color(hsla(t.color.hairline))
 }
@@ -398,7 +398,7 @@ pub fn widget_surface(t: &Theme) -> Div {
 /// The hover state of a widget: the hairline brightens and the glass lifts a shade.
 pub fn widget_hover(t: &Theme) -> impl Fn(gpui::StyleRefinement) -> gpui::StyleRefinement + 'static {
     let rim = hsla(t.color.hairline_hover);
-    let base = plane(t, hsla(t.color.surface_matte), 0.34);
+    let base = plane(t, hsla(t.color.surface_matte), 0.82);
     let lifted = if t.color.catchlight.alpha() > 0. { mix(base, gpui::white(), 0.04) } else { base };
     move |s| s.border_color(rim).bg(lifted)
 }

@@ -63,7 +63,8 @@ pub fn watch_edge(store: Entity<Store>, cx: &mut App) {
         let mut popup: Option<WindowHandle<Reveal>> = None;
         let mut last_inside = Instant::now();
         loop {
-            cx.background_executor().timer(Duration::from_millis(50)).await;
+            let active = popup.is_some() || cx.update(|cx| store.read(cx).takeover_phase == Phase::Active);
+            cx.background_executor().timer(Duration::from_millis(if active { 50 } else { 500 })).await;
             cx.update(|cx| {
                 let s = store.read(cx);
                 if s.takeover_phase != Phase::Active && popup.is_none() {

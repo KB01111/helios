@@ -118,6 +118,8 @@ pub struct Record {
     #[serde(default = "version_one")]
     pub version: u32,
     pub owner_pid: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parking_owners: Vec<u32>,
     /// The owner's process creation time (FILETIME), so a reused process id is never taken for the owner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_started: Option<u64>,
@@ -663,6 +665,7 @@ mod tests {
         let record = Record {
             version: RECORD_VERSION,
             owner_pid: 42,
+            parking_owners: Vec::new(),
             owner_started: Some(133_000_000_000_000_000),
             owner_kind: Some(OwnerKind::Desktop),
             phase: Phase::Preparing,

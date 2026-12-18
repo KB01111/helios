@@ -161,6 +161,7 @@ pub struct Tiler {
     /// un-maximizes a window, so putting it back means maximizing it again, not placing it at the maximized frame.
     maximized: HashMap<WindowId, Rect>,
     saved: SavedLayouts,
+    desktop_layout_key: Option<String>,
     saved_changed: bool,
     /// The app for each Code role; refreshed by the Win32 side before a template runs.
     roles: Vec<(Role, Option<String>)>,
@@ -203,6 +204,14 @@ impl Tiler {
         std::mem::swap(&mut self.saved_changed, &mut next.saved_changed);
         std::mem::swap(&mut self.roles, &mut next.roles);
         std::mem::replace(self, next)
+    }
+
+    pub fn set_desktop_workspace(&mut self, workspace: Option<&str>) {
+        self.desktop_layout_key = workspace.map(|id| format!("desktop-workspace:{id}"));
+    }
+
+    fn layout_key<'a>(&'a self, name: &'a str) -> &'a str {
+        if name == DEFAULT_WORKSPACE { self.desktop_layout_key.as_deref().unwrap_or(name) } else { name }
     }
 
     /// Destroy notifications also invalidate sleeping trees, without arranging them.
@@ -465,10 +474,12 @@ impl Tiler {
     }
 
     fn apply_saved(&mut self, key: &str, desk: &impl Desk) {
-        let Some(space) = self.spaces.get_mut(key) else {
+        let Some(space) = self.spaces.get(key) else {
             return;
         };
-        if let Some(layout) = self.saved.find(&space.name, key)
+        let layout = self.saved.find(self.layout_key(&space.name), key);
+        let space = self.spaces.get_mut(key).expect("space exists");
+        if let Some(layout) = layout
             && saved::apply(layout, &mut space.tiles, |w| desk.app_of(w))
         {
             space.dirty = true;
@@ -477,7 +488,8 @@ impl Tiler {
 
     fn remember(&mut self, key: &str, desk: &impl Desk) {
         if let Some(space) = self.spaces.get(key) {
-            self.saved.save(&space.name, key, &space.tiles, |w| desk.app_of(w));
+            let name = self.layout_key(&space.name).to_owned();
+            self.saved.save(&name, key, &space.tiles, |w| desk.app_of(w));
             self.saved_changed = true;
         }
     }
@@ -1461,6 +1473,27 @@ mod tests {
         desk.open(3, "c.exe");
         work.resume_workspace(&mut desk, "none");
         assert!(work.tiled(3));
+    }
+
+    #[test]
+    fn saves_each_desktop_workspace_without_changing_the_legacy_work_key() {
+        let mut desk = FakeDesk::new();
+        desk.open(1, "a.exe");
+        let mut work = tiler();
+        work.enable(&mut desk);
+        let display = desk.displays[0].key.clone();
+        work.remember(&display, &desk);
+
+        let mut research = tiler();
+        research.set_desktop_workspace(Some("research"));
+        let _cached_work = work.switch_to(research);
+        work.enable(&mut desk);
+        work.remember(&display, &desk);
+
+        let saved = SavedLayouts::from_json(&work.take_saved().unwrap());
+        assert_eq!(saved.layouts.len(), 2);
+        assert!(saved.find(DEFAULT_WORKSPACE, &display).is_some());
+        assert!(saved.find("desktop-workspace:research", &display).is_some());
     }
 
     #[test]
