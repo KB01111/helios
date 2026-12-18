@@ -70,6 +70,7 @@ pub fn scrim_strength(luminance: f32) -> f32 {
 #[derive(Debug, Clone)]
 pub struct Picture {
     pub image: Arc<RenderImage>,
+    pub blurred: Arc<RenderImage>,
     pub scrim: f32,
 }
 
@@ -124,7 +125,11 @@ pub fn decode_bytes(bytes: &[u8], target: (u32, u32)) -> Option<Picture> {
     for pixel in rgba.pixels_mut() {
         pixel.0.swap(0, 2);
     }
-    Some(Picture { image: Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(rgba)])), scrim })
+    // Decode runs on the wallpaper worker. Bake once, share across overlays.
+    let small =
+        image::imageops::resize(&rgba, (width / 5).max(1), (height / 5).max(1), image::imageops::FilterType::Triangle);
+    let blurred = Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(image::imageops::blur(&small, 5.))]));
+    Some(Picture { blurred, image: Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(rgba)])), scrim })
 }
 
 /// Decodes `path` for a display of `target` physical pixels.

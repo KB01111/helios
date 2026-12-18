@@ -27,6 +27,8 @@ pub const SHELL_BINDINGS: &[(&str, &str)] = &[
     ("ctrl-shift-f", "performance readout"),
     ("f11", "Helios window mode"),
     ("ctrl-space", "All apps drawer"),
+    ("win-v", "Windows clipboard history"),
+    ("win-shift-s", "Windows capture"),
     ("shift-f10", "context menu"),
     // The advertised way out must never open Quick Access instead.
     (RETURN_TO_WINDOWS, "Return to Windows"),
@@ -139,6 +141,14 @@ pub fn keystroke(spec: &str) -> Option<String> {
 /// Returns the existing shell feature that already owns `spec`, if any.
 pub fn shell_conflict(spec: &str) -> Option<&'static str> {
     let parsed = parse(spec).ok()?;
+    if (0x31..=0x39).contains(&parsed.vk) {
+        if parsed.modifiers == MOD_WIN | MOD_CONTROL {
+            return Some("workspace");
+        }
+        if parsed.modifiers == MOD_WIN {
+            return Some("dock");
+        }
+    }
     SHELL_BINDINGS.iter().find_map(|&(binding, owner)| (parse(binding).ok() == Some(parsed)).then_some(owner))
 }
 
@@ -202,6 +212,7 @@ mod tests {
 
     #[test]
     fn detects_conflicts_with_existing_shell_bindings() {
+        assert_eq!(shell_conflict("ctrl-win-3"), Some("workspace"));
         assert_eq!(shell_conflict("ctrl-space"), Some("All apps drawer"));
         assert_eq!(shell_conflict("Shift-Ctrl-F"), Some("performance readout"));
         assert_eq!(shell_conflict("F11"), Some("Helios window mode"));

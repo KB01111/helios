@@ -87,7 +87,7 @@ fn tile(
                 .text_center()
                 .map(|label| {
                     if drawer {
-                        label.line_height(px(t.type_scale.tile_label * 1.3)).line_clamp(2).text_ellipsis()
+                        label.line_height(px(t.type_scale.tile_label * 1.3)).line_clamp(3).text_ellipsis()
                     } else {
                         label.truncate()
                     }
@@ -461,7 +461,7 @@ fn drawer_metrics(t: &mut Theme, width: f32) -> usize {
     let min_width = m.tile_width.max(11. * label);
     let columns = (((content + TILE_GAP) / (min_width + TILE_GAP)).floor() as usize).max(1);
     m.tile_width = ((content + TILE_GAP) / columns as f32 - TILE_GAP).floor();
-    m.tile_height = m.tile_height.max(m.icon_plate + 2.6 * label + 32.);
+    m.tile_height = m.tile_height.max(m.icon_plate + 3.9 * label + 32.);
     columns
 }
 
@@ -711,7 +711,7 @@ impl Render for Drawer {
                     .flex_col()
                     .p(px(DRAWER_PADDING))
                     .rounded(px(t.metrics.card_radius + 4.))
-                    .bg(hsla(t.color.glass_elevated).alpha(1.))
+                    .bg(crate::theme::elevated_fill(&t))
                     .border_1()
                     .border_color(hsla(t.color.hairline))
                     .shadow(crate::theme::popover_shadow(&t))

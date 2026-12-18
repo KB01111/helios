@@ -38,9 +38,22 @@ pub fn completes(edge: Edge, from: (f32, f32), to: (f32, f32)) -> bool {
     inward >= TRAVEL && inward > 1.5 * sideways
 }
 
+/// Only the last two physical scan lines of the primary monitor reveal the dock.
+pub fn bottom_touch(x: i32, y: i32, width: i32, height: i32) -> bool {
+    (0..width).contains(&x) && (height - 2..height).contains(&y)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reveal_strip_excludes_adjacent_monitors() {
+        assert!(bottom_touch(10, 1078, 1920, 1080));
+        assert!(bottom_touch(1919, 1079, 1920, 1080));
+        for (x, y) in [(0, 1077), (0, 1080), (-1, 1079), (1920, 1079)] {
+            assert!(!bottom_touch(x, y, 1920, 1080));
+        }
+    }
 
     #[test]
     fn swipes_start_at_the_edges_and_must_travel_inward() {

@@ -18,7 +18,7 @@
 //! process, and only until the drag ends.
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::io;
 use std::path::PathBuf;
@@ -77,7 +77,13 @@ const DISPLAYS_SETTLE: Duration = Duration::from_millis(400);
 const RESTORE_SETTLE: Duration = Duration::from_millis(500);
 const WAKE: u32 = WM_APP + 1;
 
+#[path = "../../parking.rs"]
+pub(crate) mod parking;
+
 pub enum Request {
+    Switch(Option<String>, Option<String>),
+    ReleaseWindows,
+    RemoveWorkspaces(Vec<String>),
     Enable(bool),
     Gaps(String),
     Roles(Vec<(Role, Option<String>)>),
@@ -86,6 +92,7 @@ pub enum Request {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Report {
+    WorkspaceChanged,
     Status(Status),
     Notice(String),
     /// The hub's tiler holds the session; this one waits for it.
@@ -206,6 +213,7 @@ fn rect(r: RECT) -> Rect {
 /// The desktop through Win32.
 struct Win32Desk {
     own_pid: u32,
+    inactive_windows: HashMap<WindowId, u32>,
     /// While set, every placement is also written here (the restores when tiling stops, so they can be awaited).
     recording: Option<Vec<(WindowId, Rect)>>,
 }
@@ -258,6 +266,12 @@ impl Desk for Win32Desk {
 
     fn candidate(&self, window: WindowId) -> Option<Candidate> {
         let h = hwnd(window);
+        if self.inactive_windows.get(&window).is_some_and(|&pid| pid == process_of(h)) {
+            return None;
+        }
+        if parking::owner(h) != 0 {
+            return None;
+        }
         // SAFETY: read-only queries on a window handle; a stale one fails them.
         unsafe {
             if !IsWindow(Some(h)).as_bool() {
@@ -538,6 +552,14 @@ enum DragWatch {
 const DRAG_SAMPLE: Duration = Duration::from_millis(32);
 
 struct Session {
+    layouts: HashMap<Option<String>, Tiler>,
+    retired: Vec<Tiler>,
+    parked: HashMap<WindowId, Option<String>>,
+    failed_parks: HashMap<WindowId, (u32, Option<String>)>,
+    stop_pending: bool,
+    destination: Option<String>,
+    restoring: HashMap<WindowId, u32>,
+    retry: Option<(Instant, u8)>,
     tiler: Tiler,
     desk: Win32Desk,
     hooks: Vec<HWINEVENTHOOK>,
@@ -558,6 +580,161 @@ struct Session {
 impl Session {
     fn report(&self, report: Report) {
         let _ = self.reports.unbounded_send(report);
+    }
+
+    fn release_retired(&mut self) {
+        self.retired.retain_mut(|tree| tree.release_available(&mut self.desk, |w| parking::owner(hwnd(w)) != 0));
+    }
+
+    fn settle_restores(&mut self) {
+        let restores = self.desk.recording.take().unwrap_or_default();
+        // The restores are posted (SWP_ASYNCWINDOWPOS). Wait, briefly, until they land before another
+        // tiler can record a Helios tile as a window's original placement.
+        let deadline = Instant::now() + RESTORE_SETTLE;
+        while Instant::now() < deadline
+            && restores.iter().any(|(window, target)| {
+                self.desk.frame(*window).is_some_and(|frame| !journal::near(frame, *target, journal::TOLERANCE))
+            })
+        {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+
+    fn restore_windows(&mut self) {
+        self.restoring.retain(|w, pid| {
+            if !parking::parked(hwnd(*w), *pid) {
+                return false;
+            }
+            let restored = if self.parked.contains_key(w) {
+                parking::restore(hwnd(*w), *pid)
+            } else {
+                parking::release(hwnd(*w), *pid)
+            };
+            if !restored {
+                return true;
+            }
+            // A second switch may have overtaken the return. Only re-park after
+            // completion, preserving the window's real workspace membership.
+            if let Some(space) = self.parked.get(w).filter(|space| **space != self.destination) {
+                if !Self::park(self.layouts.get(space).unwrap_or(&self.tiler), &self.desk, *w) {
+                    let pid = process_of(hwnd(*w));
+                    self.failed_parks.insert(*w, (pid, space.clone()));
+                    self.desk.inactive_windows.insert(*w, pid);
+                }
+            }
+            false
+        });
+        self.parked.retain(|w, _| parking::parked(hwnd(*w), self.desk.own_pid));
+        if !self.retired.is_empty() {
+            self.desk.recording = Some(Vec::new());
+            self.release_retired();
+            self.settle_restores();
+        }
+    }
+
+    fn begin_restore(&mut self) {
+        self.restore_windows();
+        self.retry = (!self.restoring.is_empty()).then(|| (Instant::now() + VERIFY_AFTER, 12));
+        if self.stop_pending && self.restoring.is_empty() {
+            self.acknowledge_stop();
+        }
+    }
+
+    fn acknowledge_stop(&mut self) {
+        self.stop_pending = !self.restoring.is_empty();
+        if !self.stop_pending {
+            self.report(Report::Stopped);
+        }
+    }
+
+    fn release_windows(&mut self) {
+        self.failed_parks.clear();
+        self.desk.inactive_windows.clear();
+        self.retired.extend(self.layouts.drain().map(|(_, tree)| tree));
+        self.restoring.extend(self.parked.drain().map(|(w, _)| (w, self.desk.own_pid)));
+        self.begin_restore();
+    }
+
+    fn remove_workspaces(&mut self, removed: &[String]) {
+        let is_removed = |space: &Option<String>| space.as_ref().is_some_and(|id| removed.contains(id));
+        self.layouts.retain(|space, tree| {
+            if is_removed(space) {
+                self.retired.push(std::mem::take(tree));
+                false
+            } else {
+                true
+            }
+        });
+        self.parked.retain(|w, space| {
+            if is_removed(space) {
+                self.restoring.insert(*w, self.desk.own_pid);
+                false
+            } else {
+                true
+            }
+        });
+        self.failed_parks.retain(|w, (_, space)| {
+            if is_removed(space) {
+                self.desk.inactive_windows.remove(w);
+                false
+            } else {
+                true
+            }
+        });
+        self.begin_restore();
+    }
+
+    fn park(tree: &Tiler, desk: &Win32Desk, w: WindowId) -> bool {
+        let recovery = desk.frame(w).and_then(|frame| {
+            let (target, maximized) = tree.recovery_target(w, frame)?;
+            let mut outer = RECT { left: target.x, top: target.y, right: target.right(), bottom: target.bottom() };
+            if !maximized {
+                // Convert the visible frame to outer bounds, just as Win32Desk::place does.
+                let mut current = RECT::default();
+                // SAFETY: read-only query for the window being parked.
+                unsafe { GetWindowRect(hwnd(w), &mut current).ok()? };
+                outer.left += current.left - frame.x;
+                outer.top += current.top - frame.y;
+                outer.right += current.right - frame.right();
+                outer.bottom += current.bottom - frame.bottom();
+            }
+            Some((outer, maximized))
+        });
+        parking::park_with_recovery(hwnd(w), desk.own_pid, recovery)
+    }
+
+    fn switch(&mut self, from: Option<String>, to: Option<String>, gaps: &str) {
+        if from == to {
+            return;
+        }
+        self.destination = to.clone();
+        let pid = self.desk.own_pid;
+        self.parked.retain(|w, _| parking::parked(hwnd(*w), pid));
+        for w in self.desk.windows() {
+            if self.desk.candidate(w).is_some_and(|c| helios_tiling::policy::should_tile(&c)) {
+                if Self::park(&self.tiler, &self.desk, w) {
+                    self.parked.insert(w, from.clone());
+                } else {
+                    self.failed_parks.insert(w, (process_of(hwnd(w)), from.clone()));
+                }
+            }
+        }
+        self.failed_parks.retain(|w, (pid, space)| *space != to && *pid != 0 && *pid == process_of(hwnd(*w)));
+        self.desk.inactive_windows = self.failed_parks.iter().map(|(w, (pid, _))| (*w, *pid)).collect();
+        self.restoring.extend(self.parked.iter().filter(|(_, space)| **space == to).map(|(w, _)| (*w, pid)));
+        self.begin_restore();
+        if self.tiler.active() {
+            self.save();
+            let mut next = self.layouts.remove(&to).unwrap_or_else(|| Tiler::new(SavedLayouts::default(), gaps));
+            next.set_desktop_workspace(to.as_deref());
+            self.layouts.insert(from, self.tiler.switch_to(next));
+            self.rechecks.clear();
+            self.stop_drag_watch();
+            self.tiler.resume_workspace(&mut self.desk, gaps);
+        } else {
+            self.tiler.set_desktop_workspace(to.as_deref());
+        }
+        self.report(Report::WorkspaceChanged);
     }
 
     fn start(&mut self) {
@@ -592,21 +769,14 @@ impl Session {
     }
 
     fn stop(&mut self) {
+        // Bring inactive workspaces' parked windows back before tiling stops.
+        self.release_windows();
         self.desk.recording = Some(Vec::new());
+        self.release_retired();
         self.tiler.disable(&mut self.desk);
-        let restores = self.desk.recording.take().unwrap_or_default();
+        self.settle_restores();
         self.show_cues();
         self.stop_drag_watch();
-        // The restores are posted (SWP_ASYNCWINDOWPOS). Wait, briefly, until they land before the mutex goes to the
-        // hub, or the hub could record a Helios tile as a window's original placement.
-        let deadline = Instant::now() + RESTORE_SETTLE;
-        while Instant::now() < deadline
-            && restores.iter().any(|(window, target)| {
-                self.desk.frame(*window).is_some_and(|frame| !journal::near(frame, *target, journal::TOLERANCE))
-            })
-        {
-            std::thread::sleep(Duration::from_millis(15));
-        }
         // SAFETY: removing what `start` installed on this thread.
         unsafe {
             for hook in self.hooks.drain(..) {
@@ -720,6 +890,14 @@ impl Session {
         let now = Instant::now();
         while let Some(event) = EVENTS.with(|events| events.borrow_mut().pop_front()) {
             match event {
+                Event::Gone(w) => {
+                    self.failed_parks.remove(&w);
+                    self.desk.inactive_windows.remove(&w);
+                    for tree in self.layouts.values_mut().chain(&mut self.retired) {
+                        tree.destroyed(w);
+                    }
+                    self.tiler.handle(event, &mut self.desk);
+                }
                 Event::DisplaysChanged => self.displays_at = Some(now + DISPLAYS_SETTLE),
                 Event::MoveSizeStart(window) => {
                     self.tiler.handle(event, &mut self.desk);
@@ -804,9 +982,20 @@ fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox:
     let saved = std::fs::read_to_string(&saved_path).map(|t| SavedLayouts::from_json(&t)).unwrap_or_default();
     // SAFETY: a process id query.
     let own_pid = unsafe { GetCurrentProcessId() };
+    let mut pending_switch = None;
+    let mut pending_removals = Vec::new();
+    let mut current_gaps = gaps.clone();
     let mut session = Session {
+        parked: HashMap::new(),
+        failed_parks: HashMap::new(),
+        stop_pending: false,
+        layouts: HashMap::new(),
+        retired: Vec::new(),
+        destination: None,
+        restoring: HashMap::new(),
+        retry: None,
         tiler: Tiler::new(saved, &gaps),
-        desk: Win32Desk { own_pid, recording: None },
+        desk: Win32Desk { own_pid, recording: None, inactive_windows: HashMap::new() },
         hooks: Vec::new(),
         hotkeys: Vec::new(),
         verify_at: None,
@@ -826,6 +1015,25 @@ fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox:
             session.report(Report::Notice("Window tiling could not start (no session mutex).".into()));
             return;
         };
+        // A previous shell may have exited before its guard finished. Never take a live shell's windows.
+        use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+        for w in session.desk.windows() {
+            let pid = parking::owner(hwnd(w));
+            if pid != 0 && pid != own_pid {
+                let dead = match OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+                    Ok(process) => {
+                        let exited = WaitForSingleObject(process, 0) == WAIT_OBJECT_0;
+                        let _ = CloseHandle(process);
+                        exited
+                    }
+                    Err(e) => e.code() == windows::Win32::Foundation::ERROR_INVALID_PARAMETER.to_hresult(),
+                };
+                if dead {
+                    session.restoring.insert(w, pid);
+                }
+            }
+        }
+        session.begin_restore();
         let class =
             WNDCLASSW { lpfnWndProc: Some(sink_proc), lpszClassName: w!("HeliosTilerSink"), ..Default::default() };
         RegisterClassW(&class);
@@ -847,7 +1055,7 @@ fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox:
         let mut wanted = false;
         let mut owned = false;
         let mut waiting_reported = false;
-        let mut sleep: Option<Duration> = None;
+        let mut sleep: Option<Duration> = session.retry.map(|(at, _)| at.saturating_duration_since(Instant::now()));
         'thread: loop {
             let handles = [mutex];
             let waits: &[HANDLE] = if wanted && !owned { &handles } else { &[] };
@@ -858,6 +1066,10 @@ fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox:
                 if waiting_reported {
                     session.report(Report::WaitingForHub(false));
                     waiting_reported = false;
+                }
+                if let Some((from, to)) = pending_switch.take() {
+                    session.switch(from, to, &current_gaps);
+                    session.remove_workspaces(&std::mem::take(&mut pending_removals));
                 }
                 session.start();
             }
@@ -882,9 +1094,39 @@ fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox:
             }
             while let Ok(request) = inbox.try_recv() {
                 match request {
+                    Request::Switch(from, to) if from != to => {
+                        if !owned && wanted {
+                            // The first source is still on screen; intermediate destinations never ran.
+                            pending_switch.get_or_insert((from, None)).1 = to;
+                        } else {
+                            session.switch(from, to, &current_gaps);
+                        }
+                    }
+                    Request::Switch(..) => {}
+                    Request::RemoveWorkspaces(removed) => {
+                        if pending_switch.is_some() {
+                            pending_removals.extend(removed);
+                        } else {
+                            session.remove_workspaces(&removed);
+                            if owned {
+                                session.tiler.resume_workspace(&mut session.desk, &current_gaps);
+                            }
+                            session.report(Report::WorkspaceChanged);
+                        }
+                    }
+                    Request::ReleaseWindows => {
+                        pending_switch = None;
+                        pending_removals.clear();
+                        session.release_windows();
+                        session.report(Report::WorkspaceChanged);
+                        if owned {
+                            session.tiler.resume_workspace(&mut session.desk, &current_gaps);
+                        }
+                    }
                     Request::Enable(on) if on != wanted => {
                         wanted = on;
                         if on {
+                            session.stop_pending = false;
                             match windows::Win32::System::Threading::WaitForSingleObject(mutex, 0) {
                                 r if r == WAIT_OBJECT_0 || r == WAIT_ABANDONED_0 => {
                                     owned = true;
@@ -901,17 +1143,29 @@ fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox:
                                 let _ = ReleaseMutex(mutex);
                                 owned = false;
                             }
+                            if let Some((from, to)) = pending_switch.take() {
+                                session.switch(from, to, &current_gaps);
+                                session.remove_workspaces(&std::mem::take(&mut pending_removals));
+                            }
                             if waiting_reported {
                                 session.report(Report::WaitingForHub(false));
                                 waiting_reported = false;
                             }
-                            session.report(Report::Stopped);
+                            session.acknowledge_stop();
                         }
                     }
                     // Already off: still acknowledged, so "stop tiling" can be waited for.
-                    Request::Enable(false) => session.report(Report::Stopped),
+                    Request::Enable(false) => {
+                        if !session.restoring.is_empty() && session.retry.is_none() {
+                            session.begin_restore();
+                        }
+                        session.acknowledge_stop();
+                    }
                     Request::Enable(true) => {}
-                    Request::Gaps(gaps) => session.tiler.set_gaps(&gaps, &mut session.desk),
+                    Request::Gaps(gaps) => {
+                        current_gaps = gaps;
+                        session.tiler.set_gaps(&current_gaps, &mut session.desk)
+                    }
                     Request::Roles(roles) => session.tiler.set_roles(roles),
                     Request::Command(command) => {
                         if owned {
@@ -927,7 +1181,37 @@ fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox:
                     }
                 }
             }
+            if let Some((at, left)) = session.retry
+                && at <= Instant::now()
+            {
+                let before = session.restoring.len();
+                session.restore_windows();
+                if session.restoring.len() < before {
+                    if owned {
+                        session.tiler.resume_workspace(&mut session.desk, &current_gaps);
+                    }
+                    session.report(Report::WorkspaceChanged);
+                }
+                session.retry =
+                    (left > 1 && !session.restoring.is_empty()).then(|| (Instant::now() + VERIFY_AFTER, left - 1));
+                if session.stop_pending {
+                    if session.restoring.is_empty() {
+                        session.acknowledge_stop();
+                    } else if session.retry.is_none() {
+                        session.report(Report::Notice("Some windows have not finished restoring.".into()));
+                    }
+                }
+            }
             sleep = if owned { session.pump() } else { None };
+            if let Some((at, _)) = session.retry {
+                let wait = at.saturating_duration_since(Instant::now());
+                sleep = Some(sleep.map_or(wait, |s| s.min(wait)));
+            }
+        }
+        session.release_windows();
+        let until = Instant::now() + RESTORE_SETTLE;
+        while !session.restoring.is_empty() && Instant::now() < until {
+            session.restore_windows();
         }
         if owned {
             session.stop();

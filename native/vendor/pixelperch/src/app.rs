@@ -176,7 +176,7 @@ pub struct App {
     preview: Option<Preview>,
     picker: Option<Picker>,
     /// The screenshot waiting for the island to close is of the whole screen.
-    shot_whole: bool,
+    shot_whole: Option<bool>,
     /// The wallpaper section a new picture comes from every day.
     daily_from: Option<crate::wallpaper::sources::Section>,
     /// The calendar was opened for want of music, not picked.
@@ -347,7 +347,7 @@ impl App {
             helios_told: Vec::new(),
             preview: None,
             picker: None,
-            shot_whole: false,
+            shot_whole: None,
             daily_from: None,
             stood_in: false,
             tray,
@@ -364,7 +364,6 @@ impl App {
         app.apply_visibility();
         app.update_sources();
         popup::osd::watch();
-        app.tell_tabs();
         crate::shelf::drop::accept(hwnd, app.tx.clone());
         if let Err(e) = crate::clipboard::watch::listen(hwnd) {
             log::debug(&format!("clipboard listener failed: {e}"));
@@ -509,6 +508,7 @@ impl App {
                 capture::save(shot, self.tx.clone());
             } else {
                 self.picker = Some(Picker::open(shot, self.hwnd(), &self.dev, &self.text, self.cfg.current.active_theme())?);
+                self.tell_tabs(false);
             }
             Ok(())
         });
@@ -522,6 +522,7 @@ impl App {
         let Some(p) = &mut self.picker else { return };
         let Some(end) = p.on_signal(s, lparam, &self.dev, &self.text, self.cfg.current.active_theme()) else { return };
         self.picker = None;
+        self.tell_tabs(!self.paused && self.presence != Presence::Hidden);
         if let Picked::Part(shot) = end {
             capture::save(shot, self.tx.clone());
         }
@@ -1121,7 +1122,7 @@ impl App {
             }
             AppEvent::Screenshot { whole } => {
                 self.collapse();
-                self.shot_whole = whole;
+                self.shot_whole = Some(whole);
                 unsafe {
                     SetTimer(Some(self.hwnd()), TIMER_SHOT, SHOT_WAIT_MS, None);
                 }
@@ -1270,7 +1271,6 @@ impl App {
             self.active = active_id.and_then(|id| self.panels.iter().position(|p| p.id() == id)).unwrap_or(0);
         }
         self.update_foreground_watch();
-        self.tell_tabs();
         self.presence = self.compute_presence();
         if self.size != SizeClass::Expanded {
             self.size = self.rest_size();
@@ -1300,6 +1300,7 @@ impl App {
         unsafe {
             let _ = ShowWindow(self.hwnd(), if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
         }
+        self.tell_tabs(show);
         self.set_polling(show);
         for p in self.panels.iter_mut() {
             p.on_visibility(show);
@@ -1332,9 +1333,19 @@ impl App {
     }
 
     /// Dragged files go to the tabs there are.
-    fn tell_tabs(&self) {
+    fn tell_tabs(&self, visible: bool) {
         let has = |id| self.panels.iter().any(|p| p.id() == id);
         crate::shelf::drop::set_tabs(has(PanelId::Shelf), has(PanelId::Tools));
+        if crate::helios::HELIOS {
+            // The desktop checks this versioned capability before it consumes a shortcut.
+            let flags = 2usize | usize::from(visible && self.picker.is_none() && has(PanelId::Clipboard));
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::SetPropW(
+                    self.hwnd(), windows::core::w!("Helios.Island.Actions.v1"),
+                    Some(windows::Win32::Foundation::HANDLE(flags as *mut _)),
+                );
+            }
+        }
     }
 
     /// Foreground hooks run only when something depends on them.
@@ -1684,12 +1695,33 @@ impl App {
                 unsafe {
                     let _ = KillTimer(Some(self.hwnd()), TIMER_SHOT);
                 }
-                self.take_shot(self.shot_whole);
+                if let Some(whole) = self.shot_whole.take() {
+                    self.take_shot(whole);
+                }
                 Some(LRESULT(0))
             }
             WM_TIMER if wparam.0 == TIMER_PREVIEW => {
                 if let Some(p) = &mut self.preview {
                     p.on_timer();
+                }
+                Some(LRESULT(0))
+            }
+            0x8048 if crate::helios::HELIOS => {
+                match wparam.0 {
+                    1 if self.picker.is_none() => {
+                        if self.size == SizeClass::Expanded && self.panels[self.active].id() == PanelId::Clipboard {
+                            self.collapse();
+                        } else if self.show_tab(PanelId::Clipboard) {
+                            self.held_until = Some(Self::now_ms() + DOCK_HOLD_MS);
+                        }
+                    }
+                    2 if self.shot_whole == Some(false) => unsafe {
+                        self.shot_whole = None;
+                        let _ = KillTimer(Some(self.hwnd()), TIMER_SHOT);
+                    },
+                    2 if self.picker.is_some() => self.take_shot(false),
+                    2 => self.on_event(AppEvent::Screenshot { whole: false }),
+                    _ => {}
                 }
                 Some(LRESULT(0))
             }
@@ -1803,7 +1835,11 @@ impl App {
                     let _ = KillTimer(Some(self.hwnd()), TIMER_COLLAPSE);
                 }
                 self.collapse_pending = false;
-                if self.tab_drag.is_none() && !self.cursor_inside() && !self.panels[self.active].holds_open() {
+                if self.tab_drag.is_none()
+                    && !self.cursor_inside()
+                    && !held_open(self.held_until, Self::now_ms())
+                    && !self.panels[self.active].holds_open()
+                {
                     self.collapse();
                 }
                 Some(LRESULT(0))
@@ -1922,6 +1958,7 @@ impl App {
             }
             WM_DISPLAYCHANGE | WM_DPICHANGED => {
                 self.picker = None;
+                self.tell_tabs(!self.paused && self.presence != Presence::Hidden);
                 self.refresh_monitor();
                 self.on_foreground();
                 taskbar::on_displays_changed();

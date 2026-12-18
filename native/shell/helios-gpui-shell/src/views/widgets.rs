@@ -68,7 +68,7 @@ pub struct MenuState {
     focus: FocusHandle,
     previous_focus: Option<FocusHandle>,
     selected: Rc<Cell<Option<usize>>>,
-    scroll: ScrollHandle,
+    pub(super) scroll: ScrollHandle,
 }
 
 impl MenuState {

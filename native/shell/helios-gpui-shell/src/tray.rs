@@ -236,7 +236,7 @@ impl TrayModel {
                 let item = &mut self.items[index];
                 let before = item.clone();
                 if message.hwnd != 0 {
-                    if item.hwnd != message.hwnd && process != 0 {
+                    if process != 0 && (item.hwnd != message.hwnd || item.process != process) {
                         // Another window took over the icon (an app restarted and kept its GUID): it is the owner now.
                         item.process = process;
                         item.exe = exe;
@@ -571,12 +571,29 @@ mod imp {
             if at.is_none() {
                 let _ = GetCursorPos(&mut point);
             }
+            let window = HWND(handle(item.hwnd) as *mut c_void);
+            let mut pid = 0;
+            if GetWindowThreadProcessId(window, Some(&mut pid)) == 0 || pid != item.process {
+                return;
+            }
             if click != Click::Hover && item.process != 0 {
                 let _ = AllowSetForegroundWindow(item.process);
             }
-            let window = HWND(handle(item.hwnd) as *mut c_void);
+            let retry_until = std::time::Instant::now() + std::time::Duration::from_millis(20);
             for (wparam, lparam) in callback_messages(item.version, item.id, click, point.x, point.y) {
-                let _ = SendNotifyMessageW(window, item.callback, WPARAM(wparam), LPARAM(lparam));
+                loop {
+                    match PostMessageW(Some(window), item.callback, WPARAM(wparam), LPARAM(lparam)) {
+                        Ok(()) => break,
+                        Err(error)
+                            if error.code() == windows::Win32::Foundation::ERROR_NOT_ENOUGH_QUOTA.to_hresult()
+                                && std::time::Instant::now() < retry_until =>
+                        {
+                            // Retry on the posted-message queue so button-up cannot overtake button-down.
+                            std::thread::sleep(std::time::Duration::from_millis(2));
+                        }
+                        Err(_) => return,
+                    }
+                }
             }
         }
     }
@@ -1179,6 +1196,64 @@ mod tests {
     }
 
     #[test]
+    fn native_callbacks_reach_the_application_queue_in_order() {
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        use windows::core::w;
+        // SAFETY: private invisible window, read only its test messages.
+        unsafe {
+            let h = CreateWindowExW(
+                WS_EX_NOACTIVATE,
+                w!("STATIC"),
+                w!("tray fixture"),
+                WS_POPUP,
+                0,
+                0,
+                10,
+                10,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let raw = h.0 as u32;
+            let mut item = TrayItem {
+                key: TrayKey::Window(raw, 1),
+                hwnd: raw,
+                id: 1,
+                callback: WM_APP + 88,
+                version: 4,
+                tip: String::new(),
+                icon: None,
+                hidden: false,
+                process: std::process::id(),
+                exe: None,
+                promoted: false,
+            };
+            let read = || {
+                let mut m = MSG::default();
+                PeekMessageW(&mut m, Some(h), WM_APP + 88, WM_APP + 88, PM_REMOVE)
+                    .as_bool()
+                    .then_some((m.wParam.0, m.lParam.0))
+            };
+            for version in [0, 3, 4] {
+                item.version = version;
+                for click in [Click::Left, Click::Right] {
+                    activate(&item, click, Some((-50, 24)));
+                    for expected in callback_messages(version, 1, click, -50, 24) {
+                        assert_eq!(read(), Some(expected));
+                    }
+                    assert_eq!(read(), None);
+                }
+            }
+            item.process += 1;
+            activate(&item, Click::Left, None);
+            assert_eq!(read(), None);
+            DestroyWindow(h).unwrap();
+        }
+    }
+
+    #[test]
     fn other_blocks_and_short_blocks_are_refused_or_read_safely() {
         assert_eq!(parse(&[0u8; 4]), None, "too short");
         let mut wrong = block(NIM_ADD, 1, 1, 0, "");
@@ -1302,6 +1377,10 @@ mod tests {
         tip.flags = NIF_GUID | NIF_TIP;
         model.apply(&tip, None, 0, None, false);
         assert_eq!((model.items()[0].process, model.items()[0].promoted), (6, true));
+        // Windows can recycle the numeric handle too.
+        assert!(model.apply(&again, None, 7, Some("replacement.exe".into()), false));
+        let owner = &model.items()[0];
+        assert_eq!((owner.process, owner.exe.as_deref(), owner.promoted), (7, Some("replacement.exe"), false));
     }
 
     #[test]

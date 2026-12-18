@@ -172,6 +172,9 @@ impl Live {
 
     // A shooting star every 16–50 seconds. Each one costs about a second of frames.
     fn start_sky_clock(&mut self, cx: &mut Context<Wallpaper>) {
+        if std::env::var_os("HELIOS_AMBIENT_METEORS").is_none() {
+            return;
+        }
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(1, |since| since.as_nanos() as u64);

@@ -153,7 +153,14 @@ impl Journal {
     /// Where to put a window back when Helios lets go of it (tiling off, it floats, Helios exits): its original
     /// placement, only if Helios verifiably moved it and it is still where Helios last put it. Forgets the window.
     pub fn release(&mut self, window: WindowId, current: Rect) -> Option<Rect> {
-        let mut entry = self.entries.remove(&window)?;
+        let target = self.release_target(window, current);
+        self.forget(window);
+        target
+    }
+
+    /// Preview the same verified release for the guard before parking hides the visible frame.
+    pub fn release_target(&self, window: WindowId, current: Rect) -> Option<Rect> {
+        let mut entry = *self.entries.get(&window)?;
         // A move that already landed but was not verified yet counts as placed.
         if let Some(target) = entry.target
             && entry.settled != entry.target

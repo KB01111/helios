@@ -1,6 +1,6 @@
-//! The Windows key. A tap of Win on its own opens Helios Quick Access instead of the Start menu, by default only
+//! The Windows key. A tap of Win on its own opens All apps instead of the Start menu, by default only
 //! while Explorer's taskbar is hidden (Helios mode, Xbox mode), where Start would otherwise open over a desktop that
-//! has no taskbar. Every Win+ chord (Win+L, Win+V, Win+Shift+S, Win+G, Win+F11, Win+arrows) reaches Windows untouched,
+//! has no taskbar. Digits select dock entries. Clipboard and capture use the supervised island when available,
 //! and with `winKey: "windows"` in `shell-state.json` Helios never touches the key.
 //!
 //! A low-level keyboard hook on a thread of its own sees the key. Its callback only updates a small state machine and,
@@ -31,7 +31,7 @@ pub const VK_RWIN: u32 = 0x5C;
 pub enum Verdict {
     /// Let it through.
     Pass,
-    /// A lone Win tap ended: swallow this release, keep Start closed and open Quick Access.
+    /// A lone Win tap ended: swallow this release, keep Start closed and open All apps.
     Tap,
 }
 
@@ -130,6 +130,8 @@ mod hook {
         detector: TapDetector,
         mode: WinKeyMode,
         thread: u32,
+        digits: [bool; 9],
+        actions: [bool; 2],
     }
 
     thread_local! {
@@ -138,7 +140,7 @@ mod hook {
 
     /// Starts the hook thread. Each tap sends the window that was in front, like the Quick Access hotkey does. Returns
     /// once the hook is installed, or the reason it could not be.
-    pub fn start(mode: WinKeyMode, taps: futures::channel::mpsc::UnboundedSender<isize>) -> io::Result<()> {
+    pub fn start(mode: WinKeyMode, taps: futures::channel::mpsc::UnboundedSender<(isize, usize)>) -> io::Result<()> {
         if mode == WinKeyMode::Windows {
             return Ok(());
         }
@@ -147,8 +149,13 @@ mod hook {
             // SAFETY: the hook, its callback and the message loop all live on this thread.
             unsafe {
                 STATE.with(|cell| {
-                    *cell.borrow_mut() =
-                        Some(HookState { detector: TapDetector::default(), mode, thread: GetCurrentThreadId() })
+                    *cell.borrow_mut() = Some(HookState {
+                        detector: TapDetector::default(),
+                        mode,
+                        digits: [false; 9],
+                        actions: [false; 2],
+                        thread: GetCurrentThreadId(),
+                    })
                 });
                 let module = GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0));
                 let hook = match SetWindowsHookExW(WH_KEYBOARD_LL, Some(callback), module, 0) {
@@ -165,9 +172,16 @@ mod hook {
                 while GetMessageW(&mut message, None, 0, 0).as_bool() {
                     if message.message == WM_TAP {
                         let foreground = GetForegroundWindow().0 as isize;
+                        if message.lParam.0 != 0 {
+                            send(&[(0xFF, false), (0xFF, true)]);
+                            if message.lParam.0 > 0 {
+                                let _ = taps.unbounded_send((foreground, message.lParam.0 as usize));
+                            }
+                            continue;
+                        }
                         // A key between Win's press and release keeps Start closed; then release Win as the user did.
                         send(&[(0xFF, false), (0xFF, true), (message.wParam.0 as u16, true)]);
-                        let _ = taps.unbounded_send(foreground);
+                        let _ = taps.unbounded_send((foreground, 0));
                     }
                 }
                 let _ = UnhookWindowsHookEx(hook);
@@ -188,13 +202,70 @@ mod hook {
                 let swallow = STATE.with(|cell| {
                     let mut state = cell.borrow_mut();
                     let state = state.as_mut()?;
-                    if down && (event.vkCode == super::VK_LWIN || event.vkCode == super::VK_RWIN) {
+                    if down {
                         // SAFETY: reads the asynchronous key state, which already reflects every earlier event.
-                        state.detector.forget_released(|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0);
+                        let held = |vk: u32| unsafe { GetAsyncKeyState(vk as i32) } < 0;
+                        state.detector.forget_released(held);
+                        for (flag, vk) in
+                            state.actions.iter_mut().zip([0x56, 0x53]).chain(state.digits.iter_mut().zip(0x31..))
+                        {
+                            if *flag && !held(vk) {
+                                *flag = false;
+                            }
+                        }
                     }
                     // Taking the tap swallows Win's release and sends it again afterwards; when the window in front is
                     // elevated, Windows silently drops that input and Win would stay held, so Start keeps the tap there.
-                    if state.detector.key(event.vkCode, down) != Verdict::Tap
+                    let plain_win = state.detector.win_down.is_some() && state.detector.held.is_empty();
+                    let workspace = state.detector.win_down.is_some()
+                        && matches!(state.detector.held.as_slice(), [0x11 | 0xA2 | 0xA3]);
+                    let shift_win = state.detector.win_down.is_some()
+                        && matches!(state.detector.held.as_slice(), [0x10 | 0xA0 | 0xA1]);
+                    let verdict = state.detector.key(event.vkCode, down);
+                    if matches!(event.vkCode, 0x56 | 0x53) {
+                        let index = usize::from(event.vkCode == 0x53);
+                        if state.actions[index] {
+                            state.actions[index] = down;
+                            return Some(());
+                        }
+                        if down
+                            && (if index == 0 { plain_win } else { shift_win })
+                            && takes_tap(state.mode, taskbar_visible())
+                            && crate::win32::input_reaches(unsafe { GetForegroundWindow() })
+                            && crate::pixelperch::post_action(index + 1)
+                        {
+                            state.actions[index] = true;
+                            unsafe {
+                                let _ = PostThreadMessageW(state.thread, WM_TAP, WPARAM(0), LPARAM(-1));
+                            }
+                            return Some(());
+                        }
+                    }
+                    if (0x31..=0x39).contains(&event.vkCode) {
+                        let index = (event.vkCode - 0x31) as usize;
+                        if state.digits[index] {
+                            state.digits[index] = down;
+                            return Some(());
+                        }
+                        if down
+                            && (plain_win || workspace)
+                            && takes_tap(state.mode, taskbar_visible())
+                            && crate::win32::input_reaches(unsafe { GetForegroundWindow() })
+                        {
+                            unsafe {
+                                PostThreadMessageW(
+                                    state.thread,
+                                    WM_TAP,
+                                    WPARAM(0),
+                                    LPARAM(index as isize + if workspace { 10 } else { 1 }),
+                                )
+                                .ok()?;
+                            }
+                            state.digits[index] = true;
+                            return Some(());
+                        }
+                    }
+                    if verdict != Verdict::Tap
                         || !takes_tap(state.mode, taskbar_visible())
                         // SAFETY: reads the foreground window handle.
                         || !crate::win32::input_reaches(unsafe { GetForegroundWindow() })

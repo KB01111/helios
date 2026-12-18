@@ -584,6 +584,9 @@ impl VitalsCard {
                         let state = store.read(cx);
                         !state.widgets_collapsed
                             && !state.editing_widgets
+                            && (state.state.mode == helios_ipc::shell::ShellMode::Work
+                                || !state.state.widgets.automatic()
+                                || crate::pixelperch::active(cx).is_none())
                             && state.state.widgets.get(WidgetKind::Telemetry).is_some_and(|w| !w.hidden)
                             && crate::win32::hwnd_of(window).is_none_or(|hwnd| !win32::desktop_occluded(hwnd))
                     })

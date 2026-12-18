@@ -207,9 +207,19 @@ pub fn run(args: Args) -> i32 {
     TASKBAR_CREATED.store(unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) }, Ordering::Relaxed);
 
     let adopted_state = adopted.as_ref().and_then(|record| record.taskbar_state);
+    let mut parking_owners = adopted.as_ref().map(|record| record.parking_owners.clone()).unwrap_or_default();
+    if let Some(previous) = &adopted
+        && previous.owner_pid != 0
+        && previous.owner_pid != args.owner
+        && !parking_owners.contains(&previous.owner_pid)
+        && !restore_parked(previous.owner_pid)
+    {
+        parking_owners.push(previous.owner_pid);
+    }
     let record = Record {
         version: plan::RECORD_VERSION,
         owner_pid: args.owner,
+        parking_owners,
         owner_started,
         owner_kind: Some(args.kind),
         phase: Phase::Inactive,
@@ -708,8 +718,92 @@ impl RestoreLimits {
     }
 }
 
-/// Shows every taskbar, writes back the original state unless the user chose a newer one, and verifies the result.
-/// Deletes the record once verified; otherwise journals it as Restoring and keeps it.
+/// Retry incomplete moves until the owning applications have processed them.
+fn restore_parked(pid: u32) -> bool {
+    unsafe extern "system" fn recover_window(h: HWND, owner: LPARAM) -> windows::core::BOOL {
+        // SAFETY: synchronous enumeration receives a live stack tuple.
+        let (pid, ok) = unsafe { &mut *(owner.0 as *mut (u32, bool)) };
+        *ok &= crate::parking::restore(h, *pid);
+        windows::core::BOOL(1)
+    }
+    let mut state = (pid, true);
+    // SAFETY: callback does not retain the pointer.
+    unsafe {
+        windows::Win32::UI::WindowsAndMessaging::EnumWindows(
+            Some(recover_window),
+            LPARAM(std::ptr::from_mut(&mut state) as isize),
+        )
+        .is_ok()
+            && state.1
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn recover_after_parking_process_exits() {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    use windows::core::w;
+    const CHILD: &str = "HELIOS_TEST_PARK_FIXTURE";
+    if let Ok(value) = std::env::var(CHILD) {
+        let (raw, owner) = value.split_once(',').unwrap();
+        let h = HWND(raw.parse::<usize>().unwrap() as *mut _);
+        assert_eq!(window_pid(h), owner.parse::<u32>().unwrap());
+        // SAFETY: verify this is the named, invisible fixture before moving it.
+        unsafe {
+            let mut title = [0u16; 64];
+            let n = GetWindowTextW(h, &mut title);
+            assert_eq!(String::from_utf16_lossy(&title[..n as usize]), "Helios isolated parking test");
+            assert!(!IsWindowVisible(h).as_bool());
+        }
+        assert!(crate::parking::park(h, std::process::id()));
+        std::process::exit(42);
+    }
+    // SAFETY: fixture belongs to the test thread, never shown or activated.
+    unsafe {
+        let h = CreateWindowExW(
+            WS_EX_NOACTIVATE,
+            w!("STATIC"),
+            w!("Helios isolated parking test"),
+            WS_POPUP,
+            63,
+            71,
+            200,
+            90,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let bounds = || {
+            let mut r = RECT::default();
+            GetWindowRect(h, &mut r).unwrap();
+            r
+        };
+        let before = bounds();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "guard::recover_after_parking_process_exits"])
+            .env(CHILD, format!("{},{}", h.0 as usize, std::process::id()))
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while child.try_wait().unwrap().is_none() {
+            if Instant::now() > deadline {
+                let _ = child.kill();
+                panic!("fixture timed out");
+            }
+            pump_for(Duration::from_millis(10));
+        }
+        assert_eq!(child.wait().unwrap().code(), Some(42));
+        pump_for(Duration::from_millis(50));
+        assert!(bounds().right < GetSystemMetrics(SM_XVIRTUALSCREEN));
+        assert!(restore_parked(child.id()));
+        assert_eq!(bounds(), before);
+        assert!(restore_parked(child.id()));
+        DestroyWindow(h).unwrap();
+    }
+}
+
 fn restore_record(record: &Record, path: &Path, log: &dyn Fn(&str), limits: RestoreLimits) -> bool {
     let started = Instant::now();
     let mut journal = record.clone();
@@ -725,6 +819,10 @@ fn restore_record(record: &Record, path: &Path, log: &dyn Fn(&str), limits: Rest
     // waited for Explorer to come back still gets its full budget.
     let mut explorer_since: Option<Instant> = None;
     loop {
+        let mut recovered = restore_parked(record.owner_pid);
+        for &pid in &record.parking_owners {
+            recovered &= restore_parked(pid);
+        }
         let bars = tray_windows();
         if !bars.is_empty() {
             let since = *explorer_since.get_or_insert_with(Instant::now);
@@ -747,7 +845,7 @@ fn restore_record(record: &Record, path: &Path, log: &dyn Fn(&str), limits: Rest
                 wrote = Some(target);
             }
             let observed = observe(0, 0);
-            if plan::check_restored(&observed, wrote.flatten()).is_ok() {
+            if recovered && plan::check_restored(&observed, wrote.flatten()).is_ok() {
                 let _ = std::fs::remove_file(path);
                 log(&format!("restored and verified in {} ms", started.elapsed().as_millis()));
                 return true;

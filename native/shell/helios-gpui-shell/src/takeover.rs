@@ -55,7 +55,7 @@ pub const RECOVERED_FILE_NAME: &str = "taskbar-recovered.json";
 /// and the margin under it; the dock, its margin and the clearance above it), a small gap, at the display scale.
 pub fn reserve(metrics: &helios_theme::Metrics, scale: f32) -> (i32, i32) {
     let top = metrics.margin_top + metrics.top_bar_height + WINDOW_GAP;
-    let bottom = metrics.dock_reserve() + WINDOW_GAP;
+    let bottom = 0.;
     ((top * scale).round() as i32, (bottom * scale).round() as i32)
 }
 
@@ -356,18 +356,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_reserve_covers_the_bar_and_the_dock_at_the_display_scale() {
+    fn the_reserve_leaves_the_bottom_edge_to_maximized_windows() {
         let metrics = helios_theme::Theme::default().metrics;
         let (top, bottom) = reserve(&metrics, 1.0);
         assert_eq!(top, (metrics.margin_top + metrics.top_bar_height + WINDOW_GAP) as i32);
-        // The dock's clearance too, so maximized windows keep the distance the shell's own cards keep.
-        assert_eq!(
-            bottom,
-            (metrics.dock_height + metrics.dock_bottom_margin + metrics.dock_clearance + WINDOW_GAP) as i32
-        );
+        assert_eq!(bottom, 0);
         let (top_150, bottom_150) = reserve(&metrics, 1.5);
         assert_eq!(top_150, ((metrics.margin_top + metrics.top_bar_height + WINDOW_GAP) * 1.5).round() as i32);
-        assert_eq!(bottom_150, ((metrics.dock_reserve() + WINDOW_GAP) * 1.5).round() as i32);
+        assert_eq!(bottom_150, 0);
     }
 
     #[test]

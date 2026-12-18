@@ -16,6 +16,9 @@ mod plan;
 
 #[cfg(windows)]
 mod guard;
+#[cfg(windows)]
+#[path = "../../parking.rs"]
+mod parking;
 
 fn main() {
     let command = match plan::parse_args(std::env::args().skip(1)) {

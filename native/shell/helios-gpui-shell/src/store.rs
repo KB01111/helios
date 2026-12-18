@@ -573,6 +573,11 @@ impl Store {
             let from = self.workspace_index(self.active_workspace().map(|w| w.id.as_str()));
             let to = self.workspace_index(id.as_deref());
             self.workspace_step = if to >= from { 1 } else { -1 };
+            if self.takeover_phase == crate::takeover::Phase::Active
+                && let Some(tiler) = &self.tiler
+            {
+                tiler.send(crate::tiler_win32::Request::Switch(self.state.workspace.clone(), id.clone()));
+            }
             self.state.workspace = id;
             self.save();
             // The content changes now; the views only animate the change.
@@ -720,6 +725,11 @@ impl Store {
 
     fn set_takeover_phase(&mut self, phase: crate::takeover::Phase, cx: &mut Context<Self>) {
         if self.takeover_phase != phase {
+            if self.takeover_phase == crate::takeover::Phase::Active
+                && let Some(tiler) = &self.tiler
+            {
+                tiler.send(crate::tiler_win32::Request::ReleaseWindows);
+            }
             self.takeover_phase = phase;
             cx.emit(StoreEvent::Takeover);
         }
@@ -898,6 +908,10 @@ impl Store {
     fn tiling_report(&mut self, report: crate::tiler_win32::Report, cx: &mut Context<Self>) {
         use crate::tiler_win32::Report;
         match report {
+            Report::WorkspaceChanged => {
+                self.refresh_windows_now(cx);
+                return;
+            }
             Report::Status(status) => {
                 self.tiling = status;
                 let message = self.tiling_message();
@@ -1479,7 +1493,18 @@ impl Store {
             }
         });
         cx.spawn(async move |this, cx| {
-            let (shared, projects, coding_app, workspaces) = read.await;
+            let (shared, projects, coding_app, mut workspaces) = read.await;
+            // Keep the hub snapshot authoritative. The base desktop is Work.
+            if workspaces.is_empty() {
+                for name in ["Research", "Gaming"] {
+                    workspaces.push(SharedWorkspace {
+                        id: format!("desktop:{name}"),
+                        name: name.into(),
+                        items: Vec::new(),
+                        plugins: Vec::new(),
+                    });
+                }
+            }
             let _ = this.update(cx, |store, cx| {
                 if store.project_read != generation || (store.shared_projects_loaded && !shared) {
                     return;
@@ -1492,7 +1517,27 @@ impl Store {
                 }
                 if store.workspaces != workspaces {
                     let was_available = store.active_workspace().is_some();
+                    if store.takeover_phase == crate::takeover::Phase::Active
+                        && let Some(tiler) = &store.tiler
+                    {
+                        use crate::tiler_win32::Request;
+                        let removed: Vec<_> = store
+                            .workspaces
+                            .iter()
+                            .filter(|old| !workspaces.iter().any(|new| new.id == old.id))
+                            .map(|old| old.id.clone())
+                            .collect();
+                        if store.state.workspace.as_ref().is_some_and(|id| removed.contains(id)) {
+                            tiler.send(Request::Switch(store.state.workspace.clone(), None));
+                        }
+                        if !removed.is_empty() {
+                            tiler.send(Request::RemoveWorkspaces(removed));
+                        }
+                    }
                     store.workspaces = workspaces;
+                    if store.active_workspace().is_none() {
+                        store.state.workspace = None;
+                    }
                     // The desktop shows the active workspace's items, and the dock its desktops.
                     cx.emit(StoreEvent::Apps);
                     if was_available != store.active_workspace().is_some() {
@@ -1785,8 +1830,13 @@ impl Store {
     /// The Quick Access shortcut, pressed while `foreground` was in front. From another app it brings the shell
     /// forward with the palette open; pressed again over the open palette it closes it and goes back.
     pub fn summon(&mut self, foreground: isize, cx: &mut Context<Self>) {
+        self.summon_overlay(foreground, false, cx)
+    }
+
+    pub fn summon_overlay(&mut self, foreground: isize, apps: bool, cx: &mut Context<Self>) {
         let own = self.hwnd.map(|hwnd| hwnd.0 as isize);
-        if self.palette_open && Some(foreground) == own {
+        if Some(foreground) == own && (if apps { self.drawer.is_some() } else { self.palette_open }) {
+            self.set_drawer(false, cx);
             self.set_palette(false, cx);
             self.return_to_summoner();
             return;
@@ -1798,7 +1848,11 @@ impl Store {
         if let Some(hwnd) = self.hwnd {
             win32::bring_forward(hwnd);
         }
-        self.set_palette(true, cx);
+        if apps {
+            self.set_drawer(true, cx);
+        } else {
+            self.set_palette(true, cx);
+        }
     }
 
     /// Escape out of the shell's last overlay: give the foreground back to the app Quick Access was summoned from.

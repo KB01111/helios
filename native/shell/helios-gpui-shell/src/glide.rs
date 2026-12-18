@@ -23,12 +23,13 @@ pub struct Glide {
     to: f32,
     started: Instant,
     duration: Duration,
+    spring: bool,
 }
 
 impl Glide {
     /// A value at rest.
     pub fn at(value: f32, now: Instant) -> Self {
-        Self { from: value, to: value, started: now, duration: Duration::ZERO }
+        Self { from: value, to: value, started: now, duration: Duration::ZERO, spring: false }
     }
 
     #[cfg(test)]
@@ -45,8 +46,14 @@ impl Glide {
         if progress >= 1. {
             return (self.to, false);
         }
-        let eased = 1. - (1. - progress).powi(3);
-        (self.from + (self.to - self.from) * eased, true)
+        let eased = if self.spring {
+            let t = 10. * progress;
+            1. - (1. + t) * (-t).exp()
+        } else {
+            1. - (1. - progress).powi(3)
+        };
+        let value = self.from + (self.to - self.from) * eased;
+        if (value - self.to).abs() <= 0.001 { (self.to, false) } else { (value, true) }
     }
 
     /// Moves toward `to` from wherever the value is now. `animate` false (Animation effects off) jumps there.
@@ -59,7 +66,7 @@ impl Glide {
             return;
         }
         let (current, _) = self.sample(now);
-        *self = Self { from: current, to, started: now, duration };
+        *self = Self { from: current, to, started: now, duration, spring: false };
     }
 
     /// Pushes the value by `by` (kept within `±limit`) and lets it settle back to `rest`: the desktop's directed
@@ -72,7 +79,7 @@ impl Glide {
         }
         let (current, _) = self.sample(now);
         let from = (current + by).clamp(rest - limit, rest + limit);
-        *self = Self { from, to: rest, started: now, duration };
+        *self = Self { from, to: rest, started: now, duration, spring: true };
     }
 }
 
@@ -114,6 +121,14 @@ mod tests {
     use super::*;
 
     const MS: fn(u64) -> Duration = Duration::from_millis;
+
+    #[test]
+    fn tiny_moves_settle_without_a_frame() {
+        let now = Instant::now();
+        let mut g = Glide::at(0., now);
+        g.retarget(0.0005, WORKSPACE, true, now);
+        assert_eq!(g.sample(now), (0.0005, false));
+    }
 
     #[test]
     fn eases_to_its_target_and_then_stops_asking_for_frames() {
