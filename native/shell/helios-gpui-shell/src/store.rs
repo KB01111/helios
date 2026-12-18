@@ -190,6 +190,7 @@ pub struct Store {
     windows: Vec<TaskWindow>,
     pub drawer: Option<Drawer>,
     /// Quick Access is open.
+    pub overview: bool,
     pub palette_open: bool,
     /// The window that was in front when the Quick Access shortcut brought the shell forward. Escape gives the
     /// foreground back to it; launching or switching to something else forgets it.
@@ -279,6 +280,18 @@ fn skip_app(name: &str) -> bool {
     ["uninstall", "readme", "documentation", "help and support", "release notes", "website", "license"]
         .iter()
         .any(|word| lower.contains(word))
+}
+
+// The dock can render before AppsFolder enumeration completes. The first
+// request is cached by app ID, so use the packaged logo from the first frame.
+fn task_icon_source(app: Option<&AppEntry>, app_id: Option<&str>, exe: &str) -> String {
+    if let Some(app) = app {
+        return app.launch_uri();
+    }
+    match app_id {
+        Some(id) if !id.is_empty() => format!(r"shell:AppsFolder\{id}"),
+        _ => exe.to_owned(),
+    }
 }
 
 // Cover the lifted dock artwork and custom grid icon sizes without asking
@@ -446,6 +459,7 @@ impl Store {
             dock: Rc::default(),
             windows: Vec::new(),
             drawer: None,
+            overview: false,
             palette_open: false,
             summoned_from: None,
             summon_generation: 0,
@@ -847,6 +861,11 @@ impl Store {
             Reaction::Confirmed => {
                 self.takeover_blocked_until = None;
                 self.set_takeover_phase(Phase::Active, cx);
+                if self.state.island
+                    && let Some(takeover) = &self.takeover
+                {
+                    crate::pixelperch::align_with_bar(takeover.reserve().0);
+                }
             }
             Reaction::Retry => {
                 self.release_takeover(cx);
@@ -1013,7 +1032,7 @@ impl Store {
             return;
         }
         let workspace = matches!(command, crate::tiler::Command::Workspace(_));
-        let enable = workspace && !self.state.tiling;
+        let enable = (workspace || matches!(command, crate::tiler::Command::Mosaic)) && !self.state.tiling;
         if enable {
             // Asking for a workspace is asking for tiling.
             self.state.tiling = true;
@@ -1717,7 +1736,28 @@ impl Store {
         self.summon_generation = self.summon_generation.wrapping_add(1);
     }
 
+    pub fn overview_drop(&self, source: &TaskWindow, other: Option<&TaskWindow>, workspace: Option<String>) {
+        use crate::tiler_win32::Request;
+        let Some(thread) = &self.tiler else { return };
+        if let Some(target) = other {
+            thread.send(Request::SwapWindows(source.hwnd as _, source.pid, target.hwnd as _, target.pid));
+        } else if self.takeover_phase == crate::takeover::Phase::Active && self.state.workspace != workspace {
+            thread.send(Request::MoveWindow(source.hwnd as _, source.pid, workspace));
+        }
+    }
+
+    pub fn summon_overview(&mut self, foreground: isize, cx: &mut Context<Self>) {
+        if self.palette_open && !self.overview {
+            self.set_palette(false, cx);
+        }
+        self.overview = true;
+        self.summon_overlay(foreground, false, cx);
+    }
+
     pub fn set_palette(&mut self, open: bool, cx: &mut Context<Self>) {
+        if !open {
+            self.overview = false;
+        }
         if open {
             self.set_drawer(false, cx);
             self.refresh_windows_now(cx);
@@ -1978,15 +2018,7 @@ impl Store {
 
     pub fn switcher_icon(&mut self, window: &TaskWindow) -> Option<Arc<RenderImage>> {
         let key = window.app_id.as_deref().unwrap_or(&window.exe);
-        let source = self.app_for_window(window).map_or_else(
-            || {
-                window
-                    .app_id
-                    .as_ref()
-                    .map_or_else(|| window.exe.clone(), |app_id| format!(r"shell:AppsFolder\{app_id}"))
-            },
-            AppEntry::launch_uri,
-        );
+        let source = task_icon_source(self.app_for_window(window), window.app_id.as_deref(), &window.exe);
         self.icon(key, &source)
     }
 
@@ -2022,7 +2054,7 @@ impl Store {
             dock.push(DockApp {
                 key: key.to_string(),
                 pinned_exe: None,
-                icon_source: app.as_ref().map_or_else(|| window.exe.clone(), AppEntry::launch_uri),
+                icon_source: task_icon_source(app.as_ref(), window.app_id.as_deref(), &window.exe),
                 title: app.as_ref().map_or_else(|| window.title.clone(), |a| a.name.clone()),
                 windows: vec![window.clone()],
                 focused: window.focused,
@@ -2139,6 +2171,15 @@ pub fn workspace_entries(items: &[SharedItem], apps: &[AppEntry]) -> Vec<AppEntr
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn packaged_icons_do_not_depend_on_app_enumeration() {
+        let id = "Example_abc!App";
+        let before = super::task_icon_source(None, Some(id), "ApplicationFrameHost.exe");
+        assert_eq!(before, r"shell:AppsFolder\Example_abc!App");
+        assert_eq!(before, super::task_icon_source(Some(&app(id, "Example", None)), Some(id), "Example.exe"));
+        assert_eq!(super::task_icon_source(None, None, "Desktop.exe"), "Desktop.exe");
+    }
+
     #[test]
     fn icon_resolution_covers_zoom_and_large_grid_artwork() {
         assert_eq!(super::icon_edge(1., 44.), 64);

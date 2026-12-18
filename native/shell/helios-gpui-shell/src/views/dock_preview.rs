@@ -5,7 +5,7 @@ use gpui::{Bounds, Pixels, Size, Window, px, size};
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Dwm::{
     DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY, DWM_TNP_RECTDESTINATION, DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE,
-    DwmRegisterThumbnail, DwmUnregisterThumbnail, DwmUpdateThumbnailProperties,
+    DwmQueryThumbnailSourceSize, DwmRegisterThumbnail, DwmUnregisterThumbnail, DwmUpdateThumbnailProperties,
 };
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -21,7 +21,8 @@ pub struct LiveThumbnail {
     owner: HWND,
     host: HWND,
     thumbnail: Option<isize>,
-    client_size: SIZE,
+    source_size: SIZE,
+    client_only: bool,
     positioned: Option<(RECT, u8)>,
 }
 
@@ -33,16 +34,7 @@ impl LiveThumbnail {
         // lifetime of the private thumbnail relationship and the host, including on failure below.
         unsafe {
             let mut affinity = WDA_NONE.0;
-            if IsIconic(source).as_bool()
-                || (GetWindowDisplayAffinity(source, &mut affinity).is_ok() && affinity != WDA_NONE.0)
-            {
-                return None;
-            }
-            // Fit to the same bounds that DWM uses in client-area-only mode.
-            let mut client = RECT::default();
-            GetClientRect(source, &mut client).ok()?;
-            let client_size = SIZE { cx: client.right, cy: client.bottom };
-            if client_size.cx <= 0 || client_size.cy <= 0 {
+            if GetWindowDisplayAffinity(source, &mut affinity).is_ok() && affinity != WDA_NONE.0 {
                 return None;
             }
             let host = CreateWindowExW(
@@ -60,14 +52,31 @@ impl LiveThumbnail {
                 None,
             )
             .ok()?;
-            let preview =
-                Self { owner, host, thumbnail: DwmRegisterThumbnail(host, source).ok(), client_size, positioned: None };
-            preview.thumbnail.is_some().then_some(preview)
+            // Own the host before any fallible query so Drop handles all failure paths.
+            let mut preview = Self {
+                owner,
+                host,
+                thumbnail: DwmRegisterThumbnail(host, source).ok(),
+                source_size: SIZE::default(),
+                client_only: false,
+                positioned: None,
+            };
+            let thumbnail = preview.thumbnail?;
+            // Minimized windows can have an empty or icon-sized client rect. Use
+            // the compositor's full frame without restoring or activating them.
+            let mut client = RECT::default();
+            let client_size = (!IsIconic(source).as_bool() && GetClientRect(source, &mut client).is_ok())
+                .then_some(SIZE { cx: client.right, cy: client.bottom })
+                .filter(valid_size);
+            preview.client_only = client_size.is_some();
+            preview.source_size =
+                client_size.or_else(|| DwmQueryThumbnailSourceSize(thumbnail).ok().filter(valid_size))?;
+            Some(preview)
         }
     }
 
     pub fn fitted_size(&self, maximum: Size<Pixels>) -> Size<Pixels> {
-        let (width, height) = fit(self.client_size, f32::from(maximum.width) as i32, f32::from(maximum.height) as i32);
+        let (width, height) = fit(self.source_size, f32::from(maximum.width) as i32, f32::from(maximum.height) as i32);
         size(px(width as f32), px(height as f32))
     }
 
@@ -94,7 +103,7 @@ impl LiveThumbnail {
             if !ClientToScreen(self.owner, &mut origin).as_bool() {
                 return false;
             }
-            let (image_width, image_height) = fit(self.client_size, width, height);
+            let (image_width, image_height) = fit(self.source_size, width, height);
             let left = origin.x + (width - image_width) / 2;
             let top = origin.y + (height - image_height) / 2;
             let bounds = RECT { left, top, right: left + image_width, bottom: top + image_height };
@@ -115,7 +124,7 @@ impl LiveThumbnail {
                             | DWM_TNP_SOURCECLIENTAREAONLY,
                         rcDestination: RECT { left: 0, top: 0, right: image_width, bottom: image_height },
                         fVisible: true.into(),
-                        fSourceClientAreaOnly: true.into(),
+                        fSourceClientAreaOnly: self.client_only.into(),
                         opacity: 255,
                         ..Default::default()
                     },
@@ -160,6 +169,10 @@ impl Drop for LiveThumbnail {
             let _ = DestroyWindow(self.host);
         }
     }
+}
+
+fn valid_size(size: &SIZE) -> bool {
+    size.cx > 0 && size.cy > 0
 }
 
 fn fit(source: SIZE, width: i32, height: i32) -> (i32, i32) {

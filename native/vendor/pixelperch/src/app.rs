@@ -1532,7 +1532,7 @@ impl App {
 
     /// The area that counts as "on the island" right now.
     fn hot_zone(&self) -> RectI {
-        if self.size == SizeClass::Expanded {
+        if self.size == SizeClass::Expanded || crate::helios::HELIOS {
             hover_zone(self.target_rect, self.monitor.rect.top)
         } else {
             self.target_rect

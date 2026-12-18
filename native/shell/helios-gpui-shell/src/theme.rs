@@ -91,7 +91,7 @@ pub fn compose(
         m.card_gap = 10.;
     }
     let Some(look) = island else {
-        theme.metrics.top_bar_height += BAR_INSET + 6.;
+        theme.metrics.top_bar_height = theme.metrics.top_bar_height.max(36.);
         return (theme, None);
     };
     crate::pixelperch::fit(&mut theme.metrics, look);
@@ -100,9 +100,6 @@ pub fn compose(
     bar.metrics = theme.metrics.clone();
     (theme, Some(bar))
 }
-
-/// Keep the floating clock clear of the screen edge. Live islands supply their own offset.
-pub const BAR_INSET: f32 = crate::pixelperch::SHOULDER;
 
 pub fn hsla(color: Color) -> Hsla {
     gpui::rgba(color.to_rgba_u32()).into()
@@ -596,7 +593,7 @@ mod tests {
         let system = crate::access::System { text_scale: 1.5, ..Default::default() };
         let (shell, bar) = compose(&base, &[], &system, None);
         assert!(bar.is_none());
-        assert_eq!(shell.metrics.top_bar_height, (base.metrics.top_bar_height * 1.5).round() + BAR_INSET + 6.);
+        assert_eq!(shell.metrics.top_bar_height, (base.metrics.top_bar_height * 1.5).round());
     }
 
     fn max_lift(shadows: &[BoxShadow]) -> (f32, f32) {

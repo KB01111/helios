@@ -77,6 +77,7 @@ pub enum Layout {
     /// One main window on the left; the rest share a stack on the right.
     #[default]
     Master,
+    Mosaic,
 }
 
 /// Where one window goes.
@@ -107,6 +108,7 @@ fn round(value: f64) -> i32 {
 pub struct Workspace {
     pub layout: Layout,
     windows: Vec<WindowId>,
+    preferred: std::collections::HashMap<WindowId, Rect>,
     arranged: Vec<(WindowId, Rect)>,
     focused: Option<WindowId>,
     fullscreen: Option<WindowId>,
@@ -178,6 +180,7 @@ impl Workspace {
 
     /// Removes a window. Focus passes to the one before it, as it would when the window closes.
     pub fn remove(&mut self, window: WindowId) -> bool {
+        self.preferred.remove(&window);
         let Some(index) = self.index(window) else {
             return false;
         };
@@ -351,7 +354,8 @@ impl Workspace {
         let inner = area.deflate(outer_gap.max(0));
         let gap = inner_gap.max(0);
         match self.layout {
-            Layout::Master => self.arrange_master(inner, gap, &mut placements),
+            Layout::Mosaic if self.pack(inner, gap, &mut placements) => (),
+            Layout::Master | Layout::Mosaic => self.arrange_master(inner, gap, &mut placements),
         }
         self.arranged.extend(placements.iter().map(|p| (p.window, p.rect)));
         if let Some(full) = self.fullscreen
@@ -362,6 +366,64 @@ impl Workspace {
             self.fullscreen_rect = inner;
         }
         placements
+    }
+
+    pub fn preferred(&self, window: WindowId) -> Option<Rect> {
+        self.preferred.get(&window).copied()
+    }
+
+    pub fn prefer(&mut self, window: WindowId, frame: Rect) {
+        if self.contains(window) && !frame.is_empty() {
+            self.preferred.insert(window, frame);
+        }
+    }
+
+    /// Try tight shelves in workspace order. Commit only a complete fit, so an overflow
+    /// can use the regular layout without overwriting the original dimensions.
+    fn pack(&self, area: Rect, gap: i32, out: &mut Vec<Placement>) -> bool {
+        let mut rows = Vec::new();
+        let (mut start, mut width, mut height, mut total) = (0, 0, 0, 0);
+        for (i, id) in self.windows.iter().enumerate() {
+            let Some(r) = self.preferred.get(id) else { return false };
+            if r.width > area.width || r.height > area.height {
+                return false;
+            }
+            if width > 0 && area.width - width - gap < r.width {
+                rows.push((start, i, width, height));
+                if area.height - total - height < gap {
+                    return false;
+                }
+                total += height + gap;
+                start = i;
+                width = 0;
+                height = 0;
+            }
+            if width > 0 {
+                width += gap
+            }
+            width += r.width;
+            height = height.max(r.height);
+            if height > area.height - total {
+                return false;
+            }
+        }
+        rows.push((start, self.len(), width, height));
+        let mut y = area.y + (area.height - total - height) / 2;
+        for (start, end, width, height) in rows {
+            let mut x = area.x + (area.width - width) / 2;
+            for &window in &self.windows[start..end] {
+                let r = self.preferred[&window];
+                let rect = Rect::new(x, y + (height - r.height) / 2, r.width, r.height);
+                out.push(Placement { window, rect, on_screen: true });
+                if window != self.windows[end - 1] {
+                    x += r.width + gap;
+                }
+            }
+            if end < self.len() {
+                y += height + gap;
+            }
+        }
+        true
     }
 
     fn arrange_master(&self, area: Rect, gap: i32, placements: &mut Vec<Placement>) {
@@ -406,6 +468,25 @@ fn split(area: Rect, count: usize, gap: i32) -> Vec<Rect> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mosaic_wraps_centers_and_recovers_after_overflow() {
+        let mut w = Workspace::new(Layout::Mosaic);
+        for id in 1..=3 {
+            w.add(id);
+            w.prefer(id, Rect::new(0, 0, 100, 80));
+        }
+        let area = Rect::new(-250, 0, 250, 200);
+        let packed = w.arrange(area, 10, 0);
+        assert_eq!(packed[0].rect, Rect::new(-230, 15, 100, 80));
+        assert_eq!(packed[2].rect, Rect::new(-175, 105, 100, 80));
+        let small = Rect::new(0, 0, 170, 140);
+        let fallback = w.arrange(small, 10, 0);
+        let mut master = w.clone();
+        master.layout = Layout::Master;
+        assert_eq!(fallback, master.arrange(small, 10, 0));
+        assert_eq!(packed, w.arrange(area, 10, 0));
+    }
 
     const SCREEN: Rect = Rect::new(0, 0, 1920, 1080);
 

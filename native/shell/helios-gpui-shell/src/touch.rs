@@ -181,6 +181,28 @@ mod imp {
     }
 }
 
+/// Windows Precision Touchpad advanced gestures can emit a custom keystroke.
+/// Leave system gesture ownership and the user's existing mappings intact.
+pub fn start_overview(store: &gpui::Entity<crate::store::Store>, cx: &mut gpui::App) {
+    use futures::StreamExt;
+    let (tx, mut rx) = futures::channel::mpsc::unbounded();
+    let Ok(key) = crate::hotkey::parse("ctrl-alt-o") else { return };
+    let Ok(thread) = crate::win32::start_hotkey(key, tx) else {
+        eprintln!("Overview shortcut Ctrl+Alt+O unavailable");
+        return;
+    };
+    let weak = store.downgrade();
+    cx.spawn(async move |cx| {
+        let _thread = thread;
+        while let Some(hwnd) = rx.next().await {
+            if weak.update(cx, |s, cx| s.summon_overview(hwnd, cx)).is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
 #[cfg(test)]
 mod ownership_tests {
     use super::*;

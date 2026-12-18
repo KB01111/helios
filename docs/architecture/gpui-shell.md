@@ -131,7 +131,8 @@ GPUI is the way in to what you do every day; only deep settings start the WinUI 
   screen. The parking journal lives on each HWND and includes its owner shell PID and original coordinates.
   Closing a window destroys its journal. The guard checks surviving windows on recovery and retries incomplete
   moves before clearing the recovery record. Each workspace keeps its own in-memory tiling tree when tiling is on.
-  The guard reserves only the top strip. The bottom two physical pixels reveal a temporary dock over maximized apps.
+  When another app covers the dock, moving into the bottom 10 physical pixels of the primary screen reveals a temporary dock.
+  The transparent gap below the icons keeps the dock open as the pointer crosses it.
 - **Switching workspaces** (`glide.rs`, `views/dock.rs`, `views/apps.rs`). The tiles and the dock's label change at
   once; focus and content never wait for motion. The selected desktop's capsule glides to its new dot and the grid
   slides 12 px in from the side it moved toward, both in 160 ms on the dock's decelerating curve. A switch during
@@ -189,7 +190,12 @@ Besides Wi-Fi, Bluetooth, sound and brightness, two tiles change system state:
   - Icons are extracted on an STA thread and cached as `RenderImage`s.
   - WinEvent hooks coalesce window changes into one dock rescan per 150 ms while the desktop is visible. A foreground or visibility change resumes scanning after the desktop is uncovered.
   - Dock icons magnify around the pointer with fixed click targets. GPUI requests frames only while they are moving and respects the Windows animation setting.
-  - Hover over a running app for a live preview of its first available window. DWM composites one thumbnail into an owned window that leaves keyboard focus alone. Moving away releases the thumbnail. Helios shows the app name when a pinned app is closed and indicates when a running window cannot be previewed.
+  - Hover over a running app or click a grouped icon to choose a window. The pointer can cross the gap
+    between the dock and the cards. Click any card to restore and focus that window, including minimized
+    windows. Minimized windows use the last frame available from DWM. The overflow button and keyboard activation open the full window menu.
+    The X on a preview requests a normal close for that window. Right-click a running icon and choose
+    **Close application** to request a close for each window in that dock group. Apps handle their own save prompts.
+    Single-window icons still switch directly. Moving away releases the DWM thumbnails.
 - **Windows integration (event driven, no polling):**
   - *Now playing* (`media.rs`, `views/media.rs`): one worker thread owns the GSMTC session manager
     (`Windows.Media.Control`) and sleeps until Windows reports a new session, track, playback state or timeline.
@@ -259,7 +265,7 @@ Besides Wi-Fi, Bluetooth, sound and brightness, two tiles change system state:
     from another app and a hub "show" raise it on purpose; it settles to the bottom again when it loses activation.
   - Lock, Fast User Switching and Remote Desktop disconnects (`WM_WTSSESSION_CHANGE`, `session.rs`) count as
     occluded, so sampling stops while nobody can see the session.
-- **Windows key** (`winkey.rs`). A tap opens All apps when Explorer's taskbar is hidden. The same launcher
+- **Windows key** (`winkey.rs`). A tap opens the workspace overview when Explorer's taskbar is hidden. All apps
   opens from the orb and Ctrl+Space. Alt+Space remains Quick Access. The `winKey` setting accepts
   `whenTaskbarHidden`, `always` or `windows`. The last option leaves all Win chords to Windows.
   Win+1 through Win+9 select dock apps, followed by named workspaces. Ctrl+Win+1 selects the base desktop
@@ -267,6 +273,12 @@ Besides Wi-Fi, Bluetooth, sound and brightness, two tiles change system state:
   Win+V and Win+Shift+S call the supervised island's clipboard and capture actions. The island advertises
   available actions through `Helios.Island.Actions.v1` on its overlay window. The shell checks the child PID
   and capability bits before posting message `0x8048` with action 1 or 2. Unsupported actions stay with Windows.
+- **Workspace overview** (`views/overview.rs`). Ctrl+Alt+O also opens the grid. For three-finger swipe up,
+  assign Ctrl+Alt+O as the custom shortcut in Windows touchpad advanced gestures. Helios leaves system mappings intact.
+  Click a card to focus it, drag between eligible windows to swap, or drop on a workspace during desktop takeover
+  to move the window. Minimized windows use DWM previews when available. Protected windows retain title cards. Type to filter, press Tab for the full
+  Quick Access list, or enter a calculation. `/agent` searches commands published by enabled Core plugins.
+  Enter invokes the selected command. No text is sent to an external model by the overview.
 - **Failure** (`crash.rs`): every panic is appended to `shell-crash.log` with a backtrace. A panic on the UI thread
   aborts so Windows Error Reporting restarts the shell (`RegisterApplicationRestart`, after at least 60 s of run
   time), and the restarted shell says so in its notice line. A `shell-state.json` that cannot be read is kept as
@@ -336,10 +348,8 @@ Work areas are never written directly: Explorer recomputes them from the registe
 - switches Explorer's taskbar to auto-hide (`ABM_SETSTATE`), so the taskbar reserves nothing;
 - hides `Shell_TrayWnd` with `ShowWindowAsync`, because Explorer can be busy for a second after the state change and
   the guard must stay free to notice its owner ending;
-- registers a hidden app bar per reserved edge of the primary monitor (`ABM_NEW`, `ABM_QUERYPOS`, `ABM_SETPOS`), so
-  Windows itself keeps maximized windows between the Helios bar and the dock, settles them again on
-  `ABN_POSCHANGED`, and gives up on an edge after 3 refused registrations (the verification then fails rather than
-  claiming success);
+- registers a hidden top app bar for Helios Desktop and verifies its placement with Explorer. Maximized and
+  tiled apps start directly below the menu bar. The dock takes no work area and true fullscreen can cover both.
 - is per-monitor DPI aware, so the rectangles it registers are physical pixels;
 - re-hides and re-verifies after an Explorer restart (`TaskbarCreated`, when it also registers its app bars again),
   a display change (`WM_DISPLAYCHANGE`, which also covers a new primary monitor), resume from sleep
@@ -388,6 +398,9 @@ primary display.
 Helios Desktop tiles ordinary Windows apps itself, with the hub closed. The rules are in the pure `helios-tiling`
 crate; `tiler.rs` is the controller and `tiler_win32.rs` runs it on its own thread.
 
+- **Mosaic** is available through Toggle Mosaic layout in Quick Access. It enables tiling if needed and
+  toggles the current workspace between centered rows at natural sizes and Master. When the rows overflow,
+  Master takes over until the windows fit again. The choice lasts for the workspace session.
 - **Layout:** Master + Stack, ported line for line from the hub's `TilingWorkspace`. The golden fixtures in
   `tests/fixtures/tiling/*.json` run against both (`cargo test -p helios-tiling` and `TilingFixtureTests`), so the
   two never drift. Rounding matches C#'s `Math.Round` (ties to even).
@@ -409,7 +422,9 @@ crate; `tiler.rs` is the controller and `tiler_win32.rs` runs it on its own thre
   focused tile (150 ms), holds 650 ms and fades. While a tile is dragged, a 3 px marker with a faint fill shows the
   tile it will swap with, or a quieter outline on its own tile where it will snap back; on the drop the frame takes
   over from the marker. Window moves are watched only during a drag and only for the dragged window's process
-  (`EVENT_OBJECT_LOCATIONCHANGE`). The overlay is four click-through, topmost layered tool windows per marker: it
+  (`EVENT_OBJECT_LOCATIONCHANGE`). Shift or a pointer within 24 logical pixels of a work-area edge reveals
+  rounded zones and targets the closest slot. During a drag a 32 ms check also catches stationary Shift changes.
+  The overlay uses click-through, topmost layered tool windows with rounded regions for the targets. It
   never takes focus or appears in Alt+Tab, and while it moves the thread's wait times out once a frame; at rest it
   adds no wakeups. Animation effects off: it appears and disappears in place. A contrast theme draws it in the
   system Highlight color without the fill; Transparency effects off drops the fill. A full-screen game clears it at

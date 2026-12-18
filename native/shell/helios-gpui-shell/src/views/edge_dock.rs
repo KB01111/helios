@@ -61,10 +61,20 @@ impl Render for Reveal {
 pub fn watch_edge(store: Entity<Store>, cx: &mut App) {
     cx.spawn(async move |cx| {
         let mut popup: Option<WindowHandle<Reveal>> = None;
+        let mut parked: Option<WindowHandle<Reveal>> = None;
+        let mut geometry = None;
         let mut last_inside = Instant::now();
+        let mut near_until = Instant::now();
+        let mut previous = None;
         loop {
-            cx.background_executor().timer(Duration::from_millis(50)).await;
+            let fast = Instant::now() < near_until;
+            cx.background_executor().timer(Duration::from_millis(if fast { 16 } else { 50 })).await;
             cx.update(|cx| {
+                if (store.read(cx).takeover_phase != Phase::Active || last_inside.elapsed() > Duration::from_secs(30))
+                    && let Some(handle) = parked.take()
+                {
+                    let _ = handle.update(cx, |_, window, _| window.remove_window());
+                }
                 let s = store.read(cx);
                 if s.takeover_phase != Phase::Active && popup.is_none() {
                     return;
@@ -72,26 +82,25 @@ pub fn watch_edge(store: Entity<Store>, cx: &mut App) {
                 let Some(shell) = s.hwnd else { return };
                 let mut pt = POINT::default();
                 // SAFETY: primary display metrics and a stack-owned cursor position.
-                let (w, h, maximized) = unsafe {
+                let (w, h) = unsafe {
                     if GetCursorPos(&mut pt).is_err() {
                         return;
                     }
-                    (
-                        GetSystemMetrics(SM_CXSCREEN),
-                        GetSystemMetrics(SM_CYSCREEN),
-                        IsZoomed(GetForegroundWindow()).as_bool(),
-                    )
+                    (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN))
                 };
+                let now = Instant::now();
+                if previous != Some((pt.x, pt.y)) && (0..w).contains(&pt.x) && (h - 160..h).contains(&pt.y) {
+                    near_until = now + Duration::from_millis(500);
+                }
+                previous = Some((pt.x, pt.y));
                 let touched = edge::bottom_touch(pt.x, pt.y, w, h);
                 if !touched && popup.is_none() {
                     return;
                 }
                 let eligible = s.takeover_phase == Phase::Active
-                    && maximized
-                    && win32::desktop_occluded(shell)
+                    && !crate::session::hidden()
                     && s.drawer.is_none()
                     && !s.palette_open;
-                let now = Instant::now();
                 if let Some(handle) = popup {
                     let closed = handle
                         .update(cx, |view, window, cx| {
@@ -101,24 +110,60 @@ pub fn watch_edge(store: Entity<Store>, cx: &mut App) {
                             };
                             let scale = window.scale_factor();
                             let physical = |v: gpui::Pixels| (f32::from(v) * scale).round() as i32;
+                            // GPUI measures from the client area. SetWindowRgn includes the
+                            // invisible resize frame, which can crop the rightmost label.
+                            let mut origin = POINT::default();
+                            let mut frame = windows::Win32::Foundation::RECT::default();
+                            unsafe {
+                                if !windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut origin).as_bool()
+                                    || GetWindowRect(hwnd, &mut frame).is_err()
+                                {
+                                    return false;
+                                }
+                            }
+                            let dx = origin.x - frame.left;
+                            let dy = origin.y - frame.top;
                             let bounds: Vec<_> = view
                                 .dock
                                 .read(cx)
                                 .input_bounds()
                                 .into_iter()
+                                .chain(super::widgets::tooltip_bounds(window))
                                 .map(|b| {
-                                    [physical(b.left()), physical(b.top()), physical(b.right()), physical(b.bottom())]
+                                    [
+                                        dx + physical(b.left()),
+                                        dy + physical(b.top()),
+                                        dx + physical(b.right()),
+                                        dy + physical(b.bottom()),
+                                    ]
                                 })
                                 .collect();
+                            if view.region.is_empty() {
+                                last_inside = now;
+                            }
                             if bounds != view.region && set_region(hwnd, &bounds) {
                                 view.region = bounds;
                             }
                             // SAFETY: hit testing respects the host's native region.
-                            let inside = unsafe { WindowFromPoint(pt) == hwnd };
+                            let inside = unsafe { WindowFromPoint(pt) == hwnd }
+                                || view.region.first().is_some_and(|&slab| {
+                                    edge::approaching_dock(
+                                        pt.x,
+                                        pt.y,
+                                        w,
+                                        h,
+                                        [
+                                            frame.left + slab[0],
+                                            frame.top + slab[1],
+                                            frame.left + slab[2],
+                                            frame.top + slab[3],
+                                        ],
+                                    )
+                                });
                             if eligible && (touched || inside) {
                                 last_inside = now;
                             }
-                            let closing = !eligible || now.duration_since(last_inside) > Duration::from_millis(300);
+                            let closing = !eligible || now.duration_since(last_inside) > Duration::from_millis(550);
                             if closing != view.closing {
                                 view.closing = closing;
                                 view.slide.retarget(
@@ -130,7 +175,15 @@ pub fn watch_edge(store: Entity<Store>, cx: &mut App) {
                                 cx.notify();
                             }
                             if closing && !view.slide.sample(now).1 {
-                                window.remove_window();
+                                // Keep the GPU host warm briefly, without an input region or
+                                // live previews. A fresh Dock resets menus and hover on reuse.
+                                unsafe {
+                                    let _ = ShowWindow(hwnd, SW_HIDE);
+                                }
+                                set_region(hwnd, &[]);
+                                view.region.clear();
+                                view.dock.update(cx, |dock, cx| dock.dismiss(cx));
+                                parked = Some(handle);
                                 true
                             } else {
                                 false
@@ -145,10 +198,51 @@ pub fn watch_edge(store: Entity<Store>, cx: &mut App) {
                 if !eligible {
                     return;
                 }
+                // Borderless and snapped windows can cover the dock without being maximized.
+                // Probe the icon row before showing the host, never through the host itself.
+                let theme = crate::theme::bar_theme(cx);
+                let m = &theme.metrics;
+                let scale = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(shell) } as f32 / 96.;
+                let y = h - ((m.dock_bottom_margin + m.dock_height / 2.) * scale).round() as i32;
+                let offset = (150. * scale) as i32;
+                let covered = [-offset, 0, offset].into_iter().any(|dx| unsafe {
+                    let hit = WindowFromPoint(POINT { x: w / 2 + dx, y });
+                    let mut pid = 0;
+                    !hit.is_invalid() && GetWindowThreadProcessId(hit, Some(&mut pid)) != 0 && pid != std::process::id()
+                });
+                if !covered {
+                    return;
+                }
                 last_inside = now;
-                store.update(cx, Store::refresh_windows_now);
+                if win32::desktop_occluded(shell) {
+                    store.update(cx, Store::refresh_windows_now);
+                }
                 let s = store.read(cx);
                 let width = 360. + 52. * s.dock.len() as f32 + 24. * s.workspaces.len() as f32;
+                let current = Some((w, h, width, scale));
+                if let Some(handle) = parked.take() {
+                    let reused = handle.update(cx, |view, window, cx| {
+                        if geometry == current
+                            && let Some(hwnd) = win32::hwnd_of(window)
+                        {
+                            view.dock = cx.new(|cx| Dock::new(store.clone(), window, cx));
+                            view.closing = false;
+                            view.slide.retarget(1., Duration::from_millis(160), win32::animations_enabled(), now);
+                            unsafe {
+                                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                            }
+                            cx.notify();
+                            return true;
+                        }
+                        window.remove_window();
+                        false
+                    });
+                    if reused.unwrap_or(false) {
+                        popup = Some(handle);
+                        return;
+                    }
+                }
+                geometry = current;
                 let options = WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(width), px(336.)), cx))),
                     kind: WindowKind::PopUp,

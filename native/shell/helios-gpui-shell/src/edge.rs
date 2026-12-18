@@ -38,9 +38,15 @@ pub fn completes(edge: Edge, from: (f32, f32), to: (f32, f32)) -> bool {
     inward >= TRAVEL && inward > 1.5 * sideways
 }
 
-/// Only the last two physical scan lines of the primary monitor reveal the dock.
+/// Allow a fast approach to stop just short of the physical edge.
 pub fn bottom_touch(x: i32, y: i32, width: i32, height: i32) -> bool {
-    (0..width).contains(&x) && (height - 2..height).contains(&y)
+    (0..width).contains(&x) && ((height - 10).max(0)..height).contains(&y)
+}
+
+/// Keep the floating dock reachable across its transparent bottom margin.
+pub fn approaching_dock(x: i32, y: i32, width: i32, height: i32, slab: [i32; 4]) -> bool {
+    let [left, top, right, _] = slab;
+    (0..width).contains(&x) && (left..right).contains(&x) && (top..height).contains(&y)
 }
 
 #[cfg(test)]
@@ -50,9 +56,20 @@ mod tests {
     fn reveal_strip_excludes_adjacent_monitors() {
         assert!(bottom_touch(10, 1078, 1920, 1080));
         assert!(bottom_touch(1919, 1079, 1920, 1080));
-        for (x, y) in [(0, 1077), (0, 1080), (-1, 1079), (1920, 1079)] {
+        assert!(bottom_touch(960, 1070, 1920, 1080));
+        for (x, y) in [(0, 1069), (0, 1080), (-1, 1079), (1920, 1079)] {
             assert!(!bottom_touch(x, y, 1920, 1080));
         }
+    }
+
+    #[test]
+    fn dock_gap_keeps_the_host_open_only_on_the_way_to_the_slab() {
+        let inside = |x, y| approaching_dock(x, y, 1920, 1080, [600, 970, 1320, 1050]);
+        assert!(inside(960, 1060));
+        assert!(inside(600, 970));
+        assert!(!inside(599, 1060));
+        assert!(!inside(960, 969));
+        assert!(!inside(960, 1080));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! The Windows key. A tap of Win on its own opens All apps instead of the Start menu, by default only
+//! The Windows key. A tap of Win on its own opens the workspace overview instead of the Start menu, by default only
 //! while Explorer's taskbar is hidden (Helios mode, Xbox mode), where Start would otherwise open over a desktop that
 //! has no taskbar. Digits select dock entries. Clipboard and capture use the supervised island when available,
 //! and with `winKey: "windows"` in `shell-state.json` Helios never touches the key.
@@ -16,10 +16,10 @@ use serde::{Deserialize, Serialize};
 pub enum WinKeyMode {
     /// Always the Windows Start menu.
     Windows,
-    /// Quick Access while Explorer's taskbar is hidden; Start otherwise.
+    /// Workspace overview while Explorer's taskbar is hidden; Start otherwise.
     #[default]
     WhenTaskbarHidden,
-    /// Always Quick Access.
+    /// Always workspace overview.
     Always,
 }
 
@@ -31,7 +31,7 @@ pub const VK_RWIN: u32 = 0x5C;
 pub enum Verdict {
     /// Let it through.
     Pass,
-    /// A lone Win tap ended: swallow this release, keep Start closed and open All apps.
+    /// A lone Win tap ended: swallow this release, keep Start closed and open the workspace overview.
     Tap,
 }
 

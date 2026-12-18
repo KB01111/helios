@@ -15,12 +15,31 @@ use super::{Action, Anchor};
 use crate::theme::{hsla, icon, popover_shadow, theme};
 
 /// A floating label above the pointer, shown after a short delay.
-pub struct Tooltip(pub SharedString);
+pub struct Tooltip(SharedString, Rc<ScrollHandle>);
+
+thread_local! {
+    // The edge host clips to a native region. Keep only a weak reference so a
+    // dismissed tooltip never leaves a transparent input target behind.
+    static LABEL: std::cell::RefCell<Option<(gpui::WindowId, std::rc::Weak<ScrollHandle>)>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn tooltip_bounds(window: &Window) -> Option<gpui::Bounds<gpui::Pixels>> {
+    LABEL.with_borrow(|label| {
+        let (id, handle) = label.as_ref()?;
+        if *id != window.window_handle().window_id() {
+            return None;
+        }
+        Some(handle.upgrade()?.bounds())
+    })
+}
 
 impl Render for Tooltip {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
+        LABEL.set(Some((window.window_handle().window_id(), Rc::downgrade(&self.1))));
         div()
+            .id("floating-tooltip")
+            .track_scroll(&self.1)
             .px(px(8.))
             .py(px(4.))
             .rounded(px(t.metrics.control_radius))
@@ -36,7 +55,7 @@ impl Render for Tooltip {
 
 pub fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
     let text = text.into();
-    move |_, cx| cx.new(|_| Tooltip(text.clone())).into()
+    move |_, cx| cx.new(|_| Tooltip(text.clone(), Rc::new(ScrollHandle::new()))).into()
 }
 
 #[derive(Clone)]

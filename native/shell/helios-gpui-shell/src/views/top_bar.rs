@@ -20,11 +20,11 @@ use super::widgets::{MenuItem, MenuState, render_menu, tab_key, tooltip};
 use super::{now_minute, until_next_minute};
 use crate::clock::{self, Minute};
 use crate::glide::Glide;
-use crate::pixelperch::{self, Shape};
+use crate::pixelperch;
 use crate::quick::{self, Battery};
 use crate::store::{Store, StoreEvent};
 use crate::takeover::Phase;
-use crate::theme::{ThemeGlobal, floating_theme, glass_shadow, glyph, hsla, icon, mono};
+use crate::theme::{ThemeGlobal, floating_theme, glyph, hsla, icon, mono};
 use crate::win32;
 
 const SEGMENT_WIDTH: f32 = 68.;
@@ -270,14 +270,14 @@ impl TopBar {
                 // A transparent 1px border is reserved so the focus ring recolours it instead of adding one.
                 .border_1()
                 .border_color(gpui::transparent_black())
-                .focus_visible(|s| s.rounded(px(13.)).border_color(focus_ring))
-                .when(active, |s| s.rounded(px(13.)).bg(hsla(t.color.accent).opacity(0.14)))
+                .focus_visible(|s| s.rounded(px(6.)).border_color(focus_ring))
+                .rounded(px(6.))
                 .w(px(SEGMENT_WIDTH))
                 .h(px(30.))
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(t.type_scale.body + 1.))
+                .text_size(px(t.type_scale.body))
                 .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
                 .text_color(if active { hsla(t.color.text_primary) } else { hsla(t.color.text_body).opacity(0.82) })
                 .cursor_pointer()
@@ -326,7 +326,7 @@ impl TopBar {
             .flex()
             .items_center()
             .gap(px(10.))
-            .rounded(px(13.))
+            .rounded(px(6.))
             .cursor_pointer()
             .hover(|s| s.bg(hsla(t.color.text_primary).opacity(0.08)))
             .tooltip(tooltip("Date and time settings"))
@@ -335,7 +335,7 @@ impl TopBar {
             })
             .child(
                 div()
-                    .text_size(px(t.type_scale.body + 2.))
+                    .text_size(px(t.type_scale.body))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(hsla(t.color.text_primary))
                     .child(clock::format_clock(self.now, self.twenty_four_hour)),
@@ -382,7 +382,7 @@ impl TopBar {
             .flex()
             .items_center()
             .gap(px(10.))
-            .rounded(px(13.))
+            .rounded(px(6.))
             .when(open, |this| this.bg(hsla(t.color.accent).opacity(0.22)))
             .when(!open, |this| this.hover(|s| s.bg(hsla(t.color.text_primary).opacity(0.08))))
             .cursor_pointer()
@@ -436,7 +436,7 @@ impl TopBar {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(13.))
+            .rounded(px(6.))
             .when(open, |this| this.bg(hsla(t.color.accent).opacity(0.22)))
             .cursor_pointer()
             .hover(|s| s.bg(hsla(t.color.text_primary).opacity(0.08)))
@@ -672,7 +672,7 @@ impl Render for TopBar {
         });
         let helios = self.bar_button(&t, "helios-menu", "Helios", BarMenu::Helios, cx).child(icon(
             glyph::LOGO,
-            22.,
+            19.,
             hsla(t.color.accent_bright),
         ));
         let power = self.bar_button(&t, "power", "Power", BarMenu::Power, cx).child(icon(
@@ -684,11 +684,6 @@ impl Render for TopBar {
         let status = self.status(cx).into_any_element();
         let divider = || div().flex_none().w(px(1.)).h(px(14.)).bg(hsla(t.color.hairline));
         let right = div()
-            .bg(crate::theme::plane(&t, hsla(t.color.glass_base), 0.64))
-            .border_1()
-            .border_color(hsla(t.color.catchlight))
-            .rounded(px(t.metrics.control_radius))
-            .shadow(glass_shadow(&t))
             .flex()
             .items_center()
             .gap(px(6.))
@@ -751,9 +746,8 @@ impl Render for TopBar {
             .items_center()
             .gap(px(6.))
             .border_1()
-            .border_color(hsla(t.color.hairline))
-            .bg(hsla(t.color.glass_base))
-            .rounded(px(13.))
+            .border_color(gpui::transparent_black())
+            .rounded(px(6.))
             .focus_visible(|s| s.border_color(hsla(t.color.accent_bright)))
             .cursor_pointer()
             .hover(|s| s.bg(hsla(t.color.text_primary).opacity(0.08)))
@@ -775,11 +769,6 @@ impl Render for TopBar {
                 )
             });
         let left = div()
-            .bg(crate::theme::plane(&t, hsla(t.color.glass_base), 0.64))
-            .border_1()
-            .border_color(hsla(t.color.catchlight))
-            .rounded(px(t.metrics.control_radius))
-            .shadow(glass_shadow(&t))
             .flex()
             .items_center()
             .gap(px(8.))
@@ -787,27 +776,15 @@ impl Render for TopBar {
             .child(modes)
             .when(tools.windows, |s| s.child(divider()).child(windows))
             .when(tools.search, |s| s.child(search));
-        let top = match &look {
-            Some(look) if look.island.shape == Shape::Floating => look.island.top,
-            Some(_) => 0.,
-            None => crate::theme::BAR_INSET,
-        };
-        // Leave the native island's shoulders clear. The clock stands in for it in preview.
+        // A live island owns the center. Otherwise group the clock with the
+        // system controls on wide screens and give it its own slot on compact ones.
+        let clock_right = look.is_none() && wing >= 600. && !telemetry_visible;
         let center = match look {
             Some(look) => div().flex_none().w(px(pixelperch::island_room(&look.island))),
-            None => div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .h_full()
-                .px(px(10.))
-                .rounded(px(t.metrics.top_bar_height / 2.))
-                .bg(crate::theme::plane(&t, hsla(t.color.glass_elevated), 0.66))
-                .border_1()
-                .border_color(hsla(t.color.hairline))
-                .shadow(glass_shadow(&t))
-                .child(self.clock(cx).into_any_element()),
+            None if clock_right => div(),
+            None => div().flex_none().child(self.clock(cx).into_any_element()),
         };
+        let right = right.when(clock_right, |row| row.child(self.clock(cx).into_any_element()));
         div()
             .id(SharedString::from("top-bar"))
             .role(Role::Toolbar)
@@ -815,7 +792,9 @@ impl Render for TopBar {
             .size_full()
             .px(px(t.metrics.margin_x))
             .flex()
-            .pt(px(top))
+            .bg(crate::theme::plane(&t, hsla(t.color.glass_base), 0.84))
+            .border_b_1()
+            .border_color(hsla(t.color.hairline))
             .items_center()
             .child(div().flex_1().min_w_0().flex().child(left))
             .child(center)

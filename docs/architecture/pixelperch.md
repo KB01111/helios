@@ -34,6 +34,10 @@ Windows 11 written in Rust. Helios ships it as the middle of its top bar, and it
 - The shell starts it once its window is up, with `PIXELPERCH_DATA_DIR=<Helios data>\PixelPerch` and
   `HELIOS_SHELL_PID`, inside a job object that ends it with the shell (also after a shell crash: the restarted shell
   starts a new one).
+- For a debug desktop, build the vendored PixelPerch with `cargo build --locked --features helios` from
+  `native/vendor/pixelperch` and copy `target/debug/pixelperch.exe` beside the debug shell. The Helios
+  island uses monitor coordinates for hover, including the gap above a floating clock. The shell only
+  realigns its supervised copy when Explorer reserves the menu bar. A standalone copy owns its own hover area.
 - **Started is not ready.** The bar keeps its clock until this instance's own window is up and it has written its
   look (`helios-look.json` newer than the start, so an earlier run's file or window does not count). That is looked
   for every 100 ms for at most 10 s after a start, and not otherwise; once ready, its window is checked every 20 s

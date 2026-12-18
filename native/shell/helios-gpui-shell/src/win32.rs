@@ -537,6 +537,13 @@ pub fn task_windows() -> Vec<TaskWindow> {
         unsafe {
             let Some((pid, title)) = task_slot(hwnd, scan.own_pid) else { return BOOL(1) };
             let Some((exe, app_id)) = process_identity(pid) else { return BOOL(1) };
+            let app_id = app_id.or_else(|| {
+                if std::path::Path::new(&exe).file_name()?.eq_ignore_ascii_case("ApplicationFrameHost.exe") {
+                    frame_app_id(hwnd)
+                } else {
+                    None
+                }
+            });
             let focused = GetAncestor(scan.foreground, GA_ROOTOWNER) == hwnd || scan.foreground == hwnd;
             scan.found.push(TaskWindow {
                 hwnd: hwnd.0 as isize,
@@ -563,6 +570,18 @@ impl TaskWindow {
         let hwnd = HWND(self.hwnd as *mut c_void);
         // SAFETY: no arguments or a window handle. Match the process as HWNDs can be reused.
         task_slot(hwnd, unsafe { GetCurrentProcessId() }).is_some_and(|(pid, _)| pid == self.pid)
+    }
+
+    /// Ask just this top-level window to close. The application can prompt,
+    /// cancel or minimize to the tray without blocking the shell's UI thread.
+    pub fn request_close(&self) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::WM_CLOSE;
+        if !self.switchable() {
+            return false;
+        }
+        let Some(hwnd) = self.live_handle() else { return false };
+        // SAFETY: this is a validated task HWND. WM_CLOSE carries no pointers.
+        unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok() }
     }
 
     /// Validate the stored HWND before using it, including after a coalesced window event.
@@ -887,6 +906,26 @@ pub fn explorer_taskbar_visible(shell: Option<HWND>) -> bool {
             GetWindowRect(shell, &mut shell_rect).ok().map(|()| rect(shell_rect))
         });
         taskbar_available(visible, is_cloaked, rect(tray_rect), monitor_rect, shell_above_tray)
+    }
+}
+
+/// A shared frame's executable belongs to Windows. Its window property identifies
+/// the packaged app even when the content process is suspended or detached.
+fn frame_app_id(hwnd: HWND) -> Option<String> {
+    use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+    use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PropVariantToStringAlloc};
+    use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
+    // SAFETY: the property store owns its interface. Clear the returned variant and
+    // release the separate string allocated by the conversion on every success.
+    unsafe {
+        let store = SHGetPropertyStoreForWindow::<IPropertyStore>(hwnd).ok()?;
+        let mut value = store.GetValue(&PKEY_AppUserModel_ID).ok()?;
+        let text = PropVariantToStringAlloc(&value);
+        let _ = PropVariantClear(&mut value);
+        let text = text.ok()?;
+        let id = wide_to_string(text);
+        CoTaskMemFree(Some(text.0.cast()));
+        (!id.is_empty()).then_some(id)
     }
 }
 
