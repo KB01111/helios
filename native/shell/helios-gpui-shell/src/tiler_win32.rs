@@ -649,6 +649,9 @@ impl Session {
     fn begin_restore(&mut self) {
         self.restore_windows();
         self.retry = (!self.restoring.is_empty()).then(|| (Instant::now() + VERIFY_AFTER, 12));
+        if self.stop_pending && self.restoring.is_empty() {
+            self.acknowledge_stop();
+        }
     }
 
     fn acknowledge_stop(&mut self) {
