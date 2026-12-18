@@ -471,7 +471,11 @@ mod win {
                     alpha: 1.,
                     swap: false,
                 };
-                strip.rounded(shown, 0.48, self.paint.edge, thickness(scale, false));
+                // Keep outlines opaque when transparency is disabled or high contrast is active.
+                let alpha = if self.paint.fill.is_some() { 0.48 } else { 1.0 };
+                if !strip.rounded(shown, alpha, self.paint.edge, thickness(scale, false)) {
+                    strip.hide();
+                }
             }
         }
 
