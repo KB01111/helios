@@ -138,9 +138,6 @@ pub fn watch_edge(store: Entity<Store>, desktop: WindowHandle<super::HomeView>, 
                                     ]
                                 })
                                 .collect();
-                            if view.region.is_empty() {
-                                last_inside = now;
-                            }
                             if bounds != view.region && set_region(hwnd, &bounds) {
                                 view.region = bounds;
                             }
@@ -160,7 +157,7 @@ pub fn watch_edge(store: Entity<Store>, desktop: WindowHandle<super::HomeView>, 
                                         ],
                                     )
                                 });
-                            if eligible && (touched || inside) {
+                            if eligible && !view.region.is_empty() && (touched || inside) {
                                 last_inside = now;
                             }
                             let closing = !eligible || now.duration_since(last_inside) > Duration::from_millis(550);

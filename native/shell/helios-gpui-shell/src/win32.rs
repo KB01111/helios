@@ -962,7 +962,8 @@ pub struct WindowEvents {
     hooks: Vec<HWINEVENTHOOK>,
 }
 
-static WINDOW_EVENT_SINK: std::sync::OnceLock<futures::channel::mpsc::UnboundedSender<()>> = std::sync::OnceLock::new();
+static WINDOW_EVENT_SINK: std::sync::OnceLock<futures::channel::mpsc::UnboundedSender<bool>> =
+    std::sync::OnceLock::new();
 /// Set while `refresh_windows` skipped a scan because a maximized/full-screen window occluded the desktop.
 /// Only then does a foreground window move/restore poke a rescan, avoiding wakeups during normal drags.
 static WINDOW_SCAN_SKIPPED: AtomicBool = AtomicBool::new(false);
@@ -972,7 +973,7 @@ pub fn set_window_scan_skipped(skipped: bool) {
 }
 
 impl WindowEvents {
-    pub fn install(notify: futures::channel::mpsc::UnboundedSender<()>) -> Self {
+    pub fn install(notify: futures::channel::mpsc::UnboundedSender<bool>) -> Self {
         let _ = WINDOW_EVENT_SINK.set(notify);
         unsafe extern "system" fn on_event(
             _hook: HWINEVENTHOOK,
@@ -998,7 +999,7 @@ impl WindowEvents {
                 return;
             }
             if let Some(sink) = WINDOW_EVENT_SINK.get() {
-                let _ = sink.unbounded_send(());
+                let _ = sink.unbounded_send(event == EVENT_OBJECT_DESTROY);
             }
         }
         // SAFETY: the callback is a plain function that only sends on a channel; hooks are removed in Drop.

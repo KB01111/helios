@@ -1074,13 +1074,11 @@ fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox:
                         {
                             let frame = session.desk.frame(w);
                             if Session::park(&session.tiler, &session.desk, w) {
-                                if session.tiler.active() {
-                                    let next = session
-                                        .layouts
-                                        .entry(to.clone())
-                                        .or_insert_with(|| Tiler::new(SavedLayouts::default(), &current_gaps));
-                                    session.tiler.transfer_window(w, frame, next);
-                                }
+                                let next = session
+                                    .layouts
+                                    .entry(to.clone())
+                                    .or_insert_with(|| Tiler::new(SavedLayouts::default(), &current_gaps));
+                                session.tiler.transfer_window(w, frame, next);
                                 session.parked.insert(w, to);
                                 session.tiler.arrange(&mut session.desk);
                                 session.report(Report::WorkspaceChanged);

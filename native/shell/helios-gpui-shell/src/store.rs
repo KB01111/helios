@@ -1874,9 +1874,7 @@ impl Store {
             return;
         }
         self.summon_generation = self.summon_generation.wrapping_add(1);
-        if foreground != 0 && Some(foreground) != own {
-            self.summoned_from = Some(foreground);
-        }
+        self.summoned_from = (foreground != 0 && Some(foreground) != own).then_some(foreground);
         if let Some(hwnd) = self.hwnd {
             win32::bring_forward(hwnd);
         }
@@ -2139,15 +2137,24 @@ pub fn create(
     cx: &mut App,
 ) -> (Entity<Store>, win32::WindowEvents) {
     let store = cx.new(|cx| Store::new(data_dir, ipc, restarted, cx));
-    let (poke, mut pokes) = unbounded::<()>();
+    let (poke, mut pokes) = unbounded::<bool>();
     let events = win32::WindowEvents::install(poke);
     let weak = store.downgrade();
     cx.spawn(async move |cx| {
         // Coalesce bursts (an app opening fires a dozen events) into one rescan per 150 ms.
-        while pokes.next().await.is_some() {
+        while let Some(mut destroyed) = pokes.next().await {
             cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
-            while pokes.try_recv().is_ok() {}
-            if weak.update(cx, |store, cx| store.refresh_windows(cx)).is_err() {
+            while let Ok(next) = pokes.try_recv() {
+                destroyed |= next;
+            }
+            // Delayed WM_CLOSE confirmations still need to update the edge dock over an app.
+            if weak
+                .update(
+                    cx,
+                    |store, cx| if destroyed { store.refresh_windows_now(cx) } else { store.refresh_windows(cx) },
+                )
+                .is_err()
+            {
                 break;
             }
         }

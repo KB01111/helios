@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 #[derive(Default)]
 pub(super) struct Grid {
-    pub(super) images: HashMap<(isize, u32), LiveThumbnail>,
+    pub(super) images: HashMap<(isize, u32), (Option<LiveThumbnail>, u8)>,
     opened: Option<std::time::Instant>,
     pub(super) held: Option<TaskWindow>,
     pub(super) list: bool,
@@ -34,9 +34,26 @@ impl Palette {
         for (i, (id, name)) in spaces.into_iter().enumerate() {
             let active = id == current;
             let accent = hsla(t.color.accent);
+            let keyboard_id = id.clone();
             strip = strip.child(
                 div()
                     .id(("space", i))
+                    .role(Role::Button)
+                    .aria_label(format!("{name} workspace"))
+                    .aria_toggled(if active { gpui::Toggled::True } else { gpui::Toggled::False })
+                    .tab_index(0)
+                    .border_2()
+                    .border_color(gpui::transparent_black())
+                    .focus_visible(move |s| s.border_color(accent))
+                    .on_click(cx.listener(move |this, event, _, cx| {
+                        if matches!(event, gpui::ClickEvent::Keyboard(_)) {
+                            this.store.update(cx, |s, cx| {
+                                s.set_workspace(keyboard_id.clone(), cx);
+                                s.set_palette(false, cx);
+                            });
+                            cx.stop_propagation();
+                        }
+                    }))
                     .flex_none()
                     .px_4()
                     .py_2()
@@ -94,7 +111,18 @@ impl Palette {
             .text_color(hsla(t.color.text_primary))
             .track_focus(&self.focus)
             .key_context("QuickAccess")
-            .on_key_down(cx.listener(Self::on_key))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "f6" {
+                    if event.keystroke.modifiers.shift {
+                        window.focus_prev(cx);
+                    } else {
+                        window.focus_next(cx);
+                    }
+                    cx.stop_propagation();
+                } else if this.focus.is_focused(window) || !matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    this.on_key(event, window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &crate::CloseOverlay, _, cx| {
                 cx.stop_propagation();
                 if this.query.is_empty() {
@@ -118,7 +146,7 @@ impl Palette {
                     "Drop on a window to swap. Workspace moves require desktop takeover.".to_owned()
                 }
             } else if self.query.is_empty() {
-                "Search windows, apps or commands   ·   Calculate   ·   /agent for plugin commands   ·   Tab for list"
+                "Search windows, apps or commands   ·   Calculate   ·   /agent for plugin commands   ·   Tab for list · F6 for controls"
                     .to_owned()
             } else {
                 format!("{}   ·   Tab for all results", self.query)
@@ -126,29 +154,53 @@ impl Palette {
         if tasks.is_empty() {
             root = root.child(div().px_4().child("No open windows. Type to launch an app."));
         }
+        let mut retry = false;
         for (slot, (i, task)) in tasks.into_iter().enumerate() {
             let x = 22. - w * (zoom - 1.) / 2. + (slot % cols) as f32 * cw;
             let y = 110. - h * (zoom - 1.) / 2. + (slot / cols) as f32 * ch;
             let key = (task.hwnd, task.pid);
             let mut live = false;
-            if cw > 40.
-                && ch > 64.
-                && let Some(mut image) = old.remove(&key).or_else(|| LiveThumbnail::open(window, &task))
-            {
-                live = image.present(
-                    gpui::Bounds::new(point(px(x + 8.), px(y + 8.)), gpui::size(px(cw - 28.), px(ch - 56.))),
-                    window.scale_factor(),
-                    1.,
-                );
-                if live {
-                    self.overview.images.insert(key, image);
+            if cw > 40. && ch > 64. {
+                // Keep one registration per card across animation frames. After
+                // repeated failures show the title until the card leaves the grid.
+                let (mut image, mut failures) =
+                    old.remove(&key).unwrap_or_else(|| (LiveThumbnail::open(window, &task), 0));
+                if let Some(thumbnail) = &mut image {
+                    live = thumbnail.present(
+                        gpui::Bounds::new(point(px(x + 8.), px(y + 8.)), gpui::size(px(cw - 28.), px(ch - 56.))),
+                        window.scale_factor(),
+                        1.,
+                    );
+                    if live {
+                        failures = 0;
+                    } else {
+                        failures += 1;
+                        if failures >= 3 {
+                            image = None;
+                        } else {
+                            thumbnail.hide();
+                            retry = true;
+                        }
+                    }
                 }
+                self.overview.images.insert(key, (image, failures));
             }
             let source = task.clone();
             let accent = hsla(t.color.accent);
             root = root.child(
                 div()
                     .id(("overview-card", i))
+                    .role(Role::Button)
+                    .aria_label(self.results[i].title.clone())
+                    .aria_selected(self.selected == i)
+                    .tab_index(0)
+                    .focus_visible(move |s| s.border_color(accent).border_4())
+                    .on_click(cx.listener(move |this, event, window, cx| {
+                        if matches!(event, gpui::ClickEvent::Keyboard(_)) {
+                            this.run(i, Default::default(), window, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
                     .absolute()
                     .left(px(x))
                     .top(px(y))
@@ -188,6 +240,9 @@ impl Palette {
                         format!("□  {}", self.results[i].title)
                     })),
             );
+        }
+        if retry {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
         }
         root
     }

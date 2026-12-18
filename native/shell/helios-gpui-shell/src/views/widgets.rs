@@ -93,16 +93,22 @@ pub struct MenuState {
 
 impl MenuState {
     pub fn open(anchor: Anchor, window: &mut Window, cx: &mut App) -> Self {
-        let menu = Self {
+        let menu = Self::popup(anchor, cx);
+        let menu = Self { previous_focus: window.focused(cx), ..menu };
+        window.focus(&menu.focus, cx);
+        menu
+    }
+
+    /// The popup host focuses this handle in its own window. Leave desktop focus intact.
+    pub fn popup(anchor: Anchor, cx: &mut App) -> Self {
+        Self {
             anchor,
             corner: gpui::Anchor::TopLeft,
             focus: cx.focus_handle(),
-            previous_focus: window.focused(cx),
+            previous_focus: None,
             selected: Rc::new(Cell::new(None)),
             scroll: ScrollHandle::new(),
-        };
-        window.focus(&menu.focus, cx);
-        menu
+        }
     }
 
     pub fn above(mut self) -> Self {

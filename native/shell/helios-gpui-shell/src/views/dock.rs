@@ -653,6 +653,10 @@ impl Dock {
                         .id("dock-more-windows")
                         .role(Role::Button)
                         .aria_label("All windows")
+                        .tab_index(0)
+                        .border_1()
+                        .border_color(gpui::transparent_black())
+                        .focus_visible(|s| s.border_color(hsla(t.color.accent_bright)))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_menu(group.clone(), slot.origin, window, cx);

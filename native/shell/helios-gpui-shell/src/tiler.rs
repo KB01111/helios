@@ -544,6 +544,14 @@ impl Tiler {
         if let Some(layout) = self.saved.find(&space.name, key) {
             space.dirty |= saved::apply(layout, &mut space.tiles, |w| desk.app_of(w));
             self.layout = space.tiles.layout;
+            // Layout is workspace-wide. Displays are restored primary last so
+            // it wins when older snapshots disagree.
+            for other in self.spaces.values_mut() {
+                if other.tiles.layout != self.layout {
+                    other.tiles.layout = self.layout;
+                    other.dirty = true;
+                }
+            }
         }
     }
 
@@ -984,6 +992,7 @@ impl Tiler {
             space.dirty = true;
         }
         if let Some(space) = self.spaces.get_mut(to) {
+            space.tiles.layout = self.layout;
             space.tiles.add(window);
             if let Some(r) = preferred {
                 space.tiles.prefer(window, r);
@@ -1730,6 +1739,23 @@ mod tests {
         let cues = tiler.take_cues();
         assert_eq!(cues, vec![Cue::Focus { rect: desk.frame_of(2), scale: 1.0 }]);
         assert_eq!(desk.moves.len(), moves + 2, "each window is placed once; only the overlay animates");
+    }
+
+    #[test]
+    fn secondary_saved_mosaic_applies_to_unsaved_primary_and_move_targets() {
+        let mut desk = FakeDesk::new();
+        desk.displays.push(Display { key: "B".into(), work_area: Rect::new(1920, 0, 1280, 1024), scale: 1.0 });
+        desk.open(1, "a.exe");
+        desk.open(2, "b.exe");
+        desk.on.insert(2, "B".into());
+        let mut saved = SavedLayouts::default();
+        saved.save(DEFAULT_WORKSPACE, "B", &Workspace::new(Layout::Mosaic), |w| desk.app_of(w));
+        let mut tiler = Tiler::new(saved, "none");
+        tiler.enable(&mut desk);
+        assert_eq!(tiler.spaces["A"].tiles.layout, Layout::Mosaic);
+        tiler.spaces.insert("C".into(), Space::new(Layout::Master));
+        tiler.move_tile(1, "A", "C");
+        assert_eq!(tiler.spaces["C"].tiles.layout, Layout::Mosaic);
     }
 
     #[test]

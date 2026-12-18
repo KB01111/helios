@@ -110,8 +110,7 @@ pub struct TopBar {
 }
 
 fn foreground() -> isize {
-    // SAFETY: this is an opaque handle used only to restore focus.
-    unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as isize
+    crate::switcher::last_external_window().unwrap_or_default()
 }
 
 impl TopBar {
@@ -224,10 +223,10 @@ impl TopBar {
 
     fn toggle_menu(&mut self, kind: BarMenu, from_mouse: bool, window: &mut Window, cx: &mut Context<Self>) {
         let now = Instant::now();
-        if let Some((menu, open_kind)) = self.menu.take() {
+        if let Some((_, open_kind)) = self.menu.take() {
             self.window_snapshot.clear();
             self.menu_closed = Some((now, open_kind));
-            menu.restore_focus(window, cx);
+
             if open_kind == kind {
                 cx.notify();
                 return;
@@ -243,17 +242,8 @@ impl TopBar {
         let at = bar_menu_anchor(kind, &t.metrics, window.viewport_size().width);
         // Remember the app before the popup itself becomes foreground.
         self.menu_origin = foreground();
-        self.menu = Some((MenuState::open(at, window, cx), kind));
+        self.menu = Some((MenuState::popup(at, cx), kind));
         cx.notify();
-    }
-
-    fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((menu, kind)) = self.menu.take() {
-            self.window_snapshot.clear();
-            self.menu_closed = Some((Instant::now(), kind));
-            menu.restore_focus(window, cx);
-            cx.notify();
-        }
     }
 
     fn modes(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -865,8 +855,8 @@ impl super::bar_popup::Panel for TopBar {
                 BarMenu::Power => "Power",
                 BarMenu::Windows => "Open windows",
             };
-            render_menu(&t, "bar-menu", label, menu, items, window, move |window, cx| {
-                let _ = entity.update(cx, |this, cx| this.close_menu(window, cx));
+            render_menu(&t, "bar-menu", label, menu, items, window, move |_, cx| {
+                let _ = entity.update(cx, super::bar_popup::Panel::dismiss);
             })
         });
         menu.unwrap_or_else(|| div().into_any_element())
