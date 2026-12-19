@@ -22,7 +22,14 @@ impl Swipe {
             return false;
         }
         let (start, finger, left, top) = *self.origin.get_or_insert((now, id, x, y));
-        if self.fired || id != finger || now.duration_since(start) > Duration::from_millis(650) {
+        if self.fired {
+            return false;
+        }
+        if now.duration_since(start) > Duration::from_millis(650) {
+            self.origin = Some((now, id, x, y));
+            return false;
+        }
+        if id != finger {
             return false;
         }
         let up = top - y;
@@ -110,6 +117,26 @@ impl Pad {
             return None;
         }
         if count != 3 {
+            self.swipe = Swipe::default();
+            return Some(false);
+        }
+        // Contact count includes lifting fingers. Check Tip Switch on the tracked collection.
+        let mut buttons = [USAGE_AND_PAGE::default(); 32];
+        let mut len = buttons.len() as u32;
+        // SAFETY: len is the capacity of buttons, and the descriptor belongs to this report.
+        unsafe {
+            HidP_GetUsagesEx(
+                HidP_Input,
+                Some(self.link),
+                buttons.as_mut_ptr(),
+                &mut len,
+                PHIDP_PREPARSED_DATA(self.descriptor.as_ptr() as isize),
+                report,
+            )
+            .ok()
+            .ok()?;
+        }
+        if !buttons[..len as usize].iter().any(|b| b.UsagePage == 13 && b.Usage == 0x42) {
             self.swipe = Swipe::default();
             return Some(false);
         }
@@ -216,4 +243,6 @@ fn three_finger_up_is_directional_timed_and_latched() {
     assert!(!s.sample(t, 2, 1, 0.5, 0.8));
     assert!(!s.sample(t, 3, 1, 0.5, 0.8));
     assert!(!s.sample(t + Duration::from_secs(1), 3, 1, 0.5, 0.4));
+    assert!(s.sample(t + Duration::from_millis(1100), 3, 1, 0.5, 0.2));
+    assert!(!s.sample(t + Duration::from_secs(2), 3, 1, 0.5, 0.0));
 }

@@ -348,7 +348,9 @@ impl Tiler {
         let Some(window) = self.dragging.filter(|_| !self.paused) else { return Vec::new() };
         let Some((to, space, x, y)) = self.under_pointer(desk) else { return Vec::new() };
         let preview = Self::nearest(space, x, y)
-            .filter(|&other| other != window && space.tiles.layout == Layout::Mosaic)
+            .filter(|&other| {
+                other != window && (space.tiles.layout == Layout::Mosaic || space.tiles.fullscreen().is_some())
+            })
             .and_then(|other| Some(self.preview_swap(window, other, self.space_of(window)?, to)));
         let tiles = preview.as_ref().unwrap_or(&space.tiles);
         let scale = space.display.as_ref().map_or(1., |d| d.scale);
@@ -1949,6 +1951,10 @@ mod tests {
             desk.frames.insert(1, right_slot);
             tiler.handle(Event::Moving(1), &mut desk);
             let expected = if fullscreen == 1 { MAIN } else { right_slot };
+            if fullscreen == 2 {
+                desk.pointer = Some((right_slot.x + 10, right_slot.y + 10, true));
+                assert!(tiler.drop_zones(&desk).contains(&(right_slot, 1.0)));
+            }
             assert_eq!(tiler.take_cues(), vec![Cue::Target { rect: expected, scale: 1.0, swap: true }]);
             tiler.handle(Event::MoveSizeEnd(1), &mut desk);
             assert_eq!(desk.frame_of(1), expected);

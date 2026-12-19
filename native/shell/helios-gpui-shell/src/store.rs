@@ -1746,7 +1746,7 @@ impl Store {
     }
 
     pub fn tiler_available(&self) -> bool {
-        self.tiler.is_some()
+        self.tiler.as_ref().is_some_and(|thread| thread.running())
     }
 
     pub fn overview_drop(&self, source: &TaskWindow, other: Option<&TaskWindow>, workspace: Option<String>) {

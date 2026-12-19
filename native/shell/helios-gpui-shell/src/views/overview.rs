@@ -26,7 +26,11 @@ impl Palette {
     pub(super) fn grid(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let store = self.store.read(cx);
-        let can_move = store.takeover_phase == crate::takeover::Phase::Active;
+        let can_move = store.takeover_phase == crate::takeover::Phase::Active
+            && store.tiler_available()
+            && self.overview.held.as_ref().is_some_and(|source| {
+                crate::tiler_win32::movable_window(source.hwnd as _, source.pid)
+            });
         let current = store.state.workspace.clone();
         let mut spaces = vec![(None, "Desktop".to_string())];
         spaces.extend(store.workspaces.iter().map(|s| (Some(s.id.clone()), s.name.clone())));
@@ -39,7 +43,7 @@ impl Palette {
                 .overview
                 .held
                 .as_ref()
-                .is_none_or(|source| can_move && !active && store.tiler_available() && !source.minimized);
+                .is_none_or(|_| can_move && !active);
             strip = strip.child(
                 div()
                     .id(("space", i))
