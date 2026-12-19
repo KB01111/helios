@@ -320,8 +320,14 @@ impl Dock {
                 }
             }),
             cx.subscribe(&store, |this, store, event, cx| {
-                if matches!(event, StoreEvent::Drawer | StoreEvent::Windowed | StoreEvent::Mode | StoreEvent::ResetView)
-                {
+                if matches!(
+                    event,
+                    StoreEvent::Widgets
+                        | StoreEvent::Drawer
+                        | StoreEvent::Windowed
+                        | StoreEvent::Mode
+                        | StoreEvent::ResetView
+                ) {
                     this.dismiss(cx);
                 }
                 if *event == StoreEvent::Running {
@@ -338,6 +344,7 @@ impl Dock {
                 if matches!(
                     event,
                     StoreEvent::Running
+                        | StoreEvent::Widgets
                         | StoreEvent::Icons
                         | StoreEvent::Drawer
                         | StoreEvent::Apps
@@ -418,7 +425,7 @@ impl Dock {
     // for pointer hit testing, thumbnail placement and keyboard menus.
     fn slot(&self, index: usize) -> Option<Bounds<Pixels>> {
         let mut bounds = self.rail.bounds_for_item(index)?;
-        bounds.origin.x += self.rail.offset().x;
+        bounds.origin += self.rail.offset();
         Some(bounds)
     }
 
@@ -881,6 +888,12 @@ impl Render for Dock {
         if self.hover.is_some() && !window.is_window_hovered() {
             self.leave_hover(cx);
         }
+        let layout = super::stage::layout(&self.store, window, cx);
+        let edge = layout.dock_edge;
+        let vertical = edge.vertical();
+        let bottom = edge == crate::stage::Edge::Bottom;
+        let flush = layout.dock == crate::stage::Dock::Flush;
+        let plank = layout.dock != crate::stage::Dock::Islands;
         let now = Instant::now();
         let (wave, animating) = self.motion.sample(now);
         let zoom = self.motion.enabled && cx.global::<ThemeGlobal>().dock.zoom;
@@ -1067,7 +1080,7 @@ impl Render for Dock {
                                 .get(index)
                                 .is_some_and(|app| app.id() == activate.as_ref() && app.windows.len() > 1)
                         {
-                            if event.is_keyboard() {
+                            if !bottom || event.is_keyboard() {
                                 this.open_menu(activate.clone(), slot.origin, window, cx);
                                 return;
                             }
@@ -1214,12 +1227,17 @@ impl Render for Dock {
             .role(Role::Toolbar)
             .aria_label("Dock")
             // The scroll surface has room for the lifted artwork above the shelf.
-            .h(px(t.metrics.dock_height + 24.))
-            .mt(px(-24.))
-            .pt(px(24.))
-            .min_w_0()
-            .overflow_x_scroll()
-            .overflow_y_hidden()
+            .map(|d| {
+                if vertical {
+                    d.flex_col().min_h_0().w(px(t.metrics.dock_height)).overflow_y_scroll().overflow_x_hidden()
+                } else {
+                    d.h(px(t.metrics.dock_height + if bottom { 24. } else { 0. }))
+                        .when(bottom, |d| d.mt(px(-24.)).pt(px(24.)))
+                        .min_w_0()
+                        .overflow_x_scroll()
+                        .overflow_y_hidden()
+                }
+            })
             .flex()
             .items_center()
             .on_hover(cx.listener(|this, hovered, window, cx| {
@@ -1227,8 +1245,8 @@ impl Render for Dock {
                     this.leave_unless_picking(window, cx);
                 }
             }))
-            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
-                if event.pressed_button.is_none() {
+            .on_mouse_move(cx.listener(move |this, event: &gpui::MouseMoveEvent, window, cx| {
+                if bottom && event.pressed_button.is_none() {
                     this.pointer_moved(event.position, window, cx);
                 } else {
                     this.leave_hover(cx);
@@ -1239,18 +1257,35 @@ impl Render for Dock {
             .children(apps);
         let card = self.render_card(window, &t, reveal, cx);
         // The anchored shape touches the bottom edge and rounds only the top corners.
-        let anchored = cx.global::<ThemeGlobal>().dock.anchored;
-        let radius = if anchored { PERCH_DOCK_RADIUS } else { dock_radius(&t) };
+        let anchored = bottom && (plank || cx.global::<ThemeGlobal>().dock.anchored);
+        let radius = if flush {
+            0.
+        } else if anchored {
+            PERCH_DOCK_RADIUS
+        } else {
+            dock_radius(&t)
+        };
         div()
             .id("dock-slab")
             .track_scroll(&self.slab_bounds)
             .relative()
             .flex()
             .items_center()
-            .max_w((window.viewport_size().width - px(24.)).max(px(0.)))
-            .h(px(t.metrics.dock_height))
-            .pl(px(8.))
-            .pr(px(10.))
+            .map(|d| {
+                if vertical {
+                    d.flex_col()
+                        .max_h_full()
+                        .w(px(t.metrics.dock_height))
+                        .py(px(8.))
+                        .when(flush, |d| d.h_full().justify_center())
+                } else {
+                    d.max_w_full()
+                        .h(px(t.metrics.dock_height))
+                        .pl(px(8.))
+                        .pr(px(10.))
+                        .when(flush, |d| d.w_full().justify_center())
+                }
+            })
             .gap(px(2.))
             // A single glass surface for the launcher, apps and desktops.
             .bg(dock_fill(&t))
@@ -1266,11 +1301,9 @@ impl Render for Dock {
             .child(crate::theme::edge_reflex(&t, radius))
             .child(crate::theme::left_reflex(&t, radius))
             .child(launcher)
-            .children(desktops)
-            .child(divider(&t))
+            .when(!vertical, |d| d.children(desktops).child(divider(&t)))
             .when(!entries.is_empty(), |this| this.child(rail))
-            .children(empty)
-            .child(divider(&t))
+            .when(!vertical, |d| d.children(empty).child(divider(&t)))
             .child(super::widgets::icon_button(&t, "dock-controls", glyph::CONTROLS, "Controls", {
                 let store = self.store.clone();
                 move |_, cx| {

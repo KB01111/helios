@@ -80,12 +80,29 @@ The shell keeps its mode, window presentation, telemetry toggle, pinned apps, do
 
 The hub owns workspace projects in SQLite. It imports old GPUI folder pins once and writes an atomic `shell-projects.json` projection whenever the workspace list or effective coding app changes. GPUI reads that file even with the hub closed. Folder drops and unpins go back to the hub on the same-user pipe. When needed, the shell opens the hub first and sends the edit after its handshake. It keeps edits in order and replays unconfirmed edits after reconnecting. The hub acknowledges an edit after SQLite commits it and sends rejections back to the desktop.
 
+## Stage Editor
+
+Right-click the desktop and choose **Edit Desktop**, or press **Ctrl+Shift+E** while the shell has focus.
+Choose a bar (Orpheus, Islands, Sumi or Kairos) and a dock (Islands, Flush or Engawa). Each can use any
+edge. When both occupy the same edge, the bar sits outside the dock. Changes apply immediately. **Done**
+or **Escape** leaves the editor. Drag an unlocked widget to see the snap guides and drop outline.
+
+The display button cycles through connected monitors. **Shared** edits the common layout. Click it to
+copy the current layout into a **This display** override before customizing a monitor. Clicking **This
+display** again discards the override and rejoins Shared. The widget canvas and its margin controls
+belong to the display hosting the main shell. Each override includes a widget layout for when that
+display hosts the shell. GPUI derives the display key from the Windows device name, so reassigning
+display outputs can change which override is used.
+
+For a windowed check, set `HELIOS_SHELL_OPEN=stage-editor` and launch with `--windowed --data-dir <scratch>`.
+Deploy the matching guard alongside the shell for four-edge work-area reservations.
+
 ## Quick Access
 
 GPUI is the way in to what you do every day; only deep settings start the WinUI hub.
 
 - **Palette** (`views/palette.rs`, ranking in `palette.rs`): one field searches open windows, apps, pinned project
-  folders and Helios commands (Control Center, Sound, Mute, All apps, Work / Play / Games, Home, Edit widgets, the
+  folders and Helios commands (Control Center, Sound, Mute, All apps, Work / Play / Games, Home, Edit Desktop, the
   performance readout, Helios mode, Lock, Turn off display, Windows Settings, and Helios settings, which is the one
   command that opens the hub). Once you type it also searches recent files (the newest 40 shortcuts in
   `shell:Recent`, read on a worker each time it opens) and about 60 Windows Settings pages by name and synonym
@@ -388,10 +405,10 @@ throw-away PC; CI runs it on its runner and uploads `takeover-recovery`. It refu
 
 ### Secondary displays
 
-The full-screen desktop opens one more window per non-primary display (`displays.rs`). The window shows only the
-wallpaper, is never activated, and is pinned to the bottom of the z-order. It follows `observe_displays`: a display
-that appears gets a window, and one that is removed or changes bounds loses it. The bar and the dock stay on the
-primary display.
+The full-screen desktop opens a wallpaper window with its own bar and dock per non-primary display
+(`displays.rs`). It opens without focus at the bottom of the z-order. Display notifications recreate
+windows when bounds change and close them on disconnect. **Edit Desktop** on a secondary display
+opens the main editor with that display selected.
 
 ## Tiling
 
@@ -538,8 +555,8 @@ palette and Quick Access hand off to Windows-owned surfaces rather than imitatin
 - **Dock:** the launcher end of the glass takes a light accent tint from the bar palette. Up to three marks indicate open windows. A longer first mark identifies the foreground app. The 52 px targets touch edge to edge and stay put as the artwork lifts up to 5 px and grows from 34 to 41 px. Pointer tracking takes 78 ms independently of the 160 ms lift. Turning off dock zoom or Windows animation effects keeps a static highlight. With an app focused, use the arrows or Home and End to navigate, Enter to activate and Shift+F10 for its menu. The row scrolls to reveal the selected app.
 - **Work** starts new profiles with the desktop shortcuts hidden and two single-row cards, Projects and System. The Helios menu's **Show desktop shortcuts** restores the grid, including its Quick Access, All apps and sort controls. Hiding or sorting shortcuts keeps the pins in their saved order. This choice applies only to the Work desktop. Workspace items remain visible. Profiles without `hideWorkShortcuts` keep their grid and saved layout.
 - **All apps** opens from the dock's Helios mark or Ctrl+Space, even with both shortcuts and widgets hidden. Type to filter, move with the arrows and press Enter to launch. Escape returns focus to the previous control or the dock mark if it disappeared.
-- **Widgets** use 140 px cells with 10 px gaps at normal text size with stock geometry. Enlarged text and custom dimensions keep their theme geometry. The Helios menu offers **Hide widgets**, **Show widgets** and **Edit widgets**. Edit and Home both restore the column.
+- **Widgets** use 140 px cells with 10 px gaps at normal text size with stock geometry. Enlarged text and custom dimensions keep their theme geometry. The Helios menu offers **Hide widgets**, **Show widgets** and **Edit Desktop**. Edit and Home both restore the column.
 - **Auto** packs widgets against the upper-right corner below the bar. It compares horizontal, vertical and compact placements, prioritizing locked widgets, then visible count, then proximity to the corner. In Edit, click Auto to restore manual positions or drag an unlocked widget to switch to Manual. Click Manual to re-enable Auto. Saved Auto and Manual choices survive restart.
 - **Widget actions** include toggling the clock to a Monday-first calendar and switching System between current meters and the last 30 readings. Edit exposes position lock, resize and hide alongside drag and drop. Dimmed additions need more free space.
-- **Dock clearance:** everything above the dock reserves `dockHeight + dockBottomMargin + dockClearance` (60 + 24 + 28 px), so no card or tile is ever drawn behind it. The grid scrolls inside that space; widgets that do not fit wait off the canvas (Edit mode names them) until there is room.
+- **Dock clearance** follows the chosen edge. The canvas reserves the dock height and clearance, plus the theme margin for Islands. The grid scrolls inside that space. Widgets that do not fit wait off the canvas until there is room.
 - **Scaling:** all sizes are logical pixels, which GPUI scales by the monitor's DPI.

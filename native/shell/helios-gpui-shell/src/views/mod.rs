@@ -10,8 +10,9 @@ mod cards;
 mod code_setup;
 mod control_center;
 mod desktop;
-mod dock;
+pub(crate) mod dock;
 mod edge_dock;
+pub(crate) mod stage;
 pub use edge_dock::watch_edge;
 mod dock_preview;
 mod files;
@@ -25,9 +26,9 @@ mod plugin_surface;
 mod space;
 pub(crate) mod switcher;
 mod telemetry;
-mod top_bar;
+pub(crate) mod top_bar;
 mod tray;
-mod widgets;
+pub(crate) mod widgets;
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -312,6 +313,7 @@ pub struct HomeView {
     store: Entity<Store>,
     focus: FocusHandle,
     wallpaper: Entity<Wallpaper>,
+    stage_open: bool,
     top_bar: Entity<top_bar::TopBar>,
     grid: Entity<apps::AppGrid>,
     files: Option<Entity<files::Files>>,
@@ -415,6 +417,19 @@ impl HomeView {
                     }
                     cx.notify();
                 }
+                StoreEvent::Widgets => {
+                    let editing = this.store.read(cx).editing_widgets;
+                    if editing != this.stage_open {
+                        this.stage_open = editing;
+                        if editing {
+                            window.focus(&this.focus, cx);
+                        } else if !this.store.read(cx).palette_open && this.store.read(cx).drawer.is_none() {
+                            let launcher = this.dock.read(cx).launcher_focus.clone();
+                            window.focus(&launcher, cx);
+                        }
+                    }
+                    cx.notify()
+                }
                 StoreEvent::WidgetVisibility => cx.notify(),
                 StoreEvent::Windowed => {
                     // The island sits in the bar only while the desktop fills the screen.
@@ -459,6 +474,7 @@ impl HomeView {
             swipe: None,
             wallpaper: cx.new(|cx| Wallpaper::new(store.clone(), cx)),
             osd: cx.new(|cx| osd::VolumeOsd::new(store.clone(), window, cx)),
+            stage_open: false,
             top_bar: cx.new(|cx| top_bar::TopBar::new(store.clone(), window, cx)),
             widgets: cx.new(|cx| desktop::DesktopCanvas::new(store.clone(), window, cx)),
             dock,
@@ -487,17 +503,34 @@ impl Render for HomeView {
         let viewport = window.viewport_size();
         // The widget canvas takes whole cells of the right-hand column and of the height left between the top bar
         // and the dock; the store keeps its size so layout edits are checked against what is on screen.
-        let body_top = m.top_bar_height + m.margin_top;
+        let id = stage::display_key(window, cx);
+        if self.store.read(cx).stage_display != id {
+            self.store.update(cx, |s, cx| {
+                s.stage_display = id;
+                s.apply_takeover(window.scale_factor(), cx);
+                s.stage_target = None;
+                cx.emit(StoreEvent::Widgets);
+            });
+        }
+        let layout = stage::layout(&self.store, window, cx);
+        let editing = self.store.read(cx).editing_widgets;
+        let (_, bounds) = layout.bounds(&m);
+        let pad = f32::from(layout.margin);
+        let inner_width = f32::from(viewport.width) - bounds.left - bounds.right - 2. * pad;
+        let body_top = bounds.top + m.margin_top + 2. * pad;
         let widget_lift = (m.margin_top - desktop::EDGE).max(0.);
-        let body_height = f32::from(viewport.height) - body_top + widget_lift - m.dock_reserve();
-        let cells = desktop::canvas_cells(&t, desktop::canvas_budget(&t, f32::from(viewport.width)), body_height);
+        let body_height = f32::from(viewport.height) - body_top + widget_lift - bounds.bottom;
+        let cells = desktop::canvas_cells(&t, desktop::canvas_budget(&t, inner_width), body_height);
         if self.store.read(cx).widget_canvas != cells {
-            self.store.update(cx, |store, _| store.widget_canvas = cells);
+            self.store.update(cx, |store, cx| {
+                store.widget_canvas = cells;
+                cx.emit(StoreEvent::Widgets)
+            });
         }
         let canvas_width = desktop::canvas_width(&t, cells.0);
         let collapsed = self.store.read(cx).widgets_collapsed;
         let show_grid = self.store.read(cx).show_grid();
-        let available = f32::from(viewport.width)
+        let available = inner_width
             - m.margin_x
             - if collapsed { m.margin_x } else { m.margin_x.min(desktop::EDGE) + canvas_width + 32. };
         let places = places::layout(available, body_height - widget_lift, self.store.read(cx).state.hide_places);
@@ -543,6 +576,19 @@ impl Render for HomeView {
             }))
             .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
+                if menu_closed
+                    && !drawer_open
+                    && !palette_open
+                    && key.key.eq_ignore_ascii_case("e")
+                    && key.modifiers.control
+                    && key.modifiers.shift
+                    && !key.modifiers.alt
+                    && !key.modifiers.platform
+                {
+                    this.store.update(cx, |s, cx| s.set_editing_widgets(!s.editing_widgets, cx));
+                    cx.stop_propagation();
+                    return;
+                }
                 if menu_closed && !drawer_open && !palette_open && key.key == "f10" && key.modifiers.shift {
                     this.open_desktop_menu(places::Page::Desktop, point(px(width / 2.), px(height / 2.)), window, cx);
                     cx.stop_propagation();
@@ -607,10 +653,10 @@ impl Render for HomeView {
             .child(
                 div()
                     .absolute()
-                    .top(px(m.top_bar_height))
-                    .bottom(px(m.dock_reserve()))
-                    .left_0()
-                    .right_0()
+                    .top(px(bounds.top + pad))
+                    .bottom(px(bounds.bottom + pad))
+                    .left(px(bounds.left + pad))
+                    .right(px(bounds.right + pad))
                     .flex()
                     .flex_col()
                     .pl(px(m.margin_x))
@@ -637,8 +683,11 @@ impl Render for HomeView {
                                     .min_h_0()
                                     .flex()
                                     .flex_col()
-                                    .when_some(self.files.clone(), |column, files| column.child(files))
-                                    .when(self.files.is_none(), |column| {
+                                    .when(editing, |column| column.child(self.editor(&t, cx)))
+                                    .when_some(self.files.clone().filter(|_| !editing), |column, files| {
+                                        column.child(files)
+                                    })
+                                    .when(!editing && self.files.is_none(), |column| {
                                         column
                                             .when_some(places, |column, labels| {
                                                 column.child(self.places(&t, labels, cx))
@@ -667,27 +716,7 @@ impl Render for HomeView {
                             }),
                     ),
             )
-            .child(
-                // Reserve the full strip, including the offset above the island.
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(m.top_bar_height))
-                    .child(AnyView::from(self.top_bar.clone()).cached(StyleRefinement::default().size_full())),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom(px(m.dock_bottom_margin))
-                    .h(px(m.dock_height))
-                    .flex()
-                    .justify_center()
-                    .child(self.dock.clone()),
-            )
+            .children(stage::surfaces(layout, &t, &self.top_bar, &self.dock))
             .child(
                 // The volume OSD floats just above the dock.
                 div()

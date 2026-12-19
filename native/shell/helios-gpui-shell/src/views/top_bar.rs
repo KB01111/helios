@@ -152,11 +152,10 @@ impl TopBar {
                         cx.notify();
                     }
                 }
-                StoreEvent::Windowed | StoreEvent::Telemetry | StoreEvent::Hub => cx.notify(),
+                StoreEvent::Widgets | StoreEvent::Windowed | StoreEvent::Telemetry | StoreEvent::Hub => cx.notify(),
                 StoreEvent::Takeover
                 | StoreEvent::Workspace
                 | StoreEvent::WorkspaceAvailability
-                | StoreEvent::Widgets
                 | StoreEvent::WidgetVisibility
                 | StoreEvent::ShortcutVisibility
                     if this.menu.is_some() =>
@@ -239,10 +238,18 @@ impl TopBar {
             self.store.update(cx, |store, cx| store.refresh_windows_now(cx));
             self.window_snapshot = self.store.read(cx).windows().to_vec();
         }
-        let at = bar_menu_anchor(kind, &t.metrics, window.viewport_size().width);
+        let edge = super::stage::layout(&self.store, window, cx).bar_edge;
+        let mut at = bar_menu_anchor(kind, &t.metrics, window.viewport_size().width);
+        if edge.vertical() {
+            at = window.mouse_position();
+        }
+        if edge == crate::stage::Edge::Bottom {
+            at.y = window.viewport_size().height - at.y;
+        }
         // Remember the app before the popup itself becomes foreground.
         self.menu_origin = foreground();
-        self.menu = Some((MenuState::popup(at, cx), kind));
+        let menu = MenuState::popup(at, cx);
+        self.menu = Some((if edge == crate::stage::Edge::Bottom { menu.above() } else { menu }, kind));
         cx.notify();
     }
 
@@ -254,8 +261,9 @@ impl TopBar {
         if moving {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
         }
+        let monochrome = super::stage::layout(&self.store, window, cx).bar == crate::stage::Bar::Sumi;
         let indicator = div()
-            .bg(hsla(t.color.accent_bright))
+            .bg(hsla(if monochrome { t.color.text_primary } else { t.color.accent_bright }))
             .rounded(px(1.))
             .ml(px((SEGMENT_WIDTH - 22.) / 2.))
             .absolute()
@@ -543,7 +551,7 @@ impl TopBar {
                     MenuItem::new(if collapsed { "Show widgets" } else { "Hide widgets" }, move |_, cx| {
                         widgets.update(cx, |store, cx| store.collapse_widgets(!collapsed, cx));
                     }),
-                    MenuItem::new(if editing { "Done editing widgets" } else { "Edit widgets" }, move |_, cx| {
+                    MenuItem::new(if editing { "Done editing" } else { "Edit Desktop" }, move |_, cx| {
                         edit.update(cx, |store, cx| {
                             if !editing && let Some(hwnd) = store.hwnd {
                                 win32::bring_forward(hwnd);
@@ -675,12 +683,89 @@ impl TopBar {
 impl Render for TopBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = floating_theme(cx);
+        use crate::stage::{Bar, Edge};
+        let layout = super::stage::layout(&self.store, window, cx);
+        let style = layout.bar;
+        let glass = crate::theme::plane(&t, hsla(t.color.glass_base), 0.84);
+        let rail = if style == Bar::Sumi && t.color.catchlight.alpha() != 0. {
+            gpui::rgb(if hsla(t.color.text_primary).l >= 0.5 { 0x171717 } else { 0xf4f4f4 }).into()
+        } else {
+            glass
+        };
+        let pill = || {
+            div()
+                .flex()
+                .items_center()
+                .rounded(px(18.))
+                .px(px(8.))
+                .bg(glass)
+                .border_1()
+                .border_color(hsla(t.color.hairline))
+        };
+        let perch = layout.bar_edge == Edge::Top
+            && window.display(cx).map(|d| d.id()) == cx.primary_display().map(|d| d.id())
+            && pixelperch::active(cx).is_some();
+        if layout.bar_edge.vertical() {
+            let time = clock::format_hhmm(self.now);
+            let clock = div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .text_color(hsla(t.color.text_primary))
+                .children(time.split(':').map(|s| div().child(s.to_owned())));
+            let stack = div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(8.))
+                .py(px(8.))
+                .when(style != Bar::Sumi, |d| d.bg(glass).rounded(px(20.)))
+                .when(style != Bar::Kairos, |d| {
+                    d.child(self.bar_button(&t, "helios-menu", "Helios", BarMenu::Helios, cx).child(icon(
+                        glyph::LOGO,
+                        19.,
+                        hsla(t.color.text_primary),
+                    )))
+                    .child(
+                        self.bar_button(&t, "bar-windows", "Open windows", BarMenu::Windows, cx).child(icon(
+                            glyph::TILING,
+                            16.,
+                            hsla(t.color.text_primary),
+                        )),
+                    )
+                })
+                .child(clock)
+                .when(style != Bar::Kairos, |d| {
+                    d.child(self.bar_button(&t, "power", "Power", BarMenu::Power, cx).child(icon(
+                        glyph::POWER,
+                        17.,
+                        hsla(t.color.text_primary),
+                    )))
+                });
+            return div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(style == Bar::Sumi, |d| d.bg(rail))
+                .child(stack)
+                .into_any_element();
+        }
+        if style == Bar::Kairos {
+            return div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(!perch, |d| d.child(pill().child(self.clock(cx).into_any_element())))
+                .into_any_element();
+        }
         let telemetry_visible = self.store.read(cx).state.telemetry_visible;
         let notice = self.store.read(cx).notice.clone();
         let helios = self.bar_button(&t, "helios-menu", "Helios", BarMenu::Helios, cx).child(icon(
             glyph::LOGO,
             19.,
-            hsla(t.color.accent_bright),
+            hsla(if style == Bar::Sumi { t.color.text_primary } else { t.color.accent_bright }),
         ));
         let power = self.bar_button(&t, "power", "Power", BarMenu::Power, cx).child(icon(
             glyph::POWER,
@@ -738,7 +823,7 @@ impl Render for TopBar {
             .child(status)
             .child(divider())
             .child(power);
-        let look = pixelperch::active(cx);
+        let look = if perch { pixelperch::active(cx) } else { None };
         let center_width = look.as_ref().map_or(300., |look| pixelperch::island_room(&look.island));
         let wing = (f32::from(window.viewport_size().width) - center_width) / 2. - t.metrics.margin_x;
         let tools = bar_tools(wing, t.type_scale.label);
@@ -785,7 +870,7 @@ impl Render for TopBar {
             .when(tools.search, |s| s.child(search));
         // A live island owns the center. Otherwise group the clock with the
         // system controls on wide screens and give it its own slot on compact ones.
-        let clock_right = look.is_none() && wing >= 600. && !telemetry_visible;
+        let clock_right = style != Bar::Islands && look.is_none() && wing >= 600. && !telemetry_visible;
         let center = match look {
             Some(look) => div().flex_none().w(px(pixelperch::island_room(&look.island))),
             None if clock_right => div(),
@@ -799,16 +884,20 @@ impl Render for TopBar {
             .size_full()
             .px(px(t.metrics.margin_x))
             .flex()
-            .bg(crate::theme::plane(&t, hsla(t.color.glass_base), 0.84))
-            .border_b_1()
+            .when(style != Bar::Islands, |d| d.bg(rail).border_b_1())
             .border_color(hsla(t.color.hairline))
             .items_center()
-            .child(div().flex_1().min_w_0().flex().child(left))
-            .child(center)
+            .child(div().flex_1().min_w_0().flex().child(if style == Bar::Islands { pill().child(left) } else { left }))
+            .child(if style == Bar::Islands && !perch { pill().child(center) } else { center })
             // Both wings share the space beside the centre equally and may shrink, so the island stays centred; a
             // right wing that is too wide for its half clips (its far edge stays put) instead of pushing the centre
             // aside or running into it.
-            .child(div().flex_1().min_w_0().overflow_hidden().flex().justify_end().child(right))
+            .child(div().flex_1().min_w_0().overflow_hidden().flex().justify_end().child(if style == Bar::Islands {
+                pill().child(right)
+            } else {
+                right
+            }))
+            .into_any_element()
     }
 }
 

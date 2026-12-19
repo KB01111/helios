@@ -49,8 +49,9 @@ pub const RECORD_FILE_NAME: &str = "taskbar-guard.json";
 pub const RECOVERED_FILE_NAME: &str = "taskbar-recovered.json";
 
 /// Match the rendered strip in physical pixels, excluding the desktop's widget margin.
-pub fn reserve(metrics: &helios_theme::Metrics, scale: f32) -> (i32, i32) {
-    ((metrics.top_bar_height * scale).round() as i32, 0)
+pub fn reserve(metrics: &helios_theme::Metrics, scale: f32, layout: crate::stage::Layout) -> [i32; 4] {
+    let (b, _) = layout.bounds(metrics);
+    [b.top, b.bottom, b.left, b.right].map(|v| (v * scale).round() as i32)
 }
 
 /// Where the takeover is, as the shell shows it.
@@ -208,7 +209,7 @@ pub struct Takeover {
     pub guard_pid: u32,
     release: Arc<Event>,
     peek: Arc<Event>,
-    reserve: (i32, i32),
+    reserve: [i32; 4],
 }
 
 static GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -217,7 +218,7 @@ impl Takeover {
     /// Starts a guard and a watcher thread that reports its ack and its exit as `(generation, event)`.
     pub fn start(
         data_dir: &Path,
-        reserve: (i32, i32),
+        reserve: [i32; 4],
         events: UnboundedSender<(u64, GuardEvent)>,
     ) -> std::io::Result<Self> {
         let guard = guard_path()?;
@@ -253,7 +254,7 @@ impl Takeover {
                 .arg("--record")
                 .arg(data_dir.join(RECORD_FILE_NAME))
                 .arg("--reserve")
-                .arg(format!("{},{}", reserve.0, reserve.1))
+                .arg(format!("{},{},{},{}", reserve[0], reserve[1], reserve[2], reserve[3]))
                 .arg("--release")
                 .arg(&release_name)
                 .arg("--ack")
@@ -268,7 +269,7 @@ impl Takeover {
         Ok(Self { generation, guard_pid, release, peek, reserve })
     }
 
-    pub fn reserve(&self) -> (i32, i32) {
+    pub fn reserve(&self) -> [i32; 4] {
         self.reserve
     }
 
@@ -354,10 +355,10 @@ mod tests {
         let mut metrics = helios_theme::Theme::default().metrics;
         metrics.top_bar_height = 34.;
         for (scale, top) in [(1.0, 34), (1.25, 43), (1.5, 51), (2.0, 68)] {
-            assert_eq!(reserve(&metrics, scale), (top, 0));
+            assert_eq!(reserve(&metrics, scale, Default::default()), [top, 0, 0, 0]);
         }
         metrics.top_bar_height = 42.;
-        assert_eq!(reserve(&metrics, 1.5), (63, 0));
+        assert_eq!(reserve(&metrics, 1.5, Default::default()), [63, 0, 0, 0]);
     }
 
     #[test]

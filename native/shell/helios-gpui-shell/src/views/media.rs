@@ -39,7 +39,7 @@ impl MediaCard {
                     if should_tick(
                         state.widgets_collapsed,
                         state.editing_widgets,
-                        state.state.widgets.get(WidgetKind::Media).is_some_and(|w| !w.hidden),
+                        state.widgets().get(WidgetKind::Media).is_some_and(|w| !w.hidden),
                         state.now_playing.as_ref().is_some_and(|playing| playing.playing && playing.timeline.is_some()),
                         visible,
                     ) {
@@ -221,7 +221,7 @@ impl Render for MediaCard {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let store = self.store.read(cx);
-        let large = store.state.widgets.get(WidgetKind::Media).is_some_and(|w| w.size == Footprint::Large);
+        let large = store.widgets().get(WidgetKind::Media).is_some_and(|w| w.size == Footprint::Large);
         let playing = store.now_playing.clone();
         let player = playing.as_ref().map(|p| store.player_name(&p.app_id));
 

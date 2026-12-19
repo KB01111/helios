@@ -31,13 +31,11 @@ use crate::wallpaper::WallpaperSource;
 use crate::widget_grid::{Footprint, Slot, WidgetKind};
 use crate::win32;
 
-/// Height reserved for the editing strip so entering Edit never reflows the canvas.
+/// Height of the Stage Editor toolbar.
 pub const HEADER: f32 = 28.;
 /// Leave just enough room for the contact shadow at the edge. The widget canvas and the app grid share it, so they
 /// keep the same distance from the screen edge when the widgets are showing.
 pub const EDGE: f32 = 6.;
-/// Space between the strip and the grid.
-pub const HEADER_GAP: f32 = 8.;
 
 /// The cell a widget of `span` (columns, rows) would be dropped into when the pointer is `x`, `y` from the grid's
 /// top-left: clamped so the widget stays inside the grid, and `None` outside it (the strip below the grid included).
@@ -62,8 +60,7 @@ pub fn canvas_budget(t: &Theme, viewport_width: f32) -> f32 {
 pub fn canvas_cells(t: &Theme, width: f32, height: f32) -> (u8, u8) {
     let m = &t.metrics;
     let columns = m.widget_columns(width);
-    let rows =
-        ((height - HEADER - HEADER_GAP + m.card_gap) / (m.widget_cell + m.card_gap)).floor().clamp(1., 12.) as u8;
+    let rows = ((height + m.card_gap) / (m.widget_cell + m.card_gap)).floor().clamp(1., 12.) as u8;
     (columns, rows)
 }
 
@@ -109,11 +106,7 @@ impl Render for DragGhost {
 /// Context menu items for right-clicking empty desktop space (shown whether widgets are visible or hidden).
 pub(super) fn desktop_menu_items(store: &Entity<Store>, cx: &App) -> Vec<MenuItem> {
     let s = store.read(cx);
-    let (editing, collapsed, wallpaper) = (s.editing_widgets, s.widgets_collapsed, s.state.wallpaper);
-    let edit_store = store.clone();
-    let edit_item = MenuItem::new(if editing { "Done editing" } else { "Edit widgets" }, move |_, cx| {
-        edit_store.update(cx, |store, cx| store.set_editing_widgets(!editing, cx));
-    });
+    let (collapsed, wallpaper) = (s.widgets_collapsed, s.state.wallpaper);
     let wallpapers = [
         (WallpaperSource::Space, "Use Deep space (OLED)"),
         (WallpaperSource::Aurora, "Use Aurora (OLED)"),
@@ -142,7 +135,6 @@ pub(super) fn desktop_menu_items(store: &Entity<Store>, cx: &App) -> Vec<MenuIte
             show_store.update(cx, |store, cx| store.collapse_widgets(false, cx));
         }));
     }
-    items.push(edit_item);
     items.extend(wallpapers);
     items.extend(theme_items);
     items.extend(add_widget_items(store, cx));
@@ -151,7 +143,7 @@ pub(super) fn desktop_menu_items(store: &Entity<Store>, cx: &App) -> Vec<MenuIte
 
 fn add_widget_items(store: &Entity<Store>, cx: &App) -> Vec<MenuItem> {
     let s = store.read(cx);
-    let layout = &s.state.widgets;
+    let layout = s.widgets();
     let (columns, rows) = s.widget_canvas;
     layout
         .hidden()
@@ -232,13 +224,13 @@ impl DesktopCanvas {
         let editing = store.read(cx).editing_widgets;
         let edit_item = {
             let store = store.clone();
-            MenuItem::new(if editing { "Done editing" } else { "Edit widgets" }, move |_, cx| {
+            MenuItem::new(if editing { "Done editing" } else { "Edit Desktop" }, move |_, cx| {
                 store.update(cx, |store, cx| store.set_editing_widgets(!editing, cx));
             })
         };
         let (layout, (columns, rows)) = {
             let store = store.read(cx);
-            (store.state.widgets.clone(), store.widget_canvas)
+            (store.widgets().clone(), store.widget_canvas)
         };
         let current = layout.get(kind).map(|w| w.size).unwrap_or(kind.default_footprint());
         let pinned = layout.get(kind).is_some_and(|w| w.pinned);
@@ -280,7 +272,7 @@ impl DesktopCanvas {
         let step = t.metrics.widget_cell + t.metrics.card_gap;
         let (columns, rows) = self.store.read(cx).widget_canvas;
         let dragged = event.drag(cx).clone();
-        // The listener sits on the canvas, whose first child is the grid (the header is laid out below it), so the
+        // The listener sits on the canvas, whose first child is the grid, so the
         // canvas origin is the grid's top-left.
         let x = f32::from(event.event.position.x - event.bounds.origin.x);
         let y = f32::from(event.event.position.y - event.bounds.origin.y);
@@ -301,8 +293,13 @@ impl DesktopCanvas {
         cx.notify();
     }
 
-    fn header(&self, t: &Theme, automatic: bool, cx: &Context<Self>) -> impl IntoElement {
-        let store = self.store.clone();
+    pub(super) fn toolbar(
+        owner: Entity<Self>,
+        store: Entity<Store>,
+        t: &Theme,
+        automatic: bool,
+        local: bool,
+    ) -> impl IntoElement + use<> {
         let done = {
             let store = store.clone();
             active_pill(t)
@@ -322,7 +319,7 @@ impl DesktopCanvas {
                 .on_click(move |_, _, cx| store.update(cx, |store, cx| store.set_editing_widgets(false, cx)))
                 .child("Done")
         };
-        let mode_store = self.store.clone();
+        let mode_store = store.clone();
         let arrange = chip(t)
             .id("widget-arrangement")
             .role(Role::Button)
@@ -342,7 +339,6 @@ impl DesktopCanvas {
                 })
             })
             .child(if automatic { "Auto" } else { "Manual" });
-        let owner = cx.entity();
         let add = chip(t)
             .id("widget-edit-chips")
             .role(Role::Button)
@@ -353,8 +349,8 @@ impl DesktopCanvas {
             .hover(chip_hover(t))
             .on_click(move |event, window, cx| {
                 owner.update(cx, |this, cx| {
-                    let at = event.position() - gpui::point(px(0.), px(HEADER + 4.));
-                    this.menu = Some((MenuState::open(at, window, cx).above(), None));
+                    let at = event.position();
+                    this.menu = Some((MenuState::open(at, window, cx), None));
                     cx.notify();
                 })
             })
@@ -366,8 +362,7 @@ impl DesktopCanvas {
             .items_center()
             .justify_between()
             .gap(px(8.))
-            .child(arrange)
-            .child(add)
+            .when(local, |d| d.child(arrange).child(add))
             .child(div().flex_none().child(done))
     }
 }
@@ -404,7 +399,7 @@ impl Render for DesktopCanvas {
         let m = t.metrics.clone();
         let (editing, (columns, rows), layout) = {
             let store = self.store.read(cx);
-            (store.editing_widgets, store.widget_canvas, store.state.widgets.clone())
+            (store.editing_widgets, store.widget_canvas, store.widgets().clone())
         };
         let mut layout = layout;
         if !editing
@@ -571,14 +566,12 @@ impl Render for DesktopCanvas {
             })
         });
 
-        let header = editing.then(|| self.header(&t, layout.automatic(), cx));
         let _ = window;
         div()
             .id("widget-canvas")
             .size_full()
             .flex()
             .flex_col()
-            .gap(px(HEADER_GAP))
             .on_drag_move(cx.listener(|this, event: &DragMoveEvent<DraggedWidget>, _, cx| this.drag_moved(event, cx)))
             .on_drop(cx.listener(|this, dragged: &DraggedWidget, _, cx| this.dropped(dragged, cx)))
             .child(
@@ -605,9 +598,13 @@ impl Render for DesktopCanvas {
                         ))
                     })
                     .children(widgets)
+                    .when_some(self.drop_cell.filter(|_| editing && cx.has_active_drag()), |d, (_, x, y)| {
+                        let line = || div().absolute().bg(hsla(t.color.accent_bright));
+                        d.child(line().left(px(f32::from(x) * step)).w(px(1.)).h_full())
+                            .child(line().top(px(f32::from(y) * step)).h(px(1.)).w_full())
+                    })
                     .children(ghost),
             )
-            .children(header)
             .children(menu)
     }
 }
@@ -672,8 +669,7 @@ impl ClockWidget {
 impl Render for ClockWidget {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
-        let medium =
-            self.store.read(cx).state.widgets.get(WidgetKind::Clock).is_some_and(|w| w.size == Footprint::Medium);
+        let medium = self.store.read(cx).widgets().get(WidgetKind::Clock).is_some_and(|w| w.size == Footprint::Medium);
         let clock_size = if medium { t.type_scale.clock } else { t.type_scale.clock.min(29.) };
         let time = mono(&t)
             .text_size(px(clock_size))
@@ -997,7 +993,7 @@ impl Render for QuickLaunchWidget {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let large =
-            self.store.read(cx).state.widgets.get(WidgetKind::QuickLaunch).is_none_or(|w| w.size == Footprint::Large);
+            self.store.read(cx).widgets().get(WidgetKind::QuickLaunch).is_none_or(|w| w.size == Footprint::Large);
         let play = self.store.read(cx).state.mode != ShellMode::Work;
         let count = if large && !play { 12 } else { 4 };
         let mut apps = self.store.read(cx).quick_launch_apps(count);
@@ -1134,7 +1130,7 @@ mod tests {
     fn outside_the_grid_or_in_the_strip_below_it_is_no_target() {
         assert_eq!(drop_cell(-1., 10., STEP, GAP, GRID, (1, 1)), None);
         assert_eq!(drop_cell(10., -1., STEP, GAP, GRID, (1, 1)), None);
-        // The header strip starts where the last row's cells end.
+        // The grid ends immediately after the last row.
         assert_eq!(drop_cell(10., 590., STEP, GAP, GRID, (1, 1)), None);
         assert_eq!(drop_cell(10., 620., STEP, GAP, GRID, (1, 1)), None);
     }

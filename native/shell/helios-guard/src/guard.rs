@@ -34,8 +34,8 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::Shell::{
-    ABE_BOTTOM, ABE_TOP, ABM_GETSTATE, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, ABM_SETSTATE, ABN_POSCHANGED,
-    APPBARDATA, SHAppBarMessage,
+    ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETSTATE, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS,
+    ABM_SETSTATE, ABN_POSCHANGED, APPBARDATA, SHAppBarMessage,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EVENT_OBJECT_SHOW, FindWindowExW,
@@ -599,7 +599,11 @@ impl Guard {
                 },
             };
             let bar = &mut self.bars[index];
-            let thickness = proposed[3] - proposed[1];
+            let thickness = if matches!(edge, Edge::Left | Edge::Right) {
+                proposed[2] - proposed[0]
+            } else {
+                proposed[3] - proposed[1]
+            };
             let mut data = appbar_data(bar.window, edge, proposed);
             // SAFETY: a registered app bar's data, read and written by the shell.
             unsafe {
@@ -1332,6 +1336,8 @@ fn appbar_data(window: HWND, edge: Edge, area: Rect) -> APPBARDATA {
         hWnd: window,
         uEdge: match edge {
             Edge::Top => ABE_TOP,
+            Edge::Left => ABE_LEFT,
+            Edge::Right => ABE_RIGHT,
             Edge::Bottom => ABE_BOTTOM,
         },
         rc: win_rect(area),
