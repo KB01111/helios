@@ -35,7 +35,11 @@ impl Palette {
             let active = id == current;
             let accent = hsla(t.color.accent);
             let keyboard_id = id.clone();
-            let accepting = self.overview.held.is_none() || (can_move && !active);
+            let accepting = self
+                .overview
+                .held
+                .as_ref()
+                .is_none_or(|source| can_move && !active && store.tiler_available() && !source.minimized);
             strip = strip.child(
                 div()
                     .id(("space", i))
