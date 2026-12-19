@@ -151,7 +151,13 @@ pub fn net_octets() -> u64 {
         return 0;
     }
     let total = unsafe {
-        let t = &*table;
+        let t = match table.as_ref() {
+            Some(t) => t,
+            None => {
+                FreeMibTable(table as *const c_void);
+                return 0;
+            }
+        };
         std::slice::from_raw_parts(t.Table.as_ptr(), t.NumEntries as usize)
             .iter()
             .filter(|r| {
