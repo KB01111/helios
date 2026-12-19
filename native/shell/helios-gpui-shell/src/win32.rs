@@ -771,11 +771,13 @@ pub fn desktop_occluded(shell: HWND) -> bool {
     let rect = |r: RECT| (r.left, r.top, r.right, r.bottom);
     // SAFETY: plain window queries; a stale or null handle only makes them fail.
     unsafe {
-        let minimized = IsIconic(shell).as_bool();
+        if IsIconic(shell).as_bool() {
+            return true;
+        }
         let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         let monitor = MonitorFromWindow(shell, MONITOR_DEFAULTTONEAREST);
         if !GetMonitorInfoW(monitor, &mut info).as_bool() {
-            return minimized;
+            return false;
         }
         let foreground = GetForegroundWindow();
         let mut window = RECT::default();
@@ -793,7 +795,7 @@ pub fn desktop_occluded(shell: HWND) -> bool {
             other && IsZoomed(foreground).as_bool(),
             rect(info.rcMonitor),
             rect(info.rcWork),
-            minimized,
+            false,
         )
     }
 }
