@@ -35,7 +35,7 @@ pub struct SecondaryDesktops {
 impl gpui::Global for SecondaryDesktops {}
 
 /// Starts following the displays. Call once, after the main window is open.
-pub fn start(store: &Entity<Store>, cx: &mut App) {
+pub fn start(store: &Entity<Store>, main_window: AnyWindowHandle, cx: &mut App) {
     let displays = cx.observe_displays({
         let store = store.clone();
         move |_, cx| {
@@ -49,20 +49,20 @@ pub fn start(store: &Entity<Store>, cx: &mut App) {
                 }
                 cx.emit(StoreEvent::Widgets);
             });
-            sync(&store, cx)
+            sync(&store, main_window, cx)
         }
     });
-    let windowed = cx.subscribe(store, |store, event, cx| {
+    let windowed = cx.subscribe(store, move |store, event, cx| {
         if *event == StoreEvent::Windowed {
-            sync(&store, cx);
+            sync(&store, main_window, cx);
         }
     });
     cx.set_global(SecondaryDesktops { windows: HashMap::new(), _subscriptions: vec![displays, windowed] });
-    sync(store, cx);
+    sync(store, main_window, cx);
 }
 
 /// Opens, moves and closes secondary windows to match the displays now connected.
-pub fn sync(store: &Entity<Store>, cx: &mut App) {
+fn sync(store: &Entity<Store>, main_window: AnyWindowHandle, cx: &mut App) {
     let desktop = !store.read(cx).state.windowed;
     // The full shell belongs on the primary display: when Windows makes another one primary, follow it. The secondary
     // windows below then swap places with it.
@@ -110,7 +110,7 @@ pub fn sync(store: &Entity<Store>, cx: &mut App) {
                 crate::win32::style_shell_window_only(hwnd, true);
                 crate::zorder::pin_to_bottom(hwnd);
             }
-            cx.new(|cx| SecondaryDesktop::new(store, window, cx))
+            cx.new(|cx| SecondaryDesktop::new(store, main_window, window, cx))
         });
         match opened {
             Ok(handle) => {
@@ -133,11 +133,11 @@ pub struct SecondaryDesktop {
 }
 
 impl SecondaryDesktop {
-    fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(store: Entity<Store>, main_window: AnyWindowHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             menu: None,
             wallpaper: cx.new(|cx| Wallpaper::new(store.clone(), cx)),
-            bar: cx.new(|cx| crate::views::top_bar::TopBar::new(store.clone(), window, cx)),
+            bar: cx.new(|cx| crate::views::top_bar::TopBar::new(store.clone(), main_window, window, cx)),
             dock: cx.new(|cx| crate::views::dock::Dock::new(store.clone(), window, cx)),
             _subscriptions: vec![
                 cx.subscribe(&store, |_, _, event, cx| {

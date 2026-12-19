@@ -475,7 +475,7 @@ impl HomeView {
             wallpaper: cx.new(|cx| Wallpaper::new(store.clone(), cx)),
             osd: cx.new(|cx| osd::VolumeOsd::new(store.clone(), window, cx)),
             stage_open: false,
-            top_bar: cx.new(|cx| top_bar::TopBar::new(store.clone(), window, cx)),
+            top_bar: cx.new(|cx| top_bar::TopBar::new(store.clone(), window.window_handle(), window, cx)),
             widgets: cx.new(|cx| desktop::DesktopCanvas::new(store.clone(), window, cx)),
             dock,
             before_search: None,

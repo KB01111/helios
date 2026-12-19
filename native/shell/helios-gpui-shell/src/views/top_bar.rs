@@ -81,7 +81,7 @@ enum BarMenu {
 }
 
 pub struct TopBar {
-    desktop: gpui::AnyWindowHandle,
+    main_window: gpui::AnyWindowHandle,
     store: Entity<Store>,
     telemetry: Entity<Telemetry>,
     control_center: Entity<ControlCenter>,
@@ -114,12 +114,19 @@ fn foreground() -> isize {
 }
 
 impl TopBar {
-    pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        store: Entity<Store>,
+        main_window: gpui::AnyWindowHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let from_index = index_of(store.read(cx).state.mode);
         let control_center_trigger = cx.focus_handle().tab_stop(true);
-        let control_center = cx.new(|cx| ControlCenter::new(store.clone(), control_center_trigger.clone(), window, cx));
         let desktop = window.window_handle();
-        let bell = cx.new(|cx| NotificationBell::new(store.clone(), cx));
+        let is_main_host = desktop.window_id() == main_window.window_id();
+        let control_center =
+            cx.new(|cx| ControlCenter::new(store.clone(), control_center_trigger.clone(), main_window, window, cx));
+        let bell = cx.new(|cx| NotificationBell::new(store.clone(), is_main_host, cx));
         let plugins = cx.new(|cx| PluginSurface::bar(store.clone(), cx));
         let subscriptions = vec![
             super::bar_popup::watch(desktop, cx),
@@ -195,7 +202,7 @@ impl TopBar {
             }
         });
         Self {
-            desktop,
+            main_window,
             telemetry: cx.new(|cx| Telemetry::new(store.clone(), window, cx)),
             control_center,
             tray: cx.new(|cx| TrayIsland::new(store.clone(), cx)),
@@ -220,7 +227,13 @@ impl TopBar {
         }
     }
 
-    fn toggle_menu(&mut self, kind: BarMenu, from_mouse: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_menu(
+        &mut self,
+        kind: BarMenu,
+        keyboard_bounds: Option<gpui::Bounds<gpui::Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let now = Instant::now();
         if let Some((_, open_kind)) = self.menu.take() {
             self.window_snapshot.clear();
@@ -230,7 +243,7 @@ impl TopBar {
                 cx.notify();
                 return;
             }
-        } else if !should_open_bar_menu(self.menu_closed, kind, now, from_mouse) {
+        } else if !should_open_bar_menu(self.menu_closed, kind, now, keyboard_bounds.is_none()) {
             return;
         }
         let t = floating_theme(cx);
@@ -238,18 +251,26 @@ impl TopBar {
             self.store.update(cx, |store, cx| store.refresh_windows_now(cx));
             self.window_snapshot = self.store.read(cx).windows().to_vec();
         }
+        use crate::stage::Edge;
         let edge = super::stage::layout(&self.store, window, cx).bar_edge;
-        let mut at = bar_menu_anchor(kind, &t.metrics, window.viewport_size().width);
-        if edge.vertical() {
-            at = window.mouse_position();
-        }
-        if edge == crate::stage::Edge::Bottom {
-            at.y = window.viewport_size().height - at.y;
-        }
+        let viewport = window.viewport_size();
         // Remember the app before the popup itself becomes foreground.
         self.menu_origin = foreground();
-        let menu = MenuState::popup(at, cx);
-        self.menu = Some((if edge == crate::stage::Edge::Bottom { menu.above() } else { menu }, kind));
+        let menu = match (edge, keyboard_bounds) {
+            (Edge::Left, Some(bounds)) => MenuState::popup(bounds.top_right(), cx),
+            (Edge::Right, Some(bounds)) => MenuState::popup(bounds.origin, cx).left_of_anchor(),
+            (Edge::Left | Edge::Right, None) => MenuState::popup(window.mouse_position(), cx),
+            (Edge::Top | Edge::Bottom, _) => {
+                let mut at = bar_menu_anchor(kind, &t.metrics, viewport.width);
+                if edge == Edge::Bottom {
+                    at.y = viewport.height - at.y;
+                    MenuState::popup(at, cx).above()
+                } else {
+                    MenuState::popup(at, cx)
+                }
+            }
+        };
+        self.menu = Some((menu, kind));
         cx.notify();
     }
 
@@ -461,12 +482,12 @@ impl TopBar {
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
                     window.prevent_default();
-                    this.toggle_menu(kind, true, window, cx);
+                    this.toggle_menu(kind, None, window, cx);
                 }),
             )
             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                if matches!(event, gpui::ClickEvent::Keyboard(_)) {
-                    this.toggle_menu(kind, false, window, cx);
+                if let gpui::ClickEvent::Keyboard(event) = event {
+                    this.toggle_menu(kind, Some(event.bounds), window, cx);
                 }
             }))
     }
@@ -485,7 +506,7 @@ impl TopBar {
                 let dock_zoom = store.clone();
                 let dock = cx.global::<ThemeGlobal>().dock;
                 let settings = store.clone();
-                let desktop = self.desktop;
+                let main_window = self.main_window;
                 let window_mode = store.clone();
                 let readout = store.clone();
                 let home = store.clone();
@@ -597,7 +618,7 @@ impl TopBar {
                     MenuItem::new(
                         if windowed { "Fill the screen (F11)" } else { "Show in a window (F11)" },
                         move |_, cx| {
-                            let _ = desktop.update(cx, |_, window, cx| {
+                            let _ = main_window.update(cx, |_, window, cx| {
                                 window_mode.update(cx, |store, cx| store.toggle_windowed(window, cx))
                             });
                         },
@@ -706,7 +727,7 @@ impl Render for TopBar {
             && window.display(cx).map(|d| d.id()) == cx.primary_display().map(|d| d.id())
             && pixelperch::active(cx).is_some();
         if layout.bar_edge.vertical() {
-            let time = clock::format_hhmm(self.now);
+            let time = clock::format_clock(self.now, self.twenty_four_hour);
             let clock = div()
                 .flex()
                 .flex_col()

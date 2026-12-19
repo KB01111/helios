@@ -644,7 +644,7 @@ fn main() {
         start_tray(&store, cx);
         start_keyboard(&store, cx);
         start_controller(&store, window.into(), cx);
-        displays::start(&store, cx);
+        displays::start(&store, window.into(), cx);
         switcher::start(&store, cx);
         views::watch_edge(store.clone(), window, cx);
         if windowed && std::env::var("HELIOS_SHELL_OPEN").as_deref() == Ok("stage-editor") {

@@ -116,6 +116,11 @@ impl MenuState {
         self
     }
 
+    pub(super) fn left_of_anchor(mut self) -> Self {
+        self.corner = gpui::Anchor::TopRight;
+        self
+    }
+
     pub fn restore_focus(&self, window: &mut Window, cx: &mut App) {
         if self.focus.is_focused(window) {
             if let Some(previous) = &self.previous_focus {
