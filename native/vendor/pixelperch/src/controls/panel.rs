@@ -481,6 +481,8 @@ pub struct ControlsPanel {
     last_send: Option<u64>,
     outputs_open: bool,
     apps_open: bool,
+    app_first: usize,
+    app_limit: usize,
     page: usize,
     detail: Option<DetailKind>,
     detail_scroll: f32,
@@ -497,6 +499,8 @@ impl ControlsPanel {
             last_send: None,
             outputs_open: false,
             apps_open: false,
+            app_first: 0,
+            app_limit: 0,
             page: 0,
             detail: None,
             detail_scroll: 0.0,
@@ -646,7 +650,7 @@ impl ControlsPanel {
     }
 
     /// Each app playing sound, with its own level (in place of the cards).
-    fn draw_apps(&self, p: &mut Painter, r: RectF, st: &ControlsState, hits: &mut Vec<HitRegion>) {
+    fn draw_apps(&mut self, p: &mut Painter, r: RectF, st: &ControlsState, hits: &mut Vec<HitRegion>) {
         let theme = p.theme.clone();
         card(p, r);
         let head = RectF { x: r.x + 8.0, y: r.y + 6.0, w: r.w - 16.0, h: 26.0 };
@@ -655,13 +659,21 @@ impl ControlsPanel {
         p.text(tr("Volume per app"), RectF { x: head.x + 28.0, w: head.w - 28.0, ..head }, &t);
         hits.push(HitRegion { rect: head, action: Action::Ctl(CtlAction::ShowApps), drag: false });
         let body = RectF { x: r.x + 14.0, y: head.y + head.h + 4.0, w: r.w - 28.0, h: r.h - head.h - 14.0 };
+        let visible = (body.h / APP_ROW_H).floor() as usize;
+        self.app_limit = st.apps.len().saturating_sub(visible);
+        self.app_first = self.app_first.min(self.app_limit);
+        if self.app_limit > 0 {
+            let thumb = body.h * visible as f32 / st.apps.len() as f32;
+            let y = body.y + (body.h - thumb) * self.app_first as f32 / self.app_limit as f32;
+            p.round_rect(RectF { x: body.x + body.w + 5.0, y, w: 3.0, h: thumb }, 1.5, theme.subtext);
+        }
         if st.apps.is_empty() {
             let t = TextStyle { size: 11.5, color: theme.subtext, ..TextStyle::default() };
             return p.text(tr("No app is playing sound"), RectF { h: ROW_H, ..body }, &t);
         }
         let name = TextStyle { size: 11.5, color: theme.text, ..TextStyle::default() };
         let mut y = body.y;
-        for (i, a) in st.apps.iter().enumerate() {
+        for (i, a) in st.apps.iter().enumerate().skip(self.app_first) {
             if y + APP_ROW_H > body.y + body.h {
                 break;
             }
@@ -1079,6 +1091,7 @@ impl Panel for ControlsPanel {
                 true
             }
             CtlAction::ShowApps => {
+                self.app_first = 0;
                 self.apps_open = !self.apps_open;
                 self.outputs_open = false;
                 true
@@ -1145,6 +1158,11 @@ impl Panel for ControlsPanel {
             self.detail_scroll = (self.detail_scroll - delta as f32 / 120.0 * WHEEL_STEP).max(0.0);
             return true;
         }
+        if self.apps_open {
+            let old = self.app_first;
+            self.app_first = old.saturating_add_signed(-(delta.signum() as isize)).min(self.app_limit);
+            return old != self.app_first;
+        }
         let n = self.state.as_ref().map_or(1, |st| pages(tiles(st).len()));
         let page = if delta < 0 { (self.page + 1).min(n - 1) } else { self.page.saturating_sub(1) };
         let changed = page != self.page;
@@ -1188,6 +1206,20 @@ impl Panel for ControlsPanel {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn volume_wheel_stays_in_the_app_list() {
+        use super::{ControlsPanel, Panel};
+        let mut panel = ControlsPanel::new();
+        panel.apps_open = true;
+        panel.app_limit = 1;
+        panel.page = 2;
+        assert!(panel.on_wheel(-120));
+        assert_eq!(panel.app_first, 1);
+        assert!(!panel.on_wheel(-120));
+        assert!(panel.on_wheel(120));
+        assert_eq!((panel.app_first, panel.page), (0, 2));
+    }
+
     #[test]
     fn quick_tiles_stay_compact_however_tall_the_island_is() {
         // #57: short, wide buttons like Windows' quick settings, centred.

@@ -709,8 +709,9 @@ impl View {
 
     fn draw_sidebar(&self, p: &mut Painter, h: f32, hits: &mut Vec<(RectF, Hit)>) {
         draw_brand(p);
+        let step = NAV_STEP.min((h - NAV_TOP) / self.pages.len().max(1) as f32);
         for (i, page) in self.pages.iter().enumerate() {
-            let r = RectF { x: NAV_X, y: NAV_TOP + i as f32 * NAV_STEP, w: SIDEBAR_W - 2.0 * NAV_X, h: NAV_H };
+            let r = RectF { x: NAV_X, y: NAV_TOP + i as f32 * step, w: SIDEBAR_W - 2.0 * NAV_X, h: NAV_H.min(step - 2.0) };
             self.draw_nav(p, r, page, i == self.page);
             hits.push((r, Hit::Nav(i)));
         }
@@ -984,17 +985,17 @@ impl View {
             return;
         }
         let st = TextStyle { size: 12.0, color: WHITE, ..TextStyle::default() };
-        let mut x = r.x + INSET;
-        for app in list {
-            let w = p.text_width(app, &st).ceil() + 40.0;
-            let chip = RectF { x, y, w, h: 28.0 };
+        let cols = chip_columns(r.w);
+        let pitch = (r.w - 2.0 * INSET + 8.0) / cols as f32;
+        for (i, app) in list.iter().enumerate() {
+            let x = r.x + INSET + (i % cols) as f32 * pitch;
+            let chip = RectF { x, y: y + (i / cols) as f32 * 36.0, w: pitch - 8.0, h: 28.0 };
             p.round_rect(chip, R_CONTROL, faint(0x14));
             p.round_rect_stroke(chip, R_CONTROL, 1.0, faint(0x14));
             p.text(app, RectF { x: chip.x + 12.0, w: chip.w - 34.0, ..chip }, &st);
             let x_btn = RectF { x: chip.x + chip.w - 26.0, w: 24.0, ..chip };
             widgets::cross(p, &self.ptr, x_btn, 9.0);
             hits.push((x_btn, off(app.clone())));
-            x += w + 8.0;
         }
     }
 
@@ -1090,6 +1091,14 @@ fn languages_in_row(w: f32) -> usize {
     ((w - 2.0 * INSET + LANG_GAP) / (LANG_W + LANG_GAP)).max(1.0) as usize
 }
 
+fn chip_columns(w: f32) -> usize {
+    (((w - 2.0 * INSET + 8.0) / 160.0) as usize).max(1)
+}
+
+fn chip_height(w: f32, count: usize) -> f32 {
+    100.0 + count.div_ceil(chip_columns(w)).saturating_sub(1) as f32 * 36.0
+}
+
 /// The language row's height in a card this wide.
 fn language_height(w: f32) -> f32 {
     LANG_TOP + languages().len().div_ceil(languages_in_row(w)) as f32 * LANG_STEP - LANG_GAP + 20.0
@@ -1106,7 +1115,8 @@ fn row_height(r: &Row, w: f32, cfg: &Config) -> f32 {
         Control::AiAssistants => apps::assistants_height(cfg, w),
         Control::AiAdd => apps::add_height(cfg, w),
         Control::Player => apps::player_height(cfg, w),
-        Control::Muted | Control::Skipped => 100.0,
+        Control::Muted => chip_height(w, cfg.notifications.muted_apps.len()),
+        Control::Skipped => chip_height(w, cfg.clipboard.skip_apps.len()),
         Control::DataFolder => 150.0,
         Control::Updates => 112.0,
         Control::Calendars => calendars::height(feeds::feeds().len()),
@@ -1258,6 +1268,16 @@ mod tests {
         let mut hits = Vec::new();
         crate::ui::painter::shot::take(name, W as u32, H as u32, |p| v.draw(p, true, &mut hits));
         hits
+    }
+
+    #[test]
+    fn chip_rows_grow_at_column_boundaries() {
+        for w in [200.0, 480.0, 800.0] {
+            let cols = chip_columns(w);
+            assert_eq!(chip_height(w, 0), 100.0);
+            assert_eq!(chip_height(w, cols), 100.0);
+            assert_eq!(chip_height(w, cols + 1), 136.0);
+        }
     }
 
     #[test]

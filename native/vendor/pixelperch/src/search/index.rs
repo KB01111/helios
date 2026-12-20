@@ -61,6 +61,7 @@ fn question(query: &str) -> Option<String> {
 /// keeps the real names, unencoded ("file:C:/a b/#1 100%.txt").
 fn path_of(url: &str) -> Option<String> {
     let rest = url.get(..5).filter(|head| head.eq_ignore_ascii_case("file:")).map(|_| &url[5..])?;
+    let rest = rest.strip_prefix("///").unwrap_or(rest);
     let path = rest.replace('/', "\\");
     let b = path.as_bytes();
     (b.len() > 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\').then_some(path)
@@ -252,6 +253,7 @@ mod tests {
     fn a_file_url_becomes_the_path_to_open() {
         assert_eq!(path_of("file:C:/Users/Public/Desktop/Brave.lnk").as_deref(), Some("C:\\Users\\Public\\Desktop\\Brave.lnk"));
         assert_eq!(path_of("FILE:D:/a b/#1 100% ü.txt").as_deref(), Some("D:\\a b\\#1 100% ü.txt"));
+        assert_eq!(path_of("file:///C:/Users/a b.txt").as_deref(), Some(r"C:\Users\a b.txt"));
         for no in ["file://server/share/a.txt", "mapi://x", "file:", "file:C:", "C:/a.txt", "fıle:C:/a.txt", ""] {
             assert_eq!(path_of(no), None, "{no:?}");
         }
