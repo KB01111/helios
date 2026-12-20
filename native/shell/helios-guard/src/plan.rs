@@ -388,6 +388,10 @@ impl Exit {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
     Guard(Args),
+    WatchWindows {
+        owner: u32,
+        ack: String,
+    },
     /// `--recover`: put Windows back from the record (or show the taskbar when there is none), turn the takeover off for
     /// every owner, and say so. `only_stale` leaves a live takeover alone (an owner checking at start).
     Recover {
@@ -438,6 +442,13 @@ fn event_arg(name: Option<String>, kind: &str) -> Result<String, String> {
 /// the `helios-recover` alias run.
 pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
     let args: Vec<String> = args.into_iter().collect();
+    if let [flag, owner, key, ack] = args.as_slice()
+        && flag == "--watch-windows"
+        && key == "--ack"
+    {
+        let owner = owner.parse::<u32>().ok().filter(|pid| *pid != 0).ok_or(USAGE)?;
+        return Ok(Command::WatchWindows { owner, ack: event_arg(Some(ack.clone()), "Ack")? });
+    }
     if args.is_empty() {
         return Ok(Command::Recover {
             record: None,
@@ -727,6 +738,10 @@ mod tests {
     #[test]
     fn arguments() {
         let args = |list: &[&str]| parse_args(list.iter().map(|s| s.to_string()));
+        let watch = ["--watch-windows", "12", "--ack", r"Local\HeliosTaskbarGuard.Ack.12.1"];
+        assert!(matches!(args(&watch), Ok(Command::WatchWindows { owner: 12, .. })));
+        assert!(args(&["--watch-windows", "0", "--ack", watch[3]]).is_err());
+        assert!(args(&["--watch-windows", "12", "--ack", "unrelated"]).is_err());
         let guard = |list: &[&str]| match args(list) {
             Ok(Command::Guard(args)) => args,
             other => panic!("{other:?}"),

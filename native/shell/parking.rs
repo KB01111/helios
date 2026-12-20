@@ -8,6 +8,9 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::Threading::{
     CreateMutexW, OpenProcess, PROCESS_SYNCHRONIZE, ReleaseMutex, WaitForSingleObject,
 };
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
@@ -23,6 +26,24 @@ const ORIGINAL: [PCWSTR; 4] =
 const MAXIMIZED: PCWSTR = w!("Helios.Park.Maximized");
 const RELEASING: PCWSTR = w!("Helios.Park.Releasing");
 const RECOVER: PCWSTR = w!("Helios.Park.Recover");
+
+// GetWindowRect and SetWindowPos otherwise virtualize coordinates differently in
+// the shell, an unpackaged process and the recovery guard. Keep the journal physical.
+struct PhysicalPixels(DPI_AWARENESS_CONTEXT);
+impl PhysicalPixels {
+    fn enter() -> Option<Self> {
+        // SAFETY: this changes only the calling thread, restored by Drop before returning.
+        let previous = unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        (!previous.0.is_null()).then_some(Self(previous))
+    }
+}
+impl Drop for PhysicalPixels {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = SetThreadDpiAwarenessContext(self.0);
+        }
+    }
+}
 
 struct Lock(HANDLE);
 
@@ -83,6 +104,7 @@ pub fn park(h: HWND, pid: u32) -> bool {
 }
 
 pub fn park_with_recovery(h: HWND, pid: u32, recovery: Option<(RECT, bool)>) -> bool {
+    let Some(_pixels) = PhysicalPixels::enter() else { return false };
     let Some(_lock) = Lock::acquire() else { return false };
     // SAFETY: the owner tag commits both coordinates before any move.
     unsafe {
@@ -159,6 +181,7 @@ fn restore_impl(h: HWND, pid: u32, release: bool) -> bool {
     if !parked(h, pid) {
         return true;
     }
+    let Some(_pixels) = PhysicalPixels::enter() else { return false };
     let Some(_lock) = Lock::acquire() else { return false };
     if !parked(h, pid) {
         return true;
@@ -186,7 +209,9 @@ fn restore_impl(h: HWND, pid: u32, release: bool) -> bool {
                 // Observe the outbound move first. A successor can retry a return
                 // when the original process died between tagging it and posting it.
                 let outside = r.right <= GetSystemMetrics(SM_XVIRTUALSCREEN);
-                if outside && can_submit(restore_issuer, caller) {
+                // The owner can die between marking the HWND and dispatching its move.
+                // Queue the return even if the park has not reached the target thread yet.
+                if (outside || restore_issuer == 0) && can_submit(restore_issuer, caller) {
                     if SetPropW(h, RESTORING, Some(HANDLE(caller as usize as *mut _))).is_err() {
                         return false;
                     }
@@ -318,7 +343,13 @@ mod tests {
             assert!(restore(h, pid));
             assert_eq!(bounds(), before);
             assert!(!parked(h, pid));
+            // An app can also reposition itself before the guard inspects it.
+            assert!(park(h, pid));
+            assert!(move_to(h, before.left, before.top));
+            assert!(release(h, pid));
+            assert!(!parked(h, pid));
             // A successor process must also undo the tile, not just the off-screen move.
+            let _pixels = PhysicalPixels::enter().unwrap();
             let original = RECT { left: 53, top: 45, right: 365, bottom: 170 };
             assert!(park_with_recovery(h, pid + 1, Some((original, false))));
             // Simulate a process that died after setting RESTORING and before posting the move.

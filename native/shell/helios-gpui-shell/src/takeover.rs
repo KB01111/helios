@@ -313,6 +313,26 @@ fn watch(
     let _ = events.unbounded_send((generation, GuardEvent::Exited(code)));
 }
 
+/// Runs on the tiling thread. Never park a window until the guard has a live process handle.
+pub fn watch_windows() -> std::io::Result<Child> {
+    use std::os::windows::{io::AsRawHandle, process::CommandExt};
+    let pid = std::process::id();
+    let n = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
+    let name = format!("Local\\HeliosTaskbarGuard.Ack.{pid}.0.{n}");
+    let ack = Event::create(&name, true)?;
+    let mut child = Command::new(guard_path()?)
+        .args(["--watch-windows", &pid.to_string(), "--ack", &name])
+        .creation_flags(0x0800_0000)
+        .spawn()?;
+    let handles = [ack.0, HANDLE(child.as_raw_handle())];
+    if unsafe { WaitForMultipleObjects(&handles, false, 3000) } != WAIT_OBJECT_0 {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(std::io::Error::other("window guard did not acknowledge startup"));
+    }
+    Ok(child)
+}
+
 fn guard_path() -> std::io::Result<PathBuf> {
     let guard = std::env::current_exe()?.with_file_name("helios-guard.exe");
     if guard.exists() {

@@ -105,6 +105,7 @@ pub struct TopBar {
     menu_origin: isize,
     /// When a bar menu last closed: a click on its trigger that closed it as an outside click must not reopen it.
     menu_closed: Option<(Instant, BarMenu)>,
+    island_clock: bool,
     _tick: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -191,9 +192,12 @@ impl TopBar {
                         || battery != this.battery
                         || twenty_four_hour != this.twenty_four_hour
                     {
+                        let visible = !this.island_clock || this.battery != battery;
                         (this.now, this.date, this.battery, this.twenty_four_hour) =
                             (now, date, battery, twenty_four_hour);
-                        cx.notify();
+                        if visible {
+                            cx.notify();
+                        }
                     }
                 });
                 if updated.is_err() {
@@ -222,6 +226,7 @@ impl TopBar {
             menu: None,
             menu_origin: 0,
             menu_closed: None,
+            island_clock: false,
             _tick: tick,
             _subscriptions: subscriptions,
         }
@@ -347,6 +352,7 @@ impl TopBar {
         let t = floating_theme(cx);
         div()
             .id("bar-clock")
+            .font_features(crate::theme::tabular())
             .role(Role::Button)
             .aria_label(format!("{}, {}", clock::format_clock(self.now, self.twenty_four_hour), self.date))
             .aria_description("Date and time settings")
@@ -510,6 +516,7 @@ impl TopBar {
                 let window_mode = store.clone();
                 let readout = store.clone();
                 let home = store.clone();
+                let overview = store.clone();
                 let quick = store.clone();
                 let back = store.clone();
                 let quick_shortcut = {
@@ -522,6 +529,9 @@ impl TopBar {
                     None => "Quick Access".to_string(),
                 };
                 let mut items = vec![
+                    MenuItem::new("Window overview", move |_, cx| {
+                        overview.update(cx, |store, cx| store.summon_overview(origin, cx))
+                    }),
                     MenuItem::new(quick_label, move |_, cx| quick.update(cx, |store, cx| store.summon(origin, cx))),
                     MenuItem::new("Helios Settings…", move |_, cx| {
                         settings.update(cx, |store, cx| store.open_settings(None, cx));
@@ -529,7 +539,7 @@ impl TopBar {
                     MenuItem::new("Home", move |_, cx| home.update(cx, |store, cx| store.reset_view(cx))),
                 ];
                 let state = &store.read(cx).state;
-                if state.mode == ShellMode::Work && store.read(cx).active_workspace().is_none() {
+                if state.mode == ShellMode::Work {
                     let shortcuts = store.clone();
                     items.push(MenuItem::new(
                         if state.hide_work_shortcuts { "Show desktop shortcuts" } else { "Hide desktop shortcuts" },
@@ -707,12 +717,8 @@ impl Render for TopBar {
         use crate::stage::{Bar, Edge};
         let layout = super::stage::layout(&self.store, window, cx);
         let style = layout.bar;
-        let glass = crate::theme::plane(&t, hsla(t.color.glass_base), 0.84);
-        let rail = if style == Bar::Sumi && t.color.catchlight.alpha() != 0. {
-            gpui::rgb(if hsla(t.color.text_primary).l >= 0.5 { 0x171717 } else { 0xf4f4f4 }).into()
-        } else {
-            glass
-        };
+        let glass = crate::theme::plane(&t, hsla(t.color.glass_base), crate::theme::CHROME_ALPHA);
+        let rail = if style == Bar::Sumi { hsla(t.color.surface_matte).alpha(1.) } else { glass };
         let pill = || {
             div()
                 .flex()
@@ -720,15 +726,17 @@ impl Render for TopBar {
                 .rounded(px(18.))
                 .px(px(8.))
                 .bg(glass)
+                .shadow(crate::theme::glass_shadow(&t))
                 .border_1()
-                .border_color(hsla(t.color.hairline))
+                .border_color(hsla(t.color.catchlight))
         };
-        let perch = layout.bar_edge == Edge::Top
-            && window.display(cx).map(|d| d.id()) == cx.primary_display().map(|d| d.id())
+        self.island_clock = window.display(cx).map(|d| d.id()) == cx.primary_display().map(|d| d.id())
             && pixelperch::active(cx).is_some();
+        let perch = layout.bar_edge == Edge::Top && self.island_clock;
         if layout.bar_edge.vertical() {
             let time = clock::format_clock(self.now, self.twenty_four_hour);
             let clock = div()
+                .font_features(crate::theme::tabular())
                 .flex()
                 .flex_col()
                 .items_center()
@@ -740,7 +748,13 @@ impl Render for TopBar {
                 .items_center()
                 .gap(px(8.))
                 .py(px(8.))
-                .when(style != Bar::Sumi, |d| d.bg(glass).rounded(px(20.)))
+                .when(style != Bar::Sumi, |d| {
+                    d.bg(glass)
+                        .rounded(px(20.))
+                        .border_1()
+                        .border_color(hsla(t.color.catchlight))
+                        .shadow(crate::theme::glass_shadow(&t))
+                })
                 .when(style != Bar::Kairos, |d| {
                     d.child(self.bar_button(&t, "helios-menu", "Helios", BarMenu::Helios, cx).child(icon(
                         glyph::LOGO,
@@ -755,7 +769,7 @@ impl Render for TopBar {
                         )),
                     )
                 })
-                .child(clock)
+                .when(!self.island_clock, |d| d.child(clock))
                 .when(style != Bar::Kairos, |d| {
                     d.child(self.bar_button(&t, "power", "Power", BarMenu::Power, cx).child(icon(
                         glyph::POWER,
@@ -768,7 +782,9 @@ impl Render for TopBar {
                 .flex()
                 .items_center()
                 .justify_center()
-                .when(style == Bar::Sumi, |d| d.bg(rail))
+                .when(style == Bar::Sumi, |d| {
+                    d.bg(rail).border_1().border_color(hsla(t.color.catchlight)).shadow(crate::theme::glass_shadow(&t))
+                })
                 .child(stack)
                 .into_any_element();
         }
@@ -778,7 +794,7 @@ impl Render for TopBar {
                 .flex()
                 .items_center()
                 .justify_center()
-                .when(!perch, |d| d.child(pill().child(self.clock(cx).into_any_element())))
+                .when(!self.island_clock, |d| d.child(pill().child(self.clock(cx).into_any_element())))
                 .into_any_element();
         }
         let telemetry_visible = self.store.read(cx).state.telemetry_visible;
@@ -891,10 +907,10 @@ impl Render for TopBar {
             .when(tools.search, |s| s.child(search));
         // A live island owns the center. Otherwise group the clock with the
         // system controls on wide screens and give it its own slot on compact ones.
-        let clock_right = style != Bar::Islands && look.is_none() && wing >= 600. && !telemetry_visible;
+        let clock_right = style != Bar::Islands && !self.island_clock && wing >= 600. && !telemetry_visible;
         let center = match look {
             Some(look) => div().flex_none().w(px(pixelperch::island_room(&look.island))),
-            None if clock_right => div(),
+            None if clock_right || self.island_clock => div(),
             None => div().flex_none().child(self.clock(cx).into_any_element()),
         };
         let right = right.when(clock_right, |row| row.child(self.clock(cx).into_any_element()));
@@ -905,11 +921,11 @@ impl Render for TopBar {
             .size_full()
             .px(px(t.metrics.margin_x))
             .flex()
-            .when(style != Bar::Islands, |d| d.bg(rail).border_b_1())
-            .border_color(hsla(t.color.hairline))
+            .when(style != Bar::Islands, |d| d.bg(rail).border_b_1().shadow(crate::theme::glass_shadow(&t)))
+            .border_color(hsla(t.color.catchlight))
             .items_center()
             .child(div().flex_1().min_w_0().flex().child(if style == Bar::Islands { pill().child(left) } else { left }))
-            .child(if style == Bar::Islands && !perch { pill().child(center) } else { center })
+            .child(if style == Bar::Islands && !self.island_clock { pill().child(center) } else { center })
             // Both wings share the space beside the centre equally and may shrink, so the island stays centred; a
             // right wing that is too wide for its half clips (its far edge stays put) instead of pushing the centre
             // aside or running into it.

@@ -1074,6 +1074,28 @@ pub fn with_sta<T>(work: impl FnOnce() -> T) -> T {
 }
 
 /// Lists the apps folder. Call inside [`with_sta`] on a worker thread: it can take a few hundred milliseconds.
+pub fn app_label(name: &str) -> String {
+    name.split_whitespace()
+        .map(|word| {
+            if word.eq_ignore_ascii_case("xbox") {
+                "Xbox"
+            } else if word.eq_ignore_ascii_case("xbox®") {
+                "Xbox®"
+            } else {
+                word
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[test]
+fn app_names_preserve_acronyms_and_brand_spelling() {
+    assert_eq!(app_label(" XBOX   Game Bar "), "Xbox Game Bar");
+    assert_eq!(app_label("XBOX® PC"), "Xbox® PC");
+    assert_eq!(app_label("OBS Studio • VS Code"), "OBS Studio • VS Code");
+}
+
 pub fn list_apps() -> Vec<AppEntry> {
     let mut apps = Vec::new();
     // SAFETY: COM calls with owned interface pointers; strings are freed with CoTaskMemFree.
@@ -1105,11 +1127,7 @@ pub fn list_apps() -> Vec<AppEntry> {
                     CoTaskMemFree(Some(text.0 as *const c_void));
                     (!value.is_empty()).then_some(value)
                 });
-                let name = name
-                    .split_whitespace()
-                    .map(|word| if word.eq_ignore_ascii_case("xbox") { "Xbox" } else { word })
-                    .collect::<Vec<_>>()
-                    .join(" ");
+                let name = app_label(&name);
                 apps.push(AppEntry { id, name, target, launch: None });
             }
         }

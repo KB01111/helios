@@ -722,7 +722,35 @@ impl RestoreLimits {
     }
 }
 
-/// Retry incomplete moves until the owning applications have processed them.
+/// A desktop can use workspaces while Explorer still owns its taskbar.
+/// Pin the owner process before acknowledging. Never touch Explorer or its journal.
+pub fn watch_windows(pid: u32, ack: &str) -> i32 {
+    become_dpi_aware(&|_| {});
+    let Ok(owner) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }) else {
+        return Exit::OwnerGone.code();
+    };
+    let name = HSTRING::from(ack);
+    let Ok(ready) = (unsafe { OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(name.as_ptr())) }) else {
+        close(owner);
+        return Exit::SetupFailed.code();
+    };
+    let signalled = unsafe { SetEvent(ready) }.is_ok();
+    close(ready);
+    let exited = signalled && unsafe { WaitForSingleObject(owner, INFINITE) } == WAIT_OBJECT_0;
+    close(owner);
+    if !exited {
+        return Exit::SetupFailed.code();
+    }
+    let deadline = Instant::now() + Duration::from_millis(plan::RESTORE_DEADLINE_MS);
+    while !restore_parked(pid) {
+        if Instant::now() >= deadline {
+            return Exit::RestoreIncomplete.code();
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Exit::Restored.code()
+}
+
 fn restore_parked(pid: u32) -> bool {
     unsafe extern "system" fn recover_window(h: HWND, owner: LPARAM) -> windows::core::BOOL {
         // SAFETY: synchronous enumeration receives a live stack tuple.

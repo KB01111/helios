@@ -57,6 +57,10 @@ pub enum Skip {
 }
 
 pub fn skip_reason(window: &Candidate) -> Option<Skip> {
+    excluded(window, true)
+}
+
+fn excluded(window: &Candidate, require_maximize: bool) -> Option<Skip> {
     Some(if !window.switcher_candidate {
         Skip::NotAnAppWindow
     } else if window.helios {
@@ -73,7 +77,7 @@ pub fn skip_reason(window: &Candidate) -> Option<Skip> {
         Skip::Fullscreen
     } else if window.topmost {
         Skip::Topmost
-    } else if !window.resizable || !window.maximizable {
+    } else if !window.resizable || (require_maximize && !window.maximizable) {
         Skip::NotResizable
     } else if window.owned {
         Skip::Dialog
@@ -82,6 +86,12 @@ pub fn skip_reason(window: &Candidate) -> Option<Skip> {
     } else {
         return None;
     })
+}
+
+/// Parking only changes position. An ordinary resizable app without a maximize
+/// button can follow its workspace without being admitted to the tiling tree.
+pub fn should_park(window: &Candidate) -> bool {
+    excluded(window, false).is_none()
 }
 
 pub fn should_tile(window: &Candidate) -> bool {
@@ -141,6 +151,18 @@ mod tests {
 
     fn app() -> Candidate {
         Candidate { switcher_candidate: true, resizable: true, maximizable: true, ..Candidate::default() }
+    }
+
+    #[test]
+    fn moving_without_resizing_still_rejects_dialogs_games_and_protected_windows() {
+        let tool = Candidate { maximizable: false, ..app() };
+        assert!(!should_tile(&tool));
+        assert!(should_park(&tool));
+        assert!(!should_park(&Candidate { owned: true, ..tool.clone() }));
+        assert!(!should_park(&Candidate { game: true, ..tool.clone() }));
+        assert!(!should_park(&Candidate { privileged: true, ..tool.clone() }));
+        assert!(!should_park(&Candidate { resizable: false, ..tool.clone() }));
+        assert!(!should_park(&Candidate { class_name: Some("#32770".into()), ..tool }));
     }
 
     #[test]

@@ -56,7 +56,9 @@ impl TrayIsland {
                     }
                     cx.notify();
                 }
-                StoreEvent::ResetView | StoreEvent::Drawer if this.overflow.take().is_some() => cx.notify(),
+                StoreEvent::ResetView | StoreEvent::Drawer | StoreEvent::Palette if this.overflow.take().is_some() => {
+                    cx.notify()
+                }
                 _ => {}
             }),
         ];
@@ -125,15 +127,35 @@ impl TrayIsland {
 /// One icon as a button: click, double click and right click go to the app; hovering lets it refresh its tip.
 fn icon_button(
     t: &helios_theme::Theme,
+    store: Entity<Store>,
     item: &TrayItem,
     image: Option<Arc<RenderImage>>,
     after: impl Fn(Click, &mut Window, &mut gpui::App) + Clone + 'static,
 ) -> impl IntoElement {
     let label = item.label();
     let tip = if item.tip.trim().is_empty() { label.clone() } else { item.tip.trim().to_string() };
-    let (left, right, hover) = (item.clone(), item.clone(), item.clone());
-    let after_right = after.clone();
-    let after_menu_key = after.clone();
+    let hover = item.clone();
+    let snapshot = item.clone();
+    let send = move |click, at, window: &mut Window, cx: &mut gpui::App| {
+        // Resolve against the live model. A stale hit must never go to a recycled HWND.
+        let current =
+            store.read(cx).tray.iter().find(|i| {
+                i.key == snapshot.key && i.hwnd == snapshot.hwnd && i.process == snapshot.process && !i.hidden
+            });
+        if current.is_some_and(|item| tray::activate(item, click, at)) {
+            after(click, window, cx);
+        } else {
+            store.update(cx, |s, cx| {
+                s.notice = Some(format!(
+                    "{} is no longer responding to tray clicks. Reopen the app and try again.",
+                    snapshot.label()
+                ));
+                cx.emit(StoreEvent::Hub);
+            });
+        }
+    };
+    let right = send.clone();
+    let menu = send.clone();
     let ring = hsla(t.color.accent_bright);
     div()
         .id(ElementId::Name(format!("tray-{:?}", item.key).into()))
@@ -159,36 +181,28 @@ fn icon_button(
             }
         })
         .on_click(move |event, window, cx| {
-            let (click, at) = match event {
+            let click = match event {
                 gpui::ClickEvent::Mouse(_) if !event.standard_click() => return,
-                gpui::ClickEvent::Mouse(_) if event.click_count() >= 2 => (Click::Double, None),
-                gpui::ClickEvent::Mouse(_) | gpui::ClickEvent::Touch(_) => (Click::Left, None),
-                // Enter or Space: the app hears the keyboard, anchored at the icon (not wherever the pointer is).
-                gpui::ClickEvent::Keyboard(key) => (Click::Key, crate::win32::to_screen(window, key.bounds.origin)),
+                gpui::ClickEvent::Mouse(_) if event.click_count() >= 2 => Click::Double,
+                gpui::ClickEvent::Keyboard(_) => Click::Key,
+                _ => Click::Left,
             };
             cx.stop_propagation();
-            tray::activate(&left, click, at);
-            after(click, window, cx);
+            send(click, crate::win32::to_screen(window, event.position()), window, cx);
         })
         .on_mouse_down(MouseButton::Right, |_, window, cx| {
             window.prevent_default();
             cx.stop_propagation();
         })
-        .on_mouse_up(MouseButton::Right, move |_, window, cx| {
+        .on_mouse_up(MouseButton::Right, move |event, window, cx| {
             cx.stop_propagation();
-            tray::activate(&right, Click::Right, None);
-            after_right(Click::Right, window, cx);
+            right(Click::Right, crate::win32::to_screen(window, event.position), window, cx);
         })
-        .on_key_down({
-            let item = item.clone();
-            move |event, window, cx| {
-                let keys = &event.keystroke;
-                if keys.key == "f10" && keys.modifiers.shift || keys.key == "menu" {
-                    tray::activate(&item, Click::Right, None);
-                    // As a right click does: the overflow panel steps aside for the app's menu.
-                    after_menu_key(Click::Right, window, cx);
-                    cx.stop_propagation();
-                }
+        .on_key_down(move |event, window, cx| {
+            let keys = &event.keystroke;
+            if keys.key == "f10" && keys.modifiers.shift || keys.key == "menu" {
+                menu(Click::Right, None, window, cx);
+                cx.stop_propagation();
             }
         })
         .child(match image {
@@ -216,7 +230,8 @@ impl Render for TrayIsland {
         let image = |item: &TrayItem| store.tray_image(&item.key);
         let entity = cx.entity();
         let none = |_: Click, _: &mut Window, _: &mut gpui::App| {};
-        let bar_icons: Vec<_> = bar.iter().map(|item| icon_button(&t, item, image(item), none)).collect();
+        let bar_icons: Vec<_> =
+            bar.iter().map(|item| icon_button(&t, self.store.clone(), item, image(item), none)).collect();
         self.viewport = window.viewport_size();
         self.count = overflow.len();
         if overflow.is_empty() {
@@ -227,6 +242,7 @@ impl Render for TrayIsland {
         let chevron = (!overflow.is_empty()).then(|| {
             let toggle = entity.clone();
             let keyboard = entity.clone();
+            let context = entity.clone();
             let outside = entity.clone();
             div()
                 .id("tray-overflow")
@@ -253,7 +269,13 @@ impl Render for TrayIsland {
                         outside.update(cx, |this, cx| this.close_overflow(cx));
                     })
                 })
+                .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    context.update(cx, |this, cx| this.toggle_overflow(event.position, window, cx));
+                })
                 .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                    cx.stop_propagation();
                     window.prevent_default();
                     toggle.update(cx, |this, cx| this.toggle_overflow(event.position, window, cx));
                 })
@@ -383,7 +405,7 @@ impl Render for TrayPanel {
         };
         let cells: Vec<_> = overflow
             .into_iter()
-            .map(|item| icon_button(&t, item, store.tray_image(&item.key), after.clone()))
+            .map(|item| icon_button(&t, island.store.clone(), item, store.tray_image(&item.key), after.clone()))
             .collect();
         popover_surface(&t)
             .id("tray-overflow-panel")

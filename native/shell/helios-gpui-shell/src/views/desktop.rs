@@ -86,7 +86,7 @@ struct DragGhost {
 impl Render for DragGhost {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
-        // Layer 2 while it floats, with the accent edge of the widget being moved.
+        // Layer 3 while it floats, with the accent edge of the widget being moved.
         popover_surface(&t)
             .w(px(self.width))
             .h(px(self.height))
@@ -143,7 +143,7 @@ pub(super) fn desktop_menu_items(store: &Entity<Store>, cx: &App) -> Vec<MenuIte
 
 fn add_widget_items(store: &Entity<Store>, cx: &App) -> Vec<MenuItem> {
     let s = store.read(cx);
-    let layout = s.widgets();
+    let layout = s.desktop_widgets(cx);
     let (columns, rows) = s.widget_canvas;
     layout
         .hidden()
@@ -155,7 +155,7 @@ fn add_widget_items(store: &Entity<Store>, cx: &App) -> Vec<MenuItem> {
                 if fits { format!("Add {}", kind.title()) } else { format!("{} · no room", kind.title()) },
                 move |_, cx| {
                     store.update(cx, |store, cx| {
-                        if store.edit_widgets(cx, |layout, c, r| layout.show(kind, c, r)) {
+                        if store.edit_widgets(cx, None, |layout, c, r| layout.show(kind, c, r)) {
                             store.collapse_widgets(false, cx);
                         }
                     });
@@ -230,7 +230,7 @@ impl DesktopCanvas {
         };
         let (layout, (columns, rows)) = {
             let store = store.read(cx);
-            (store.widgets().clone(), store.widget_canvas)
+            (store.desktop_widgets(cx), store.widget_canvas)
         };
         let current = layout.get(kind).map(|w| w.size).unwrap_or(kind.default_footprint());
         let pinned = layout.get(kind).is_some_and(|w| w.pinned);
@@ -247,7 +247,7 @@ impl DesktopCanvas {
                     format!("Resize to {}", size.label().to_lowercase())
                 };
                 MenuItem::new(label, move |_, cx| {
-                    store.update(cx, |store, cx| store.edit_widgets(cx, |l, c, r| l.resize(kind, size, c, r)));
+                    store.update(cx, |store, cx| store.edit_widgets(cx, None, |l, c, r| l.resize(kind, size, c, r)));
                 })
                 .enabled(size != current && layout.can_resize(kind, size, columns, rows))
             })
@@ -257,11 +257,11 @@ impl DesktopCanvas {
         }
         let pin_store = store.clone();
         items.push(MenuItem::new(if pinned { "Unpin" } else { "Pin in place" }, move |_, cx| {
-            pin_store.update(cx, |store, cx| store.edit_widgets(cx, |l, c, r| l.toggle_pinned(kind, c, r)));
+            pin_store.update(cx, |store, cx| store.edit_widgets(cx, None, |l, c, r| l.toggle_pinned(kind, c, r)));
         }));
         let hide_store = store.clone();
         items.push(MenuItem::new("Hide", move |_, cx| {
-            hide_store.update(cx, |store, cx| store.edit_widgets(cx, |l, _, _| l.hide(kind)));
+            hide_store.update(cx, |store, cx| store.edit_widgets(cx, None, |l, _, _| l.hide(kind)));
         }));
         items.push(edit_item);
         items
@@ -288,7 +288,9 @@ impl DesktopCanvas {
         if let Some((kind, column, row)) = self.drop_cell.take()
             && kind == dragged.kind
         {
-            self.store.update(cx, |store, cx| store.edit_widgets(cx, |l, c, r| l.move_widget(kind, column, row, c, r)));
+            self.store.update(cx, |store, cx| {
+                store.edit_widgets(cx, Some(kind), |l, c, r| l.move_widget(kind, column, row, c, r))
+            });
         }
         cx.notify();
     }
@@ -335,7 +337,7 @@ impl DesktopCanvas {
             .focus_visible(|s| s.border_color(hsla(t.color.accent_bright)))
             .on_click(move |_, _, cx| {
                 mode_store.update(cx, |store, cx| {
-                    store.edit_widgets(cx, |layout, _, _| layout.set_automatic(!automatic));
+                    store.edit_widgets(cx, None, |layout, _, _| layout.set_automatic(!automatic));
                 })
             })
             .child(if automatic { "Auto" } else { "Manual" });
@@ -399,25 +401,8 @@ impl Render for DesktopCanvas {
         let m = t.metrics.clone();
         let (editing, (columns, rows), layout) = {
             let store = self.store.read(cx);
-            (store.editing_widgets, store.widget_canvas, store.widgets().clone())
+            (store.editing_widgets, store.widget_canvas, store.desktop_widgets(cx))
         };
-        let mut layout = layout;
-        if !editing
-            && crate::pixelperch::active(cx).is_some()
-            && (layout == crate::widget_grid::WidgetLayout::default()
-                || layout == crate::widget_grid::WidgetLayout::calm())
-        {
-            layout = crate::widget_grid::WidgetLayout::calm();
-            if self.store.read(cx).state.mode != ShellMode::Work {
-                for w in &mut layout.widgets {
-                    w.hidden = w.kind != WidgetKind::QuickLaunch;
-                    w.row = 0;
-                    if !w.hidden {
-                        w.size = Footprint::Medium;
-                    }
-                }
-            }
-        }
         let slots = layout.arrange(columns, rows);
         let step = m.widget_cell + m.card_gap;
         let used_rows = if editing { rows } else { slots.iter().map(|s| s.row + s.size.span().1).max().unwrap_or(0) };
@@ -456,13 +441,15 @@ impl Render for DesktopCanvas {
                     glyph::LOCK,
                     if pinned { "Unlock position" } else { "Lock position" },
                     move |_, cx| {
-                        store.update(cx, |store, cx| store.edit_widgets(cx, |l, c, r| l.toggle_pinned(kind, c, r)));
+                        store.update(cx, |store, cx| {
+                            store.edit_widgets(cx, None, |l, c, r| l.toggle_pinned(kind, c, r))
+                        });
                     },
                 )
                 .when(pinned, |b| b.bg(hsla(t.color.accent).opacity(0.23)));
                 let store = self.store.clone();
                 let hide = icon_button(&t, button_id("hide"), glyph::CLOSE, "Hide widget", move |_, cx| {
-                    store.update(cx, |store, cx| store.edit_widgets(cx, |l, _, _| l.hide(kind)));
+                    store.update(cx, |store, cx| store.edit_widgets(cx, None, |l, _, _| l.hide(kind)));
                 });
                 let resize = kind.footprints().iter().copied().find(|&size| size != slot.size).map(|size| {
                     let store = self.store.clone();
@@ -476,7 +463,7 @@ impl Render for DesktopCanvas {
                         move |_, cx| {
                             if fits {
                                 store.update(cx, |store, cx| {
-                                    store.edit_widgets(cx, |l, c, r| l.resize(kind, size, c, r))
+                                    store.edit_widgets(cx, None, |l, c, r| l.resize(kind, size, c, r))
                                 });
                             }
                         },
@@ -637,7 +624,12 @@ impl ClockWidget {
                         this.twenty_four_hour = format;
                         this.now = now;
                         this.date = date;
-                        cx.notify();
+                        let s = this.store.read(cx);
+                        if !s.widgets_collapsed
+                            && s.desktop_widgets(cx).get(WidgetKind::Clock).is_some_and(|w| !w.hidden)
+                        {
+                            cx.notify();
+                        }
                     }
                 });
                 if refreshed.is_err() {
@@ -669,7 +661,8 @@ impl ClockWidget {
 impl Render for ClockWidget {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
-        let medium = self.store.read(cx).widgets().get(WidgetKind::Clock).is_some_and(|w| w.size == Footprint::Medium);
+        let medium =
+            self.store.read(cx).desktop_widgets(cx).get(WidgetKind::Clock).is_some_and(|w| w.size == Footprint::Medium);
         let clock_size = if medium { t.type_scale.clock } else { t.type_scale.clock.min(29.) };
         let time = mono(&t)
             .text_size(px(clock_size))
@@ -992,8 +985,12 @@ impl QuickLaunchWidget {
 impl Render for QuickLaunchWidget {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
-        let large =
-            self.store.read(cx).widgets().get(WidgetKind::QuickLaunch).is_none_or(|w| w.size == Footprint::Large);
+        let large = self
+            .store
+            .read(cx)
+            .desktop_widgets(cx)
+            .get(WidgetKind::QuickLaunch)
+            .is_none_or(|w| w.size == Footprint::Large);
         let play = self.store.read(cx).state.mode != ShellMode::Work;
         let count = if large && !play { 12 } else { 4 };
         let mut apps = self.store.read(cx).quick_launch_apps(count);
@@ -1087,7 +1084,9 @@ impl Render for QuickLaunchWidget {
                         .w_full()
                         .px(px(4.))
                         .text_center()
-                        .truncate()
+                        .line_height(px(13.))
+                        .line_clamp(2)
+                        .text_ellipsis()
                         .text_size(px(11.))
                         .text_color(hsla(t.color.text_body))
                         .child(app.name.clone()),

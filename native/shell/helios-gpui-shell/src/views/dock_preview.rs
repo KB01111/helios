@@ -1,6 +1,8 @@
 //! GPUI draws the preview card. A tiny owned HWND gives DWM a regular redirection surface for the live image,
 //! independently of the shell's DirectComposition swap chain.
 
+pub(super) const SETTLE: std::time::Duration = std::time::Duration::from_millis(90);
+
 use gpui::{Bounds, Pixels, Size, Window, px, size};
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Dwm::{

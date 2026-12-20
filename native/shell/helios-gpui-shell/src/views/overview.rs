@@ -26,24 +26,22 @@ impl Palette {
     pub(super) fn grid(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let store = self.store.read(cx);
-        let can_move = store.takeover_phase == crate::takeover::Phase::Active
+        let can_move = !store.state.windowed
             && store.tiler_available()
-            && self.overview.held.as_ref().is_some_and(|source| {
-                crate::tiler_win32::movable_window(source.hwnd as _, source.pid)
-            });
+            && self
+                .overview
+                .held
+                .as_ref()
+                .is_some_and(|source| crate::tiler_win32::movable_window(source.hwnd as _, source.pid));
         let current = store.state.workspace.clone();
-        let mut spaces = vec![(None, "Desktop".to_string())];
+        let mut spaces = vec![(None, "Work".to_string())];
         spaces.extend(store.workspaces.iter().map(|s| (Some(s.id.clone()), s.name.clone())));
         let mut strip = div().id("workspace-strip").flex().gap_2().overflow_x_scroll().w_full().px_4();
         for (i, (id, name)) in spaces.into_iter().enumerate() {
             let active = id == current;
             let accent = hsla(t.color.accent);
             let keyboard_id = id.clone();
-            let accepting = self
-                .overview
-                .held
-                .as_ref()
-                .is_none_or(|_| can_move && !active);
+            let accepting = self.overview.held.as_ref().is_none_or(|_| can_move && !active);
             strip = strip.child(
                 div()
                     .id(("space", i))
@@ -153,7 +151,7 @@ impl Palette {
                 if can_move {
                     "Drop on a workspace to move, or a window to swap".to_owned()
                 } else {
-                    "Drop on a window to swap. Workspace moves require desktop takeover.".to_owned()
+                    "Drop on a window to swap. Workspace moves need an eligible app in desktop mode.".to_owned()
                 }
             } else if self.query.is_empty() {
                 "Search windows, apps or commands   Â·   Calculate   Â·   /agent for plugin commands   Â·   Tab for list Â· F6 for controls"

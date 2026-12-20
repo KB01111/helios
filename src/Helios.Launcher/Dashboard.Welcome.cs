@@ -65,7 +65,7 @@ public sealed partial class Dashboard
         {
             case WelcomeStep.Keys:
                 ShowPowerCard("Welcome to Helios",
-                    "Seeing duplicate alerts? Turn off PixelPerch popups to keep Windows banners. Turning off Windows notification banners for an app also stops its PixelPerch popups.",
+                    "Seeing duplicate alerts? Turn off PixelPerch popups to keep Windows banners. For list-only alerts, go to Windows Settings > System > Notifications, choose the app and turn off Show notification banners. This silences both popups.",
                     [
                         new("", "Next: pick a bar", () => ShowWelcome(WelcomeStep.Bar), Accent: true),
                         new("", "Skip", () => ClosePowerMenu(), Cue: MenuCue.Back),

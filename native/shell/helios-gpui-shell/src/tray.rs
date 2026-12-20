@@ -195,6 +195,16 @@ pub struct TrayModel {
 }
 
 impl TrayModel {
+    // Explorer may already hold an icon when our TaskbarCreated broadcast repopulates Helios.
+    fn should_collect(&self, message: &TrayMessage, answer: Option<bool>) -> bool {
+        message.message != NIM_ADD
+            || match answer {
+                Some(true) => true,
+                Some(false) => !self.items.iter().any(|item| item.key == message.key()),
+                None => false,
+            }
+    }
+
     pub fn items(&self) -> &[TrayItem] {
         &self.items
     }
@@ -214,6 +224,7 @@ impl TrayModel {
         let index = self.items.iter().position(|item| item.key == key);
         match message.message {
             NIM_ADD | NIM_MODIFY => {
+                let index_was_new = index.is_none();
                 let index = match index {
                     Some(index) => index,
                     None => {
@@ -235,6 +246,18 @@ impl TrayModel {
                 };
                 let item = &mut self.items[index];
                 let before = item.clone();
+                // GUIDs survive an application restart. The callback address, ID and
+                // protocol belong to the registration, not to the persistent GUID.
+                if message.message == NIM_ADD {
+                    item.id = message.id;
+                    item.version = 0;
+                    item.callback = 0;
+                    item.hidden = false;
+                } else if process != 0 && item.process != process {
+                    // A GUID modify replaces only fields named in its flags.
+                    item.id = message.id;
+                    item.version = 0;
+                }
                 if message.hwnd != 0 {
                     if process != 0 && (item.hwnd != message.hwnd || item.process != process) {
                         // Another window took over the icon (an app restarted and kept its GUID): it is the owner now.
@@ -262,7 +285,7 @@ impl TrayModel {
                         None => item.icon = None,
                     }
                 }
-                *item != before
+                index_was_new || *item != before
             }
             NIM_DELETE => index.map(|index| self.items.remove(index)).is_some(),
             NIM_SETVERSION => match index {
@@ -561,9 +584,9 @@ mod imp {
 
     /// Delivers `click` on `item` to its app, as Explorer would. `at` is the anchor in screen pixels: the icon's
     /// corner for the keyboard, otherwise (`None`) the pointer.
-    pub fn activate(item: &TrayItem, click: Click, at: Option<(i32, i32)>) {
-        if item.callback == 0 {
-            return;
+    pub fn activate(item: &TrayItem, click: Click, at: Option<(i32, i32)>) -> bool {
+        if item.callback == 0 || item.process == 0 {
+            return false;
         }
         let mut point = at.map(|(x, y)| POINT { x, y }).unwrap_or_default();
         // SAFETY: plain cursor and foreground-permission calls, then notifications to the app's own window.
@@ -574,7 +597,7 @@ mod imp {
             let window = HWND(handle(item.hwnd) as *mut c_void);
             let mut pid = 0;
             if GetWindowThreadProcessId(window, Some(&mut pid)) == 0 || pid != item.process {
-                return;
+                return false;
             }
             if click != Click::Hover && item.process != 0 {
                 let _ = AllowSetForegroundWindow(item.process);
@@ -591,14 +614,14 @@ mod imp {
                             // Retry on the posted-message queue so button-up cannot overtake button-down.
                             std::thread::sleep(std::time::Duration::from_millis(2));
                         }
-                        Err(_) => return,
+                        Err(_) => return false,
                     }
                 }
             }
         }
+        true
     }
 
-    /// Keeps the tray thread; it lives as long as the shell.
     pub struct TrayThread {
         _thread: std::thread::JoinHandle<()>,
     }
@@ -882,8 +905,11 @@ mod imp {
         found
     }
 
-    fn on_tray_data(bytes: &[u8]) {
+    fn on_tray_data(bytes: &[u8], answer: Option<bool>) {
         let Some(message) = parse(bytes) else { return };
+        if !with_host(|host| host.model.should_collect(&message, answer)).unwrap_or(false) {
+            return;
+        }
         let icon = (message.flags & super::NIF_ICON != 0 && message.icon != 0)
             .then(|| icon_pixels(HICON(handle(message.icon) as *mut c_void)))
             .flatten();
@@ -957,13 +983,14 @@ mod imp {
                 };
                 (data.dwData, bytes)
             };
+            let result = forward(message, wparam, lparam);
             if kind == 1 {
-                on_tray_data(bytes);
+                on_tray_data(bytes, result.map(|r| r.0 != 0));
             }
             // Explorer answers the app, so `Shell_NotifyIcon` returns exactly what it would without Helios. Without an
             // Explorer tray to answer (it is restarting) that is a failure, as it would be without Helios: the app
             // adds its icon again on Explorer's `TaskbarCreated`, so the icon is not left only in Helios' copy.
-            return forward(message, wparam, lparam).unwrap_or(LRESULT(0));
+            return result.unwrap_or(LRESULT(0));
         }
         if message != 0 && message == taskbar_created {
             // Explorer restarted (or Helios itself broadcast): be the first tray again, then ask the apps once more.
@@ -1152,7 +1179,7 @@ mod imp {
                 taskbar_created: 0,
             });
         });
-        on_tray_data(bytes);
+        on_tray_data(bytes, Some(true));
         let item = with_host(|host| host.model.items().first().cloned()).flatten();
         HOST.with(|host| *host.borrow_mut() = None);
         item
@@ -1239,7 +1266,7 @@ mod tests {
             for version in [0, 3, 4] {
                 item.version = version;
                 for click in [Click::Left, Click::Right] {
-                    activate(&item, click, Some((-50, 24)));
+                    assert!(activate(&item, click, Some((-50, 24))));
                     for expected in callback_messages(version, 1, click, -50, 24) {
                         assert_eq!(read(), Some(expected));
                     }
@@ -1247,7 +1274,7 @@ mod tests {
                 }
             }
             item.process += 1;
-            activate(&item, Click::Left, None);
+            assert!(!activate(&item, Click::Left, None));
             assert_eq!(read(), None);
             DestroyWindow(h).unwrap();
         }
@@ -1273,6 +1300,20 @@ mod tests {
 
     fn icon(shade: u8) -> TrayIcon {
         TrayIcon { width: 1, height: 1, bgra: vec![shade, shade, shade, 255] }
+    }
+
+    #[test]
+    fn rejected_readds_fill_only_missing_tray_keys() {
+        for flags in [NIF_MESSAGE, NIF_MESSAGE | NIF_GUID] {
+            let mut model = TrayModel::default();
+            let mut add = message(NIM_ADD, flags, "App");
+            add.guid = 9;
+            assert!(!model.should_collect(&add, None));
+            assert!(model.should_collect(&add, Some(false)));
+            assert!(model.apply(&add, None, 5, None, false));
+            assert!(!model.should_collect(&add, Some(false)));
+            assert!(model.should_collect(&add, Some(true)));
+        }
     }
 
     #[test]
@@ -1360,6 +1401,25 @@ mod tests {
     }
 
     #[test]
+    fn guid_modify_preserves_unspecified_callback_and_visibility_on_owner_change() {
+        let mut model = TrayModel::default();
+        let mut add = message(NIM_ADD, NIF_GUID | NIF_MESSAGE | NIF_STATE, "");
+        add.guid = 9;
+        add.callback = 0x401;
+        add.state = NIS_HIDDEN;
+        add.state_mask = NIS_HIDDEN;
+        model.apply(&add, None, 5, None, false);
+        let mut tip = add;
+        tip.message = NIM_MODIFY;
+        tip.flags = NIF_GUID | NIF_TIP;
+        tip.hwnd = 43;
+        tip.callback = 0;
+        model.apply(&tip, None, 6, None, false);
+        let item = &model.items()[0];
+        assert_eq!((item.process, item.hwnd, item.callback, item.hidden), (6, 43, 0x401, true));
+    }
+
+    #[test]
     fn a_guid_icon_taken_over_by_another_window_gets_its_owner() {
         let mut model = TrayModel::default();
         let mut add = message(NIM_ADD, NIF_MESSAGE | NIF_GUID, "App");
@@ -1367,13 +1427,20 @@ mod tests {
         assert!(model.apply(&add, None, 5, Some("old.exe".into()), false));
         // The app restarted: same GUID, a new window in a new process.
         let mut again = add.clone();
+        let mut version = add.clone();
+        version.message = NIM_SETVERSION;
+        version.version = 4;
+        assert!(model.apply(&version, None, 5, None, false));
+        again.id = 81;
         again.hwnd = 43;
         assert!(model.apply(&again, None, 6, Some("new.exe".into()), true));
         let item = &model.items()[0];
+        assert_eq!((item.id, item.version), (81, 0));
         assert_eq!((model.items().len(), item.hwnd, item.process), (1, 43, 6));
         assert_eq!((item.exe.as_deref(), item.promoted), (Some("new.exe"), true));
         // An ordinary update from the same window keeps the owner.
         let mut tip = again.clone();
+        tip.message = NIM_MODIFY;
         tip.flags = NIF_GUID | NIF_TIP;
         model.apply(&tip, None, 0, None, false);
         assert_eq!((model.items()[0].process, model.items()[0].promoted), (6, true));

@@ -109,7 +109,7 @@ pub struct ShellState {
     #[serde(default)]
     pub widgets: WidgetLayout,
     pub stage: crate::stage::Stage,
-    /// Missing in existing profiles, which keep showing their desktop pins.
+    /// New profiles hide desktop shortcuts. Older profiles without these fields keep them visible.
     #[serde(default)]
     pub hide_work_shortcuts: bool,
     #[serde(default)]
@@ -123,10 +123,11 @@ pub struct ShellState {
     #[serde(default)]
     pub overview_swipe: bool,
     /// What a lone tap of the Windows key does (see `winkey.rs`). Read at start.
+    #[serde(skip_serializing_if = "crate::winkey::WinKeyMode::is_desktop")]
     pub win_key: crate::winkey::WinKeyMode,
     /// When the Helios tray shows the apps' notification-area icons in the bar (see `tray.rs`). Read at start.
     pub tray_icons: crate::tray::TrayMode,
-    /// Hide Explorer's taskbar and keep maximized apps between the Helios bar and dock while the shell is the
+    /// Hide Explorer's taskbar and reserve only the Helios bar for maximized apps while the shell is the
     /// full-screen desktop (see `takeover.rs`).
     pub replace_taskbar: bool,
     /// PixelPerch's dynamic island in the middle of the top bar (`pixelperch.rs`). On by default.
@@ -181,7 +182,7 @@ impl Default for ShellState {
             widgets: WidgetLayout::calm(),
             stage: Default::default(),
             hide_work_shortcuts: true,
-            hide_places: false,
+            hide_places: true,
             wallpaper: WallpaperSource::Aurora,
             quick_access_shortcut: crate::hotkey::DEFAULT.into(),
             overview_swipe: false,
@@ -221,8 +222,8 @@ impl ShellState {
         workspaces.iter().find(|workspace| workspace.id == id)
     }
 
-    pub fn show_grid(&self, workspaces: &[SharedWorkspace]) -> bool {
-        !self.hide_work_shortcuts || self.active_workspace(workspaces).is_some()
+    pub fn show_grid(&self) -> bool {
+        self.mode == ShellMode::Work && !self.hide_work_shortcuts
     }
 
     #[cfg(test)]
@@ -414,6 +415,21 @@ pub fn git_branch(folder: &Path) -> Option<String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn desktop_key_default_is_omitted_for_older_readers() {
+        use crate::winkey::WinKeyMode;
+        let mut profile: ShellState = serde_json::from_str("{}").unwrap();
+        assert_eq!(profile.win_key, WinKeyMode::Desktop);
+        let saved = serde_json::to_value(&profile).unwrap();
+        assert!(saved.get("winKey").is_none());
+        for mode in [WinKeyMode::Windows, WinKeyMode::Always, WinKeyMode::WhenTaskbarHidden] {
+            profile.win_key = mode;
+            let saved = serde_json::to_value(&profile).unwrap();
+            assert!(saved.get("winKey").is_some());
+            assert_eq!(serde_json::from_value::<ShellState>(saved).unwrap().win_key, mode);
+        }
+    }
+
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("helios-shell-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -505,13 +521,27 @@ mod tests {
     }
 
     #[test]
-    fn new_work_desktop_keeps_pins_available_and_workspaces_visible() {
+    fn profiles_missing_shortcut_visibility_keep_shortcuts_visible() {
+        let old: ShellState = serde_json::from_str(r#"{"hidePlaces":true}"#).unwrap();
+        assert!(old.hide_places);
+        assert!(!old.hide_work_shortcuts);
+
+        let old: ShellState = serde_json::from_str(r#"{"hideWorkShortcuts":true}"#).unwrap();
+        assert!(!old.hide_places);
+        assert!(old.hide_work_shortcuts);
+
+        let new = ShellState::default();
+        assert!(new.hide_places && new.hide_work_shortcuts);
+    }
+
+    #[test]
+    fn new_work_desktop_keeps_pins_without_forcing_a_grid() {
         use crate::widget_grid::{Footprint, WidgetKind};
         let dir = scratch("calm");
         let path = dir.join(FILE_NAME);
         let mut state = ShellState::load(&path);
-        assert!(!state.show_grid(&[]));
-        assert!(!state.hide_places);
+        assert!(!state.show_grid());
+        assert!(state.hide_places);
         state.hide_places = true;
         assert!(state.widgets.automatic());
         let slots = state.widgets.arrange(4, 3);
@@ -524,23 +554,16 @@ mod tests {
         assert_eq!(ShellState::load(&path), state);
         for mode in [ShellMode::Play, ShellMode::Games] {
             state.mode = mode;
-            assert!(!state.show_grid(&[]));
+            assert!(!state.show_grid());
         }
         state.mode = ShellMode::Work;
         state.workspace = Some("code".into());
-        let mut snapshot: SharedProjects = serde_json::from_str(
-            r#"{"projects":[],"workspaces":[{"id":"other","name":"Other"},{"id":"code","name":"Code"}]}"#,
-        )
-        .unwrap();
-        assert!(!state.show_grid(&[]));
-        assert!(state.show_grid(&snapshot.workspaces));
-        snapshot.workspaces.retain(|workspace| workspace.id != "code");
-        assert!(!state.show_grid(&snapshot.workspaces));
+        assert!(!state.show_grid(), "workspace switches must not bring the grid back");
         state.workspace = None;
         state.hide_work_shortcuts = false;
         state.save(&path).unwrap();
         let restored = ShellState::load(&path);
-        assert!(restored.show_grid(&[]));
+        assert!(restored.show_grid());
         assert_eq!(restored.pinned_apps.unwrap(), ["editor"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -585,7 +608,7 @@ mod tests {
         let path = dir.join(FILE_NAME);
         std::fs::write(&path, "{}").unwrap();
         let legacy = ShellState::load(&path);
-        assert!(legacy.show_grid(&[]));
+        assert!(legacy.show_grid() && !legacy.hide_places);
         assert_eq!(legacy.widgets, WidgetLayout::default());
         for automatic in [false, true] {
             let mut json = serde_json::to_value(&legacy).unwrap();
@@ -599,7 +622,7 @@ mod tests {
             let original = serde_json::to_string(&json).unwrap();
             std::fs::write(&path, &original).unwrap();
             let loaded = ShellState::load(&path);
-            assert!(loaded.show_grid(&[]));
+            assert!(loaded.show_grid() && !loaded.hide_places);
             assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
             assert_eq!(serde_json::to_value(&loaded.widgets).unwrap(), json["widgets"]);
             loaded.save(&path).unwrap();

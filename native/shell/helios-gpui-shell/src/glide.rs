@@ -16,20 +16,28 @@ pub const WORKSPACE: Duration = Duration::from_millis(160);
 /// How far the desktop's content travels when a workspace changes, in logical pixels.
 pub const WORKSPACE_SHIFT: f32 = 12.;
 
-/// A value easing toward a target on a decelerating cubic curve (`1 - (1 - t)^3`, the dock's curve).
+/// Cubic deceleration for tracking and a critically damped spring for settling.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Curve {
+    Decelerate,
+    Spring,
+}
+
+const EPSILON: f32 = 0.001;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Glide {
     from: f32,
     to: f32,
     started: Instant,
     duration: Duration,
-    spring: bool,
+    curve: Curve,
 }
 
 impl Glide {
     /// A value at rest.
     pub fn at(value: f32, now: Instant) -> Self {
-        Self { from: value, to: value, started: now, duration: Duration::ZERO, spring: false }
+        Self { from: value, to: value, started: now, duration: Duration::ZERO, curve: Curve::Decelerate }
     }
 
     #[cfg(test)]
@@ -46,18 +54,26 @@ impl Glide {
         if progress >= 1. {
             return (self.to, false);
         }
-        let eased = if self.spring {
+        let eased = if self.curve == Curve::Spring {
             let t = 10. * progress;
             1. - (1. + t) * (-t).exp()
         } else {
             1. - (1. - progress).powi(3)
         };
         let value = self.from + (self.to - self.from) * eased;
-        if (value - self.to).abs() <= 0.001 { (self.to, false) } else { (value, true) }
+        if (value - self.to).abs() <= EPSILON { (self.to, false) } else { (value, true) }
     }
 
     /// Moves toward `to` from wherever the value is now. `animate` false (Animation effects off) jumps there.
     pub fn retarget(&mut self, to: f32, duration: Duration, animate: bool, now: Instant) {
+        self.move_to(to, duration, animate, now, Curve::Decelerate);
+    }
+
+    pub fn spring_to(&mut self, to: f32, duration: Duration, animate: bool, now: Instant) {
+        self.move_to(to, duration, animate, now, Curve::Spring);
+    }
+
+    fn move_to(&mut self, to: f32, duration: Duration, animate: bool, now: Instant, curve: Curve) {
         if !animate || duration.is_zero() {
             *self = Self::at(to, now);
             return;
@@ -66,7 +82,7 @@ impl Glide {
             return;
         }
         let (current, _) = self.sample(now);
-        *self = Self { from: current, to, started: now, duration, spring: false };
+        *self = Self { from: current, to, started: now, duration, curve };
     }
 
     /// Pushes the value by `by` (kept within `±limit`) and lets it settle back to `rest`: the desktop's directed
@@ -79,7 +95,7 @@ impl Glide {
         }
         let (current, _) = self.sample(now);
         let from = (current + by).clamp(rest - limit, rest + limit);
-        *self = Self { from, to: rest, started: now, duration, spring: true };
+        *self = Self { from, to: rest, started: now, duration, curve: Curve::Spring };
     }
 }
 
@@ -198,6 +214,21 @@ mod tests {
         glide.kick(-WORKSPACE_SHIFT, WORKSPACE_SHIFT, 0., WORKSPACE, true, back);
         assert!((glide.sample(back).0 - (current - WORKSPACE_SHIFT)).abs() < 1e-4);
         assert_eq!(glide.sample(back + WORKSPACE), (0., false));
+    }
+
+    #[test]
+    fn spring_reverses_at_the_current_position_and_stops_under_epsilon() {
+        let now = Instant::now();
+        let mut glide = Glide::at(0., now);
+        glide.spring_to(24., WORKSPACE, true, now);
+        let turn = now + MS(30);
+        let current = glide.sample(turn);
+        assert!(current.1 && current.0 > 0. && current.0 < 24.);
+        glide.spring_to(0., WORKSPACE, true, turn);
+        assert_eq!(glide.sample(turn), current);
+        assert_eq!(glide.sample(turn + WORKSPACE), (0., false));
+        glide.spring_to(EPSILON / 2., WORKSPACE, true, turn + WORKSPACE);
+        assert_eq!(glide.sample(turn + WORKSPACE), (EPSILON / 2., false));
     }
 
     #[test]

@@ -525,6 +525,9 @@ pub fn reserved_keys(quick_access: &str) -> String {
     for key in specs.filter_map(|spec| hotkey::parse(spec).ok()) {
         add(key.modifiers, key.vk);
     }
+    for key in [crate::winkey::VK_LWIN, crate::winkey::VK_RWIN] {
+        add(0, key);
+    }
     for digit in 0x31..=0x39 {
         add(hotkey::MOD_WIN, digit);
         add(hotkey::MOD_WIN | hotkey::MOD_CONTROL, digit);
@@ -1543,6 +1546,7 @@ mod tests {
     fn helios_reserves_alt_space_and_its_own_shortcuts() {
         let keys = reserved_keys("alt-space");
         let listed = |modifiers: u32, vk: u32| keys.split(',').any(|pair| pair == format!("{modifiers:x}:{vk:x}"));
+        assert!(listed(0, 0x5b) && listed(0, 0x5c) && listed(3, 0x4f));
         assert!(listed(8, 0x56) && listed(12, 0x53));
         assert!((0x31..=0x39).all(|vk| listed(8, vk)));
         assert!(listed(hotkey::MOD_ALT, 0x20), "Quick Access: {keys}");
