@@ -193,11 +193,29 @@ impl Wifi {
     /// The name of the network it is on; None when Windows won't say
     /// (Location off for apps) or it is on none.
     pub fn joined_name(&self) -> Option<String> {
-        self.query(wlan_intf_opcode_current_connection, |p| {
-            let ssid = unsafe { &(*p.cast::<WLAN_CONNECTION_ATTRIBUTES>()).wlanAssociationAttributes.dot11Ssid };
-            ssid_text(ssid.uSSIDLength, &ssid.ucSSID)
-        })
-        .filter(|s| !s.is_empty())
+        let (mut size, mut data) = (0u32, std::ptr::null_mut());
+        let r = unsafe {
+            WlanQueryInterface(
+                self.handle,
+                &self.iface,
+                wlan_intf_opcode_current_connection,
+                None,
+                &mut size,
+                &mut data,
+                None,
+            )
+        };
+        if r != 0 || data.is_null() || size < core::mem::size_of::<WLAN_CONNECTION_ATTRIBUTES>() as u32 {
+            if !data.is_null() {
+                unsafe { WlanFreeMemory(data) };
+            }
+            return None;
+        }
+
+        let ssid = unsafe { &(*data.cast::<WLAN_CONNECTION_ATTRIBUTES>()).wlanAssociationAttributes.dot11Ssid };
+        let out = ssid_text(ssid.uSSIDLength, &ssid.ucSSID).filter(|s| !s.is_empty());
+        unsafe { WlanFreeMemory(data) };
+        out
     }
 
     /// One answer about the adapter, read by `read` before Windows' copy is freed.
