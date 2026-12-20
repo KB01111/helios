@@ -142,22 +142,17 @@ pub fn memory() -> (u64, u64) {
 
 /// Total octets moved on hardware interfaces that are up. Filter-layer
 /// duplicates (QoS, WFP) and loopback are skipped so nothing counts twice.
-pub fn net_octets() -> u64 {
+/// Returns `None` if the interface table cannot be read.
+pub fn net_octets() -> Option<u64> {
     const HARDWARE: u8 = 1;
     const FILTER: u8 = 2;
     const LOOPBACK: u32 = 24;
     let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
     if unsafe { GetIfTable2(&mut table) }.is_err() || table.is_null() {
-        return 0;
+        return None;
     }
     let total = unsafe {
-        let t = match table.as_ref() {
-            Some(t) => t,
-            None => {
-                FreeMibTable(table as *const c_void);
-                return 0;
-            }
-        };
+        let t = table.as_ref()?;
         std::slice::from_raw_parts(t.Table.as_ptr(), t.NumEntries as usize)
             .iter()
             .filter(|r| {
@@ -168,7 +163,7 @@ pub fn net_octets() -> u64 {
             .sum()
     };
     unsafe { FreeMibTable(table as *const c_void) };
-    total
+    Some(total)
 }
 
 /// PDH query for GPU engines and total disk throughput.

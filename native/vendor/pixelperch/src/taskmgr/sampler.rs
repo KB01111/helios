@@ -83,7 +83,7 @@ struct State {
     nvml_failed: bool,
     prev_cpu: HashMap<ProcId, u64>,
     prev_sys: Option<(u64, u64)>,
-    prev_net: u64,
+    prev_net: Option<(u64, Instant)>,
     prev_at: Instant,
     cpus: u32,
     last: SystemSample,
@@ -103,7 +103,7 @@ impl State {
             nvml_failed: false,
             prev_cpu: HashMap::new(),
             prev_sys: None,
-            prev_net: 0,
+            prev_net: None,
             prev_at: Instant::now(),
             cpus: std::thread::available_parallelism().map_or(1, |n| n.get() as u32),
             last: SystemSample::default(),
@@ -115,7 +115,9 @@ impl State {
     fn prime(&mut self) {
         self.prev_cpu = self.procs.read().into_iter().map(|p| (p.id, p.cpu_100ns)).collect();
         self.prev_sys = sys::system_times();
-        self.prev_net = sys::net_octets();
+        if let Some(net) = sys::net_octets() {
+            self.prev_net = Some((net, Instant::now()));
+        }
         if let Some(p) = &self.pdh {
             p.collect();
         }
@@ -125,7 +127,6 @@ impl State {
     fn sample(&mut self) -> SystemSample {
         let now = Instant::now();
         let elapsed_100ns = (now - self.prev_at).as_nanos() as u64 / 100;
-        let secs = (now - self.prev_at).as_secs_f64().max(0.001);
         self.prev_at = now;
 
         let raw = self.procs.read();
@@ -141,9 +142,17 @@ impl State {
         };
         self.prev_sys = sys_now;
 
-        let net = sys::net_octets();
-        let net_bps = (net.saturating_sub(self.prev_net) as f64 / secs) as u64;
-        self.prev_net = net;
+        let net_bps = if let Some(net) = sys::net_octets() {
+            // The counter delta spans the time since the last successful read.
+            let now = Instant::now();
+            let prev = self.prev_net.replace((net, now));
+            prev.map_or(0, |(prev_net, prev_at)| {
+                let secs = (now - prev_at).as_secs_f64().max(0.001);
+                (net.saturating_sub(prev_net) as f64 / secs) as u64
+            })
+        } else {
+            0
+        };
 
         let (gpu, gpu_temp_c, disk_bps) = self.gpu_and_disk();
         let (mem_used, mem_total) = sys::memory();
