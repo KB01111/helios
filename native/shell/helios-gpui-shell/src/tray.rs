@@ -195,6 +195,16 @@ pub struct TrayModel {
 }
 
 impl TrayModel {
+    // Explorer may already hold an icon when our TaskbarCreated broadcast repopulates Helios.
+    fn should_collect(&self, message: &TrayMessage, answer: Option<bool>) -> bool {
+        message.message != NIM_ADD
+            || match answer {
+                Some(true) => true,
+                Some(false) => !self.items.iter().any(|item| item.key == message.key()),
+                None => false,
+            }
+    }
+
     pub fn items(&self) -> &[TrayItem] {
         &self.items
     }
@@ -895,8 +905,11 @@ mod imp {
         found
     }
 
-    fn on_tray_data(bytes: &[u8]) {
+    fn on_tray_data(bytes: &[u8], answer: Option<bool>) {
         let Some(message) = parse(bytes) else { return };
+        if !with_host(|host| host.model.should_collect(&message, answer)).unwrap_or(false) {
+            return;
+        }
         let icon = (message.flags & super::NIF_ICON != 0 && message.icon != 0)
             .then(|| icon_pixels(HICON(handle(message.icon) as *mut c_void)))
             .flatten();
@@ -971,11 +984,8 @@ mod imp {
                 (data.dwData, bytes)
             };
             let result = forward(message, wparam, lparam);
-            // Rejected duplicate adds must not reset a live callback protocol.
-            if kind == 1
-                && (result.is_some_and(|r| r.0 != 0) || parse(bytes).is_some_and(|m| m.message != super::NIM_ADD))
-            {
-                on_tray_data(bytes);
+            if kind == 1 {
+                on_tray_data(bytes, result.map(|r| r.0 != 0));
             }
             // Explorer answers the app, so `Shell_NotifyIcon` returns exactly what it would without Helios. Without an
             // Explorer tray to answer (it is restarting) that is a failure, as it would be without Helios: the app
@@ -1169,7 +1179,7 @@ mod imp {
                 taskbar_created: 0,
             });
         });
-        on_tray_data(bytes);
+        on_tray_data(bytes, Some(true));
         let item = with_host(|host| host.model.items().first().cloned()).flatten();
         HOST.with(|host| *host.borrow_mut() = None);
         item
@@ -1290,6 +1300,20 @@ mod tests {
 
     fn icon(shade: u8) -> TrayIcon {
         TrayIcon { width: 1, height: 1, bgra: vec![shade, shade, shade, 255] }
+    }
+
+    #[test]
+    fn rejected_readds_fill_only_missing_tray_keys() {
+        for flags in [NIF_MESSAGE, NIF_MESSAGE | NIF_GUID] {
+            let mut model = TrayModel::default();
+            let mut add = message(NIM_ADD, flags, "App");
+            add.guid = 9;
+            assert!(!model.should_collect(&add, None));
+            assert!(model.should_collect(&add, Some(false)));
+            assert!(model.apply(&add, None, 5, None, false));
+            assert!(!model.should_collect(&add, Some(false)));
+            assert!(model.should_collect(&add, Some(true)));
+        }
     }
 
     #[test]
