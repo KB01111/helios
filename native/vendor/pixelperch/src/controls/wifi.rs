@@ -227,7 +227,10 @@ impl Wifi {
     fn query<T>(&self, what: WLAN_INTF_OPCODE, read: impl FnOnce(*const core::ffi::c_void) -> T) -> Option<T> {
         let (mut size, mut data) = (0u32, std::ptr::null_mut());
         let r = unsafe { WlanQueryInterface(self.handle, &self.iface, what, None, &mut size, &mut data, None) };
-        if r != 0 || data.is_null() {
+        if r != 0 || data.is_null() || size < core::mem::size_of::<T>() as u32 {
+            if !data.is_null() {
+                unsafe { WlanFreeMemory(data) };
+            }
             return None;
         }
         let out = read(data.cast_const());
