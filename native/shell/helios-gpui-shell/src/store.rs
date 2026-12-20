@@ -196,6 +196,7 @@ pub struct Store {
     pub workspaces: Vec<SharedWorkspace>,
     /// The direction of the last workspace switch in the dock's order: -1 to the left, 1 to the right.
     pub workspace_step: i8,
+    workspace_request: u64,
     project_read: u64,
     shared_projects_loaded: bool,
     pub coding_app: Option<CodingApp>,
@@ -457,6 +458,7 @@ impl Store {
             projects: Vec::new(),
             workspaces: Vec::new(),
             workspace_step: 0,
+            workspace_request: 0,
             project_read: 0,
             shared_projects_loaded: false,
             coding_app: None,
@@ -613,7 +615,8 @@ impl Store {
             if !self.state.windowed
                 && let Some(tiler) = &self.tiler
             {
-                tiler.send(crate::tiler_win32::Request::Switch(id.clone()));
+                self.workspace_request = self.workspace_request.wrapping_add(1);
+                tiler.send(crate::tiler_win32::Request::Switch(self.workspace_request, id.clone()));
             }
             self.state.workspace = id;
             self.refresh_drawer();
@@ -961,8 +964,8 @@ impl Store {
     fn tiling_report(&mut self, report: crate::tiler_win32::Report, cx: &mut Context<Self>) {
         use crate::tiler_win32::Report;
         match report {
-            Report::SwitchRejected { requested, active } => {
-                if !self.state.windowed && self.state.workspace == requested {
+            Report::SwitchRejected { sequence, requested, active } => {
+                if sequence == self.workspace_request && !self.state.windowed && self.state.workspace == requested {
                     self.state.workspace = active.filter(|id| self.workspaces.iter().any(|w| w.id == *id));
                     self.refresh_drawer();
                     self.save();
@@ -1590,7 +1593,8 @@ impl Store {
                             .map(|old| old.id.clone())
                             .collect();
                         if store.state.workspace.as_ref().is_some_and(|id| removed.contains(id)) {
-                            tiler.send(Request::Switch(None));
+                            store.workspace_request = store.workspace_request.wrapping_add(1);
+                            tiler.send(Request::Switch(store.workspace_request, None));
                         }
                         if !removed.is_empty() {
                             tiler.send(Request::RemoveWorkspaces(removed));

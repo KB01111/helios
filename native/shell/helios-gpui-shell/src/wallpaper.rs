@@ -61,9 +61,10 @@ pub fn mean_luminance(rgba: &[u8]) -> f32 {
 }
 
 /// How dark the scrim over the picture is at its lightest (the middle of the screen): 0.18 over a dark picture,
-/// up to 0.5 over a white one.
+/// up to 0.73 over a white one.
 pub fn scrim_strength(luminance: f32) -> f32 {
-    (0.18 + 0.4 * (luminance.clamp(0., 1.) - 0.2).max(0.)).min(0.5)
+    // At peak brightness the wallpaper veil and 34% widget fill cover 82% together.
+    0.18 + 0.6875 * (luminance.clamp(0., 1.) - 0.2).max(0.)
 }
 
 /// A decoded wallpaper, ready to paint.
@@ -313,7 +314,7 @@ mod tests {
         let white = mean_luminance(&[255, 255, 255, 255].repeat(50));
         assert!(black < 0.01 && white > 0.99);
         assert!((scrim_strength(black) - 0.18).abs() < 1e-6);
-        assert!((scrim_strength(white) - 0.5).abs() < 1e-6);
+        assert!((scrim_strength(white) - 0.73).abs() < 1e-6);
         assert!(scrim_strength(0.5) > scrim_strength(0.2));
         assert_eq!(mean_luminance(&[]), 0.);
     }

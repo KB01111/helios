@@ -81,7 +81,7 @@ const WAKE: u32 = WM_APP + 1;
 pub(crate) mod parking;
 
 pub enum Request {
-    Switch(Option<String>),
+    Switch(u64, Option<String>),
     MoveWindow(WindowId, u32, Option<String>),
     SwapWindows(WindowId, u32, WindowId, u32),
     TaskbarGuard(bool),
@@ -97,6 +97,7 @@ pub enum Request {
 pub enum Report {
     WorkspaceChanged,
     SwitchRejected {
+        sequence: u64,
         requested: Option<String>,
         active: Option<String>,
     },
@@ -688,6 +689,12 @@ impl Session {
 
     fn remove_workspaces(&mut self, removed: &[String]) {
         let is_removed = |space: &Option<String>| space.as_ref().is_some_and(|id| removed.contains(id));
+        if is_removed(&self.destination) {
+            self.destination = None;
+            self.tiler.set_desktop_workspace(None);
+            self.restoring
+                .extend(self.parked.iter().filter(|(_, space)| space.is_none()).map(|(w, _)| (*w, self.desk.own_pid)));
+        }
         self.layouts.retain(|space, tree| {
             if is_removed(space) {
                 self.retired.push(std::mem::take(tree));
@@ -1067,7 +1074,7 @@ fn run(
     let saved = std::fs::read_to_string(&saved_path).map(|t| SavedLayouts::from_json(&t)).unwrap_or_default();
     // SAFETY: a process id query.
     let own_pid = unsafe { GetCurrentProcessId() };
-    let mut pending_switch: Option<(Option<String>, Option<String>)> = None;
+    let mut pending_switch: Option<(u64, Option<String>)> = None;
     let mut pending_removals = Vec::new();
     let mut current_gaps = gaps.clone();
     let mut session = Session {
@@ -1158,10 +1165,14 @@ fn run(
             if watcher.is_some() && result.0 == WAIT_OBJECT_0.0 + guard_index as u32 {
                 watcher = None;
                 if !taskbar_guard {
-                    if let Some((_, requested)) = pending_switch.take() {
-                        session.report(Report::SwitchRejected { requested, active: session.destination.clone() });
+                    if let Some((sequence, requested)) = pending_switch.take() {
+                        session.report(Report::SwitchRejected {
+                            sequence,
+                            requested,
+                            active: session.destination.clone(),
+                        });
                     }
-                    pending_removals.clear();
+                    session.remove_workspaces(&std::mem::take(&mut pending_removals));
                     session.release_windows();
                     session.report(Report::WorkspaceChanged);
                     session.report(Report::Notice("Window guard exited. Restoring parked windows.".into()));
@@ -1173,8 +1184,8 @@ fn run(
                     session.report(Report::WaitingForHub(false));
                     waiting_reported = false;
                 }
-                if let Some((from, to)) = pending_switch.take() {
-                    session.switch(from, to, &current_gaps);
+                if let Some((_, to)) = pending_switch.take() {
+                    session.switch(session.destination.clone(), to, &current_gaps);
                     session.remove_workspaces(&std::mem::take(&mut pending_removals));
                 }
                 if wanted {
@@ -1211,9 +1222,12 @@ fn run(
                     match crate::takeover::watch_windows() {
                         Ok(child) => watcher = Some(child),
                         Err(error) => {
-                            if let Request::Switch(requested) = request {
-                                session
-                                    .report(Report::SwitchRejected { requested, active: session.destination.clone() });
+                            if let Request::Switch(sequence, requested) = request {
+                                session.report(Report::SwitchRejected {
+                                    sequence,
+                                    requested,
+                                    active: session.destination.clone(),
+                                });
                             }
                             session.report(Report::Notice(format!(
                                 "Windows left in place. Could not start helios-guard ({error})."
@@ -1224,17 +1238,11 @@ fn run(
                 }
                 match request {
                     Request::TaskbarGuard(active) => taskbar_guard = active,
-                    Request::Switch(to) => {
-                        if let Some((_, pending_to)) = &mut pending_switch {
-                            *pending_to = to;
-                        } else if session.destination != to {
-                            let from = session.destination.clone();
-                            if owned {
-                                session.switch(from, to, &current_gaps);
-                            } else {
-                                // The first source is still on screen; intermediate destinations never ran.
-                                pending_switch = Some((from, to));
-                            }
+                    Request::Switch(sequence, to) => {
+                        if pending_switch.is_some() || (!owned && session.destination != to) {
+                            pending_switch = Some((sequence, to));
+                        } else if owned {
+                            session.switch(session.destination.clone(), to, &current_gaps);
                         }
                     }
                     Request::MoveWindow(w, pid, to) => {
@@ -1315,7 +1323,7 @@ fn run(
                     }
                     Request::ReleaseWindows => {
                         pending_switch = None;
-                        pending_removals.clear();
+                        session.remove_workspaces(&std::mem::take(&mut pending_removals));
                         session.release_windows();
                         session.report(Report::WorkspaceChanged);
                         if owned {

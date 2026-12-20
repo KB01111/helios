@@ -184,7 +184,6 @@ fn icon_button(
             let click = match event {
                 gpui::ClickEvent::Mouse(_) if !event.standard_click() => return,
                 gpui::ClickEvent::Mouse(_) if event.click_count() >= 2 => Click::Double,
-                gpui::ClickEvent::Touch(t) if t.long_press => Click::Right,
                 gpui::ClickEvent::Keyboard(_) => Click::Key,
                 _ => Click::Left,
             };

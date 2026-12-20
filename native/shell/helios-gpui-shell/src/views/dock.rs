@@ -236,6 +236,7 @@ pub struct Dock {
     slab_bounds: ScrollHandle,
     preview_bounds: ScrollHandle,
     rail: ScrollHandle,
+    workspace_scroll: ScrollHandle,
     app_focus: HashMap<String, FocusHandle>,
     hover: Option<Hover>,
     preview: Option<Preview>,
@@ -348,6 +349,7 @@ impl Dock {
             slab_bounds: ScrollHandle::new(),
             preview_bounds: ScrollHandle::new(),
             rail: ScrollHandle::new(),
+            workspace_scroll: ScrollHandle::new(),
             app_focus: HashMap::new(),
             hover: None,
             preview: None,
@@ -758,6 +760,9 @@ impl Dock {
             Some(_) => self.marker.spring_to(marker_x(active), glide::WORKSPACE, win32::animations_enabled(), now),
             None => self.marker = Glide::at(marker_x(active), now),
         }
+        if vertical && self.marker_at != Some(active) {
+            self.workspace_scroll.scroll_to_item(active);
+        }
         self.marker_at = Some(active);
         let (x, moving) = self.marker.sample(now);
         let width = marker_width(x, active);
@@ -785,7 +790,6 @@ impl Dock {
                 .aria_size_of_set(count)
                 .track_focus(&self.desktop_focus[index])
                 // A 24 × 32 target around a 6 px mark: easy to hit, quiet to look at.
-                .when(vertical, |d| d.tooltip(tooltip(name)))
                 .h(px(if vertical { DESKTOP_SLOT } else { 32. }))
                 .w(px(if vertical { 32. } else { DESKTOP_SLOT }))
                 .flex_none()
@@ -837,7 +841,13 @@ impl Dock {
                     .relative()
                     .flex()
                     .items_center()
-                    .when(vertical, |d| d.flex_col())
+                    .id("desktop-targets")
+                    .when(vertical, |d| {
+                        d.flex_col()
+                            .max_h(window.viewport_size().height * 0.25)
+                            .overflow_y_scroll()
+                            .track_scroll(&self.workspace_scroll)
+                    })
                     .children(dots)
                     // The capsule over the selected dot: shape and width mark it, not only the accent.
                     .child(
@@ -855,6 +865,27 @@ impl Dock {
                             .bg(accent_bright),
                     ),
             )
+            .when(vertical && (focused.is_some() || self.peek.is_some()), |d| {
+                let Some(slot) = self.workspace_scroll.bounds_for_item(named) else { return d };
+                let right = slot.center().x > window.viewport_size().width * 0.5;
+                let (anchor, left) = if right {
+                    (gpui::Anchor::TopRight, slot.left() - px(14.))
+                } else {
+                    (gpui::Anchor::TopLeft, slot.right() + px(14.))
+                };
+                d.child(deferred(
+                    anchored().anchor(anchor).position(point(left, slot.top())).child(
+                        div()
+                            .px(px(8.))
+                            .py(px(4.))
+                            .rounded(px(t.metrics.control_radius))
+                            .bg(hsla(t.color.surface_matte).alpha(1.))
+                            .text_color(hsla(t.color.text_primary))
+                            .text_size(px(t.type_scale.label))
+                            .child(label.clone()),
+                    ),
+                ))
+            })
             .when(!vertical, |d| {
                 d.child(
                     div()

@@ -238,11 +238,15 @@ impl TrayModel {
                 let before = item.clone();
                 // GUIDs survive an application restart. The callback address, ID and
                 // protocol belong to the registration, not to the persistent GUID.
-                if message.message == NIM_ADD || (process != 0 && item.process != process) {
+                if message.message == NIM_ADD {
                     item.id = message.id;
                     item.version = 0;
                     item.callback = 0;
                     item.hidden = false;
+                } else if process != 0 && item.process != process {
+                    // A GUID modify replaces only fields named in its flags.
+                    item.id = message.id;
+                    item.version = 0;
                 }
                 if message.hwnd != 0 {
                     if process != 0 && (item.hwnd != message.hwnd || item.process != process) {
@@ -966,13 +970,17 @@ mod imp {
                 };
                 (data.dwData, bytes)
             };
-            if kind == 1 {
+            let result = forward(message, wparam, lparam);
+            // Rejected duplicate adds must not reset a live callback protocol.
+            if kind == 1
+                && (result.is_some_and(|r| r.0 != 0) || parse(bytes).is_some_and(|m| m.message != super::NIM_ADD))
+            {
                 on_tray_data(bytes);
             }
             // Explorer answers the app, so `Shell_NotifyIcon` returns exactly what it would without Helios. Without an
             // Explorer tray to answer (it is restarting) that is a failure, as it would be without Helios: the app
             // adds its icon again on Explorer's `TaskbarCreated`, so the icon is not left only in Helios' copy.
-            return forward(message, wparam, lparam).unwrap_or(LRESULT(0));
+            return result.unwrap_or(LRESULT(0));
         }
         if message != 0 && message == taskbar_created {
             // Explorer restarted (or Helios itself broadcast): be the first tray again, then ask the apps once more.
@@ -1366,6 +1374,25 @@ mod tests {
         assert_eq!(callback_messages(4, 7, Click::Key, 100, 30), vec![((30 << 16) | 100, (7 << 16) | 0x401)]);
         assert_eq!(callback_messages(3, 7, Click::Key, 0, 0), vec![(7, 0x401)]);
         assert_eq!(callback_messages(0, 7, Click::Key, 0, 0), vec![(7, 0x201), (7, 0x202)], "older apps get a click");
+    }
+
+    #[test]
+    fn guid_modify_preserves_unspecified_callback_and_visibility_on_owner_change() {
+        let mut model = TrayModel::default();
+        let mut add = message(NIM_ADD, NIF_GUID | NIF_MESSAGE | NIF_STATE, "");
+        add.guid = 9;
+        add.callback = 0x401;
+        add.state = NIS_HIDDEN;
+        add.state_mask = NIS_HIDDEN;
+        model.apply(&add, None, 5, None, false);
+        let mut tip = add;
+        tip.message = NIM_MODIFY;
+        tip.flags = NIF_GUID | NIF_TIP;
+        tip.hwnd = 43;
+        tip.callback = 0;
+        model.apply(&tip, None, 6, None, false);
+        let item = &model.items()[0];
+        assert_eq!((item.process, item.hwnd, item.callback, item.hidden), (6, 43, 0x401, true));
     }
 
     #[test]

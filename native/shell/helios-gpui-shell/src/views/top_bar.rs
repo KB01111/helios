@@ -718,15 +718,7 @@ impl Render for TopBar {
         let layout = super::stage::layout(&self.store, window, cx);
         let style = layout.bar;
         let glass = crate::theme::plane(&t, hsla(t.color.glass_base), crate::theme::CHROME_ALPHA);
-        let rail = if style == Bar::Sumi && t.color.catchlight.alpha() != 0. {
-            crate::theme::plane(
-                &t,
-                gpui::rgb(if hsla(t.color.text_primary).l >= 0.5 { 0x171717 } else { 0xf4f4f4 }).into(),
-                crate::theme::CHROME_ALPHA,
-            )
-        } else {
-            glass
-        };
+        let rail = if style == Bar::Sumi { hsla(t.color.surface_matte).alpha(1.) } else { glass };
         let pill = || {
             div()
                 .flex()

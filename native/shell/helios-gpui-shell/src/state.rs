@@ -592,7 +592,7 @@ mod tests {
         let path = dir.join(FILE_NAME);
         std::fs::write(&path, "{}").unwrap();
         let legacy = ShellState::load(&path);
-        assert!(!legacy.show_grid());
+        assert!(legacy.show_grid() && !legacy.hide_places);
         assert_eq!(legacy.widgets, WidgetLayout::default());
         for automatic in [false, true] {
             let mut json = serde_json::to_value(&legacy).unwrap();
@@ -606,7 +606,7 @@ mod tests {
             let original = serde_json::to_string(&json).unwrap();
             std::fs::write(&path, &original).unwrap();
             let loaded = ShellState::load(&path);
-            assert!(!loaded.show_grid());
+            assert!(loaded.show_grid() && !loaded.hide_places);
             assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
             assert_eq!(serde_json::to_value(&loaded.widgets).unwrap(), json["widgets"]);
             loaded.save(&path).unwrap();

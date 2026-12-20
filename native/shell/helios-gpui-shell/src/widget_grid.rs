@@ -182,6 +182,8 @@ pub struct WidgetLayout {
     /// An explicit edit can produce stock values when it undoes a temporary desktop override.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     customized: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    desktop_overrides: Vec<WidgetKind>,
     pub widgets: Vec<PlacedWidget>,
 }
 
@@ -199,6 +201,7 @@ impl Default for WidgetLayout {
         Self {
             automatic: Some(true),
             customized: false,
+            desktop_overrides: Vec::new(),
             widgets: vec![
                 place(WidgetKind::Clock, 0, 0, false),
                 place(WidgetKind::Workspace, 1, 0, false),
@@ -229,7 +232,7 @@ impl WidgetLayout {
     /// Project stock layouts without writing transient island availability to disk.
     /// User-edited layouts (including per-display overrides) retain their choices.
     pub fn desktop(&self, island: bool, work: bool) -> Self {
-        if !island || !self.is_stock() {
+        if !island || (self.desktop_overrides.is_empty() && !self.is_stock()) {
             return self.clone();
         }
         let mut layout = Self::calm();
@@ -240,6 +243,12 @@ impl WidgetLayout {
                     w.row = 0;
                     w.size = Footprint::Medium;
                 }
+            }
+        }
+        layout.automatic = self.automatic;
+        for &kind in &self.desktop_overrides {
+            if let (Some(saved), Some(slot)) = (self.get(kind), layout.get_mut(kind)) {
+                *slot = *saved;
             }
         }
         layout
@@ -263,7 +272,7 @@ impl WidgetLayout {
         if !edit(&mut after, columns, rows) {
             return false;
         }
-        if before == *self {
+        if !island || (!self.is_stock() && self.desktop_overrides.is_empty()) {
             *self = after;
             return true;
         }
@@ -274,6 +283,9 @@ impl WidgetLayout {
             let position = (new.column, new.row);
             // Moving or pinning keeps the target's footprint and anchor from the visible canvas.
             let anchored = moving == Some(new.kind) || (new.pinned && !old.pinned);
+            if (old != new || anchored) && !self.desktop_overrides.contains(&saved.kind) {
+                self.desktop_overrides.push(saved.kind);
+            }
             if position != (old.column, old.row) || anchored {
                 (saved.column, saved.row) = position;
             }
@@ -287,7 +299,7 @@ impl WidgetLayout {
                 saved.pinned = new.pinned;
             }
         }
-        self.customized = self.is_stock();
+        self.customized = true;
         true
     }
 
@@ -621,6 +633,14 @@ mod tests {
         let mut layout = original.clone();
         assert!(layout.edit_desktop(true, false, (4, 4), None, |l, c, r| l.show(WidgetKind::Clock, c, r)));
         assert!(!layout.get(WidgetKind::Clock).unwrap().hidden);
+        let reopened: WidgetLayout = serde_json::from_str(&serde_json::to_string(&layout).unwrap()).unwrap();
+        for work in [false, true] {
+            let view = reopened.desktop(true, work);
+            assert!(!view.get(WidgetKind::Clock).unwrap().hidden);
+            assert_eq!(view.get(WidgetKind::QuickLaunch).unwrap().hidden, work);
+            assert_eq!(view.get(WidgetKind::Projects).unwrap().hidden, !work);
+            assert_eq!(view.get(WidgetKind::Telemetry).unwrap().hidden, !work);
+        }
         for kind in WidgetKind::ALL.into_iter().filter(|&kind| kind != WidgetKind::Clock) {
             assert_eq!(layout.get(kind), original.get(kind));
         }

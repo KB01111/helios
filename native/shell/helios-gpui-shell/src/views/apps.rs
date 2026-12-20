@@ -490,7 +490,12 @@ impl Drawer {
                     this.menu = None;
                     this.scroll.set_offset(point(px(0.), px(0.)));
                     cx.notify();
-                } else if matches!(event, StoreEvent::Apps | StoreEvent::Icons) && store.read(cx).drawer.is_some() {
+                } else if matches!(event, StoreEvent::Apps | StoreEvent::Icons)
+                    && let Some(drawer) = &store.read(cx).drawer
+                {
+                    if *event == StoreEvent::Apps {
+                        this.scroll.scroll_to_item(drawer.selected);
+                    }
                     cx.notify();
                 }
             }),
