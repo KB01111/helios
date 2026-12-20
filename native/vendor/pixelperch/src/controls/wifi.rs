@@ -212,7 +212,12 @@ impl Wifi {
             return None;
         }
 
-        let ssid = unsafe { &(*data.cast::<WLAN_CONNECTION_ATTRIBUTES>()).wlanAssociationAttributes.dot11Ssid };
+        let attrs = unsafe { data.cast::<WLAN_CONNECTION_ATTRIBUTES>().as_ref() };
+        let Some(attrs) = attrs else {
+            unsafe { WlanFreeMemory(data) };
+            return None;
+        };
+        let ssid = &attrs.wlanAssociationAttributes.dot11Ssid;
         let out = ssid_text(ssid.uSSIDLength, &ssid.ucSSID).filter(|s| !s.is_empty());
         unsafe { WlanFreeMemory(data) };
         out
