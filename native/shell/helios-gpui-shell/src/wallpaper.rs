@@ -92,6 +92,26 @@ pub enum LoadOutcome {
 
 /// Decodes raw wallpaper bytes for a display of `target` physical pixels, enforcing dimension and allocation bounds
 /// before full decoding.
+/// Called on the wallpaper worker only. Both inputs are in GPUI's BGRA order.
+pub fn backdrop<I: image::GenericImageView<Pixel = image::Rgba<u8>>>(
+    base: &I,
+    foreground: Option<&I>,
+) -> Arc<RenderImage> {
+    let shrink = |layer: &I| {
+        image::imageops::resize(
+            layer,
+            (base.width() / 5).max(1),
+            (base.height() / 5).max(1),
+            image::imageops::FilterType::Triangle,
+        )
+    };
+    let mut small = shrink(base);
+    if let Some(front) = foreground {
+        image::imageops::overlay(&mut small, &shrink(front), 0, 0);
+    }
+    Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(image::imageops::blur(&small, 5.))]))
+}
+
 pub fn decode_bytes(bytes: &[u8], target: (u32, u32)) -> Option<Picture> {
     if bytes.is_empty() {
         return None;
@@ -126,9 +146,7 @@ pub fn decode_bytes(bytes: &[u8], target: (u32, u32)) -> Option<Picture> {
         pixel.0.swap(0, 2);
     }
     // Decode runs on the wallpaper worker. Bake once, share across overlays.
-    let small =
-        image::imageops::resize(&rgba, (width / 5).max(1), (height / 5).max(1), image::imageops::FilterType::Triangle);
-    let blurred = Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(image::imageops::blur(&small, 5.))]));
+    let blurred = backdrop(&rgba, None);
     Some(Picture { blurred, image: Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(rgba)])), scrim })
 }
 
@@ -245,6 +263,20 @@ pub fn watch_paths(paths: &[PathBuf], changed: UnboundedSender<()>) -> notify::R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlay_blurs_one_downscaled_composite_without_modifying_the_source() {
+        let base = image::RgbaImage::from_pixel(100, 50, image::Rgba([0, 0, 0, 255]));
+        let foreground = image::RgbaImage::from_fn(100, 50, |x, _| {
+            if x < 50 { image::Rgba([255, 0, 0, 255]) } else { image::Rgba([0; 4]) }
+        });
+        let result = backdrop(&base, Some(&foreground));
+        assert_eq!(result.frame_count(), 1);
+        let bytes = result.as_bytes(0).unwrap();
+        assert_eq!(bytes.len(), 20 * 10 * 4);
+        assert!((1..255).contains(&bytes[10 * 4]));
+        assert_eq!(base.get_pixel(0, 0).0, [0, 0, 0, 255]);
+    }
 
     fn tiny_png(width: u32, height: u32) -> Vec<u8> {
         let image = image::RgbaImage::from_pixel(width, height, image::Rgba([40, 80, 160, 255]));

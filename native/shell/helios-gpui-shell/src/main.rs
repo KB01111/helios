@@ -357,20 +357,28 @@ fn start_tray(store: &gpui::Entity<store::Store>, cx: &mut App) {
 
 fn start_win_key(store: &gpui::Entity<store::Store>, cx: &mut App) {
     let (pressed, mut receive) = unbounded();
-    if let Ok(registration) = win32::start_hotkey(hotkey::parse("ctrl-space").unwrap(), pressed) {
-        let weak = store.downgrade();
-        cx.spawn(async move |cx| {
-            let _registration = registration;
-            while let Some(hwnd) = receive.next().await {
-                if weak.update(cx, |s, cx| s.summon_overlay(hwnd, true, cx)).is_err() {
-                    break;
+    match win32::start_hotkey(hotkey::parse(hotkey::APPS).unwrap(), pressed) {
+        Ok(registration) => {
+            let weak = store.downgrade();
+            cx.spawn(async move |cx| {
+                let _registration = registration;
+                while let Some(hwnd) = receive.next().await {
+                    if weak.update(cx, |s, cx| s.summon_overlay(hwnd, true, cx)).is_err() {
+                        break;
+                    }
                 }
-            }
-        })
-        .detach();
+            })
+            .detach();
+        }
+        Err(error) => store.update(cx, |s, cx| {
+            let previous = s.notice.take().unwrap_or_default();
+            s.notice = Some(format!("Ctrl+Space is only available inside Helios ({error}). {previous}"));
+            cx.emit(store::StoreEvent::Hub);
+        }),
     }
     touch::start_overview(store, cx);
     let (taps, mut tapped) = unbounded();
+    winkey::set_presented(!store.read(cx).state.windowed);
     let mode = store.read(cx).state.win_key;
     if let Err(error) = winkey::start(mode, taps) {
         eprintln!("helios-gpui-shell: the Win key hook could not start ({error})");
@@ -382,7 +390,7 @@ fn start_win_key(store: &gpui::Entity<store::Store>, cx: &mut App) {
             if weak
                 .update(cx, |store, cx| {
                     if number == 0 {
-                        store.summon_overview(foreground, cx);
+                        store.summon_overlay(foreground, true, cx);
                     } else if number >= 10 {
                         if number == 10 {
                             store.set_workspace(None, cx);
@@ -568,7 +576,7 @@ fn main() {
         cx.bind_keys([
             KeyBinding::new("ctrl-shift-f", ToggleTelemetry, None),
             KeyBinding::new("f11", ToggleWindowed, None),
-            KeyBinding::new("ctrl-space", OpenDrawer, None),
+            KeyBinding::new(hotkey::APPS, OpenDrawer, None),
             KeyBinding::new("escape", CloseOverlay, None),
         ]);
 

@@ -84,6 +84,7 @@ pub enum Request {
     Switch(Option<String>, Option<String>),
     MoveWindow(WindowId, u32, Option<String>),
     SwapWindows(WindowId, u32, WindowId, u32),
+    TaskbarGuard(bool),
     ReleaseWindows,
     RemoveWorkspaces(Vec<String>),
     Enable(bool),
@@ -95,6 +96,10 @@ pub enum Request {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Report {
     WorkspaceChanged,
+    SwitchRejected {
+        requested: Option<String>,
+        active: Option<String>,
+    },
     Status(Status),
     Notice(String),
     /// The hub's tiler holds the session; this one waits for it.
@@ -112,7 +117,7 @@ pub fn movable_window(window: WindowId, pid: u32) -> bool {
     let desk = Win32Desk { own_pid: std::process::id(), recording: None, inactive_windows: HashMap::new() };
     pid != 0
         && process_of(hwnd(window)) == pid
-        && desk.candidate(window).is_some_and(|c| helios_tiling::policy::should_tile(&c))
+        && desk.candidate(window).is_some_and(|c| helios_tiling::policy::should_park(&c))
 }
 
 pub struct TilerThread {
@@ -740,7 +745,7 @@ impl Session {
         let pid = self.desk.own_pid;
         self.parked.retain(|w, _| parking::parked(hwnd(*w), pid));
         for w in self.desk.windows() {
-            if self.desk.candidate(w).is_some_and(|c| helios_tiling::policy::should_tile(&c)) {
+            if self.desk.candidate(w).is_some_and(|c| helios_tiling::policy::should_park(&c)) {
                 if Self::park(&self.tiler, &self.desk, w) {
                     self.parked.insert(w, from.clone());
                 } else {
@@ -1024,7 +1029,12 @@ impl Session {
 }
 
 /// Starts the tiling thread, off until `Request::Enable(true)`.
-pub fn start(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>) -> io::Result<TilerThread> {
+pub fn start(
+    data_dir: PathBuf,
+    gaps: String,
+    workspace: Option<String>,
+    reports: UnboundedSender<Report>,
+) -> io::Result<TilerThread> {
     let (requests, inbox) = channel::<Request>();
     let (ready, started) = channel::<u32>();
     let worker = std::thread::Builder::new().name("helios-shell-tiler".into()).spawn(move || {
@@ -1035,13 +1045,24 @@ pub fn start(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>) 
             let _ = PeekMessageW(&mut message, None, WM_USER, WM_USER, PM_NOREMOVE);
             let _ = ready.send(GetCurrentThreadId());
         }
-        run(data_dir, gaps, reports, inbox);
+        run(data_dir, gaps, workspace, reports, inbox);
     })?;
     let thread_id = started.recv().map_err(io::Error::other)?;
     Ok(TilerThread { worker, thread_id, requests })
 }
 
-fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox: Receiver<Request>) {
+fn run(
+    data_dir: PathBuf,
+    gaps: String,
+    workspace: Option<String>,
+    reports: UnboundedSender<Report>,
+    inbox: Receiver<Request>,
+) {
+    // This dedicated thread also computes the pre-tiling recovery rectangles.
+    use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
+    unsafe {
+        let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
     let saved_path = data_dir.join(saved::FILE_NAME);
     let saved = std::fs::read_to_string(&saved_path).map(|t| SavedLayouts::from_json(&t)).unwrap_or_default();
     // SAFETY: a process id query.
@@ -1055,10 +1076,10 @@ fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox:
         stop_pending: false,
         layouts: HashMap::new(),
         retired: Vec::new(),
-        destination: None,
+        destination: workspace.clone(),
         restoring: HashMap::new(),
         retry: None,
-        tiler: Tiler::new(saved, &gaps),
+        tiler: Tiler::for_desktop(saved, &gaps, workspace.as_deref()),
         desk: Win32Desk { own_pid, recording: None, inactive_windows: HashMap::new() },
         hooks: Vec::new(),
         hotkeys: Vec::new(),
@@ -1116,16 +1137,35 @@ fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox:
             None,
         )
         .ok();
+        use std::os::windows::io::AsRawHandle;
+        let mut watcher: Option<std::process::Child> = None;
+        let mut taskbar_guard = false;
         let mut wanted = false;
         let mut owned = false;
         let mut waiting_reported = false;
         let mut sleep: Option<Duration> = session.retry.map(|(at, _)| at.saturating_duration_since(Instant::now()));
         'thread: loop {
-            let handles = [mutex];
-            let waits: &[HANDLE] = if wanted && !owned { &handles } else { &[] };
+            let mut handles = [mutex, HANDLE::default()];
+            let waiting = !owned && (wanted || pending_switch.is_some());
+            let mut count = usize::from(waiting);
+            let guard_index = count;
+            if let Some(child) = &watcher {
+                handles[count] = HANDLE(child.as_raw_handle());
+                count += 1;
+            }
             let timeout = sleep.map_or(u32::MAX, |d| d.as_millis().min(u128::from(u32::MAX - 1)) as u32);
-            let result = MsgWaitForMultipleObjects(Some(waits), false, timeout, QS_ALLINPUT);
-            if !waits.is_empty() && (result == WAIT_OBJECT_0 || result == WAIT_ABANDONED_0) {
+            let result = MsgWaitForMultipleObjects(Some(&handles[..count]), false, timeout, QS_ALLINPUT);
+            if watcher.is_some() && result.0 == WAIT_OBJECT_0.0 + guard_index as u32 {
+                watcher = None;
+                if !taskbar_guard {
+                    pending_switch = None;
+                    pending_removals.clear();
+                    session.release_windows();
+                    session.report(Report::WorkspaceChanged);
+                    session.report(Report::Notice("Window guard exited. Restoring parked windows.".into()));
+                }
+            }
+            if waiting && (result == WAIT_OBJECT_0 || result == WAIT_ABANDONED_0) {
                 owned = true;
                 if waiting_reported {
                     session.report(Report::WaitingForHub(false));
@@ -1135,7 +1175,12 @@ fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox:
                     session.switch(from, to, &current_gaps);
                     session.remove_workspaces(&std::mem::take(&mut pending_removals));
                 }
-                session.start();
+                if wanted {
+                    session.start();
+                } else {
+                    let _ = ReleaseMutex(mutex);
+                    owned = false;
+                }
             }
             let mut message = MSG::default();
             while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
@@ -1157,9 +1202,28 @@ fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox:
                 }
             }
             while let Ok(request) = inbox.try_recv() {
+                if matches!(request, Request::Switch(..) | Request::MoveWindow(..))
+                    && !taskbar_guard
+                    && watcher.is_none()
+                {
+                    match crate::takeover::watch_windows() {
+                        Ok(child) => watcher = Some(child),
+                        Err(error) => {
+                            if let Request::Switch(_, requested) = request {
+                                session
+                                    .report(Report::SwitchRejected { requested, active: session.destination.clone() });
+                            }
+                            session.report(Report::Notice(format!(
+                                "Windows left in place. Could not start helios-guard ({error})."
+                            )));
+                            continue;
+                        }
+                    }
+                }
                 match request {
+                    Request::TaskbarGuard(active) => taskbar_guard = active,
                     Request::Switch(from, to) if from != to => {
-                        if !owned && wanted {
+                        if !owned {
                             // The first source is still on screen; intermediate destinations never ran.
                             pending_switch.get_or_insert((from, None)).1 = to;
                         } else {
@@ -1178,7 +1242,7 @@ fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox:
                         if (owned || temporary)
                             && pid != 0
                             && process_of(hwnd(w)) == pid
-                            && session.desk.candidate(w).is_some_and(|c| helios_tiling::policy::should_tile(&c))
+                            && session.desk.candidate(w).is_some_and(|c| helios_tiling::policy::should_park(&c))
                         {
                             let frame = session.desk.frame(w);
                             if Session::park(&session.tiler, &session.desk, w) {
@@ -1256,6 +1320,9 @@ fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox:
                         wanted = on;
                         if on {
                             session.stop_pending = false;
+                            if pending_switch.is_some() {
+                                continue; // Acquire once in the wait loop and switch before enabling.
+                            }
                             match windows::Win32::System::Threading::WaitForSingleObject(mutex, 0) {
                                 r if r == WAIT_OBJECT_0 || r == WAIT_ABANDONED_0 => {
                                     owned = true;
@@ -1271,10 +1338,6 @@ fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox:
                                 session.stop();
                                 let _ = ReleaseMutex(mutex);
                                 owned = false;
-                            }
-                            if let Some((from, to)) = pending_switch.take() {
-                                session.switch(from, to, &current_gaps);
-                                session.remove_workspaces(&std::mem::take(&mut pending_removals));
                             }
                             if waiting_reported {
                                 session.report(Report::WaitingForHub(false));

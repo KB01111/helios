@@ -224,6 +224,25 @@ impl WidgetLayout {
 
     /// Repairs a layout read from disk: one entry per kind, supported footprints only, and every kind present
     /// (new kinds from a newer Helios arrive hidden, so an update never rearranges someone's desktop).
+    /// Project stock layouts without writing transient island availability to disk.
+    /// User-edited layouts (including per-display overrides) retain their choices.
+    pub fn desktop(&self, island: bool, work: bool) -> Self {
+        if !island || !self.automatic() || (*self != Self::default() && *self != Self::calm()) {
+            return self.clone();
+        }
+        let mut layout = Self::calm();
+        if !work {
+            for w in &mut layout.widgets {
+                w.hidden = w.kind != WidgetKind::QuickLaunch;
+                if !w.hidden {
+                    w.row = 0;
+                    w.size = Footprint::Medium;
+                }
+            }
+        }
+        layout
+    }
+
     pub fn sanitized(mut self) -> Self {
         if self.automatic.is_none() {
             let mut stock = Self::default();
@@ -526,6 +545,24 @@ fn first_free(slots: &[Slot], size: Footprint, columns: u8, rows: u8) -> Option<
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn island_owns_stock_cards_only_while_active() {
+        for layout in [WidgetLayout::default(), WidgetLayout::calm()] {
+            let visible = |work| {
+                layout.desktop(true, work).arrange(4, 6).into_iter().map(|s| (s.kind, s.size)).collect::<Vec<_>>()
+            };
+            let work = visible(true);
+            assert_eq!(work.len(), 2);
+            assert!(work.contains(&(WidgetKind::Projects, Footprint::Medium)));
+            assert!(work.contains(&(WidgetKind::Telemetry, Footprint::Medium)));
+            assert_eq!(visible(false), [(WidgetKind::QuickLaunch, Footprint::Medium)]);
+            assert_eq!(layout.desktop(false, true), layout);
+            let mut custom = layout;
+            custom.set_automatic(false);
+            assert_eq!(custom.desktop(true, false), custom);
+        }
+    }
+
     use super::*;
 
     fn manual() -> WidgetLayout {

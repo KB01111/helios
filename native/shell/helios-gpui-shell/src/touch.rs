@@ -189,7 +189,7 @@ mod swipe;
 pub fn start_overview(store: &gpui::Entity<crate::store::Store>, cx: &mut gpui::App) {
     use futures::StreamExt;
     let (tx, mut rx) = futures::channel::mpsc::unbounded();
-    let Ok(key) = crate::hotkey::parse("ctrl-alt-o") else { return };
+    let Ok(key) = crate::hotkey::parse(crate::hotkey::OVERVIEW) else { return };
     #[cfg(windows)]
     if store.read(cx).state.overview_swipe {
         swipe::start(tx.clone());

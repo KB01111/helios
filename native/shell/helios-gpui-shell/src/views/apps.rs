@@ -113,7 +113,7 @@ fn app_menu(store: &Entity<Store>, app: &AppEntry, cx: &App) -> Vec<MenuItem> {
         MenuItem::new("Run as administrator", move |_, cx| s2.update(cx, |s, cx| s.launch(&a2, true, cx)))
             .enabled(has_target),
         MenuItem::new("Open file location", move |_, cx| s3.read(cx).open_location(&a3)).enabled(has_target),
-        MenuItem::new(if on_desktop { "Unpin from desktop" } else { "Pin to desktop" }, move |_, cx| {
+        MenuItem::new(if on_desktop { "Unpin from Apps" } else { "Pin to Apps" }, move |_, cx| {
             s4.update(cx, |s, cx| s.toggle_desktop_app(&a4.id, cx))
         })
         .enabled(pinnable),
@@ -509,7 +509,7 @@ impl Drawer {
         self.scroll.set_offset(point(px(0.), px(0.)));
         self.store.update(cx, |store, _| {
             if let Some(drawer) = store.drawer.as_mut() {
-                drawer.search(query, &store.apps);
+                drawer.search(query);
             }
         });
         cx.notify();
@@ -775,19 +775,19 @@ mod tests {
             .map(|(i, name)| AppEntry { id: i.to_string(), name: name.into(), launch: None, target: None })
             .collect();
         let mut current = None;
-        assert!(Drawer::set_open(&mut current, true, &apps));
+        assert!(Drawer::set_open(&mut current, true, || apps.as_slice().into()));
         let drawer = current.as_mut().unwrap();
         assert_eq!(&*drawer.results, &apps);
-        drawer.search("code".into(), &apps);
+        drawer.search("code".into());
         assert_eq!(drawer.selected_app(), Some(&apps[2]));
         drawer.selected = step(drawer.selected, drawer.results.len(), 2, "right");
         drawer.selected = step(drawer.selected, drawer.results.len(), 2, "down");
         assert_eq!(drawer.selected_app().unwrap().launch_uri(), apps[0].launch_uri());
-        drawer.search("xyz".into(), &apps);
+        drawer.search("xyz".into());
         assert!(drawer.selected_app().is_none());
-        assert!(Drawer::set_open(&mut current, false, &apps));
+        assert!(Drawer::set_open(&mut current, false, || unreachable!()));
         assert!(current.is_none());
-        assert!(Drawer::set_open(&mut current, true, &apps));
+        assert!(Drawer::set_open(&mut current, true, || apps.as_slice().into()));
         let reopened = current.unwrap();
         assert!(reopened.query.is_empty());
         assert_eq!(reopened.selected_app(), Some(&apps[0]));
@@ -803,7 +803,7 @@ mod tests {
                 let content = width.min(DRAWER_WIDTH) - 2. * (DRAWER_PADDING + DRAWER_BORDER);
                 let stride = t.metrics.tile_width + TILE_GAP;
                 assert_eq!(((content + TILE_GAP) / stride).floor() as usize, columns);
-                assert!(t.metrics.tile_height >= t.metrics.icon_plate + 2.6 * t.type_scale.tile_label + 32.);
+                assert!(t.metrics.tile_height >= t.metrics.icon_plate + 3.9 * t.type_scale.tile_label + 32.);
             }
         }
     }

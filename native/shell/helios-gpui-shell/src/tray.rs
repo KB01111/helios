@@ -214,6 +214,7 @@ impl TrayModel {
         let index = self.items.iter().position(|item| item.key == key);
         match message.message {
             NIM_ADD | NIM_MODIFY => {
+                let index_was_new = index.is_none();
                 let index = match index {
                     Some(index) => index,
                     None => {
@@ -235,6 +236,14 @@ impl TrayModel {
                 };
                 let item = &mut self.items[index];
                 let before = item.clone();
+                // GUIDs survive an application restart. The callback address, ID and
+                // protocol belong to the registration, not to the persistent GUID.
+                if message.message == NIM_ADD || (process != 0 && item.process != process) {
+                    item.id = message.id;
+                    item.version = 0;
+                    item.callback = 0;
+                    item.hidden = false;
+                }
                 if message.hwnd != 0 {
                     if process != 0 && (item.hwnd != message.hwnd || item.process != process) {
                         // Another window took over the icon (an app restarted and kept its GUID): it is the owner now.
@@ -262,7 +271,7 @@ impl TrayModel {
                         None => item.icon = None,
                     }
                 }
-                *item != before
+                index_was_new || *item != before
             }
             NIM_DELETE => index.map(|index| self.items.remove(index)).is_some(),
             NIM_SETVERSION => match index {
@@ -561,9 +570,9 @@ mod imp {
 
     /// Delivers `click` on `item` to its app, as Explorer would. `at` is the anchor in screen pixels: the icon's
     /// corner for the keyboard, otherwise (`None`) the pointer.
-    pub fn activate(item: &TrayItem, click: Click, at: Option<(i32, i32)>) {
-        if item.callback == 0 {
-            return;
+    pub fn activate(item: &TrayItem, click: Click, at: Option<(i32, i32)>) -> bool {
+        if item.callback == 0 || item.process == 0 {
+            return false;
         }
         let mut point = at.map(|(x, y)| POINT { x, y }).unwrap_or_default();
         // SAFETY: plain cursor and foreground-permission calls, then notifications to the app's own window.
@@ -574,7 +583,7 @@ mod imp {
             let window = HWND(handle(item.hwnd) as *mut c_void);
             let mut pid = 0;
             if GetWindowThreadProcessId(window, Some(&mut pid)) == 0 || pid != item.process {
-                return;
+                return false;
             }
             if click != Click::Hover && item.process != 0 {
                 let _ = AllowSetForegroundWindow(item.process);
@@ -591,14 +600,14 @@ mod imp {
                             // Retry on the posted-message queue so button-up cannot overtake button-down.
                             std::thread::sleep(std::time::Duration::from_millis(2));
                         }
-                        Err(_) => return,
+                        Err(_) => return false,
                     }
                 }
             }
         }
+        true
     }
 
-    /// Keeps the tray thread; it lives as long as the shell.
     pub struct TrayThread {
         _thread: std::thread::JoinHandle<()>,
     }
@@ -1239,7 +1248,7 @@ mod tests {
             for version in [0, 3, 4] {
                 item.version = version;
                 for click in [Click::Left, Click::Right] {
-                    activate(&item, click, Some((-50, 24)));
+                    assert!(activate(&item, click, Some((-50, 24))));
                     for expected in callback_messages(version, 1, click, -50, 24) {
                         assert_eq!(read(), Some(expected));
                     }
@@ -1247,7 +1256,7 @@ mod tests {
                 }
             }
             item.process += 1;
-            activate(&item, Click::Left, None);
+            assert!(!activate(&item, Click::Left, None));
             assert_eq!(read(), None);
             DestroyWindow(h).unwrap();
         }
@@ -1367,13 +1376,20 @@ mod tests {
         assert!(model.apply(&add, None, 5, Some("old.exe".into()), false));
         // The app restarted: same GUID, a new window in a new process.
         let mut again = add.clone();
+        let mut version = add.clone();
+        version.message = NIM_SETVERSION;
+        version.version = 4;
+        assert!(model.apply(&version, None, 5, None, false));
+        again.id = 81;
         again.hwnd = 43;
         assert!(model.apply(&again, None, 6, Some("new.exe".into()), true));
         let item = &model.items()[0];
+        assert_eq!((item.id, item.version), (81, 0));
         assert_eq!((model.items().len(), item.hwnd, item.process), (1, 43, 6));
         assert_eq!((item.exe.as_deref(), item.promoted), (Some("new.exe"), true));
         // An ordinary update from the same window keeps the owner.
         let mut tip = again.clone();
+        tip.message = NIM_MODIFY;
         tip.flags = NIF_GUID | NIF_TIP;
         model.apply(&tip, None, 0, None, false);
         assert_eq!((model.items()[0].process, model.items()[0].promoted), (6, true));

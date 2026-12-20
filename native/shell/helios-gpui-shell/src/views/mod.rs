@@ -144,7 +144,7 @@ pub fn recompose_theme(cx: &mut App) {
 /// Wallpaper owns its own cached layers and animation frames, independently of HomeView.
 pub struct Wallpaper {
     live: live::Live,
-    horizon: Option<Arc<gpui::RenderImage>>,
+    horizon: Option<crate::wallpaper::Picture>,
     horizon_task: Option<gpui::Task<()>>,
     store: Entity<Store>,
     _subscriptions: Vec<Subscription>,
@@ -160,10 +160,18 @@ impl Wallpaper {
         let image = cx.background_spawn(async move {
             let (w, h) = crate::win32::primary_screen_pixels();
             let scale = (w as f32 / 1920.).max(h as f32 / 1152.).clamp(1., 2.);
-            renderer.render_single_frame(include_bytes!("../../assets/horizon.svg"), scale)
+            let image = renderer.render_single_frame(include_bytes!("../../assets/horizon.svg"), scale).ok()?;
+            let size = image.size(0);
+            let pixels = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(
+                size.width.into(),
+                size.height.into(),
+                image.as_bytes(0)?,
+            )?;
+            let blurred = crate::wallpaper::backdrop(&pixels, None);
+            Some(crate::wallpaper::Picture { image, blurred, scrim: 0. })
         });
         self.horizon_task = Some(cx.spawn(async move |this, cx| {
-            if let Ok(image) = image.await {
+            if let Some(image) = image.await {
                 let _ = this.update(cx, |this, cx| {
                     this.horizon = Some(image);
                     cx.notify();
@@ -244,18 +252,14 @@ fn stars() -> impl Iterator<Item = (f32, f32, f32)> {
 impl Render for Wallpaper {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
+        let overlay = self.store.read(cx).drawer.is_some() || self.store.read(cx).palette_open;
         let scene = live::Scene::of(self.store.read(cx).state.wallpaper);
         if let Some(scene) = scene.filter(|_| t.color.catchlight.alpha() > 0.) {
-            return self.live.render(scene, window, cx).into_any_element();
+            return self.live.render(scene, overlay, window, cx).into_any_element();
         }
         self.live.release(window);
         if let Some(picture) = self.store.read(cx).wallpaper.as_ref() {
-            return Self::picture(
-                &t,
-                picture,
-                self.store.read(cx).drawer.is_some() || self.store.read(cx).palette_open,
-            )
-            .into_any_element();
+            return Self::picture(&t, picture, overlay).into_any_element();
         }
         use gpui::StyledImage as _;
         let star = hsla(t.color.star);
@@ -275,7 +279,7 @@ impl Render for Wallpaper {
             // The original glass horizon belongs only to the PixelPerch preset. System contrast,
             // custom palettes and the user's own wallpaper keep their existing backgrounds.
             .children(self.horizon.as_ref().filter(|_| horizon).map(|image| {
-                gpui::img(gpui::ImageSource::Render(image.clone()))
+                gpui::img(gpui::ImageSource::Render(if overlay { image.blurred.clone() } else { image.image.clone() }))
                     .absolute()
                     .inset_0()
                     .size_full()
@@ -292,7 +296,9 @@ impl Render for Wallpaper {
                             linear_color_stop(nebula, 0.),
                             linear_color_stop(nebula.opacity(0.), 1.),
                         )));
-                        for (x, y, brightness) in stars().take(if star.a > 0. { STAR_COUNT as usize } else { 0 }) {
+                        for (x, y, brightness) in
+                            stars().take(if !overlay && star.a > 0. { STAR_COUNT as usize } else { 0 })
+                        {
                             let side = if brightness > 0.66 { 1.6 } else { 1.0 };
                             let origin = point(
                                 bounds.origin.x + bounds.size.width * x,
@@ -434,6 +440,7 @@ impl HomeView {
                 StoreEvent::Windowed => {
                     // The island sits in the bar only while the desktop fills the screen.
                     let presented = !this.store.read(cx).state.windowed;
+                    crate::winkey::set_presented(presented);
                     crate::pixelperch::set_presented(presented, cx);
                     cx.notify();
                 }
@@ -616,7 +623,7 @@ impl Render for HomeView {
                 this.store.update(cx, |store, cx| store.toggle_windowed(window, cx));
             }))
             .on_action(cx.listener(|this, _: &OpenDrawer, _, cx| {
-                this.store.update(cx, |store, cx| store.set_drawer(true, cx));
+                this.store.update(cx, |store, cx| store.set_drawer(store.drawer.is_none(), cx));
             }))
             .on_action(cx.listener(|this, _: &OpenQuickAccess, _, cx| {
                 this.store.update(cx, |store, cx| {

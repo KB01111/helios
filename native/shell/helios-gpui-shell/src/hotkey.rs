@@ -11,6 +11,8 @@ pub const MOD_WIN: u32 = 0x8;
 /// The default shortcut. Alt+Space is what launchers on Windows use; the window menu it replaces stays on
 /// Alt+Space in apps whenever Helios's shortcut is set to something else or turned off.
 pub const DEFAULT: &str = "alt-space";
+pub const APPS: &str = "ctrl-space";
+pub const OVERVIEW: &str = "ctrl-alt-o";
 /// Return to Windows from anywhere: releases the taskbar takeover and puts the shell in a minimized window. A chord
 /// Windows does not use, registered with `RegisterHotKey`, so no other shortcut is swallowed.
 pub const RETURN_TO_WINDOWS: &str = "ctrl-alt-shift-w";
@@ -27,7 +29,8 @@ pub const SHELL_BINDINGS: &[(&str, &str)] = &[
     ("ctrl-shift-e", "Stage Editor"),
     ("ctrl-shift-f", "performance readout"),
     ("f11", "Helios window mode"),
-    ("ctrl-space", "All apps drawer"),
+    (APPS, "All apps drawer"),
+    (OVERVIEW, "window overview"),
     ("win-v", "Windows clipboard history"),
     ("win-shift-s", "Windows capture"),
     ("shift-f10", "context menu"),

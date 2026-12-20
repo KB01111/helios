@@ -178,7 +178,7 @@ pub fn watch_edge(store: Entity<Store>, desktop: WindowHandle<super::HomeView>, 
                                 || now.duration_since(last_inside) > Duration::from_millis(550);
                             if closing != view.closing {
                                 view.closing = closing;
-                                view.slide.retarget(
+                                view.slide.spring_to(
                                     if closing { 0. } else { 1. },
                                     Duration::from_millis(135),
                                     win32::animations_enabled(),
@@ -212,7 +212,11 @@ pub fn watch_edge(store: Entity<Store>, desktop: WindowHandle<super::HomeView>, 
                 }
                 // Borderless and snapped windows can cover the dock without being maximized.
                 // Hit test the measured slab at the pointer's x-coordinate before showing the host.
+                let occluded = win32::desktop_occluded(shell);
                 let Ok(covered) = desktop.update(cx, |home, window, cx| {
+                    if occluded {
+                        return true;
+                    }
                     let slab = home.dock.read(cx).slab_bounds();
                     let Some((left, top)) = win32::to_screen(window, slab.origin) else { return false };
                     let Some((right, bottom)) = win32::to_screen(window, gpui::point(slab.right(), slab.bottom()))
@@ -245,7 +249,7 @@ pub fn watch_edge(store: Entity<Store>, desktop: WindowHandle<super::HomeView>, 
                     return;
                 }
                 last_inside = now;
-                if win32::desktop_occluded(shell) {
+                if occluded {
                     store.update(cx, Store::refresh_windows_now);
                 }
                 let scale = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(shell) } as f32 / 96.;
@@ -259,7 +263,7 @@ pub fn watch_edge(store: Entity<Store>, desktop: WindowHandle<super::HomeView>, 
                         {
                             view.dock = cx.new(|cx| Dock::new(store.clone(), window, cx));
                             view.closing = false;
-                            view.slide.retarget(1., Duration::from_millis(160), win32::animations_enabled(), now);
+                            view.slide.spring_to(1., Duration::from_millis(160), win32::animations_enabled(), now);
                             unsafe {
                                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                             }
@@ -310,7 +314,7 @@ pub fn watch_edge(store: Entity<Store>, desktop: WindowHandle<super::HomeView>, 
                         }
                         let dock = cx.new(|cx| Dock::new(store.clone(), window, cx));
                         let mut slide = Glide::at(0., now);
-                        slide.retarget(1., Duration::from_millis(160), win32::animations_enabled(), now);
+                        slide.spring_to(1., Duration::from_millis(160), win32::animations_enabled(), now);
                         cx.new(|_| Reveal { layout, dock, slide, closing: false, region: Vec::new() })
                     })
                     .ok();

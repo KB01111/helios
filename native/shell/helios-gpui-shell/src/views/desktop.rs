@@ -86,7 +86,7 @@ struct DragGhost {
 impl Render for DragGhost {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
-        // Layer 2 while it floats, with the accent edge of the widget being moved.
+        // Layer 3 while it floats, with the accent edge of the widget being moved.
         popover_surface(&t)
             .w(px(self.width))
             .h(px(self.height))
@@ -143,7 +143,7 @@ pub(super) fn desktop_menu_items(store: &Entity<Store>, cx: &App) -> Vec<MenuIte
 
 fn add_widget_items(store: &Entity<Store>, cx: &App) -> Vec<MenuItem> {
     let s = store.read(cx);
-    let layout = s.widgets();
+    let layout = s.desktop_widgets(cx);
     let (columns, rows) = s.widget_canvas;
     layout
         .hidden()
@@ -230,7 +230,7 @@ impl DesktopCanvas {
         };
         let (layout, (columns, rows)) = {
             let store = store.read(cx);
-            (store.widgets().clone(), store.widget_canvas)
+            (store.desktop_widgets(cx), store.widget_canvas)
         };
         let current = layout.get(kind).map(|w| w.size).unwrap_or(kind.default_footprint());
         let pinned = layout.get(kind).is_some_and(|w| w.pinned);
@@ -399,25 +399,8 @@ impl Render for DesktopCanvas {
         let m = t.metrics.clone();
         let (editing, (columns, rows), layout) = {
             let store = self.store.read(cx);
-            (store.editing_widgets, store.widget_canvas, store.widgets().clone())
+            (store.editing_widgets, store.widget_canvas, store.desktop_widgets(cx))
         };
-        let mut layout = layout;
-        if !editing
-            && crate::pixelperch::active(cx).is_some()
-            && (layout == crate::widget_grid::WidgetLayout::default()
-                || layout == crate::widget_grid::WidgetLayout::calm())
-        {
-            layout = crate::widget_grid::WidgetLayout::calm();
-            if self.store.read(cx).state.mode != ShellMode::Work {
-                for w in &mut layout.widgets {
-                    w.hidden = w.kind != WidgetKind::QuickLaunch;
-                    w.row = 0;
-                    if !w.hidden {
-                        w.size = Footprint::Medium;
-                    }
-                }
-            }
-        }
         let slots = layout.arrange(columns, rows);
         let step = m.widget_cell + m.card_gap;
         let used_rows = if editing { rows } else { slots.iter().map(|s| s.row + s.size.span().1).max().unwrap_or(0) };
@@ -637,7 +620,12 @@ impl ClockWidget {
                         this.twenty_four_hour = format;
                         this.now = now;
                         this.date = date;
-                        cx.notify();
+                        let s = this.store.read(cx);
+                        if !s.widgets_collapsed
+                            && s.desktop_widgets(cx).get(WidgetKind::Clock).is_some_and(|w| !w.hidden)
+                        {
+                            cx.notify();
+                        }
                     }
                 });
                 if refreshed.is_err() {
@@ -669,7 +657,8 @@ impl ClockWidget {
 impl Render for ClockWidget {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
-        let medium = self.store.read(cx).widgets().get(WidgetKind::Clock).is_some_and(|w| w.size == Footprint::Medium);
+        let medium =
+            self.store.read(cx).desktop_widgets(cx).get(WidgetKind::Clock).is_some_and(|w| w.size == Footprint::Medium);
         let clock_size = if medium { t.type_scale.clock } else { t.type_scale.clock.min(29.) };
         let time = mono(&t)
             .text_size(px(clock_size))
@@ -992,8 +981,12 @@ impl QuickLaunchWidget {
 impl Render for QuickLaunchWidget {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
-        let large =
-            self.store.read(cx).widgets().get(WidgetKind::QuickLaunch).is_none_or(|w| w.size == Footprint::Large);
+        let large = self
+            .store
+            .read(cx)
+            .desktop_widgets(cx)
+            .get(WidgetKind::QuickLaunch)
+            .is_none_or(|w| w.size == Footprint::Large);
         let play = self.store.read(cx).state.mode != ShellMode::Work;
         let count = if large && !play { 12 } else { 4 };
         let mut apps = self.store.read(cx).quick_launch_apps(count);
@@ -1087,7 +1080,9 @@ impl Render for QuickLaunchWidget {
                         .w_full()
                         .px(px(4.))
                         .text_center()
-                        .truncate()
+                        .line_height(px(13.))
+                        .line_clamp(2)
+                        .text_ellipsis()
                         .text_size(px(11.))
                         .text_color(hsla(t.color.text_body))
                         .child(app.name.clone()),

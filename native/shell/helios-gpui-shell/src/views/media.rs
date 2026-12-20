@@ -39,7 +39,7 @@ impl MediaCard {
                     if should_tick(
                         state.widgets_collapsed,
                         state.editing_widgets,
-                        state.widgets().get(WidgetKind::Media).is_some_and(|w| !w.hidden),
+                        state.desktop_widgets(cx).get(WidgetKind::Media).is_some_and(|w| !w.hidden),
                         state.now_playing.as_ref().is_some_and(|playing| playing.playing && playing.timeline.is_some()),
                         visible,
                     ) {
@@ -54,8 +54,12 @@ impl MediaCard {
         Self {
             _subscriptions: vec![
                 cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
-                cx.subscribe(&store, |_, _, event, cx| {
-                    if matches!(event, StoreEvent::Media | StoreEvent::Widgets | StoreEvent::Apps) {
+                cx.subscribe(&store, |_, source, event, cx| {
+                    if matches!(event, StoreEvent::Widgets | StoreEvent::Apps)
+                        || (matches!(event, StoreEvent::Media)
+                            && !source.read(cx).widgets_collapsed
+                            && source.read(cx).desktop_widgets(cx).get(WidgetKind::Media).is_some_and(|w| !w.hidden))
+                    {
                         cx.notify();
                     }
                 }),

@@ -1,6 +1,4 @@
-//! The Windows key. A tap of Win on its own opens the workspace overview instead of the Start menu, by default only
-//! while Explorer's taskbar is hidden (Helios mode, Xbox mode), where Start would otherwise open over a desktop that
-//! has no taskbar. Digits select dock entries. Clipboard and capture use the supervised island when available,
+//! The Windows key. A lone Win opens Apps when the shell is presented as the desktop. Digits select dock entries. Clipboard and capture use the supervised island when available,
 //! and with `winKey: "windows"` in `shell-state.json` Helios never touches the key.
 //!
 //! A low-level keyboard hook on a thread of its own sees the key. Its callback only updates a small state machine and,
@@ -17,8 +15,9 @@ pub enum WinKeyMode {
     /// Always the Windows Start menu.
     Windows,
     /// Workspace overview while Explorer's taskbar is hidden; Start otherwise.
-    #[default]
     WhenTaskbarHidden,
+    #[default]
+    Desktop,
     /// Always workspace overview.
     Always,
 }
@@ -91,13 +90,24 @@ impl TapDetector {
     /// example after Ctrl+Alt+Del) would otherwise turn every later Win tap into a chord.
     pub fn forget_released(&mut self, still_down: impl Fn(u32) -> bool) {
         self.held.retain(|&key| still_down(key));
+        if self.win_down.is_some_and(|vk| !still_down(vk)) {
+            self.win_down = None;
+            self.chorded = false;
+        }
     }
 }
 
 /// Whether a tap should go to Helios right now.
-pub fn takes_tap(mode: WinKeyMode, taskbar_visible: bool) -> bool {
+static PRESENTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_presented(presented: bool) {
+    PRESENTED.store(presented, std::sync::atomic::Ordering::Release);
+}
+
+fn takes_tap(mode: WinKeyMode, taskbar_visible: bool, desktop: bool) -> bool {
     match mode {
         WinKeyMode::Windows => false,
+        WinKeyMode::Desktop => desktop,
         WinKeyMode::WhenTaskbarHidden => !taskbar_visible,
         WinKeyMode::Always => true,
     }
@@ -206,10 +216,12 @@ mod hook {
                         // SAFETY: reads the asynchronous key state, which already reflects every earlier event.
                         let held = |vk: u32| unsafe { GetAsyncKeyState(vk as i32) } < 0;
                         state.detector.forget_released(held);
+                        let win_held = state.detector.win_down.is_some();
                         for (flag, vk) in
                             state.actions.iter_mut().zip([0x56, 0x53]).chain(state.digits.iter_mut().zip(0x31..))
                         {
-                            if *flag && !held(vk) {
+                            // A swallowed key may look released to GetAsyncKeyState on repeat.
+                            if *flag && (vk != event.vkCode || !win_held) && !held(vk) {
                                 *flag = false;
                             }
                         }
@@ -230,7 +242,7 @@ mod hook {
                         }
                         if down
                             && (if index == 0 { plain_win } else { shift_win })
-                            && takes_tap(state.mode, taskbar_visible())
+                            && owns_keys(state.mode)
                             && crate::win32::input_reaches(unsafe { GetForegroundWindow() })
                             && crate::pixelperch::post_action(index + 1)
                         {
@@ -249,7 +261,7 @@ mod hook {
                         }
                         if down
                             && (plain_win || workspace)
-                            && takes_tap(state.mode, taskbar_visible())
+                            && owns_keys(state.mode)
                             && crate::win32::input_reaches(unsafe { GetForegroundWindow() })
                         {
                             unsafe {
@@ -266,7 +278,7 @@ mod hook {
                         }
                     }
                     if verdict != Verdict::Tap
-                        || !takes_tap(state.mode, taskbar_visible())
+                        || !owns_keys(state.mode)
                         // SAFETY: reads the foreground window handle.
                         || !crate::win32::input_reaches(unsafe { GetForegroundWindow() })
                     {
@@ -285,6 +297,14 @@ mod hook {
         }
         // SAFETY: passes every other event on unchanged.
         unsafe { CallNextHookEx(None, code, wparam, lparam) }
+    }
+
+    fn owns_keys(mode: WinKeyMode) -> bool {
+        takes_tap(
+            mode,
+            mode == WinKeyMode::WhenTaskbarHidden && taskbar_visible(),
+            super::PRESENTED.load(std::sync::atomic::Ordering::Acquire),
+        )
     }
 
     fn taskbar_visible() -> bool {
@@ -369,6 +389,15 @@ mod tests {
     }
 
     #[test]
+    fn missing_win_release_cannot_capture_an_ordinary_letter() {
+        let mut keys = TapDetector::default();
+        keys.key(VK_RWIN, true);
+        keys.forget_released(|_| false);
+        assert_eq!(keys.win_down, None);
+        assert_eq!(keys.key(0x56, true), Verdict::Pass);
+    }
+
+    #[test]
     fn both_win_keys_together_are_a_chord() {
         let mut keys = TapDetector::default();
         keys.key(VK_LWIN, true);
@@ -382,10 +411,12 @@ mod tests {
 
     #[test]
     fn the_mode_decides_who_gets_the_tap() {
-        assert!(!takes_tap(WinKeyMode::Windows, false));
-        assert!(takes_tap(WinKeyMode::WhenTaskbarHidden, false));
-        assert!(!takes_tap(WinKeyMode::WhenTaskbarHidden, true), "with a taskbar, Start belongs to Windows");
-        assert!(takes_tap(WinKeyMode::Always, true));
+        assert!(takes_tap(WinKeyMode::default(), true, true));
+        assert!(!takes_tap(WinKeyMode::default(), false, false));
+        assert!(!takes_tap(WinKeyMode::Windows, false, true));
+        assert!(takes_tap(WinKeyMode::WhenTaskbarHidden, false, true));
+        assert!(!takes_tap(WinKeyMode::WhenTaskbarHidden, true, true), "with a taskbar, Start belongs to Windows");
+        assert!(takes_tap(WinKeyMode::Always, true, true));
         assert_eq!(serde_json::to_string(&WinKeyMode::WhenTaskbarHidden).unwrap(), "\"whenTaskbarHidden\"");
     }
 }

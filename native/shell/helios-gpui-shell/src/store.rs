@@ -112,21 +112,37 @@ impl DockApp {
 #[derive(Debug, Default)]
 pub struct Drawer {
     pub query: String,
+    catalog: Arc<[AppEntry]>,
     pub results: Arc<[AppEntry]>,
     pub selected: usize,
 }
 
 impl Drawer {
-    pub fn set_open(current: &mut Option<Self>, open: bool, apps: &[AppEntry]) -> bool {
+    fn ordered_catalog<'a>(apps: impl Iterator<Item = &'a AppEntry>) -> Arc<[AppEntry]> {
+        let mut seen = HashSet::new();
+        apps.filter(|app| seen.insert(&app.id)).cloned().collect()
+    }
+
+    pub fn set_open(current: &mut Option<Self>, open: bool, apps: impl FnOnce() -> Arc<[AppEntry]>) -> bool {
         if current.is_some() == open {
             return false;
         }
-        *current = open.then(|| Self { results: apps.into(), ..Self::default() });
+        *current = open.then(|| {
+            let catalog = apps();
+            Self { results: catalog.clone(), catalog, ..Self::default() }
+        });
         true
     }
 
     /// Navigation, rendering and Enter share one ranked list, even between frames.
-    pub fn search(&mut self, query: String, apps: &[AppEntry]) {
+    pub fn search(&mut self, query: String) {
+        let apps = &self.catalog;
+        if query.is_empty() {
+            self.results = apps.clone();
+            self.selected = 0;
+            self.query = query;
+            return;
+        }
         let mut found: Vec<_> =
             apps.iter().filter_map(|app| crate::palette::score(&query, &app.name).map(|score| (score, app))).collect();
         found.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
@@ -406,7 +422,12 @@ impl Store {
 
         // Tiling: one thread for the session, off until the setting is on. It waits for the hub's tiler to let go.
         let (tiling_reports, mut tiling_events) = unbounded::<crate::tiler_win32::Report>();
-        let tiler = match crate::tiler_win32::start(data_dir.to_path_buf(), state.tiling_gaps.clone(), tiling_reports) {
+        let tiler = match crate::tiler_win32::start(
+            data_dir.to_path_buf(),
+            state.tiling_gaps.clone(),
+            state.workspace.clone(),
+            tiling_reports,
+        ) {
             Ok(tiler) => Some(tiler),
             Err(error) => {
                 eprintln!("helios-gpui-shell: window tiling could not start: {error}");
@@ -552,10 +573,8 @@ impl Store {
                     }
                     store.save();
                 }
-                if let Some(drawer) = &mut store.drawer {
-                    drawer.search(drawer.query.clone(), &apps);
-                }
                 store.apps = apps;
+                store.refresh_drawer();
                 store.apps_loaded = true;
                 store.update_dock(cx);
                 cx.emit(StoreEvent::Apps);
@@ -582,21 +601,22 @@ impl Store {
     }
 
     pub fn show_grid(&self) -> bool {
-        self.state.show_grid(&self.workspaces)
+        self.state.show_grid()
     }
 
-    /// Shows a workspace's items on the desktop (`None`: the apps pinned to the desktop).
+    /// Selects the workspace for windows, the app catalog and optional shortcuts (`None`: the apps pinned to the desktop).
     pub fn set_workspace(&mut self, id: Option<String>, cx: &mut Context<Self>) {
         if self.state.workspace != id {
             let from = self.workspace_index(self.active_workspace().map(|w| w.id.as_str()));
             let to = self.workspace_index(id.as_deref());
             self.workspace_step = if to >= from { 1 } else { -1 };
-            if self.takeover_phase == crate::takeover::Phase::Active
+            if !self.state.windowed
                 && let Some(tiler) = &self.tiler
             {
                 tiler.send(crate::tiler_win32::Request::Switch(self.state.workspace.clone(), id.clone()));
             }
             self.state.workspace = id;
+            self.refresh_drawer();
             self.save();
             // The content changes now; the views only animate the change.
             cx.emit(StoreEvent::Apps);
@@ -721,6 +741,9 @@ impl Store {
         }
         if windowed {
             crate::switcher::suspend(cx);
+            if let Some(tiler) = &self.tiler {
+                tiler.send(crate::tiler_win32::Request::ReleaseWindows);
+            }
         }
         self.state.windowed = windowed;
         self.save();
@@ -747,6 +770,9 @@ impl Store {
                 && let Some(tiler) = &self.tiler
             {
                 tiler.send(crate::tiler_win32::Request::ReleaseWindows);
+            }
+            if let Some(tiler) = &self.tiler {
+                tiler.send(crate::tiler_win32::Request::TaskbarGuard(phase == crate::takeover::Phase::Active));
             }
             self.takeover_phase = phase;
             cx.emit(StoreEvent::Takeover);
@@ -935,6 +961,16 @@ impl Store {
     fn tiling_report(&mut self, report: crate::tiler_win32::Report, cx: &mut Context<Self>) {
         use crate::tiler_win32::Report;
         match report {
+            Report::SwitchRejected { requested, active } => {
+                if !self.state.windowed && self.state.workspace == requested {
+                    self.state.workspace = active.filter(|id| self.workspaces.iter().any(|w| w.id == *id));
+                    self.refresh_drawer();
+                    self.save();
+                    cx.emit(StoreEvent::Apps);
+                    cx.emit(StoreEvent::Workspace);
+                }
+                return;
+            }
             Report::WorkspaceChanged => {
                 self.refresh_windows_now(cx);
                 return;
@@ -1172,6 +1208,7 @@ impl Store {
             return;
         };
         self.leaving_windows = true;
+        tiler.send(crate::tiler_win32::Request::ReleaseWindows);
         tiler.send(crate::tiler_win32::Request::Enable(false));
         // The tiler normally answers within its restore settle time. If it never does, leaving must still work.
         cx.spawn(async move |this, cx| {
@@ -1542,7 +1579,7 @@ impl Store {
                 }
                 if store.workspaces != workspaces {
                     let was_available = store.active_workspace().is_some();
-                    if store.takeover_phase == crate::takeover::Phase::Active
+                    if !store.state.windowed
                         && let Some(tiler) = &store.tiler
                     {
                         use crate::tiler_win32::Request;
@@ -1560,6 +1597,7 @@ impl Store {
                         }
                     }
                     store.workspaces = workspaces;
+                    store.refresh_drawer();
                     if store.active_workspace().is_none() {
                         store.state.workspace = None;
                     }
@@ -1705,6 +1743,7 @@ impl Store {
 
     pub fn toggle_desktop_app(&mut self, id: &str, cx: &mut Context<Self>) {
         self.state.toggle_app(id);
+        self.refresh_drawer();
         self.save();
         cx.emit(StoreEvent::Apps);
     }
@@ -1726,11 +1765,30 @@ impl Store {
         }
     }
 
+    fn drawer_catalog(&self) -> Arc<[AppEntry]> {
+        let workspace =
+            self.active_workspace().map(|space| workspace_entries(&space.items, &self.apps)).unwrap_or_default();
+        let pins = self.state.pinned_apps.iter().flatten().filter_map(|id| self.app(id));
+        Drawer::ordered_catalog(workspace.iter().chain(pins).chain(&self.apps))
+    }
+
+    fn refresh_drawer(&mut self) {
+        if let Some(mut drawer) = self.drawer.take() {
+            drawer.catalog = self.drawer_catalog();
+            let query = std::mem::take(&mut drawer.query);
+            drawer.search(query);
+            self.drawer = Some(drawer);
+        }
+    }
+
     pub fn set_drawer(&mut self, open: bool, cx: &mut Context<Self>) {
         if open {
             self.set_palette(false, cx);
         }
-        if Drawer::set_open(&mut self.drawer, open, &self.apps) {
+        let mut current = self.drawer.take();
+        let changed = Drawer::set_open(&mut current, open, || self.drawer_catalog());
+        self.drawer = current;
+        if changed {
             self.follow_touch_keyboard(open);
             cx.emit(StoreEvent::Drawer);
         }
@@ -1762,7 +1820,7 @@ impl Store {
         let Some(thread) = &self.tiler else { return };
         if let Some(target) = other {
             thread.send(Request::SwapWindows(source.hwnd as _, source.pid, target.hwnd as _, target.pid));
-        } else if self.takeover_phase == crate::takeover::Phase::Active && self.state.workspace != workspace {
+        } else if !self.state.windowed && self.state.workspace != workspace {
             thread.send(Request::MoveWindow(source.hwnd as _, source.pid, workspace));
         }
     }
@@ -1961,6 +2019,10 @@ impl Store {
         }
     }
 
+    pub fn desktop_widgets(&self, cx: &gpui::App) -> crate::widget_grid::WidgetLayout {
+        self.widgets().desktop(crate::pixelperch::active(cx).is_some(), self.state.mode == ShellMode::Work)
+    }
+
     pub fn widgets(&self) -> &crate::widget_grid::WidgetLayout {
         self.state.stage.widgets(&self.stage_display).unwrap_or(&self.state.widgets)
     }
@@ -1980,9 +2042,11 @@ impl Store {
         edit: impl FnOnce(&mut crate::widget_grid::WidgetLayout, u8, u8) -> bool,
     ) -> bool {
         let (columns, rows) = self.widget_canvas;
-        if !edit(self.state.stage.widgets_mut(&self.stage_display).unwrap_or(&mut self.state.widgets), columns, rows) {
+        let mut layout = self.desktop_widgets(cx);
+        if !edit(&mut layout, columns, rows) {
             return false;
         }
+        *self.state.stage.widgets_mut(&self.stage_display).unwrap_or(&mut self.state.widgets) = layout;
         self.save();
         cx.emit(StoreEvent::Widgets);
         true
@@ -2217,7 +2281,7 @@ pub fn workspace_entries(items: &[SharedItem], apps: &[AppEntry]) -> Vec<AppEntr
                 Some(app) => app.clone(),
                 None => AppEntry {
                     id: format!("{WORKSPACE_ENTRY}{}", item.launch),
-                    name: item.title.clone(),
+                    name: if item.kind == "app" { win32::app_label(&item.title) } else { item.title.clone() },
                     target: None,
                     launch: Some(item.launch.clone()),
                 },
@@ -2249,6 +2313,21 @@ mod tests {
 
     fn app(id: &str, name: &str, target: Option<&str>) -> AppEntry {
         AppEntry { id: id.into(), name: name.into(), target: target.map(Into::into), launch: None }
+    }
+
+    #[test]
+    fn drawer_preserves_workspace_and_pin_priority_after_search() {
+        let apps = [app("1", "Alpha", None), app("2", "Editor", None), app("3", "Xbox", None)];
+        let mut current = None;
+        Drawer::set_open(&mut current, true, || {
+            Drawer::ordered_catalog([&apps[2], &apps[1], &apps[2]].into_iter().chain(&apps))
+        });
+        let mut drawer = current.unwrap();
+        drawer.search("edit".into());
+        assert_eq!(drawer.selected_app(), Some(&apps[1]));
+        drawer.search(String::new());
+        assert_eq!(drawer.results.iter().map(|app| app.id.as_str()).collect::<Vec<_>>(), ["3", "2", "1"]);
+        assert!(Arc::ptr_eq(&drawer.results, &drawer.catalog));
     }
 
     #[test]

@@ -239,7 +239,7 @@ pub fn glow(t: &Theme) -> Vec<BoxShadow> {
 
 /// The dock and floating rail catch a small amount of light from the upper left.
 pub fn glass_fill(t: &Theme) -> gpui::Background {
-    let base = hsla(t.color.glass_base);
+    let base = plane(t, hsla(t.color.glass_base), CHROME_ALPHA);
     let light = hsla(t.color.catchlight);
     linear_gradient(
         135.,
@@ -248,18 +248,18 @@ pub fn glass_fill(t: &Theme) -> gpui::Background {
     )
 }
 
-/// Ink Glass (shared with the WinUI hub's `Helios.Library.InkGlass`): surfaces are lit from the upper left. Layer 2
+/// Ink Glass (shared with the WinUI hub's `Helios.Library.InkGlass`): surfaces are lit from the upper left. Layer 3
 /// glass takes the catchlight there and its plain tint at the far corner, so a popover reads as raised above the matte
 /// dock and bar without any background sampling. The tint stays as opaque as the glass, so text over bright or busy
 /// windows keeps its contrast. A contrast theme's catchlight is clear, so its popovers stay one flat system color.
 pub fn elevated_stops(t: &Theme) -> (Hsla, Hsla) {
-    let glass = plane(t, hsla(t.color.glass_elevated), 0.91);
+    let glass = plane(t, hsla(t.color.glass_elevated), OVERLAY_ALPHA);
     let catchlight = hsla(t.color.catchlight);
     // Keep the fill tint subtle even when the edge catchlight is opaque.
     (mix(glass, catchlight, (catchlight.a * 0.24).min(0.10)), glass)
 }
 
-/// The Layer 2 fill: `elevated_stops` from the upper-left corner to the lower right.
+/// The Layer 3 fill: `elevated_stops` from the upper-left corner to the lower right.
 pub fn elevated_fill(t: &Theme) -> gpui::Background {
     let (lit, body) = elevated_stops(t);
     linear_gradient(135., linear_color_stop(lit, 0.), linear_color_stop(body, 1.))
@@ -292,8 +292,8 @@ pub fn left_reflex(t: &Theme, radius: f32) -> Div {
     ))
 }
 
-/// Layer 2 glass: dense, lit from the upper left with a directed edge reflex, on a crisp drop shadow, so it sits
-/// above the matte Layer 1 dock and bar and text over busy windows stays readable.
+/// Layer 3 glass: dense, lit from the upper left with a directed edge reflex, on a crisp drop shadow, so it sits
+/// above the Layer 2 dock and bar and text over busy windows stays readable.
 pub fn popover_surface(t: &Theme) -> Div {
     let radius = t.metrics.popover_radius;
     div()
@@ -307,7 +307,7 @@ pub fn popover_surface(t: &Theme) -> Div {
         .child(left_reflex(t, radius))
 }
 
-/// Floating Layer 1 glass for the dock: the popover radius, an ice hairline and the catchlight.
+/// Floating Layer 2 glass for chrome: the popover radius, an ice hairline and the catchlight.
 pub fn island(t: &Theme) -> Div {
     div()
         .flex()
@@ -378,6 +378,11 @@ pub fn section_title(t: &Theme, symbol: &'static str, title: &'static str) -> Di
 }
 
 /// The common matte desktop surface. Hover brightens the hairline and lifts the surface a shade.
+// L0 is the wallpaper. Opaque accessibility palettes override all three surfaces.
+const WIDGET_ALPHA: f32 = 0.34;
+pub const CHROME_ALPHA: f32 = 0.65;
+const OVERLAY_ALPHA: f32 = 0.91;
+
 pub fn plane(t: &Theme, base: Hsla, alpha: f32) -> Hsla {
     if t.color.catchlight.alpha() == 0. || t.color.glass_base.alpha() == 1. {
         base.alpha(1.)
@@ -394,7 +399,7 @@ pub fn widget_surface(t: &Theme) -> Div {
         .rounded(px(t.metrics.card_radius))
         .p(px(t.metrics.card_padding))
         .gap(px(7.))
-        .bg(plane(t, hsla(t.color.surface_matte), 0.82))
+        .bg(plane(t, hsla(t.color.surface_matte), WIDGET_ALPHA))
         .border_1()
         .border_color(hsla(t.color.hairline))
 }
@@ -402,7 +407,7 @@ pub fn widget_surface(t: &Theme) -> Div {
 /// The hover state of a widget: the hairline brightens and the glass lifts a shade.
 pub fn widget_hover(t: &Theme) -> impl Fn(gpui::StyleRefinement) -> gpui::StyleRefinement + 'static {
     let rim = hsla(t.color.hairline_hover);
-    let base = plane(t, hsla(t.color.surface_matte), 0.82);
+    let base = plane(t, hsla(t.color.surface_matte), WIDGET_ALPHA);
     let lifted = if t.color.catchlight.alpha() > 0. { mix(base, gpui::white(), 0.04) } else { base };
     move |s| s.border_color(rim).bg(lifted)
 }
@@ -622,9 +627,19 @@ mod tests {
             let (popover_blur, popover_drop) = max_lift(&popover_shadow(&t));
             assert!(
                 popover_blur > glass_blur && popover_drop > glass_drop,
-                "Layer 2 casts a deeper shadow than Layer 1"
+                "Layer 3 casts a deeper shadow than Layer 2"
             );
         }
+    }
+
+    #[test]
+    fn desktop_planes_are_distinct_and_respect_opaque_themes() {
+        let mut t = Theme::default();
+        for (alpha, range) in [(WIDGET_ALPHA, 0.28..=0.38), (CHROME_ALPHA, 0.58..=0.70), (OVERLAY_ALPHA, 0.84..=0.92)] {
+            assert!(range.contains(&plane(&t, gpui::black(), alpha).a));
+        }
+        t.color.catchlight = Color::rgba(0);
+        assert_eq!(plane(&t, gpui::transparent_black(), WIDGET_ALPHA).a, 1.);
     }
 
     #[test]
@@ -633,7 +648,7 @@ mod tests {
             let (lit, body) = elevated_stops(&t);
             assert!(luminance(lit) > luminance(body), "the lit corner is lighter");
             assert!((lit.a - body.a).abs() < 1e-4, "the tint is exactly as opaque as the glass");
-            assert!(lit.a >= 0.9, "Layer 2 stays dense enough to read over busy windows");
+            assert!(lit.a >= 0.9, "Layer 3 stays dense enough to read over busy windows");
             let reflex = reflex_color(&t);
             assert!(reflex.a > 0. && reflex.a <= 0.24, "a thin reflex, not a glow");
             let hue = |c: Hsla| (c.h, c.s, c.l);

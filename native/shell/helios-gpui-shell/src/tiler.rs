@@ -189,6 +189,12 @@ impl Tiler {
         Self { saved, gaps: gaps.into(), ..Self::default() }
     }
 
+    pub fn for_desktop(saved: SavedLayouts, gaps: &str, workspace: Option<&str>) -> Self {
+        let mut tiler = Self::new(saved, gaps);
+        tiler.set_desktop_workspace(workspace);
+        tiler
+    }
+
     pub fn active(&self) -> bool {
         self.active
     }
