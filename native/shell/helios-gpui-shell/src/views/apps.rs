@@ -191,7 +191,9 @@ impl AppGrid {
         let subscriptions = vec![
             cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
             cx.subscribe_in(&store, window, |this, _, event, window, cx| match event {
-                StoreEvent::Apps | StoreEvent::Icons | StoreEvent::WidgetVisibility => cx.notify(),
+                StoreEvent::Apps | StoreEvent::Icons | StoreEvent::Widgets | StoreEvent::WidgetVisibility => {
+                    cx.notify()
+                }
                 StoreEvent::Workspace => {
                     // The tiles are already the new workspace's; the slide only shows which way it went.
                     let step = f32::from(this.store.read(cx).workspace_step);
@@ -313,7 +315,12 @@ impl Render for AppGrid {
         let m = &t.metrics;
         let collapsed = self.store.read(cx).widgets_collapsed;
         // The grid's width is the window's minus the margins, the rail and the gap (HomeView's layout).
+        let stage = super::stage::layout(&self.store, window, cx);
+        let (_, bounds) = stage.bounds(m);
         let width = f32::from(window.viewport_size().width)
+            - bounds.left
+            - bounds.right
+            - 2. * f32::from(stage.margin)
             - m.margin_x
             - if collapsed { m.margin_x } else { m.margin_x.min(super::desktop::EDGE) }
             - if collapsed { 0. } else { super::desktop::canvas_width(&t, self.store.read(cx).widget_canvas.0) + 32. };
@@ -449,7 +456,7 @@ impl Render for AppGrid {
                         .child(if self.alphabetical { "Original order" } else { "A–Z" }),
                 )
             });
-        div().size_full().flex().flex_col().gap(px(super::desktop::HEADER_GAP - 4.)).child(header).child(grid)
+        div().size_full().flex().flex_col().gap(px(4.)).child(header).child(grid)
     }
 }
 

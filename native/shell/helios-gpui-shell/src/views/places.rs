@@ -202,7 +202,13 @@ impl HomeView {
         let home = cx.entity().downgrade();
         let search = store.clone();
         let settings = store.clone();
+        let edit_store = store.clone();
+        let editing = store.read(cx).editing_widgets;
         let mut items = vec![
+            MenuItem::new(if editing { "Done editing" } else { "Edit Desktop" }, move |_, cx| {
+                edit_store.update(cx, |store, cx| store.set_editing_widgets(!editing, cx));
+            })
+            .with_icon(glyph::PALETTE),
             MenuItem::new("Quick Access", move |_, cx| search.update(cx, |s, cx| s.set_palette(true, cx)))
                 .with_icon(glyph::SEARCH),
             MenuItem::new("Browse files here", move |window, cx| {

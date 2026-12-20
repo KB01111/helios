@@ -393,8 +393,7 @@ impl Render for SleepCard {
         let t = theme(cx);
         let night = self.night;
         let tonight = night.is_night(self.now);
-        let large =
-            self.store.read(cx).state.widgets.get(WidgetKind::Night).is_some_and(|w| w.size == Footprint::Large);
+        let large = self.store.read(cx).widgets().get(WidgetKind::Night).is_some_and(|w| w.size == Footprint::Large);
         let progress = if tonight { night.progress(self.now) } else { 0. };
         let sleep = hsla(t.color.sleep);
         let display_store = self.store.clone();
@@ -585,9 +584,9 @@ impl VitalsCard {
                         !state.widgets_collapsed
                             && !state.editing_widgets
                             && (state.state.mode == helios_ipc::shell::ShellMode::Work
-                                || !state.state.widgets.automatic()
+                                || !state.widgets().automatic()
                                 || crate::pixelperch::active(cx).is_none())
-                            && state.state.widgets.get(WidgetKind::Telemetry).is_some_and(|w| !w.hidden)
+                            && state.widgets().get(WidgetKind::Telemetry).is_some_and(|w| !w.hidden)
                             && crate::win32::hwnd_of(window).is_none_or(|hwnd| !win32::desktop_occluded(hwnd))
                     })
                     .unwrap_or(false);

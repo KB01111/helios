@@ -641,12 +641,12 @@ impl Session {
             }
             // A second switch may have overtaken the return. Only re-park after
             // completion, preserving the window's real workspace membership.
-            if let Some(space) = self.parked.get(w).filter(|space| **space != self.destination) {
-                if !Self::park(self.layouts.get(space).unwrap_or(&self.tiler), &self.desk, *w) {
-                    let pid = process_of(hwnd(*w));
-                    self.failed_parks.insert(*w, (pid, space.clone()));
-                    self.desk.inactive_windows.insert(*w, pid);
-                }
+            if let Some(space) = self.parked.get(w).filter(|space| **space != self.destination)
+                && !Self::park(self.layouts.get(space).unwrap_or(&self.tiler), &self.desk, *w)
+            {
+                let pid = process_of(hwnd(*w));
+                self.failed_parks.insert(*w, (pid, space.clone()));
+                self.desk.inactive_windows.insert(*w, pid);
             }
             false
         });

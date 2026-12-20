@@ -33,6 +33,7 @@ mod power;
 mod power_mode;
 mod quick;
 mod session;
+mod stage;
 mod state;
 mod store;
 mod switcher;
@@ -643,9 +644,12 @@ fn main() {
         start_tray(&store, cx);
         start_keyboard(&store, cx);
         start_controller(&store, window.into(), cx);
-        displays::start(&store, cx);
+        displays::start(&store, window.into(), cx);
         switcher::start(&store, cx);
         views::watch_edge(store.clone(), window, cx);
+        if windowed && std::env::var("HELIOS_SHELL_OPEN").as_deref() == Ok("stage-editor") {
+            store.update(cx, |s, cx| s.set_editing_widgets(true, cx));
+        }
         // `HELIOS_SHELL_OPEN=quick-access` opens Quick Access at start, and `code-workspace` its Configure Code
         // workspace page, for screenshots and checks.
         if std::env::var("HELIOS_SHELL_OPEN").is_ok_and(|v| v == "quick-access" || v == "code-workspace") {

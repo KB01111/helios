@@ -108,6 +108,7 @@ pub struct ShellState {
     /// The desktop widgets: which show, where, and at what footprint.
     #[serde(default)]
     pub widgets: WidgetLayout,
+    pub stage: crate::stage::Stage,
     /// Missing in existing profiles, which keep showing their desktop pins.
     #[serde(default)]
     pub hide_work_shortcuts: bool,
@@ -178,6 +179,7 @@ impl Default for ShellState {
             dock: DockPreferences::default(),
             wake: "07:00".into(),
             widgets: WidgetLayout::calm(),
+            stage: Default::default(),
             hide_work_shortcuts: true,
             hide_places: false,
             wallpaper: WallpaperSource::Aurora,
@@ -249,6 +251,7 @@ impl ShellState {
                 (Self::default(), moved.then_some(aside))
             }
         };
+        state.stage.sanitize();
         state.widgets = std::mem::take(&mut state.widgets).sanitized();
         (state, quarantined)
     }
@@ -263,6 +266,7 @@ impl ShellState {
     pub fn safe_start(&mut self, path: &Path) -> SafeStart {
         let aside = path.with_extension("before-restart.json");
         if self.wallpaper == WallpaperSource::default()
+            && self.stage == crate::stage::Stage::default()
             && (self.widgets == WidgetLayout::default() || self.widgets == WidgetLayout::calm())
         {
             return if aside.exists() { SafeStart::Kept(aside) } else { SafeStart::Reset };
@@ -274,6 +278,7 @@ impl ShellState {
             Err(error) => return SafeStart::NotKept(error),
         }
         self.wallpaper = WallpaperSource::default();
+        self.stage = Default::default();
         if self.widgets != WidgetLayout::calm() {
             self.widgets = WidgetLayout::default();
         }

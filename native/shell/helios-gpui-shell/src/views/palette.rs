@@ -153,9 +153,9 @@ fn commands(store: &Store) -> Vec<Entry<Row>> {
         mode(ShellMode::Games, "Games", glyph::PLAY),
         command("Home", "Close overlays and scroll to the top", "desktop reset top", glyph::HOME, Command::Home),
         command(
-            "Edit widgets",
-            "Move, add and hide desktop widgets",
-            "layout customize desktop",
+            "Edit Desktop",
+            "Arrange widgets, bar and dock in the Stage Editor",
+            "layout customize desktop widgets stage editor",
             glyph::ADD,
             Command::EditWidgets,
         ),

@@ -214,6 +214,8 @@ pub struct Store {
     pub notice: Option<String>,
     /// Edit widgets mode: widgets can be dragged, and hidden ones added.
     pub editing_widgets: bool,
+    pub stage_display: String,
+    pub stage_target: Option<String>,
     /// A temporary distraction-free view. The saved layout is untouched.
     pub widgets_collapsed: bool,
     /// The widget canvas's size in cells, as last laid out. Layout edits are checked against it.
@@ -474,6 +476,8 @@ impl Store {
             pending_present: None,
             notice,
             editing_widgets: false,
+            stage_display: String::new(),
+            stage_target: None,
             widgets_collapsed: false,
             widget_canvas: (3, 5),
             now_playing: None,
@@ -791,7 +795,11 @@ impl Store {
         use crate::takeover::Phase;
         self.takeover_scale = scale;
         let wanted = self.state.replace_taskbar && !self.state.windowed;
-        let reserve = crate::takeover::reserve(&crate::theme::theme(cx).metrics, scale);
+        let reserve = crate::takeover::reserve(
+            &crate::theme::theme(cx).metrics,
+            scale,
+            self.state.stage.layout(&self.stage_display),
+        );
         if self.takeover.as_ref().is_some_and(|current| !wanted || current.reserve() != reserve) {
             self.release_takeover(cx);
         }
@@ -864,7 +872,7 @@ impl Store {
                 if self.state.island
                     && let Some(takeover) = &self.takeover
                 {
-                    crate::pixelperch::align_with_bar(takeover.reserve().0);
+                    crate::pixelperch::align_with_bar(takeover.reserve()[0]);
                 }
             }
             Reaction::Retry => {
@@ -1947,9 +1955,22 @@ impl Store {
             {
                 crate::zorder::settle(hwnd);
             }
+            self.stage_target = None;
             self.editing_widgets = editing;
             cx.emit(StoreEvent::Widgets);
         }
+    }
+
+    pub fn widgets(&self) -> &crate::widget_grid::WidgetLayout {
+        self.state.stage.widgets(&self.stage_display).unwrap_or(&self.state.widgets)
+    }
+
+    pub fn change_stage(&mut self, change: crate::stage::Change, cx: &mut Context<Self>) {
+        let target = self.stage_target.as_deref().unwrap_or(&self.stage_display);
+        self.state.stage.apply(target, change, &self.state.widgets);
+        self.apply_takeover(self.takeover_scale, cx);
+        self.save();
+        cx.emit(StoreEvent::Widgets);
     }
 
     /// Applies one layout edit against the canvas as it is laid out now; saves and repaints only when it changed.
@@ -1959,7 +1980,7 @@ impl Store {
         edit: impl FnOnce(&mut crate::widget_grid::WidgetLayout, u8, u8) -> bool,
     ) -> bool {
         let (columns, rows) = self.widget_canvas;
-        if !edit(&mut self.state.widgets, columns, rows) {
+        if !edit(self.state.stage.widgets_mut(&self.stage_display).unwrap_or(&mut self.state.widgets), columns, rows) {
             return false;
         }
         self.save();

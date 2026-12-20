@@ -303,7 +303,7 @@ fn volume_event_action(change: VolumeChange, writing: bool) -> VolumeEventAction
 }
 
 pub struct ControlCenter {
-    desktop: gpui::AnyWindowHandle,
+    main_window: gpui::AnyWindowHandle,
     panel_bounds: gpui::ScrollHandle,
     store: Entity<Store>,
     focus: FocusHandle,
@@ -380,16 +380,23 @@ pub struct ControlCenter {
 }
 
 impl ControlCenter {
-    pub fn new(store: Entity<Store>, trigger: FocusHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        store: Entity<Store>,
+        trigger: FocusHandle,
+        main_window: gpui::AnyWindowHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let is_main_host = window.window_handle().window_id() == main_window.window_id();
         let subscriptions = vec![
             cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
-            cx.subscribe_in(&store, window, |this, store, event, window, cx| {
+            cx.subscribe_in(&store, window, move |this, store, event, window, cx| {
                 let palette = *event == StoreEvent::Palette && store.read(cx).palette_open;
                 if (matches!(event, StoreEvent::ResetView | StoreEvent::Drawer) || palette) && this.open {
                     this.close_restoring_focus(window, cx);
                 } else if *event == StoreEvent::Windowed && this.open {
                     cx.notify();
-                } else if *event == StoreEvent::OpenControlCenter {
+                } else if is_main_host && *event == StoreEvent::OpenControlCenter {
                     let target = match store.read(cx).control_center_focus {
                         ControlCenterFocus::First => Slot::WiFi,
                         ControlCenterFocus::Volume => Slot::Volume,
@@ -432,9 +439,10 @@ impl ControlCenter {
         // `wifi` opens it with the Wi-Fi panel showing, `apps` with the App volume list, `bluetooth` with the
         // Bluetooth panel.
         let open_with = std::env::var("HELIOS_SHELL_OPEN").unwrap_or_default();
-        let open_at_start = matches!(open_with.as_str(), "control-center" | "wifi" | "apps" | "bluetooth");
+        let open_at_start =
+            is_main_host && matches!(open_with.as_str(), "control-center" | "wifi" | "apps" | "bluetooth");
         let mut center = Self {
-            desktop: window.window_handle(),
+            main_window,
             store,
             panel_bounds: gpui::ScrollHandle::new(),
             focus: cx.focus_handle(),
@@ -1999,7 +2007,7 @@ impl super::bar_popup::Panel for ControlCenter {
             (None, _) => "Settings".into(),
         };
         let toggle_bluetooth = entity.clone();
-        let desktop = self.desktop;
+        let main_window = self.main_window;
         let toggle_window = self.store.clone();
         let mut tiles = vec![
             tile(
@@ -2054,7 +2062,7 @@ impl super::bar_popup::Panel for ControlCenter {
                 !windowed,
             )
             .on_click(move |_, _, cx| {
-                let _ = desktop.update(cx, |_, window, cx| {
+                let _ = main_window.update(cx, |_, window, cx| {
                     toggle_window.update(cx, |store, cx| store.toggle_windowed(window, cx))
                 });
             })

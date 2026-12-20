@@ -59,11 +59,11 @@ fn now() -> i64 {
 }
 
 impl NotificationBell {
-    pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
+    pub fn new(store: Entity<Store>, is_main_host: bool, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![
             cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
-            cx.subscribe(&store, |this, _, event, cx| match event {
-                StoreEvent::OpenNotifications => {
+            cx.subscribe(&store, move |this, _, event, cx| match event {
+                StoreEvent::OpenNotifications if is_main_host => {
                     if this.open.is_none() {
                         this.open = Some(gpui::point(px(f32::MAX), px(0.)));
                         this.opened += 1;
@@ -126,7 +126,7 @@ impl NotificationBell {
             mutations: 0,
             _subscriptions: subscriptions,
         };
-        if std::env::var("HELIOS_SHELL_OPEN").is_ok_and(|v| v == "notifications") {
+        if is_main_host && std::env::var("HELIOS_SHELL_OPEN").is_ok_and(|v| v == "notifications") {
             bell.open = Some(gpui::point(px(f32::MAX), px(0.)));
         }
         bell.refresh(cx);

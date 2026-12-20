@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::{Foundation::POINT, UI::WindowsAndMessaging::*};
 
 struct Reveal {
+    layout: crate::stage::Layout,
     dock: Entity<Dock>,
     slide: Glide,
     closing: bool,
@@ -44,16 +45,15 @@ impl Render for Reveal {
         if moving {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
         }
+        let gap = self.layout.dock.gap(&t.metrics);
         div().size_full().relative().child(
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom(px(t.metrics.dock_bottom_margin - (1. - amount) * (height + t.metrics.dock_bottom_margin)))
-                .h(px(height))
-                .flex()
-                .justify_center()
-                .child(self.dock.clone()),
+            super::stage::strip(
+                self.layout.dock_edge,
+                self.layout.bounds(&t.metrics).0,
+                gap - (1. - amount) * (height + gap),
+                height,
+            )
+            .child(self.dock.clone()),
         )
     }
 }
@@ -96,11 +96,14 @@ pub fn watch_edge(store: Entity<Store>, desktop: WindowHandle<super::HomeView>, 
                     (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN))
                 };
                 let now = Instant::now();
-                if previous != Some((pt.x, pt.y)) && (0..w).contains(&pt.x) && (h - 160..h).contains(&pt.y) {
+                let layout = s.state.stage.layout(&s.stage_display);
+                let side = layout.dock_edge;
+                let (x, y, width, height) = side.bottom_coordinates(pt.x, pt.y, w, h);
+                if previous != Some((pt.x, pt.y)) && (0..width).contains(&x) && (height - 160..height).contains(&y) {
                     near_until = now + Duration::from_millis(500);
                 }
                 previous = Some((pt.x, pt.y));
-                let touched = edge::bottom_touch(pt.x, pt.y, w, h);
+                let touched = edge::bottom_touch(x, y, width, height);
                 if !touched && popup.is_none() {
                     return;
                 }
@@ -151,23 +154,28 @@ pub fn watch_edge(store: Entity<Store>, desktop: WindowHandle<super::HomeView>, 
                             // SAFETY: hit testing respects the host's native region.
                             let inside = unsafe { WindowFromPoint(pt) == hwnd }
                                 || view.region.first().is_some_and(|&slab| {
-                                    edge::approaching_dock(
-                                        pt.x,
-                                        pt.y,
+                                    let (a, b, _, _) =
+                                        side.bottom_coordinates(frame.left + slab[0], frame.top + slab[1], w, h);
+                                    let (c, d, _, _) = side.bottom_coordinates(
+                                        frame.left + slab[2] - 1,
+                                        frame.top + slab[3] - 1,
                                         w,
                                         h,
-                                        [
-                                            frame.left + slab[0],
-                                            frame.top + slab[1],
-                                            frame.left + slab[2],
-                                            frame.top + slab[3],
-                                        ],
+                                    );
+                                    edge::approaching_dock(
+                                        x,
+                                        y,
+                                        width,
+                                        height,
+                                        [a.min(c), b.min(d), a.max(c) + 1, b.max(d) + 1],
                                     )
                                 });
                             if eligible && !view.region.is_empty() && (touched || inside) {
                                 last_inside = now;
                             }
-                            let closing = !eligible || now.duration_since(last_inside) > Duration::from_millis(550);
+                            let closing = !eligible
+                                || view.layout != layout
+                                || now.duration_since(last_inside) > Duration::from_millis(550);
                             if closing != view.closing {
                                 view.closing = closing;
                                 view.slide.retarget(
@@ -206,16 +214,25 @@ pub fn watch_edge(store: Entity<Store>, desktop: WindowHandle<super::HomeView>, 
                 // Hit test the measured slab at the pointer's x-coordinate before showing the host.
                 let Ok(covered) = desktop.update(cx, |home, window, cx| {
                     let slab = home.dock.read(cx).slab_bounds();
-                    let Some((left, y)) = win32::to_screen(window, gpui::point(slab.left(), slab.center().y)) else {
+                    let Some((left, top)) = win32::to_screen(window, slab.origin) else { return false };
+                    let Some((right, bottom)) = win32::to_screen(window, gpui::point(slab.right(), slab.bottom()))
+                    else {
                         return false;
                     };
-                    let width = (f32::from(slab.size.width) * window.scale_factor()).round() as i32;
-                    if !(left..left + width).contains(&pt.x) {
-                        return false;
-                    }
+                    let (x, y) = if side.vertical() {
+                        if !(top..bottom).contains(&pt.y) {
+                            return false;
+                        }
+                        ((left + right) / 2, pt.y)
+                    } else {
+                        if !(left..right).contains(&pt.x) {
+                            return false;
+                        }
+                        (pt.x, (top + bottom) / 2)
+                    };
                     // SAFETY: reads the window and owning process at a screen point.
                     unsafe {
-                        let hit = WindowFromPoint(POINT { x: pt.x, y });
+                        let hit = WindowFromPoint(POINT { x, y });
                         let mut pid = 0;
                         !hit.is_invalid()
                             && GetWindowThreadProcessId(hit, Some(&mut pid)) != 0
@@ -231,10 +248,10 @@ pub fn watch_edge(store: Entity<Store>, desktop: WindowHandle<super::HomeView>, 
                 if win32::desktop_occluded(shell) {
                     store.update(cx, Store::refresh_windows_now);
                 }
-                let s = store.read(cx);
-                let width = 360. + 52. * s.dock.len() as f32 + 24. * s.workspaces.len() as f32;
                 let scale = unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(shell) } as f32 / 96.;
-                let current = Some((w, h, width, scale));
+                let current = Some((w, h, layout, scale));
+                let depth = (336. * scale) as i32;
+                let (width, height) = if side.vertical() { (depth.min(w), h) } else { (w, depth.min(h)) };
                 if let Some(handle) = parked.take() {
                     let reused = handle.update(cx, |view, window, cx| {
                         if geometry == current
@@ -259,7 +276,11 @@ pub fn watch_edge(store: Entity<Store>, desktop: WindowHandle<super::HomeView>, 
                 }
                 geometry = current;
                 let options = WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(width), px(336.)), cx))),
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                        None,
+                        size(px(width as f32 / scale), px(height as f32 / scale)),
+                        cx,
+                    ))),
                     kind: WindowKind::PopUp,
                     show: false,
                     focus: false,
@@ -271,9 +292,6 @@ pub fn watch_edge(store: Entity<Store>, desktop: WindowHandle<super::HomeView>, 
                 };
                 popup = cx
                     .open_window(options, |window, cx| {
-                        let scale = window.scale_factor();
-                        let width = ((width * scale) as i32).min(w);
-                        let height = (336. * scale) as i32;
                         if let Some(hwnd) = win32::hwnd_of(window) {
                             win32::set_no_activate(hwnd, true);
                             set_region(hwnd, &[]);
@@ -282,8 +300,8 @@ pub fn watch_edge(store: Entity<Store>, desktop: WindowHandle<super::HomeView>, 
                                 let _ = SetWindowPos(
                                     hwnd,
                                     Some(HWND_TOPMOST),
-                                    (w - width) / 2,
-                                    h - height,
+                                    if side == crate::stage::Edge::Right { w - width } else { 0 },
+                                    if side == crate::stage::Edge::Bottom { h - height } else { 0 },
                                     width,
                                     height,
                                     SWP_NOACTIVATE | SWP_SHOWWINDOW,
@@ -293,7 +311,7 @@ pub fn watch_edge(store: Entity<Store>, desktop: WindowHandle<super::HomeView>, 
                         let dock = cx.new(|cx| Dock::new(store.clone(), window, cx));
                         let mut slide = Glide::at(0., now);
                         slide.retarget(1., Duration::from_millis(160), win32::animations_enabled(), now);
-                        cx.new(|_| Reveal { dock, slide, closing: false, region: Vec::new() })
+                        cx.new(|_| Reveal { layout, dock, slide, closing: false, region: Vec::new() })
                     })
                     .ok();
             });
