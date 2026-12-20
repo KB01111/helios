@@ -179,6 +179,9 @@ pub struct WidgetLayout {
     /// Absent in older files. Only an untouched stock layout opts in during migration.
     #[serde(default)]
     automatic: Option<bool>,
+    /// An explicit edit can produce stock values when it undoes a temporary desktop override.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    customized: bool,
     pub widgets: Vec<PlacedWidget>,
 }
 
@@ -195,6 +198,7 @@ impl Default for WidgetLayout {
         };
         Self {
             automatic: Some(true),
+            customized: false,
             widgets: vec![
                 place(WidgetKind::Clock, 0, 0, false),
                 place(WidgetKind::Workspace, 1, 0, false),
@@ -222,12 +226,10 @@ impl WidgetLayout {
         layout
     }
 
-    /// Repairs a layout read from disk: one entry per kind, supported footprints only, and every kind present
-    /// (new kinds from a newer Helios arrive hidden, so an update never rearranges someone's desktop).
     /// Project stock layouts without writing transient island availability to disk.
     /// User-edited layouts (including per-display overrides) retain their choices.
     pub fn desktop(&self, island: bool, work: bool) -> Self {
-        if !island || !self.automatic() || (*self != Self::default() && *self != Self::calm()) {
+        if !island || !self.is_stock() {
             return self.clone();
         }
         let mut layout = Self::calm();
@@ -243,6 +245,54 @@ impl WidgetLayout {
         layout
     }
 
+    fn is_stock(&self) -> bool {
+        *self == Self::default() || *self == Self::calm()
+    }
+
+    /// Edit the visible canvas but only save the fields changed by the edit.
+    pub fn edit_desktop(
+        &mut self,
+        island: bool,
+        work: bool,
+        (columns, rows): (u8, u8),
+        moving: Option<WidgetKind>,
+        edit: impl FnOnce(&mut Self, u8, u8) -> bool,
+    ) -> bool {
+        let before = self.desktop(island, work);
+        let mut after = before.clone();
+        if !edit(&mut after, columns, rows) {
+            return false;
+        }
+        if before == *self {
+            *self = after;
+            return true;
+        }
+
+        self.automatic = after.automatic;
+        for saved in &mut self.widgets {
+            let (Some(old), Some(new)) = (before.get(saved.kind), after.get(saved.kind)) else { continue };
+            let position = (new.column, new.row);
+            // Moving or pinning keeps the target's footprint and anchor from the visible canvas.
+            let anchored = moving == Some(new.kind) || (new.pinned && !old.pinned);
+            if position != (old.column, old.row) || anchored {
+                (saved.column, saved.row) = position;
+            }
+            if new.hidden != old.hidden || new.size != old.size || anchored {
+                saved.hidden = new.hidden;
+            }
+            if new.size != old.size || anchored {
+                saved.size = new.size;
+            }
+            if new.pinned != old.pinned {
+                saved.pinned = new.pinned;
+            }
+        }
+        self.customized = self.is_stock();
+        true
+    }
+
+    /// Repairs a layout read from disk: one entry per kind, supported footprints only, and every kind present
+    /// (new kinds from a newer Helios arrive hidden, so an update never rearranges someone's desktop).
     pub fn sanitized(mut self) -> Self {
         if self.automatic.is_none() {
             let mut stock = Self::default();
@@ -564,6 +614,45 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn adding_clock_in_play_keeps_the_saved_layout_for_other_widgets() {
+        let original = WidgetLayout::calm();
+        let mut layout = original.clone();
+        assert!(layout.edit_desktop(true, false, (4, 4), None, |l, c, r| l.show(WidgetKind::Clock, c, r)));
+        assert!(!layout.get(WidgetKind::Clock).unwrap().hidden);
+        for kind in WidgetKind::ALL.into_iter().filter(|&kind| kind != WidgetKind::Clock) {
+            assert_eq!(layout.get(kind), original.get(kind));
+        }
+    }
+
+    #[test]
+    fn edits_to_projected_widgets_take_effect_on_the_saved_layout() {
+        use WidgetKind::QuickLaunch;
+        let mut pinned = WidgetLayout::calm();
+        let projected = pinned.desktop(true, false).arrange(4, 4)[0];
+        assert!(pinned.edit_desktop(true, false, (4, 4), None, |l, c, r| l.toggle_pinned(QuickLaunch, c, r)));
+        assert!(pinned.arrange(4, 4).contains(&Slot { pinned: true, ..projected }));
+
+        let mut moved = WidgetLayout::calm();
+        assert!(moved.edit_desktop(true, false, (4, 4), Some(QuickLaunch), |l, c, r| {
+            l.move_widget(QuickLaunch, 0, 3, c, r)
+        }));
+        assert!(moved.arrange(4, 4).contains(&Slot { column: 0, row: 3, ..projected }));
+
+        let mut resized = WidgetLayout::calm();
+        assert!(
+            resized
+                .edit_desktop(true, false, (4, 4), None, |l, c, r| { l.resize(QuickLaunch, Footprint::Large, c, r) })
+        );
+        assert!(resized.arrange(4, 4).iter().any(|s| s.kind == QuickLaunch && s.size == Footprint::Large));
+
+        let mut hidden = WidgetLayout::calm();
+        assert!(hidden.edit_desktop(true, false, (4, 4), None, |l, _, _| l.hide(QuickLaunch)));
+        let restored: WidgetLayout = serde_json::from_str(&serde_json::to_string(&hidden).unwrap()).unwrap();
+        assert!(restored.desktop(true, false).get(QuickLaunch).unwrap().hidden);
+        assert!(restored.automatic());
+    }
 
     fn manual() -> WidgetLayout {
         let mut layout = WidgetLayout::default();

@@ -155,7 +155,7 @@ fn add_widget_items(store: &Entity<Store>, cx: &App) -> Vec<MenuItem> {
                 if fits { format!("Add {}", kind.title()) } else { format!("{} · no room", kind.title()) },
                 move |_, cx| {
                     store.update(cx, |store, cx| {
-                        if store.edit_widgets(cx, |layout, c, r| layout.show(kind, c, r)) {
+                        if store.edit_widgets(cx, None, |layout, c, r| layout.show(kind, c, r)) {
                             store.collapse_widgets(false, cx);
                         }
                     });
@@ -247,7 +247,7 @@ impl DesktopCanvas {
                     format!("Resize to {}", size.label().to_lowercase())
                 };
                 MenuItem::new(label, move |_, cx| {
-                    store.update(cx, |store, cx| store.edit_widgets(cx, |l, c, r| l.resize(kind, size, c, r)));
+                    store.update(cx, |store, cx| store.edit_widgets(cx, None, |l, c, r| l.resize(kind, size, c, r)));
                 })
                 .enabled(size != current && layout.can_resize(kind, size, columns, rows))
             })
@@ -257,11 +257,11 @@ impl DesktopCanvas {
         }
         let pin_store = store.clone();
         items.push(MenuItem::new(if pinned { "Unpin" } else { "Pin in place" }, move |_, cx| {
-            pin_store.update(cx, |store, cx| store.edit_widgets(cx, |l, c, r| l.toggle_pinned(kind, c, r)));
+            pin_store.update(cx, |store, cx| store.edit_widgets(cx, None, |l, c, r| l.toggle_pinned(kind, c, r)));
         }));
         let hide_store = store.clone();
         items.push(MenuItem::new("Hide", move |_, cx| {
-            hide_store.update(cx, |store, cx| store.edit_widgets(cx, |l, _, _| l.hide(kind)));
+            hide_store.update(cx, |store, cx| store.edit_widgets(cx, None, |l, _, _| l.hide(kind)));
         }));
         items.push(edit_item);
         items
@@ -288,7 +288,9 @@ impl DesktopCanvas {
         if let Some((kind, column, row)) = self.drop_cell.take()
             && kind == dragged.kind
         {
-            self.store.update(cx, |store, cx| store.edit_widgets(cx, |l, c, r| l.move_widget(kind, column, row, c, r)));
+            self.store.update(cx, |store, cx| {
+                store.edit_widgets(cx, Some(kind), |l, c, r| l.move_widget(kind, column, row, c, r))
+            });
         }
         cx.notify();
     }
@@ -335,7 +337,7 @@ impl DesktopCanvas {
             .focus_visible(|s| s.border_color(hsla(t.color.accent_bright)))
             .on_click(move |_, _, cx| {
                 mode_store.update(cx, |store, cx| {
-                    store.edit_widgets(cx, |layout, _, _| layout.set_automatic(!automatic));
+                    store.edit_widgets(cx, None, |layout, _, _| layout.set_automatic(!automatic));
                 })
             })
             .child(if automatic { "Auto" } else { "Manual" });
@@ -439,13 +441,15 @@ impl Render for DesktopCanvas {
                     glyph::LOCK,
                     if pinned { "Unlock position" } else { "Lock position" },
                     move |_, cx| {
-                        store.update(cx, |store, cx| store.edit_widgets(cx, |l, c, r| l.toggle_pinned(kind, c, r)));
+                        store.update(cx, |store, cx| {
+                            store.edit_widgets(cx, None, |l, c, r| l.toggle_pinned(kind, c, r))
+                        });
                     },
                 )
                 .when(pinned, |b| b.bg(hsla(t.color.accent).opacity(0.23)));
                 let store = self.store.clone();
                 let hide = icon_button(&t, button_id("hide"), glyph::CLOSE, "Hide widget", move |_, cx| {
-                    store.update(cx, |store, cx| store.edit_widgets(cx, |l, _, _| l.hide(kind)));
+                    store.update(cx, |store, cx| store.edit_widgets(cx, None, |l, _, _| l.hide(kind)));
                 });
                 let resize = kind.footprints().iter().copied().find(|&size| size != slot.size).map(|size| {
                     let store = self.store.clone();
@@ -459,7 +463,7 @@ impl Render for DesktopCanvas {
                         move |_, cx| {
                             if fits {
                                 store.update(cx, |store, cx| {
-                                    store.edit_widgets(cx, |l, c, r| l.resize(kind, size, c, r))
+                                    store.edit_widgets(cx, None, |l, c, r| l.resize(kind, size, c, r))
                                 });
                             }
                         },

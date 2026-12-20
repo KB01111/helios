@@ -81,7 +81,7 @@ const WAKE: u32 = WM_APP + 1;
 pub(crate) mod parking;
 
 pub enum Request {
-    Switch(Option<String>, Option<String>),
+    Switch(Option<String>),
     MoveWindow(WindowId, u32, Option<String>),
     SwapWindows(WindowId, u32, WindowId, u32),
     TaskbarGuard(bool),
@@ -1067,7 +1067,7 @@ fn run(
     let saved = std::fs::read_to_string(&saved_path).map(|t| SavedLayouts::from_json(&t)).unwrap_or_default();
     // SAFETY: a process id query.
     let own_pid = unsafe { GetCurrentProcessId() };
-    let mut pending_switch = None;
+    let mut pending_switch: Option<(Option<String>, Option<String>)> = None;
     let mut pending_removals = Vec::new();
     let mut current_gaps = gaps.clone();
     let mut session = Session {
@@ -1158,7 +1158,9 @@ fn run(
             if watcher.is_some() && result.0 == WAIT_OBJECT_0.0 + guard_index as u32 {
                 watcher = None;
                 if !taskbar_guard {
-                    pending_switch = None;
+                    if let Some((_, requested)) = pending_switch.take() {
+                        session.report(Report::SwitchRejected { requested, active: session.destination.clone() });
+                    }
                     pending_removals.clear();
                     session.release_windows();
                     session.report(Report::WorkspaceChanged);
@@ -1209,7 +1211,7 @@ fn run(
                     match crate::takeover::watch_windows() {
                         Ok(child) => watcher = Some(child),
                         Err(error) => {
-                            if let Request::Switch(_, requested) = request {
+                            if let Request::Switch(requested) = request {
                                 session
                                     .report(Report::SwitchRejected { requested, active: session.destination.clone() });
                             }
@@ -1222,15 +1224,19 @@ fn run(
                 }
                 match request {
                     Request::TaskbarGuard(active) => taskbar_guard = active,
-                    Request::Switch(from, to) if from != to => {
-                        if !owned {
-                            // The first source is still on screen; intermediate destinations never ran.
-                            pending_switch.get_or_insert((from, None)).1 = to;
-                        } else {
-                            session.switch(from, to, &current_gaps);
+                    Request::Switch(to) => {
+                        if let Some((_, pending_to)) = &mut pending_switch {
+                            *pending_to = to;
+                        } else if session.destination != to {
+                            let from = session.destination.clone();
+                            if owned {
+                                session.switch(from, to, &current_gaps);
+                            } else {
+                                // The first source is still on screen; intermediate destinations never ran.
+                                pending_switch = Some((from, to));
+                            }
                         }
                     }
-                    Request::Switch(..) => {}
                     Request::MoveWindow(w, pid, to) => {
                         // The hub can own the session even when local tiling is disabled.
                         let temporary = !owned

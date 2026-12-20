@@ -613,7 +613,7 @@ impl Store {
             if !self.state.windowed
                 && let Some(tiler) = &self.tiler
             {
-                tiler.send(crate::tiler_win32::Request::Switch(self.state.workspace.clone(), id.clone()));
+                tiler.send(crate::tiler_win32::Request::Switch(id.clone()));
             }
             self.state.workspace = id;
             self.refresh_drawer();
@@ -1590,7 +1590,7 @@ impl Store {
                             .map(|old| old.id.clone())
                             .collect();
                         if store.state.workspace.as_ref().is_some_and(|id| removed.contains(id)) {
-                            tiler.send(Request::Switch(store.state.workspace.clone(), None));
+                            tiler.send(Request::Switch(None));
                         }
                         if !removed.is_empty() {
                             tiler.send(Request::RemoveWorkspaces(removed));
@@ -1774,9 +1774,13 @@ impl Store {
 
     fn refresh_drawer(&mut self) {
         if let Some(mut drawer) = self.drawer.take() {
+            let selected = drawer.selected_app().map(|app| app.id.clone());
             drawer.catalog = self.drawer_catalog();
             let query = std::mem::take(&mut drawer.query);
             drawer.search(query);
+            if let Some(id) = selected {
+                drawer.selected = drawer.results.iter().position(|app| app.id == id).unwrap_or(0);
+            }
             self.drawer = Some(drawer);
         }
     }
@@ -2039,14 +2043,15 @@ impl Store {
     pub fn edit_widgets(
         &mut self,
         cx: &mut Context<Self>,
+        moving: Option<crate::widget_grid::WidgetKind>,
         edit: impl FnOnce(&mut crate::widget_grid::WidgetLayout, u8, u8) -> bool,
     ) -> bool {
-        let (columns, rows) = self.widget_canvas;
-        let mut layout = self.desktop_widgets(cx);
-        if !edit(&mut layout, columns, rows) {
+        let island = crate::pixelperch::active(cx).is_some();
+        let work = self.state.mode == ShellMode::Work;
+        let layout = self.state.stage.widgets_mut(&self.stage_display).unwrap_or(&mut self.state.widgets);
+        if !layout.edit_desktop(island, work, self.widget_canvas, moving, edit) {
             return false;
         }
-        *self.state.stage.widgets_mut(&self.stage_display).unwrap_or(&mut self.state.widgets) = layout;
         self.save();
         cx.emit(StoreEvent::Widgets);
         true

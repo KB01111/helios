@@ -372,7 +372,9 @@ fn start_win_key(store: &gpui::Entity<store::Store>, cx: &mut App) {
         }
         Err(error) => store.update(cx, |s, cx| {
             let previous = s.notice.take().unwrap_or_default();
-            s.notice = Some(format!("Ctrl+Space is only available inside Helios ({error}). {previous}"));
+            s.notice = Some(format!(
+                "Ctrl+Space is unavailable ({error}). Open All apps from the dock’s Helios mark. {previous}"
+            ));
             cx.emit(store::StoreEvent::Hub);
         }),
     }

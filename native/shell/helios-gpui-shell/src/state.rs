@@ -109,8 +109,10 @@ pub struct ShellState {
     #[serde(default)]
     pub widgets: WidgetLayout,
     pub stage: crate::stage::Stage,
-    /// Desktop shortcuts are opt-in. The drawer always includes the saved pins.
+    /// New profiles hide desktop shortcuts. Older profiles without these fields keep them visible.
+    #[serde(default)]
     pub hide_work_shortcuts: bool,
+    #[serde(default)]
     pub hide_places: bool,
     /// The saved desktop background. Crash recovery always uses the static sky.
     pub wallpaper: WallpaperSource,
@@ -500,6 +502,20 @@ mod tests {
         assert!(state.unpin_folder("c:/"));
         assert!(state.pin_folder("D://"));
         assert_eq!(state.pinned_folders, ["D:/"]);
+    }
+
+    #[test]
+    fn profiles_missing_shortcut_visibility_keep_shortcuts_visible() {
+        let old: ShellState = serde_json::from_str(r#"{"hidePlaces":true}"#).unwrap();
+        assert!(old.hide_places);
+        assert!(!old.hide_work_shortcuts);
+
+        let old: ShellState = serde_json::from_str(r#"{"hideWorkShortcuts":true}"#).unwrap();
+        assert!(!old.hide_places);
+        assert!(old.hide_work_shortcuts);
+
+        let new = ShellState::default();
+        assert!(new.hide_places && new.hide_work_shortcuts);
     }
 
     #[test]
