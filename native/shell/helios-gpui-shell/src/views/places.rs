@@ -7,7 +7,6 @@ use gpui::{
     App, AppContext, Context, Entity, InteractiveElement, MouseButton, MouseDownEvent, ParentElement, Role,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
-use helios_theme::Theme;
 use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, KF_FLAG_DEFAULT, SHGetKnownFolderPath, SHQUERYRBINFO, SHQueryRecycleBinW,
 };
@@ -62,6 +61,103 @@ pub(super) struct DesktopMenu {
     _query: Option<gpui::Task<()>>,
 }
 
+pub(super) struct Strip {
+    pub(super) labels: bool,
+    store: Entity<Store>,
+    home: gpui::WeakEntity<HomeView>,
+    motion: super::PageMotion,
+}
+impl Strip {
+    pub(super) fn new(home: gpui::WeakEntity<HomeView>, store: Entity<Store>, index: usize) -> Self {
+        Self { labels: false, store, home, motion: super::PageMotion::new(index) }
+    }
+    pub(super) fn enter(&mut self, cx: &mut Context<Self>) {
+        self.motion.enter(-20.);
+        cx.notify();
+    }
+    pub(super) fn switch_mode(&mut self, cx: &mut Context<Self>) {
+        self.motion.mode(self.store.read(cx));
+        cx.notify();
+    }
+}
+impl gpui::Render for Strip {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+        let (offset, fade) = self.motion.sample(window, cx);
+        let labels = self.labels;
+        let t = &crate::theme::theme(cx);
+        let ring = hsla(t.color.accent_bright);
+        div()
+            .relative()
+            .left(px(offset))
+            .opacity(fade)
+            .flex()
+            .flex_none()
+            .gap(px(8.))
+            .mb(px(14.))
+            .child(
+                chip(t)
+                    .id("desktop-files")
+                    .role(Role::Button)
+                    .aria_label("Browse files")
+                    .tab_index(0)
+                    .h(px(36.))
+                    .cursor_pointer()
+                    .bg(hsla(t.color.accent).opacity(0.20))
+                    .border_color(hsla(t.color.accent).opacity(0.42))
+                    .hover(chip_hover(t))
+                    .focus_visible(move |s| s.border_color(ring))
+                    .tooltip(tooltip("Browse files on the desktop"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let _ = this.home.update(cx, |home, cx| home.open_files(window, cx));
+                    }))
+                    .child(icon(glyph::FOLDER, 17., ring))
+                    .when(labels, |button| button.child("Files")),
+            )
+            .children(Place::ALL.map(|place| {
+                let (title, symbol, target) = place.details();
+                let store = self.store.clone();
+                chip(t)
+                    .id(title)
+                    .role(Role::Button)
+                    .aria_label(title)
+                    .tab_index(0)
+                    .h(px(36.))
+                    .bg(hsla(t.color.wallpaper_top).opacity(0.65))
+                    .cursor_pointer()
+                    .hover(chip_hover(t))
+                    .focus_visible(move |s| s.border_color(ring))
+                    .tooltip(tooltip(format!("Open {title}")))
+                    .on_click(move |_, _, cx| open(&store, title, target, cx))
+                    .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "f10" && event.keystroke.modifiers.shift {
+                            cx.stop_propagation();
+                            let size = window.viewport_size();
+                            let _ = this.home.update(cx, |home, cx| {
+                                home.open_desktop_menu(
+                                    Page::Place(place),
+                                    gpui::point(size.width / 2., size.height / 2.),
+                                    window,
+                                    cx,
+                                )
+                            });
+                        }
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            window.prevent_default();
+                            let _ = this.home.update(cx, |home, cx| {
+                                home.open_desktop_menu(Page::Place(place), event.position, window, cx)
+                            });
+                        }),
+                    )
+                    .child(icon(symbol, 17., hsla(t.color.text_primary)))
+                    .when(labels, |button| button.child(title))
+            }))
+    }
+}
+
 impl HomeView {
     pub(super) fn open_desktop_menu(
         &mut self,
@@ -90,70 +186,6 @@ impl HomeView {
             _query: query,
         });
         cx.notify();
-    }
-
-    pub(super) fn places(&self, t: &Theme, labels: bool, cx: &Context<Self>) -> gpui::Div {
-        let ring = hsla(t.color.accent_bright);
-        div()
-            .flex()
-            .flex_none()
-            .gap(px(8.))
-            .mb(px(14.))
-            .child(
-                chip(t)
-                    .id("desktop-files")
-                    .role(Role::Button)
-                    .aria_label("Browse files")
-                    .tab_index(0)
-                    .h(px(36.))
-                    .cursor_pointer()
-                    .bg(hsla(t.color.accent).opacity(0.20))
-                    .border_color(hsla(t.color.accent).opacity(0.42))
-                    .hover(chip_hover(t))
-                    .focus_visible(move |s| s.border_color(ring))
-                    .tooltip(tooltip("Browse files on the desktop"))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_files(window, cx)))
-                    .child(icon(glyph::FOLDER, 17., ring))
-                    .when(labels, |button| button.child("Files")),
-            )
-            .children(Place::ALL.map(|place| {
-                let (title, symbol, target) = place.details();
-                let store = self.store.clone();
-                chip(t)
-                    .id(title)
-                    .role(Role::Button)
-                    .aria_label(title)
-                    .tab_index(0)
-                    .h(px(36.))
-                    .bg(hsla(t.color.wallpaper_top).opacity(0.65))
-                    .cursor_pointer()
-                    .hover(chip_hover(t))
-                    .focus_visible(move |s| s.border_color(ring))
-                    .tooltip(tooltip(format!("Open {title}")))
-                    .on_click(move |_, _, cx| open(&store, title, target, cx))
-                    .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
-                        if event.keystroke.key == "f10" && event.keystroke.modifiers.shift {
-                            cx.stop_propagation();
-                            let size = window.viewport_size();
-                            this.open_desktop_menu(
-                                Page::Place(place),
-                                gpui::point(size.width / 2., size.height / 2.),
-                                window,
-                                cx,
-                            );
-                        }
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                            cx.stop_propagation();
-                            window.prevent_default();
-                            this.open_desktop_menu(Page::Place(place), event.position, window, cx);
-                        }),
-                    )
-                    .child(icon(symbol, 17., hsla(t.color.text_primary)))
-                    .when(labels, |button| button.child(title))
-            }))
     }
 
     pub(super) fn place_menu(&self, menu: &DesktopMenu, cx: &Context<Self>) -> (&'static str, Vec<MenuItem>) {

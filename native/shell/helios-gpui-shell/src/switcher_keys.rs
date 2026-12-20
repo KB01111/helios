@@ -14,7 +14,8 @@ use windows::Win32::System::LibraryLoader::{
 use windows::Win32::System::Threading::{GetCurrentThreadId, OpenEventW, SYNCHRONIZATION_SYNCHRONIZE};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
-    VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LMENU, VK_LWIN, VK_MENU, VK_RETURN, VK_RMENU, VK_RWIN, VK_SHIFT, VK_TAB,
+    VIRTUAL_KEY, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_LMENU, VK_LWIN, VK_MENU, VK_RETURN, VK_RIGHT,
+    VK_RMENU, VK_RWIN, VK_SHIFT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetForegroundWindow, GetMessageW, HC_ACTION, IsWindow, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN,
@@ -27,6 +28,7 @@ use windows::core::{BOOL, HRESULT, HSTRING, s, w};
 pub enum Gesture {
     Start { origin: isize, backward: bool },
     Step { backward: bool },
+    Close,
     Commit,
     Cancel,
 }
@@ -138,6 +140,16 @@ impl Keyboard {
             (VK_MENU, false) => self.send(active, Gesture::Commit, None),
             (VK_TAB, true) if alt && !down(VK_CONTROL) => {
                 self.send(active, Gesture::Step { backward: down(VK_SHIFT) }, Some(vk))
+            }
+            (VK_LEFT | VK_UP | VK_RIGHT | VK_DOWN, true) if alt && !down(VK_CONTROL) => {
+                self.send(active, Gesture::Step { backward: matches!(VIRTUAL_KEY(vk), VK_LEFT | VK_UP) }, Some(vk))
+            }
+            (VK_DELETE, true) if alt && !down(VK_CONTROL) => {
+                if self.consumed.contains(&vk) {
+                    true
+                } else {
+                    self.send(active, Gesture::Close, Some(vk))
+                }
             }
             (VK_RETURN, true) => self.send(active, Gesture::Commit, Some(vk)),
             (VK_ESCAPE, true) => self.send(active, Gesture::Cancel, Some(vk)),

@@ -6,7 +6,6 @@
 //! widgets mode, where widgets show as labeled outlines that drag onto free cells and hidden ones can be added back.
 
 use std::rc::Rc;
-use std::time::Instant;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
@@ -21,7 +20,6 @@ use super::cards::{ProjectsCard, SleepCard, VitalsCard};
 use super::widgets::{MenuItem, MenuState, icon_button, render_menu, tab_key, tooltip};
 use super::{now_minute, until_next_minute};
 use crate::clock::{self, Minute};
-use crate::glide::{self, Glide};
 use crate::store::{Store, StoreEvent};
 use crate::theme::{
     Hue, ThemeGlobal, active_pill, card, card_header, chip, chip_hover, eyebrow, glyph, hsla, icon, mono,
@@ -556,6 +554,7 @@ impl Render for DesktopCanvas {
         let _ = window;
         div()
             .id("widget-canvas")
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -768,7 +767,7 @@ const MODES: [(ShellMode, &str); 3] =
 
 pub struct WorkspaceWidget {
     store: Entity<Store>,
-    label_lift: Glide,
+    label: super::PageMotion,
     /// One per mode pill. Only the selected pill is a Tab stop; the arrow keys move between them.
     focus: [FocusHandle; 3],
     _subscriptions: Vec<Subscription>,
@@ -780,14 +779,14 @@ impl WorkspaceWidget {
             cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
             cx.subscribe(&store, |this, _, event, cx| {
                 if *event == StoreEvent::Mode {
-                    this.label_lift.kick(4., 4., 0., glide::WORKSPACE, win32::animations_enabled(), Instant::now());
+                    this.label.mode(this.store.read(cx));
                     cx.notify();
                 }
             }),
         ];
         Self {
+            label: super::PageMotion::new(super::top_bar::index_of(store.read(cx).state.mode)),
             store,
-            label_lift: Glide::at(0., Instant::now()),
             focus: std::array::from_fn(|_| cx.focus_handle()),
             _subscriptions: subscriptions,
         }
@@ -798,10 +797,7 @@ impl Render for WorkspaceWidget {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let mode = self.store.read(cx).state.mode;
-        let (lift, moving) = self.label_lift.sample(Instant::now());
-        if moving {
-            cx.on_next_frame(window, |_, _, cx| cx.notify());
-        }
+        let (shift, opacity) = self.label.sample(window, cx);
         let label = MODES.iter().find(|(m, _)| *m == mode).map(|(_, l)| *l).unwrap_or("Work");
         let focus_ring = hsla(t.color.accent_bright);
         let pills = MODES.iter().enumerate().map(|(index, (segment, text))| {
@@ -843,8 +839,8 @@ impl Render for WorkspaceWidget {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(hsla(t.color.text_primary))
                     .relative()
-                    .top(px(lift))
-                    .opacity(1. - lift * 0.08)
+                    .left(px(shift))
+                    .opacity(opacity)
                     .child(label),
             )
             .child(

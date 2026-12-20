@@ -13,16 +13,36 @@ use windows::core::w;
 struct Swipe {
     origin: Option<(Instant, u32, f32, f32)>,
     fired: bool,
+    drag: Option<(Instant, f32, f32)>,
 }
 
 impl Swipe {
+    fn horizontal(&mut self, now: Instant, id: u32, x: f32, y: f32) -> Option<(f32, Option<f32>)> {
+        let (_, finger, left, top) = self.origin?;
+        let dx = x - left;
+        if self.fired || id != finger || (self.drag.is_none() && (dx.abs() < 0.025 || dx.abs() < 1.5 * (y - top).abs()))
+        {
+            return None;
+        }
+        let velocity = self.drag.map_or(0., |(t, last, v)| {
+            let dt = now.duration_since(t).as_secs_f32().max(0.001);
+            0.6 * v + 0.4 * ((dx - last) / dt).clamp(-5., 5.)
+        });
+        self.drag = Some((now, dx, velocity));
+        Some((dx, None))
+    }
+    fn release(&mut self, now: Instant) -> Option<(f32, Option<f32>)> {
+        let (t, x, v) = self.drag.take()?;
+        *self = Self::default();
+        Some((x, Some(if now.duration_since(t) > Duration::from_millis(75) { 0. } else { v })))
+    }
     fn sample(&mut self, now: Instant, count: u32, id: u32, x: f32, y: f32) -> bool {
         if count != 3 {
             *self = Self::default();
             return false;
         }
         let (start, finger, left, top) = *self.origin.get_or_insert((now, id, x, y));
-        if self.fired {
+        if self.fired || self.drag.is_some() {
             return false;
         }
         if now.duration_since(start) > Duration::from_millis(650) {
@@ -91,7 +111,7 @@ impl Pad {
         }
     }
 
-    fn report(&mut self, report: &[u8]) -> Option<bool> {
+    fn report(&mut self, report: &[u8], drag: &UnboundedSender<(f32, Option<f32>)>) -> Option<bool> {
         let read = |page, link, usage| {
             let mut value = 0;
             // SAFETY: descriptor belongs to this device and report is a complete HID record.
@@ -117,6 +137,9 @@ impl Pad {
             return None;
         }
         if count != 3 {
+            if let Some(end) = self.swipe.release(Instant::now()) {
+                let _ = drag.unbounded_send(end);
+            }
             self.swipe = Swipe::default();
             return Some(false);
         }
@@ -137,19 +160,26 @@ impl Pad {
             .ok()?;
         }
         if !buttons[..len as usize].iter().any(|b| b.UsagePage == 13 && b.Usage == 0x42) {
+            if let Some(end) = self.swipe.release(Instant::now()) {
+                let _ = drag.unbounded_send(end);
+            }
             self.swipe = Swipe::default();
             return Some(false);
         }
         let id = read(13, self.link, 0x51)?;
         let x = read(1, self.link, 0x30)? as f32 / self.extent[0];
         let y = read(1, self.link, 0x31)? as f32 / self.extent[1];
-        Some(self.swipe.sample(Instant::now(), count, id, x, y))
+        let now = Instant::now();
+        if let Some(delta) = self.swipe.horizontal(now, id, x, y) {
+            let _ = drag.unbounded_send(delta);
+        }
+        Some(self.swipe.sample(now, count, id, x, y))
     }
 }
 
-pub(super) fn start(tx: UnboundedSender<isize>) {
+pub(super) fn start(tx: UnboundedSender<isize>, drag: UnboundedSender<(f32, Option<f32>)>) {
     if let Err(e) = std::thread::Builder::new().name("overview-touchpad".into()).spawn(move || {
-        if let Err(e) = listen(tx) {
+        if let Err(e) = listen(tx, drag) {
             eprintln!("Overview touchpad unavailable: {e}");
         }
     }) {
@@ -157,7 +187,7 @@ pub(super) fn start(tx: UnboundedSender<isize>) {
     }
 }
 
-fn listen(tx: UnboundedSender<isize>) -> windows::core::Result<()> {
+fn listen(tx: UnboundedSender<isize>, drag: UnboundedSender<(f32, Option<f32>)>) -> windows::core::Result<()> {
     // SAFETY: thread-local message-only window. Block in GetMessage when idle.
     unsafe {
         let hwnd = CreateWindowExW(
@@ -213,7 +243,7 @@ fn listen(tx: UnboundedSender<isize>) -> windows::core::Result<()> {
                             let data =
                                 std::slice::from_raw_parts(packet.as_ptr().cast::<u8>().add(offset), len - offset);
                             for report in data.chunks_exact(size).take(hid.dwCount as usize) {
-                                if p.report(report) == Some(true)
+                                if p.report(report, &drag) == Some(true)
                                     && tx.unbounded_send(GetForegroundWindow().0 as isize).is_err()
                                 {
                                     return Ok(());
@@ -229,6 +259,16 @@ fn listen(tx: UnboundedSender<isize>) -> windows::core::Result<()> {
     }
 }
 
+#[test]
+fn horizontal_release_is_latched_and_preserves_direction() {
+    let mut s = Swipe::default();
+    let t = Instant::now();
+    s.sample(t, 3, 7, 0.6, 0.5);
+    assert_eq!(s.horizontal(t, 7, 0.5, 0.5).unwrap().1, None);
+    s.horizontal(t + Duration::from_millis(20), 7, 0.4, 0.5);
+    assert!(s.release(t + Duration::from_millis(22)).unwrap().1.unwrap() < 0.);
+    assert!(s.release(t).is_none());
+}
 #[test]
 fn three_finger_up_is_directional_timed_and_latched() {
     let mut s = Swipe::default();

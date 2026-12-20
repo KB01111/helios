@@ -187,7 +187,10 @@ impl Wallpaper {
             horizon_task: None,
             _subscriptions: vec![
                 cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
-                cx.subscribe(&store, |_, _, event, cx| {
+                cx.subscribe(&store, |this, store, event, cx| {
+                    if *event == StoreEvent::Workspace && this.live.drift(store.read(cx).workspace_step) {
+                        cx.notify();
+                    }
                     if matches!(event, StoreEvent::Wallpaper | StoreEvent::Drawer | StoreEvent::Palette) {
                         cx.notify();
                     }
@@ -315,11 +318,91 @@ impl Render for Wallpaper {
     }
 }
 
+/// Only the cached region that owns the incoming content requests frames.
+/// Keep text at native resolution and inset its surface instead of raster scaling.
+struct PageMotion {
+    index: usize,
+    offset: crate::glide::Glide,
+    fade: crate::glide::Glide,
+}
+impl PageMotion {
+    fn new(index: usize) -> Self {
+        let now = std::time::Instant::now();
+        Self { index, offset: crate::glide::Glide::at(0., now), fade: crate::glide::Glide::at(1., now) }
+    }
+    fn mode(&mut self, store: &Store) {
+        let next = top_bar::index_of(store.state.mode);
+        if self.index != next {
+            self.enter(if next > self.index { 20. } else { -20. });
+            self.index = next;
+        }
+    }
+    fn enter(&mut self, distance: f32) {
+        use crate::glide::{Glide, SNAPPY_SPRING};
+        let now = std::time::Instant::now();
+        let animate = crate::win32::animations_enabled();
+        if self.offset.is_active(now) && animate {
+            // Redirect an in-flight transition without restarting its fade.
+            let v = self.offset.velocity(now);
+            self.offset.retarget_with_velocity(0., v + distance * 12., SNAPPY_SPRING, true, now);
+        } else {
+            self.offset.kick(distance, 20., 0., SNAPPY_SPRING, animate, now);
+            self.fade = Glide::at(0.55, now);
+            self.fade.retarget(1., SNAPPY_SPRING, animate, now);
+        }
+    }
+    fn sample<T: 'static>(&mut self, window: &mut Window, cx: &mut Context<T>) -> (f32, f32) {
+        let now = std::time::Instant::now();
+        if (self.fade.is_active(now) || self.offset.is_active(now)) && !crate::win32::animations_enabled() {
+            *self = Self::new(self.index);
+        }
+        let (shift, moving) = self.offset.sample(now);
+        let (opacity, fading) = self.fade.sample(now);
+        if moving || fading {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
+        (shift, if theme(cx).color.glass_elevated.alpha() < 1. { opacity } else { 1. })
+    }
+}
+
+/// Keep only a non-interactive scrim alive after logical dismissal.
+/// The overlay owns each frame, never HomeView or the wallpaper.
+struct OverlayMotion {
+    fade: crate::glide::EaseChannel,
+    dim: f32,
+}
+impl OverlayMotion {
+    fn new(open: bool) -> Self {
+        Self { fade: crate::glide::Glide::at(f32::from(open), std::time::Instant::now()), dim: 0. }
+    }
+    fn sample<T: 'static>(&mut self, open: bool, window: &mut Window, cx: &mut Context<T>) -> f32 {
+        let now = std::time::Instant::now();
+        if !open && self.dim == 0. {
+            self.fade = crate::glide::Glide::at(0., now);
+            return 0.;
+        }
+        let duration = std::time::Duration::from_millis(if open { 120 } else { 90 });
+        self.fade.retarget(f32::from(open), duration, crate::win32::animations_enabled(), now);
+        let (p, moving) = self.fade.sample(now);
+        if moving {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
+        p
+    }
+    fn scrim(&self, progress: f32) -> gpui::AnyElement {
+        div()
+            .when(progress > 0. && self.dim > 0., |s| s.size_full().bg(gpui::black().opacity(progress * self.dim)))
+            .into_any_element()
+    }
+}
+
 pub struct HomeView {
     store: Entity<Store>,
     focus: FocusHandle,
     wallpaper: Entity<Wallpaper>,
     stage_open: bool,
+    editor: Entity<stage::Editor>,
+    places: Entity<places::Strip>,
     top_bar: Entity<top_bar::TopBar>,
     grid: Entity<apps::AppGrid>,
     files: Option<Entity<files::Files>>,
@@ -338,6 +421,10 @@ pub struct HomeView {
 }
 
 impl HomeView {
+    fn reveal_desktop(&self, cx: &mut Context<Self>) {
+        self.places.update(cx, places::Strip::enter);
+        self.grid.update(cx, apps::AppGrid::reveal_desktop);
+    }
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         let plate = theme(cx).metrics.icon_plate;
@@ -387,6 +474,9 @@ impl HomeView {
                 | StoreEvent::ShortcutVisibility
                 | StoreEvent::Workspace
                 | StoreEvent::WorkspaceAvailability => {
+                    if *event == StoreEvent::Mode {
+                        this.places.update(cx, places::Strip::switch_mode);
+                    }
                     if this.files.is_some() {
                         this.close_files(window, cx);
                     }
@@ -428,8 +518,10 @@ impl HomeView {
                     if editing != this.stage_open {
                         this.stage_open = editing;
                         if editing {
+                            this.editor.update(cx, stage::Editor::enter);
                             window.focus(&this.focus, cx);
                         } else if !this.store.read(cx).palette_open && this.store.read(cx).drawer.is_none() {
+                            this.reveal_desktop(cx);
                             let launcher = this.dock.read(cx).launcher_focus.clone();
                             window.focus(&launcher, cx);
                         }
@@ -477,13 +569,18 @@ impl HomeView {
                 }
             }),
         ];
+        let home = cx.entity().downgrade();
+        let widgets = cx.new(|cx| desktop::DesktopCanvas::new(store.clone(), window, cx));
+        let index = top_bar::index_of(store.read(cx).state.mode);
         Self {
+            places: cx.new(|_| places::Strip::new(home, store.clone(), index)),
+            editor: cx.new(|_| stage::Editor::new(store.clone(), widgets.clone())),
             swipe: None,
             wallpaper: cx.new(|cx| Wallpaper::new(store.clone(), cx)),
             osd: cx.new(|cx| osd::VolumeOsd::new(store.clone(), window, cx)),
             stage_open: false,
             top_bar: cx.new(|cx| top_bar::TopBar::new(store.clone(), window.window_handle(), window, cx)),
-            widgets: cx.new(|cx| desktop::DesktopCanvas::new(store.clone(), window, cx)),
+            widgets,
             dock,
             before_search: None,
             drawer: cx.new(|cx| apps::Drawer::new(store.clone(), cx)),
@@ -690,14 +787,20 @@ impl Render for HomeView {
                                     .min_h_0()
                                     .flex()
                                     .flex_col()
-                                    .when(editing, |column| column.child(self.editor(&t, cx)))
+                                    .when(editing, |column| column.child(self.editor.clone()))
                                     .when_some(self.files.clone().filter(|_| !editing), |column, files| {
                                         column.child(files)
                                     })
                                     .when(!editing && self.files.is_none(), |column| {
                                         column
                                             .when_some(places, |column, labels| {
-                                                column.child(self.places(&t, labels, cx))
+                                                if self.places.read(cx).labels != labels {
+                                                    self.places.update(cx, |strip, cx| {
+                                                        strip.labels = labels;
+                                                        cx.notify();
+                                                    });
+                                                }
+                                                column.child(self.places.clone())
                                             })
                                             // The active workspace's plugin cards, above its apps.
                                             .child(self.plugin_cards.clone())
@@ -735,8 +838,8 @@ impl Render for HomeView {
                     .justify_center()
                     .child(self.osd.clone()),
             )
-            .when(drawer_open, |this| this.child(div().absolute().inset_0().child(self.drawer.clone())))
-            .when(palette_open, |this| this.child(div().absolute().inset_0().child(self.palette.clone())))
+            .child(div().absolute().inset_0().child(self.drawer.clone()))
+            .child(div().absolute().inset_0().child(self.palette.clone()))
             .children(self.desktop_menu.as_ref().map(|menu| {
                 let (title, items) = self.place_menu(menu, cx);
                 let entity = cx.entity().downgrade();

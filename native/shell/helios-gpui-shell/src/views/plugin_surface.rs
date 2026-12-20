@@ -16,10 +16,9 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AccessibleAction, Anchor as Corner, Animation, AnimationExt, AnyElement, AppContext as _, Context, ElementId,
-    Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point,
-    Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, anchored, deferred, div,
-    ease_out_quint, px,
+    AccessibleAction, Anchor as Corner, AnyElement, AppContext as _, Context, ElementId, Entity, FocusHandle,
+    FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point, Render, Role, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, anchored, deferred, div, px,
 };
 use helios_ipc::{Emphasis, NodeKind, Widget};
 
@@ -66,8 +65,6 @@ struct Island {
     plugin: String,
     at: Point<Pixels>,
     widget: Option<PluginWidget>,
-    /// Which opening this is, so each plays the entrance once.
-    opened: u64,
 }
 
 /// The island's width.
@@ -295,7 +292,7 @@ impl PluginSurface {
             return;
         }
         self.island_reads += 1;
-        self.island = Some(Island { plugin, at, widget: None, opened: self.island_reads });
+        self.island = Some(Island { plugin, at, widget: None });
         self.island_focus_pending = true;
         self.read_island(cx);
         cx.notify();
@@ -356,6 +353,7 @@ impl PluginSurface {
     /// The open island, under its pill.
     fn island_view(
         &mut self,
+        progress: f32,
         t: &helios_theme::Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -380,12 +378,15 @@ impl PluginSurface {
                     .child(
                         popover_surface(t)
                             .id("plugin-island")
+                            .relative()
+                            .top(px(-8. * (1. - progress)))
+                            .when(t.color.glass_elevated.alpha() < 1., |s| s.opacity(progress))
                             .track_scroll(&self.panel_bounds)
                             .role(Role::Dialog)
                             .aria_label(widget.widget.title.clone())
                             .track_focus(&self.island_focus)
                             .occlude()
-                            .w(px(ISLAND_WIDTH))
+                            .w(px(ISLAND_WIDTH * (0.97 + 0.03 * progress)))
                             .p(px(14.))
                             .flex()
                             .flex_col()
@@ -404,18 +405,7 @@ impl PluginSurface {
                                     .text_color(hsla(t.color.text_secondary))
                                     .child(widget.widget.title.clone()),
                             )
-                            .child(tree)
-                            // Grows out of the pill: a short fade and slide, once per opening.
-                            .with_animation(
-                                ElementId::NamedInteger("plugin-island-enter".into(), island.opened),
-                                Animation::new(Duration::from_millis(if crate::win32::animations_enabled() {
-                                    200
-                                } else {
-                                    1
-                                }))
-                                .with_easing(ease_out_quint()),
-                                |panel, delta| panel.opacity(delta).mt(px(-8. * (1. - delta))),
-                            ),
+                            .child(tree),
                     ),
             )
             .with_priority(2)
@@ -723,9 +713,9 @@ impl super::bar_popup::Panel for PluginSurface {
     fn dismiss(&mut self, cx: &mut Context<Self>) {
         self.close_island(cx);
     }
-    fn body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn body(&mut self, progress: f32, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = crate::theme::floating_theme(cx);
-        self.island_view(&t, window, cx).unwrap_or_else(|| div().into_any_element())
+        self.island_view(progress, &t, window, cx).unwrap_or_else(|| div().into_any_element())
     }
 }
 

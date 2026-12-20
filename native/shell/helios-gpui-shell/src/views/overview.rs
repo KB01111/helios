@@ -6,7 +6,9 @@ use std::collections::HashMap;
 #[derive(Default)]
 pub(super) struct Grid {
     pub(super) images: HashMap<(isize, u32), (Option<LiveThumbnail>, u8)>,
-    opened: Option<std::time::Instant>,
+    zoom: Option<crate::glide::Glide>,
+    frames: HashMap<(isize, u32), crate::glide::RectSpring>,
+    ring: Option<crate::glide::RectSpring>,
     pub(super) held: Option<TaskWindow>,
     pub(super) list: bool,
 }
@@ -23,7 +25,7 @@ fn dimensions(n: usize, w: f32, h: f32) -> (usize, f32, f32) {
 }
 
 impl Palette {
-    pub(super) fn grid(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn grid(&mut self, progress: f32, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let store = self.store.read(cx);
         let can_move = !store.state.windowed
@@ -85,14 +87,13 @@ impl Palette {
                     ),
             );
         }
-        let opened = self.overview.opened.get_or_insert_with(std::time::Instant::now);
-        let progress = (opened.elapsed().as_secs_f32() / 0.18).min(1.);
-        let zoom = if progress < 1. && win32::animations_enabled() {
-            window.request_animation_frame();
-            1. + 0.10 * (1. - progress).powi(3)
-        } else {
-            1.
-        };
+        let now = std::time::Instant::now();
+        let animate = win32::animations_enabled();
+        let zoom = self.overview.zoom.get_or_insert_with(|| crate::glide::Glide::at(1.1, now));
+        zoom.spring_to(1., std::time::Duration::from_millis(150), animate, now);
+        let (zoom, mut moving) = zoom.sample(now);
+        let mut frames = std::mem::take(&mut self.overview.frames);
+        let translucent = t.color.glass_elevated.alpha() < 1.;
         let size = window.viewport_size();
         let w = (f32::from(size.width) - 32.).max(1.);
         let h = (f32::from(size.height) - 128.).max(1.);
@@ -106,14 +107,14 @@ impl Palette {
             })
             .collect();
         let (cols, cw, ch) = dimensions(tasks.len(), w, h);
-        let (cw, ch) = (cw * zoom, ch * zoom);
+
         let mut old = std::mem::take(&mut self.overview.images);
         let mut root = div()
             .id("overview")
             .size_full()
             .relative()
             .pt_4()
-            .bg(gpui::black().opacity(0.78))
+            .bg(gpui::black().opacity(if translucent { 0.78 * progress } else { 1. }))
             .text_color(hsla(t.color.text_primary))
             .track_focus(&self.focus)
             .key_context("QuickAccess")
@@ -146,7 +147,7 @@ impl Palette {
                     }
                 }),
             )
-            .child(strip)
+            .child(strip.relative().top(px(-12.*(1.-progress))))
             .child(div().px_4().py_3().truncate().child(if self.overview.held.is_some() {
                 if can_move {
                     "Drop on a workspace to move, or a window to swap".to_owned()
@@ -164,9 +165,20 @@ impl Palette {
         }
         let mut retry = false;
         for (slot, (i, task)) in tasks.into_iter().enumerate() {
-            let x = 22. - w * (zoom - 1.) / 2. + (slot % cols) as f32 * cw;
-            let y = 110. - h * (zoom - 1.) / 2. + (slot / cols) as f32 * ch;
             let key = (task.hwnd, task.pid);
+            let target = [22. + (slot % cols) as f32 * cw, 110. + (slot / cols) as f32 * ch, cw, ch];
+            let mut frame = frames.remove(&key).unwrap_or_else(|| crate::glide::RectSpring::at(target, now));
+            frame.retarget(target, crate::glide::SPATIAL_SPRING, animate, now);
+            let ([x, y, cw, ch], reflow) = frame.sample(now);
+            self.overview.frames.insert(key, frame);
+            moving |= reflow;
+            let x = 22. - w * (zoom - 1.) / 2. + (x - 22.) * zoom;
+            let y = 110. - h * (zoom - 1.) / 2. + (y - 110.) * zoom;
+            let (cw, ch) = (cw * zoom, ch * zoom);
+            if self.selected == i {
+                let ring = self.overview.ring.get_or_insert_with(|| crate::glide::RectSpring::at(target, now));
+                ring.retarget(target, crate::glide::SNAPPY_SPRING, animate, now);
+            }
             let mut live = false;
             if cw > 40. && ch > 64. {
                 // Keep one registration per card across animation frames. After
@@ -183,7 +195,7 @@ impl Palette {
                     live = thumbnail.present(
                         gpui::Bounds::new(point(px(x + 8.), px(y + 8.)), gpui::size(px(cw - 28.), px(ch - 56.))),
                         window.scale_factor(),
-                        1.,
+                        if translucent { progress } else { 1. },
                     );
                     if live {
                         failures = 0;
@@ -223,7 +235,8 @@ impl Palette {
                     .overflow_hidden()
                     .rounded_xl()
                     .border_2()
-                    .border_color(if self.selected == i { accent } else { hsla(t.color.hairline) })
+                    .border_color(hsla(t.color.hairline))
+                    .when(translucent, |s| s.opacity(progress))
                     .bg(crate::theme::elevated_fill(&t))
                     .cursor_pointer()
                     .hover(move |d| d.border_color(accent))
@@ -255,7 +268,24 @@ impl Palette {
                     })),
             );
         }
-        if retry {
+        if let Some(ring) = &self.overview.ring
+            && matches!(self.results.get(self.selected).map(|r| &r.target.target), Some(Target::Window(_)))
+        {
+            let ([x, y, cw, ch], sliding) = ring.sample(now);
+            moving |= sliding;
+            root = root.child(
+                div()
+                    .absolute()
+                    .left(px(22. - w * (zoom - 1.) / 2. + (x - 22.) * zoom))
+                    .top(px(110. - h * (zoom - 1.) / 2. + (y - 110.) * zoom))
+                    .w(px((cw * zoom - 12.).max(1.)))
+                    .h(px((ch * zoom - 12.).max(1.)))
+                    .rounded_xl()
+                    .border_2()
+                    .border_color(hsla(t.color.accent_bright)),
+            );
+        }
+        if retry || moving {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
         }
         root

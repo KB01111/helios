@@ -41,11 +41,37 @@ The compact ring (`SwitcherWindow`, `Graphics/AppRing.cs`) and the frames row (`
 
 ### Desktop Alt+Tab
 
-The GPUI Work desktop has its own icon-and-title picker, independent of the hub. Its picker requests frames while
-the entrance or selection marker moves. A held chord shows the picker after 100 ms. A tap applies the first
-selection immediately. The popup never takes the foreground. Windows keeps the chord in a preview window, outside
-Work, over full-screen apps, or when the Desktop picker is unavailable. The WinUI hub reserves Gaming/Xbox mode
-through a per-session named event whose lifetime follows the hub, independently of the hub pipe.
+The GPUI Work desktop owns a passive Alt+Tab row. The first held keypress presents the picker immediately.
+Alt release, Enter and click activate the selection before dismissal. Taps under 60 ms skip dismissal motion.
+Escape and an outside click cancel. The keyboard hook leaves preview windows, fullscreen apps, Gaming Mode and
+other desktops to Windows or the hub. A close request waits for the window to disappear before retiring its card.
+
+The work-area popup has a 120 ms dim and entrance and a 90 ms exit. Card positions use HWND and PID together
+to survive list reordering. The selected card can show one DWM preview once the row settles. Protected windows
+and minimized apps fall back to their icons. Switching selection never waits on the preview.
+
+### GPUI motion and verification
+
+`glide.rs` solves critical damping from position and velocity at the most recent retarget. Selection uses
+160 ms, spatial travel 205 ms, and launch feedback 100 ms. Fades use monotonic cubic deceleration. Only moving
+regions schedule a frame. The Windows Animation effects setting bypasses interpolation. Opaque themes keep
+opaque content. The Work, Play and Games indicator belongs to GPUI. The Play and Games destinations belong
+to the WinUI hub.
+
+On an isolated Windows desktop with the desktop picker enabled, check each of PixelPerch, Ink and Blue Space.
+
+1. Toggle telemetry with Ctrl+Shift+F. Repeat mode changes, Files navigation, Overview filtering and workspace
+   changes. Check for less than 4.16 ms per frame at 240 Hz and `idle · 0 redraws` once the view is quiet.
+   The desktop readout measures its own window. Use a presentation trace for separate popup windows.
+2. Tap Alt+Tab and release immediately. Hold Alt and reverse direction with Shift+Tab, the arrows and wheel.
+   Confirm with Enter, click or release. Check Escape and outside cancellation. Use disposable windows to test
+   Delete, the close button and an app that asks whether to save changes.
+3. With the optional three-finger listener enabled, drag horizontally and release below and above 16% of the
+   pad width. Verify direction, the bounds of the workspace list, and whether Windows also handles the gesture.
+4. Reverse a Control Center dismissal. Hover past a dock icon, then linger for 90 ms and move to an adjacent
+   running app. Check preview geometry and release of DWM thumbnails. Check the edge dock at each edge.
+5. Repeat with Animation effects off, Transparency effects off and a contrast theme. Check keyboard focus and
+   ensure disabled animation introduces no intermediate frames.
 
 ## Rules learned the hard way
 
