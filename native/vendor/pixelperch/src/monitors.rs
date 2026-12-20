@@ -24,6 +24,25 @@ pub fn enumerate() -> Vec<MonitorInfo> {
 }
 
 /// Monitor info for one HMONITOR; `None` if Windows can't describe it.
+/// The work area of the monitor whose rectangle is `screen`, as it is now
+/// (bars along its edges left out); `None` when Windows can't say.
+pub fn work_area(screen: RectI) -> Option<RectI> {
+    use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromRect};
+    let r = RECT { left: screen.left, top: screen.top, right: screen.right, bottom: screen.bottom };
+    unsafe {
+        let h = MonitorFromRect(&r, MONITOR_DEFAULTTONULL);
+        if h.is_invalid() {
+            return None;
+        }
+        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(h, &mut mi).as_bool() {
+            return None;
+        }
+        let w = mi.rcWork;
+        Some(RectI { left: w.left, top: w.top, right: w.right, bottom: w.bottom })
+    }
+}
+
 pub fn info_for(h: HMONITOR) -> Option<MonitorInfo> {
     unsafe {
         let mut mi = MONITORINFOEXW::default();
@@ -92,6 +111,14 @@ pub fn is_fullscreen(window: RectI, monitor: RectI, class_name: &str) -> bool {
         && window.top <= monitor.top
         && window.right >= monitor.right
         && window.bottom >= monitor.bottom
+}
+
+/// Whether Windows says a Direct3D game holds the screen exclusively. Such
+/// a game minimises when a window comes over it (#37), however it is framed.
+pub fn game_holds_screen() -> bool {
+    use windows::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
+    // SAFETY: a plain query.
+    unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN)
 }
 
 /// The monitor under the mouse cursor, if any.

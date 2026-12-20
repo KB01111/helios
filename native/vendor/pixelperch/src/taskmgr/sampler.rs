@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
-use super::calc::{AppRow, ProcId, display_fallback, group, top_n};
+use super::calc::{AppRow, ProcId, display_fallback, find_rows, group, top_n};
 use super::sys::{self, Names, Nvml, Pdh, ProcReader};
 use crate::config::SortBy;
 use crate::events::{AppEvent, EventSender};
@@ -24,10 +24,15 @@ pub struct SystemSample {
     pub disk_bps: u64,
     pub net_bps: u64,
     pub apps: Vec<AppRow>,
+    /// A new timed reading; false for rows sent again after a sort or a
+    /// search, which must not move the graphs (#39).
+    pub reading: bool,
 }
 
 enum Cmd {
     Sort(SortBy),
+    /// Rows for what was typed, from every app; empty: the top ones again.
+    Find(String),
     Stop,
 }
 
@@ -49,6 +54,11 @@ impl Sampler {
                         tx.send(AppEvent::TaskSample(st.resend()));
                         continue;
                     }
+                    Ok(Cmd::Find(q)) => {
+                        st.query = q;
+                        tx.send(AppEvent::TaskSample(st.resend()));
+                        continue;
+                    }
                     Ok(Cmd::Stop) | Err(RecvTimeoutError::Disconnected) => break,
                     Err(RecvTimeoutError::Timeout) => {}
                 }
@@ -66,6 +76,10 @@ impl Sampler {
         let _ = self.cmd.send(Cmd::Sort(s));
     }
 
+    pub fn find(&self, typed: &str) {
+        let _ = self.cmd.send(Cmd::Find(typed.to_string()));
+    }
+
     /// Signals the thread and returns at once; it exits within one wait.
     pub fn stop(self) {
         let _ = self.cmd.send(Cmd::Stop);
@@ -75,6 +89,8 @@ impl Sampler {
 struct State {
     rows: usize,
     sort: SortBy,
+    /// What was typed in the search box.
+    query: String,
     procs: ProcReader,
     names: Names,
     pdh: Option<Pdh>,
@@ -95,6 +111,7 @@ impl State {
         State {
             rows,
             sort,
+            query: String::new(),
             procs: ProcReader::default(),
             names: Names::default(),
             pdh: Pdh::open(),
@@ -147,20 +164,25 @@ impl State {
 
         let (gpu, gpu_temp_c, disk_bps) = self.gpu_and_disk();
         let (mem_used, mem_total) = sys::memory();
-        self.last = SystemSample { cpu, mem_used, mem_total, gpu, gpu_temp_c, disk_bps, net_bps, apps: Vec::new() };
-        self.resend()
+        self.last = SystemSample { cpu, mem_used, mem_total, gpu, gpu_temp_c, disk_bps, net_bps, apps: Vec::new(), reading: false };
+        SystemSample { reading: true, ..self.resend() }
     }
 
     /// The last machine totals with the rows re-sorted (after a sort change).
     fn resend(&mut self) -> SystemSample {
-        let mut top = top_n(self.all_rows.clone(), self.sort, self.rows);
-        for row in &mut top {
+        let searching = !self.query.trim().is_empty();
+        // A search looks through every app, by the names people know them by.
+        let mut rows = if searching { self.all_rows.clone() } else { top_n(self.all_rows.clone(), self.sort, self.rows) };
+        for row in &mut rows {
             let (path, desc) = self.names.resolve(&row.key, &row.procs);
             row.display = desc.unwrap_or_else(|| display_fallback(&row.display));
             row.exe_path = path;
             row.admin = !row.protected && row.procs.iter().any(|&id| self.names.admin(id));
         }
-        SystemSample { apps: top, ..self.last.clone() }
+        if searching {
+            rows = find_rows(rows, &self.query, self.rows);
+        }
+        SystemSample { apps: rows, ..self.last.clone() }
     }
 
     fn gpu_and_disk(&mut self) -> (Option<f32>, Option<u32>, u64) {

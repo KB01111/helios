@@ -48,6 +48,11 @@ pub struct IslandVisual {
     hl: SpriteVisual,
     hl_geo: CompositionRoundedRectangleGeometry,
     hl_on: bool,
+    /// The thin scrollbar over a scrolling tab.
+    bar: SpriteVisual,
+    bar_geo: CompositionRoundedRectangleGeometry,
+    /// Whether the island is drawn (see `set_seen`).
+    seen: bool,
     surface: CompositionDrawingSurface,
     /// Equaliser bars shown on the closed island while music plays; animated
     /// by the compositor so the app does no per-frame work.
@@ -66,6 +71,9 @@ pub struct IslandVisual {
     /// Where the content goes once a shrink has settled (`settle_content`):
     /// it stays put while it fades out.
     content_after: Option<Vector3>,
+    /// The next shape goes with its content at once (see
+    /// `snap_content_next_shape`).
+    snap_content: bool,
     /// The island's size as last set.
     shape_size: Vector2,
     /// How long its animations take next to the usual ones.
@@ -76,6 +84,9 @@ fn color(c: Rgba) -> Color {
     Color { A: c.3, R: c.0, G: c.1, B: c.2 }
 }
 
+/// The closed island's fade when it is hidden, and back.
+const SEEN_IN_MS: i64 = 80;
+const SEEN_OUT_MS: i64 = 250;
 /// The hover highlight's fade in and out.
 const HIGHLIGHT_FADE_MS: i64 = 120;
 /// A popup's entrance: it grows from this scale while fading in, and leaves
@@ -133,7 +144,7 @@ fn spring3(c: &windows::UI::Composition::Compositor, pace: f32, v: Vector3) -> R
 fn fade(c: &windows::UI::Composition::Compositor, pace: f32, to: f32, ms: i64) -> Result<windows::UI::Composition::ScalarKeyFrameAnimation> {
     let a = c.CreateScalarKeyFrameAnimation()?;
     a.InsertKeyFrame(1.0, to)?;
-    a.SetDuration(TimeSpan { duration: (ms as f32 * pace) as i64 * 10_000 })?;
+    a.SetDuration(TimeSpan { duration: ((ms as f32 * pace) as i64).max(1) * 10_000 })?;
     Ok(a)
 }
 
@@ -187,6 +198,17 @@ impl IslandVisual {
         let bars = c.CreateContainerVisual()?;
         bars.SetIsVisible(false)?;
         kids.InsertAtTop(&bars)?;
+        // The scrollbar lies over the content, in the content's frame.
+        let bar_layer = c.CreateContainerVisual()?;
+        let bar = c.CreateSpriteVisual()?;
+        bar.SetOpacity(0.0)?;
+        let bar_geo = c.CreateRoundedRectangleGeometry()?;
+        bar.SetClip(&c.CreateGeometricClipWithGeometry(&bar_geo)?)?;
+        let follow_bar = c.CreateExpressionAnimationWithExpression(&HSTRING::from("bar.Size"))?;
+        follow_bar.SetReferenceParameter(&HSTRING::from("bar"), &bar)?;
+        bar_geo.StartAnimation(&HSTRING::from("Size"), &follow_bar)?;
+        bar_layer.Children()?.InsertAtTop(&bar)?;
+        kids.InsertAtTop(&bar_layer)?;
 
         let surface = dev.create_surface(1.0, 1.0)?;
         let brush = c.CreateSurfaceBrushWithSurface(&surface)?;
@@ -205,6 +227,7 @@ impl IslandVisual {
         pin.SetReferenceParameter(&HSTRING::from("anchor"), &anchor)?;
         content.StartAnimation(&HSTRING::from("Offset"), &pin)?;
         hl_layer.StartAnimation(&HSTRING::from("Offset"), &pin)?;
+        bar_layer.StartAnimation(&HSTRING::from("Offset"), &pin)?;
 
         Ok(Self {
             _target: target,
@@ -217,6 +240,9 @@ impl IslandVisual {
             hl,
             hl_geo,
             hl_on: false,
+            bar,
+            bar_geo,
+            seen: true,
             surface,
             bars,
             bar_sprites: Vec::new(),
@@ -227,6 +253,7 @@ impl IslandVisual {
             anchor,
             content_from_island: false,
             content_after: None,
+            snap_content: false,
             shape_size: Vector2 { x: 0.0, y: 0.0 },
             pace: 1.0,
         })
@@ -238,6 +265,13 @@ impl IslandVisual {
     /// draw from the window's corner.
     pub fn content_from_island(&mut self) {
         self.content_from_island = true;
+    }
+
+    /// The next `set_shape` moves the content to its new place at once, even
+    /// when the shape shrinks. For new content (a popup) drawn for the new
+    /// size: waiting for the shrink would show it at the old place first.
+    pub fn snap_content_next_shape(&mut self) {
+        self.snap_content = true;
     }
 
     /// A shrink has settled: the content goes where the island now is.
@@ -258,7 +292,7 @@ impl IslandVisual {
             // Transparency effects off: Windows would paint the blur as a flat
             // colour, so show the desktop through a denser tint instead.
             Backdrop::Glass if !super::transparency_enabled() => {
-                let tint: CompositionBrush = c.CreateColorBrushWithColor(color(super::glass_tint(t.tint, false)))?.cast()?;
+                let tint: CompositionBrush = c.CreateColorBrushWithColor(color(super::glass_tint(t.tint, t.chosen)))?.cast()?;
                 self.backdrop.SetBrush(None::<&CompositionBrush>)?;
                 self.tint.SetBrush(&tint)?;
                 self.shoulders.set_brushes(&tint, None)?;
@@ -285,6 +319,22 @@ impl IslandVisual {
         self.root.SetIsVisible(visible)
     }
 
+    pub fn is_seen(&self) -> bool {
+        self.seen
+    }
+
+    /// Fades the whole island out or in; its window stays, so the pointer can
+    /// still call it. Without `animate`, at once.
+    pub fn set_seen(&mut self, seen: bool, animate: bool) -> Result<()> {
+        if seen == self.seen {
+            return Ok(());
+        }
+        self.seen = seen;
+        // Coming back is quick: a popup or the open island is on its way.
+        let ms = if !animate { 1 } else if seen { SEEN_IN_MS } else { SEEN_OUT_MS };
+        self.root.StartAnimation(&HSTRING::from("Opacity"), &fade(&self.dev_compositor, self.pace, if seen { 1.0 } else { 0.0 }, ms)?)
+    }
+
     /// Sets the island's size, its offset inside the window and its corner
     /// radius (all physical pixels). An island that `hang`s from an edge has
     /// square corners on that edge (flush with the screen) and, with
@@ -297,8 +347,9 @@ impl IslandVisual {
         let (geo_off, geo_size) = body_clip(hang, size, radius, shoulder);
         let sh = if hang.is_some() { shoulder } else { 0.0 };
         self.shoulders.set_size(hang.unwrap_or(Edge::Top), sh)?;
+        let snap = std::mem::take(&mut self.snap_content);
         if self.content_from_island {
-            let shrinks = animate && size.x * size.y < self.shape_size.x * self.shape_size.y;
+            let shrinks = animate && !snap && size.x * size.y < self.shape_size.x * self.shape_size.y;
             if shrinks {
                 self.content_after = Some(off3);
             } else {
@@ -343,11 +394,63 @@ impl IslandVisual {
     /// gliding there with the island's spring if it is already showing;
     /// `None` fades it out.
     pub fn set_highlight(&mut self, r: Option<crate::layout::RectF>, radius: f32, col: Rgba) -> Result<()> {
+        self.highlight(r, radius, col, true)
+    }
+
+    /// As `set_highlight`, but it jumps to its new place at once instead of
+    /// gliding: a menu's row keeps up with a pointer run down its lines.
+    pub fn set_highlight_now(&mut self, r: Option<crate::layout::RectF>, radius: f32, col: Rgba) -> Result<()> {
+        self.highlight(r, radius, col, false)
+    }
+
+    /// The highlight under the pointer in the open island: it appears where
+    /// the pointer is and never travels. Without `animate` (Windows' own
+    /// animation switch is off) it also appears and goes at once.
+    pub fn set_hover(&mut self, r: Option<crate::layout::RectF>, radius: f32, col: Rgba, animate: bool) -> Result<()> {
+        self.highlight_fading(r, radius, col, false, if animate { HIGHLIGHT_FADE_MS } else { 1 })
+    }
+
+    /// Puts the scrollbar's thumb at `r` (physical px, from the content's
+    /// corner), or hides it. With `wake` it shows at once and fades out again
+    /// a moment later; without, it keeps what it is doing. The compositor
+    /// does the fading, so the app has no timer for it.
+    pub fn set_scrollbar(&self, r: Option<crate::layout::RectF>, radius: f32, col: Rgba, wake: bool, animate: bool) -> Result<()> {
+        let c = &self.dev_compositor;
+        let opacity = HSTRING::from("Opacity");
+        let Some(r) = r else {
+            return self.bar.StartAnimation(&opacity, &fade(c, self.pace, 0.0, if animate { HIGHLIGHT_FADE_MS } else { 1 })?);
+        };
+        let off = Vector3 { x: r.x, y: r.y, z: 0.0 };
+        let size = Vector2 { x: r.w, y: r.h };
+        self.bar.SetBrush(&c.CreateColorBrushWithColor(color(col))?)?;
+        self.bar_geo.SetCornerRadius(Vector2 { x: radius, y: radius })?;
+        self.bar.SetOffset(off)?;
+        self.bar.SetSize(size)?;
+        self.bar.StartAnimation(&HSTRING::from("Offset"), &at_once3(c, off)?)?;
+        self.bar.StartAnimation(&HSTRING::from("Size"), &at_once2(c, size)?)?;
+        if wake {
+            // Fully there for a while, then gone.
+            let ms = if animate { 1300 } else { 600 };
+            let a = c.CreateScalarKeyFrameAnimation()?;
+            a.InsertKeyFrame(0.0, 1.0)?;
+            a.InsertKeyFrame(if animate { 0.7 } else { 0.999 }, 1.0)?;
+            a.InsertKeyFrame(1.0, 0.0)?;
+            a.SetDuration(TimeSpan { duration: ms * 10_000 })?;
+            self.bar.StartAnimation(&opacity, &a)?;
+        }
+        Ok(())
+    }
+
+    fn highlight(&mut self, r: Option<crate::layout::RectF>, radius: f32, col: Rgba, glide: bool) -> Result<()> {
+        self.highlight_fading(r, radius, col, glide, HIGHLIGHT_FADE_MS)
+    }
+
+    fn highlight_fading(&mut self, r: Option<crate::layout::RectF>, radius: f32, col: Rgba, glide: bool, fade_ms: i64) -> Result<()> {
         let c = &self.dev_compositor;
         let Some(r) = r else {
             if self.hl_on {
                 self.hl_on = false;
-                self.hl.StartAnimation(&HSTRING::from("Opacity"), &fade(c, self.pace, 0.0, HIGHLIGHT_FADE_MS)?)?;
+                self.hl.StartAnimation(&HSTRING::from("Opacity"), &fade(c, self.pace, 0.0, fade_ms)?)?;
             }
             return Ok(());
         };
@@ -355,7 +458,7 @@ impl IslandVisual {
         self.hl_geo.SetCornerRadius(Vector2 { x: radius, y: radius })?;
         let off = Vector3 { x: r.x, y: r.y, z: 0.0 };
         let size = Vector2 { x: r.w, y: r.h };
-        if self.hl_on {
+        if self.hl_on && glide {
             self.hl.StartAnimation(&HSTRING::from("Offset"), &spring3(c, self.pace, off)?)?;
             self.hl.StartAnimation(&HSTRING::from("Size"), &spring2(c, self.pace, size)?)?;
         } else {
@@ -363,7 +466,9 @@ impl IslandVisual {
             self.hl.SetSize(size)?;
             self.hl.StartAnimation(&HSTRING::from("Offset"), &at_once3(c, off)?)?;
             self.hl.StartAnimation(&HSTRING::from("Size"), &at_once2(c, size)?)?;
-            self.hl.StartAnimation(&HSTRING::from("Opacity"), &fade(c, self.pace, 1.0, HIGHLIGHT_FADE_MS)?)?;
+            if !self.hl_on {
+                self.hl.StartAnimation(&HSTRING::from("Opacity"), &fade(c, self.pace, 1.0, fade_ms)?)?;
+            }
             self.hl_on = true;
         }
         Ok(())

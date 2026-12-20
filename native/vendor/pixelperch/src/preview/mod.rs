@@ -3,6 +3,7 @@
 //! Explorer keeps the keyboard all the while.
 
 pub mod content;
+pub mod handler;
 pub mod keys;
 pub mod selection;
 pub mod window;

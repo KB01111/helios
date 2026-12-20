@@ -14,6 +14,7 @@ A note before events	予定の前に通知
 A thin strip at the end of the dock	ドックの端にある細いバー
 AI	AI
 About this PC	バージョン情報
+Accent colour	アクセントカラー
 Accessibility	アクセシビリティ
 Activation	ライセンス認証
 Add a time, like 6pm or tomorrow	6pm や tomorrow のように時刻を追加してください
@@ -28,7 +29,6 @@ Animation speed	アニメーションの速度
 Anime	アニメ
 App	アプリ
 Appearance	外観
-Apps	アプリ
 Apps listed in the Task Manager tab	タスク マネージャー タブに表示するアプリの数
 Apps on each screen	各画面のアプリ
 Apps, Windows settings and your files, by name	アプリ、Windows の設定、ファイルを名前で検索
@@ -45,6 +45,8 @@ Bluetooth devices	Bluetooth デバイス
 Bluetooth is off	Bluetooth はオフです
 Bottom	下
 Brightness	明るさ
+Built-in screen	内蔵ディスプレイ
+Screen {}	ディスプレイ {}
 Brightness can't be changed on this screen	この画面では明るさを変更できません
 Busy	予定あり
 CPU	CPU
@@ -200,11 +202,11 @@ Into another format	別の形式に
 Island	アイランド
 Island in the music's colour	アイランドを音楽の色に
 It couldn't be put in that folder: {}	そのフォルダーに配置できませんでした：{}
-It couldn't be saved	保存できませんでした
+It couldn't be saved	スクリーンショットを保存できませんでした
 It couldn't be started: {}	起動できませんでした：{}
 It is in {}	場所：{}
 It starts with Windows, for this account only.	このアカウントでのみ、Windows と一緒に起動します。
-It stays on your PC. Off in Settings, Tabs.	データは PC 内にのみ保存されます。[設定] の [タブ] でオフにできます。
+It stays on your PC. Off in Settings, Tabs.	データはこの PC にのみ保存されます。記録は [設定] › [タブ] でオフにできます。
 Items to keep	保持する項目数
 Its settings and history are gone too.	設定と履歴も削除されました。
 Its settings are kept for the next time.	設定は次回のために残してあります。
@@ -231,6 +233,7 @@ Look for updates	更新を自動確認
 Looking outside…	天気を取得中…
 Looking…	検索中…
 Looking… Windows may ask for your location first	検索中… 先に Windows から位置情報を求められる場合があります
+Lower shows more of what is behind the island and the dock	下げるほど、アイランドとドックの後ろがよく見えます
 Lyrics and colours while something plays	再生中の歌詞と色
 Magnifier	拡大鏡
 Main screen	メイン画面
@@ -284,7 +287,7 @@ No networks found	ネットワークが見つかりません
 No output device	出力デバイスがありません
 No paired devices	ペアリングされたデバイスはありません
 No place by that name	その名前の場所は見つかりません
-No screenshot	スクリーンショットはありません
+No screenshot	スクリーンショットの撮影に失敗
 No sound device	サウンド デバイスがありません
 No wireless displays found	ワイヤレス ディスプレイが見つかりません
 None. Use the bell-off button on a notification to mute its app.	ありません。通知のベル オフ ボタンで、そのアプリをミュートできます。
@@ -301,9 +304,9 @@ Not supported on this Windows build	この Windows ビルドではサポート�
 Not there now	元の場所にありません
 Notch	ノッチ
 Notes	メモ
-Nothing came out of that file	そのファイルからは何も出力されませんでした
+Nothing came out of that file	変換後のファイルが生成されませんでした
 Nothing copied yet	まだ何もコピーしていません
-Nothing counted here yet	まだ何も記録されていません
+Nothing counted here yet	スクリーン タイムはまだ記録されていません
 Nothing on this day	この日の予定はありません
 Nothing playing	再生していません
 Notification access is off	通知へのアクセスはオフです
@@ -317,8 +320,7 @@ Notifications: set up	通知：設定済み
 Ocean	オーシャン
 Of the words in the island, the dock and Settings	アイランド、ドック、設定の表示言語
 Off	オフ
-Off: hidden only while the dock is on; with the dock off the icon stays, for Settings and Quit	オフの場合：ドックがオンの間だけ隠れます。ドックがオフのときは、設定と終了のためにアイコンが残ります
-Off: nothing is counted. It never leaves your PC.	オフ：何も記録しません。データが PC の外に出ることはありません。
+Off: nothing is counted. It never leaves your PC.	オフにするとスクリーン タイムの記録が停止します。データは PC 内にのみ保存されます。
 Office couldn't be started	Office を起動できませんでした
 Office couldn't convert that file	Office でそのファイルを変換できませんでした
 Office took too long	Office の処理に時間がかかりすぎました
@@ -327,8 +329,10 @@ On GitHub, every 10 minutes; they are installed when you say so	GitHub で 10 �
 On the island, 10 minutes before each one starts	各予定の 10 分前にアイランドに表示
 On the left, under “Settings for my calendars”, pick a calendar.	左側の「マイカレンダーの設定」でカレンダーを選びます。
 One moment	お待ちください
+Only icons on the buttons	ボタンにはアイコンのみ
 Only read: PixelPerch never changes your calendar.	読み取りのみ：PixelPerch がカレンダーを変更することはありません。
 Only that screen's	その画面のアプリのみ
+Opacity	不透明度
 Open	開く
 Open Google Calendar's settings with the button below.	下のボタンで Google カレンダーの設定を開きます。
 Open Outlook's shared calendar settings with the button below.	下のボタンで Outlook の共有カレンダーの設定を開きます。
@@ -381,7 +385,6 @@ Quick Controls	クイック コントロール
 Quit	終了
 RAM	RAM
 Rain	雨
-Ready to paste; each one is kept in the data folder too	すぐに貼り付け可能。データ フォルダーにも保存されます
 Recent	最近
 Recovery	回復
 Reminder	リマインダー
@@ -426,7 +429,7 @@ Show notch	ノッチを表示
 Show notifications	通知を表示
 Show tray icon	トレイアイコンを表示
 Showers	にわか雨
-Shows when it's muted or in use; a click opens its settings	ミュート中や使用中に表示。クリックで設定を開きます
+Shows when it's muted or in use; a click opens its settings	マイクのミュート中や使用中に表示し、クリックでマイクの設定を開きます
 Shrink to a thin line so it never covers tabs	細い線に縮めて、タブを隠さないようにします
 Side	位置
 Sign-in options	サインイン オプション
@@ -474,7 +477,7 @@ That link gives a web page, not a calendar: copy the secret (iCal) address.	そ�
 That picture couldn't be written	その画像を書き込めませんでした
 That time is over	その時刻は過ぎています
 The dock sits in the middle of this edge	ドックはこの端の中央に配置されます
-The last ones show here	最近の項目がここに表示されます
+The last ones show here	最近のスクリーンショットがここに表示されます
 The link didn't answer: check the internet connection, or copy it again.	リンクから応答がありません。インターネット接続を確認するか、もう一度コピーしてください。
 The notch already shows the time when nothing is playing	何も再生していないときは、ノッチに時刻が表示されます
 The picture service didn't answer	画像サービスから応答がありません
@@ -486,12 +489,13 @@ The window couldn't be opened.	ウィンドウを開けませんでした。
 Theme	テーマ
 Theme, shape and size of the island	アイランドのテーマ、形状、サイズ
 Themes	テーマ
+Themes without an accent of their own use it, and follow when it changes	独自のアクセントを持たないテーマはこの色を使い、変更にも追従します
 Then go to another folder or app and drag them out again	その後、別のフォルダーやアプリにドラッグして取り出します
 There is no room for the pictures	画像を保存する空き容量がありません
-There is no room to work in	作業用の空き容量がありません
+There is no room to work in	一時フォルダーを作成できませんでした
 There is no update	更新はありません
 There is no wallpaper of your own to go back to	戻せる元の壁紙がありません
-These never pop up	これらの通知はポップアップしません
+These never pop up	これらのアプリの通知はアイランドにポップアップしません
 Thin line	細い線
 Thin line thickness	細い線の太さ
 This file can't be made into that format	このファイルはその形式に変換できません
@@ -524,6 +528,7 @@ Turn on the color filter shortcut in Settings once	設定でカラー フィル�
 Type your town to see it here	市区町村を入力するとここに表示されます
 Typing	入力
 Under “Publish a calendar”, pick a calendar and “Can view all details”, then Publish.	「予定表を公開する」で予定表と「すべての詳細を閲覧可能」を選び、[公開] を押します。
+Under the record: the apps' icons, without their names	レコードの下：アプリのアイコンだけ、名前なし
 Unknown title	不明なタイトル
 Unpin from taskbar	タスクバーからピン留めを外す
 Unread badges	未読バッジ
@@ -563,6 +568,7 @@ Widgets	ウィジェット
 Windows	Windows
 Windows Security	Windows セキュリティ
 Windows Update	Windows Update
+Windows accent colour	Windows のアクセントカラー
 Windows asks for your permission once	Windows から一度だけ許可を求められます
 Windows asks once; PixelPerch then restarts	Windows で一度確認された後、PixelPerch が再起動します
 Windows behind don't show through; music colours still do	背後のウィンドウは透けません。音楽の色は表示されます
@@ -633,6 +639,8 @@ Open network	オープン ネットワーク
 Clear sky	快晴
 Thin line while music plays	音楽再生中も細い線
 The closed island stays a thin line; hover it to see the music	閉じたアイランドは細い線のままです。ポインターを合わせると音楽が表示されます
+Song title on the closed island	閉じたアイランドに曲名を表示
+Wider while music plays, with the title and artist beside the cover	音楽の再生中は幅を広げ、ジャケットの横に曲名とアーティストを表示
 Windows go under the dock	ウィンドウをドックの下まで広げる
 With Auto-hide off: maximised windows fill the screen	自動的に隠すがオフのとき: 最大化したウィンドウが画面全体に広がります
 Line on Show desktop	デスクトップの表示の線
@@ -640,3 +648,75 @@ Without it, the strip lights up only under the pointer	オフにすると、ポ�
 Volume with the wheel	ホイールで音量調節
 Scroll over the dock to turn the volume	ドックの上でスクロールして音量を変えます
 End task	タスクの終了
+Keyboard language	キーボードの言語
+Shown when you have more than one; a click switches	キーボードの言語が複数あるときに表示し、クリックで言語を切り替えます
+Start button	スタート ボタン
+The Windows logo in your accent colour, or in Windows' blue	Windows ロゴをアクセントカラーまたは Windows の青で表示
+Windows blue	Windows の青
+Keep room for the island	アイランド用のスペースを確保
+Maximised and snapped windows stop below it	最大化やスナップしたウィンドウはその下に収まります
+Volume per app	アプリごとの音量
+No app is playing sound	音を再生しているアプリはありません
+Length	長さ
+Fitted to its apps, or along the whole edge like Windows' taskbar	アプリに合わせるか、Windows のタスクバーのように端全体に広げます
+Fit	合わせる
+Full width	全幅
+Full over maximised windows	最大化ウィンドウ上で全幅
+Network on the dock	ドックにネットワーク
+Wi-Fi or cable; a click shows how fast it is	Wi-Fi または有線の接続を表示し、クリックで通信速度を表示します
+Network speed always shown	ネットワーク速度を常に表示
+Down and up beside the icon, every second	アイコンの横に下りと上りを毎秒表示
+Sound on the dock	ドックのサウンド
+Its level; a click opens the volume, the wheel over it turns it	音量を表示。クリックで音量を開き、上でホイールを回すと変わります
+Quick settings	クイック設定
+Wired	有線
+Not connected	接続されていません
+Mono	モノクロ
+Quick settings button	クイック設定ボタン
+Never	表示しない
+Add a reminder, e.g. Meeting 15:30	リマインダーを追加 (例: 会議 15:30)
+Volume, Wi-Fi and more in one click	音量、Wi-Fi などをワンクリックで
+Desktop PCs only	デスクトップ PC のみ
+Find an app	アプリを検索
+No app matches	一致するアプリはありません
+Apps not kept	除外するアプリ
+Their copies stay out of the history	これらのアプリからコピーした内容は履歴に残りません。
+None. Use the button on a clipboard item to skip its app.	なし。クリップボードの項目にあるボタンで、コピー元のアプリを除外できます。
+Ready to paste; each one is saved in your Screenshots folder too	すぐに貼り付け可能。スクリーンショット フォルダーにも保存されます
+Without it, right-click the island for Settings and Quit	オフのときは、アイランドを右クリックして設定と終了
+AI apps on this PC, a website, or any program	この PC の AI アプリ、Web サイト、または任意のプログラム
+Add a task, e.g. Pay rent friday	タスクを追加 (例: 家賃を払う 18:00)
+Add your own	自分で追加
+Apps show up here once they play something.	何かを再生するとアプリがここに表示されます。
+Assistants	アシスタント
+Automatic	自動
+Click one to show or hide it in the AI tab	アシスタントをクリックすると AI タブでの表示と非表示が切り替わります
+Click to add	クリックして追加
+It is in the AI tab already.	このアシスタントはすでに AI タブにあります。
+Looking for apps on this PC…	この PC のアプリを探しています…
+No AI apps found on this PC.	この PC に AI アプリは見つかりませんでした。
+Nothing to do	やることはありません
+Or copy a website's link or a program's path, then press Paste link.	または Web サイトのリンクかプログラムのパスをコピーして「リンクを貼り付け」を押してください。
+Player to follow	優先するプレーヤー
+The AI tab is full: hide one to add another.	AI タブがいっぱいです。追加するには、別のアシスタントを非表示にしてください。
+The clipboard has no link or program path.	クリップボードにリンクやプログラムのパスがありません。
+The one playing	再生中のアプリ
+Website	Web サイト
+When several apps have music, the island shows this one	複数のアプリで音楽を再生しているときに、アイランドに表示するプレーヤーを選びます
+Which assistants the AI tab shows	AI タブに表示するアシスタント
+Pop up when Windows' banners are off	Windows の通知バナーがオフでもポップアップを表示
+Turn off an app's banners in Windows to see it only here	通知をアイランドだけに表示するには、Windows でそのアプリの通知バナーをオフにします
+Support PixelPerch	PixelPerch を支援
+Start on the dock	ドックにスタート
+Off: the Windows key still opens Start	オフ: Windows キーでスタートは引き続き開きます
+Todo	ToDo
+{} done	完了 {} 件
+Clock while music plays	音楽再生中も時計を表示
+On the closed island, between the cover and the bars	閉じたアイランドのジャケットとバーの間に表示
+Disconnected	切断されました
+When a network connects or disconnects	ネットワークの接続時と切断時
+Bluetooth devices disconnecting	Bluetooth デバイスの切断
+Frequent	よく使う
+Pinned	ピン留め済み
+Tray icons	トレイアイコン
+Hidden	非表示

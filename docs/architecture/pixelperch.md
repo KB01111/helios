@@ -21,7 +21,7 @@ Windows 11 written in Rust. Helios ships it as the middle of its top bar, and it
 
 | Where | What |
 | --- | --- |
-| `native/vendor/pixelperch` | PixelPerch's source, vendored from upstream commit `abbf717f` (2026-12-11). Built with `--features helios`. `HELIOS.md` there lists every change. |
+| `native/vendor/pixelperch` | PixelPerch's source, vendored from upstream commit `1a185647` (v1.3.0). Built with `--features helios`. `HELIOS.md` there lists every change. |
 | `native/shell/helios-gpui-shell/src/pixelperch.rs` | Starts and supervises `pixelperch.exe`, reads its look, fits the bar and dock to it. |
 | `theme.rs` (`compose`, `bar_theme`) | The dock follows the island palette. Floating controls use desktop colours when the island switches foreground polarity. |
 | `views/top_bar.rs`, `views/dock.rs` | The controls around the island; the dock's shape. |

@@ -95,3 +95,18 @@ mod rm {
         unsafe { manager()?.SetSystemRadioState(if on { 0 } else { 1 }).ok() }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What Windows says the radios are, on or off only.
+    #[test]
+    #[ignore = "reads this PC's radios"]
+    fn live_radio_states() {
+        let r = Radios::new();
+        let list = Radio::GetRadiosAsync().and_then(|op| op.join()).map(|l| l.into_iter().collect::<Vec<_>>()).unwrap_or_default();
+        let bt: Vec<_> = list.iter().filter(|r| r.Kind().is_ok_and(|k| k == RadioKind::Bluetooth)).map(|r| r.State().ok().map(|s| s == RadioState::On)).collect();
+        println!("allowed {}, (wifi, bluetooth) {:?}, bluetooth radios {:?}", r.allowed, r.states(), bt);
+    }
+}

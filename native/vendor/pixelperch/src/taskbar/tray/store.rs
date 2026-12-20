@@ -99,6 +99,24 @@ impl<I: Clone> TrayStore<I> {
         self.icons.iter().filter(|t| t.callback == 0 && self.adopted.contains(&t.id)).map(|t| t.id).collect()
     }
 
+    /// The icons taken from Windows' taskbar that their apps haven't added
+    /// since: (id, window, uid).
+    pub fn adopted(&self) -> Vec<(TrayId, u32, u32)> {
+        self.icons.iter().filter(|t| self.adopted.contains(&t.id)).map(|t| (t.id, t.hwnd, t.uid)).collect()
+    }
+
+    /// Drops those of `ids` that are still only taken from Windows' taskbar,
+    /// once it let go of them (Explorer removes its own icons, Bluetooth's
+    /// say, without telling us); whether there were any.
+    pub fn drop_adopted(&mut self, ids: &[TrayId]) -> bool {
+        let gone = |t: &TrayIcon<I>| ids.contains(&t.id) && self.adopted.contains(&t.id);
+        let before = self.icons.len();
+        let kept: Vec<TrayIcon<I>> = self.icons.iter().filter(|t| !gone(t)).cloned().collect();
+        self.icons = kept;
+        self.adopted.retain(|a| !ids.contains(a));
+        self.icons.len() != before
+    }
+
     /// Drops the icons whose window isn't `alive`; whether there were any.
     pub fn remove_dead(&mut self, alive: impl Fn(u32) -> bool) -> bool {
         let dead: Vec<u32> = self.icons.iter().map(|t| t.hwnd).filter(|h| !alive(*h)).collect();
@@ -211,6 +229,22 @@ mod tests {
         assert_eq!(s.silent().len(), 1, "a new tip alone doesn't help");
         s.apply(&parse_tray(&nid(0, 956, 1, 1, 1, 0x401, 0, "", 0, 0, 0, None)).unwrap(), None, "x.exe");
         assert!(s.silent().is_empty());
+    }
+
+    #[test]
+    fn an_adopted_icon_windows_let_go_of_is_dropped_unless_its_app_added_it() {
+        let held = |hwnd| TrayIcon { id: TrayId::Window(hwnd, 1), hwnd, uid: 1, callback: 0, icon: Some(1), tip: String::new(), hidden: false, version: 0, exe: "x.exe".into() };
+        let mut s: TrayStore<u8> = TrayStore::default();
+        s.adopt(held(1));
+        s.adopt(held(2));
+        // The app of the second adds it itself meanwhile: it's its own now.
+        s.apply(&parse_tray(&nid(0, 956, 1, 2, 1, 0x401, 0, "", 0, 0, 0, None)).unwrap(), None, "x.exe");
+        assert_eq!(s.adopted(), vec![(TrayId::Window(1, 1), 1, 1)]);
+        // Windows let go of both: only the adopted one goes.
+        assert!(s.drop_adopted(&[TrayId::Window(1, 1), TrayId::Window(2, 1)]));
+        assert_eq!(s.icons().iter().map(|t| t.hwnd).collect::<Vec<_>>(), [2]);
+        assert!(s.adopted().is_empty());
+        assert!(!s.drop_adopted(&[TrayId::Window(1, 1)]), "nothing more to drop");
     }
 
     #[test]

@@ -49,8 +49,21 @@ fn question(query: &str) -> Option<String> {
     }
     let all = words.iter().map(|w| format!("\"{w}*\"")).collect::<Vec<_>>().join(" AND ");
     Some(format!(
-        "SELECT TOP {ROWS} System.ItemPathDisplay FROM SystemIndex WHERE SCOPE='file:' AND CONTAINS(System.FileName,'{all}') ORDER BY System.DateModified DESC"
+        "SELECT TOP {ROWS} System.ItemUrl FROM SystemIndex WHERE SCOPE='file:' AND CONTAINS(System.FileName,'{all}') ORDER BY System.DateModified DESC"
     ))
+}
+
+/// The file a `file:` URL from the index is, as "C:\folder\name".
+///
+/// Not `System.ItemPathDisplay`: that one has the folders' shown names, and
+/// on a Windows in another language "C:\Users\me\Desktop" shows as
+/// "C:\Kullanıcılar\me\Masaüstü", which can't be opened (#119). The URL
+/// keeps the real names, unencoded ("file:C:/a b/#1 100%.txt").
+fn path_of(url: &str) -> Option<String> {
+    let rest = url.get(..5).filter(|head| head.eq_ignore_ascii_case("file:")).map(|_| &url[5..])?;
+    let path = rest.replace('/', "\\");
+    let b = path.as_bytes();
+    (b.len() > 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\').then_some(path)
 }
 
 /// Folders full of files nobody looks for by hand.
@@ -132,8 +145,10 @@ unsafe fn read_rows(rows: &IRowset, accessor: HACCESSOR) -> Result<Vec<String>> 
                 let filled = unsafe { rows.GetData(*handle, accessor, (&raw mut *row).cast::<c_void>()) };
                 if filled.is_ok() && row.status == DBSTATUS_S_OK.0 as u32 {
                     let n = row.path.iter().position(|c| *c == 0).unwrap_or(PATH_UNITS);
-                    let path = String::from_utf16_lossy(&row.path[..n]);
-                    if worth_showing(&path) && out.len() < KEEP {
+                    let url = String::from_utf16_lossy(&row.path[..n]);
+                    if let Some(path) = path_of(&url).filter(|p| worth_showing(p))
+                        && out.len() < KEEP
+                    {
                         out.push(path);
                     }
                 }
@@ -224,6 +239,22 @@ mod tests {
         assert_eq!(question("a"), None);
         assert_eq!(question("  '' "), None);
         assert!(question("re").is_some());
+    }
+
+    #[test]
+    fn the_index_is_asked_for_real_paths_not_shown_names() {
+        let q = question("report").unwrap();
+        assert!(q.contains("SELECT TOP 800 System.ItemUrl FROM"), "{q}");
+        assert!(!q.contains("ItemPathDisplay"));
+    }
+
+    #[test]
+    fn a_file_url_becomes_the_path_to_open() {
+        assert_eq!(path_of("file:C:/Users/Public/Desktop/Brave.lnk").as_deref(), Some("C:\\Users\\Public\\Desktop\\Brave.lnk"));
+        assert_eq!(path_of("FILE:D:/a b/#1 100% ü.txt").as_deref(), Some("D:\\a b\\#1 100% ü.txt"));
+        for no in ["file://server/share/a.txt", "mapi://x", "file:", "file:C:", "C:/a.txt", "fıle:C:/a.txt", ""] {
+            assert_eq!(path_of(no), None, "{no:?}");
+        }
     }
 
     #[test]

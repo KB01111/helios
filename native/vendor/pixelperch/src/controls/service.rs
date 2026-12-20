@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 
-use super::audio::{Audio, Output, set_default_output};
-use super::display::Display;
+use super::audio::{AppVolume, Audio, Output, set_default_output};
+use super::display::{Display, Screen};
 use super::radios::{Kind, Radios};
 use super::access::{self, AccessItem, AccessState};
 use super::bluetooth::{self, BtDevice};
@@ -27,10 +27,14 @@ use crate::taskmgr::sys::ProcReader;
 #[derive(Clone, Debug, PartialEq)]
 pub enum ControlAction {
     Volume(f32),
+    /// One app's level: its program, 0..=1.
+    AppVolume(String, f32),
     SpeakerMute(bool),
     OutputDevice(String),
     MicMute(bool),
     Brightness(f32),
+    /// The brightness slider goes on to the next screen (#36).
+    SwitchScreen,
     Wifi(bool),
     Bluetooth(bool),
     Airplane(bool),
@@ -68,11 +72,19 @@ pub enum DetailKind {
 pub struct ControlsState {
     pub volume: Option<(f32, bool)>,
     pub outputs: Vec<Output>,
+    /// The apps playing sound, each with its own level.
+    pub apps: Vec<AppVolume>,
     pub mic_muted: Option<bool>,
+    /// The chosen screen's brightness.
     pub brightness: Option<f32>,
+    /// The screen the brightness slider changes, and how many can change.
+    pub screen: Option<Screen>,
+    pub screens: usize,
     pub wifi: Option<bool>,
     pub wifi_name: Option<String>,
     pub bluetooth: Option<bool>,
+    /// The connected device's name and battery, while Bluetooth is on (#36).
+    pub bt_connected: Option<(String, Option<u8>)>,
     pub airplane: Option<bool>,
     pub energy_saver: Option<bool>,
     pub live_captions: bool,
@@ -110,7 +122,9 @@ pub fn coalesce(actions: Vec<ControlAction>) -> Vec<ControlAction> {
             A::SpeakerMute(_) | A::MicMute(_) | A::Wifi(_) | A::Bluetooth(_) | A::Airplane(_) | A::NightLight(_)
                 | A::Hotspot(_) | A::Nearby(_) | A::EnergySaver(_) | A::LiveCaptions(_)
         );
-        if matches!(a, A::Volume(_) | A::Brightness(_)) {
+        if let A::AppVolume(key, _) = &a {
+            out.retain(|b| !matches!(b, A::AppVolume(k, _) if k == key));
+        } else if matches!(a, A::Volume(_) | A::Brightness(_)) {
             out.retain(|b| !same(b));
         } else if switch && out.last().is_some_and(same) {
             // Only neighbours: Wi-Fi before airplane mode isn't Wi-Fi after it.
@@ -193,13 +207,50 @@ struct Devices {
     list_slow: bool,
     /// Why the open page's list couldn't be read (e.g. location is off).
     list_error: Option<String>,
+    /// The connected device's battery as last found (its address, the
+    /// battery), filled in by a thread of its own, and when it was asked.
+    bt_battery: Arc<std::sync::Mutex<Option<(String, Option<u8>)>>>,
+    bt_asked: Option<(String, Instant)>,
+    /// A battery search is on its way: no second one on top of it.
+    bt_busy: Arc<std::sync::atomic::AtomicBool>,
     /// Pages whose list Windows has given once: opened again, it shows at
     /// once while Windows is asked again (after Bluetooth is turned on that
     /// takes up to half a minute).
     known: Vec<DetailKind>,
 }
 
+/// A battery search's answer: a search that found nothing keeps the last
+/// good reading of the same device, rather than making it blink away.
+fn battery_after(last: Option<(String, Option<u8>)>, address: String, found: Option<u8>) -> Option<(String, Option<u8>)> {
+    let kept = last.filter(|(a, _)| *a == address).and_then(|(_, p)| p);
+    Some((address, found.or(kept)))
+}
+
+/// How often a connected device's battery is asked again.
+const BT_BATTERY_SECS: u64 = 60;
+
 impl Devices {
+    /// The connected Bluetooth device and its battery when known. The
+    /// battery is asked on another thread when the device changes, and
+    /// again each minute.
+    fn connected_device(&mut self) -> Option<(String, Option<u8>)> {
+        let (address, name) = bluetooth::connected()?;
+        let stale = self.bt_asked.as_ref().is_none_or(|(a, at)| *a != address || at.elapsed().as_secs() >= BT_BATTERY_SECS);
+        if stale && !self.bt_busy.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            self.bt_asked = Some((address.clone(), Instant::now()));
+            let (slot, busy, asked) = (self.bt_battery.clone(), self.bt_busy.clone(), address.clone());
+            crate::net::spawn("controls-battery", move || {
+                let pct = bluetooth::battery_of(&asked);
+                if let Ok(mut s) = slot.lock() {
+                    *s = battery_after(s.take(), asked, pct);
+                }
+                busy.store(false, std::sync::atomic::Ordering::Release);
+            });
+        }
+        let battery = self.bt_battery.lock().ok().and_then(|s| s.as_ref().filter(|(a, _)| *a == address).and_then(|(_, p)| *p));
+        Some((name, battery))
+    }
+
     fn wifi(&mut self) -> Option<&Arc<Wifi>> {
         if self.wifi.is_none() {
             self.wifi = Wifi::open().map(Arc::new);
@@ -340,6 +391,9 @@ fn run(tx: &EventSender, rx: &Receiver<ControlAction>) {
         list_ready: false,
         list_slow: false,
         list_error: None,
+        bt_battery: Arc::new(std::sync::Mutex::new(None)),
+        bt_asked: None,
+        bt_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         known: Vec::new(),
     };
     d.brightness = d.display.brightness();
@@ -352,7 +406,8 @@ fn run(tx: &EventSender, rx: &Receiver<ControlAction>) {
             Ok(a) => a,
             Err(RecvTimeoutError::Disconnected) => return,
             Err(RecvTimeoutError::Timeout) => {
-                d.brightness = d.display.brightness().or(d.brightness);
+                d.display.follow_monitors();
+                d.brightness = d.display.brightness().or_else(|| d.display.look_again()).or(d.brightness);
                 d.refresh_list(false);
                 let now = read(&mut d, answered, None);
                 if now != last {
@@ -382,14 +437,21 @@ fn apply(d: &mut Devices, a: &ControlAction) -> Result<(), String> {
     let win = |r: windows::core::Result<()>| r.map_err(|e| e.message().to_string());
     match a {
         ControlAction::Volume(v) => win(audio()?.set_volume(*v)),
+        ControlAction::AppVolume(key, v) => win(audio()?.set_app_volume(key, *v)),
         ControlAction::SpeakerMute(m) => win(audio()?.set_speaker_mute(*m)),
         ControlAction::MicMute(m) => win(audio()?.set_mic_mute(*m)),
         ControlAction::OutputDevice(id) => match set_default_output(id) {
             Support::Available(()) => Ok(()),
             Support::Unsupported(m) => Err(m),
         },
+        ControlAction::SwitchScreen => {
+            d.display.switch_screen();
+            d.brightness = d.display.brightness();
+            Ok(())
+        }
         ControlAction::Brightness(v) => {
-            if d.display.set_brightness(*v) {
+            // Handles go stale over sleep: look again once before giving up.
+            if d.display.set_brightness(*v) || (d.display.look_again().is_some() && d.display.set_brightness(*v)) {
                 d.brightness = Some(*v);
                 Ok(())
             } else {
@@ -504,11 +566,15 @@ fn read(d: &mut Devices, answered: u64, error: Option<String>) -> ControlsState 
     ControlsState {
         volume: d.audio.as_ref().and_then(|a| a.volume()),
         outputs: d.audio.as_ref().map(|a| a.list_outputs()).unwrap_or_default(),
+        apps: d.audio.as_ref().map(|a| a.apps()).unwrap_or_default(),
         mic_muted: d.audio.as_ref().and_then(|a| a.mic_muted()),
         brightness: d.brightness,
+        screen: d.display.chosen(),
+        screens: d.display.screens().len(),
         wifi,
         wifi_name: wifi.filter(|on| *on).and_then(|_| network::wifi_name()),
         bluetooth,
+        bt_connected: bluetooth.filter(|on| *on).and_then(|_| d.connected_device()),
         airplane: radios::airplane(),
         energy_saver: system::energy_saver(),
         live_captions: system::live_captions(&mut d.procs),
@@ -552,6 +618,15 @@ fn list_error_shown(err: Option<String>, wifi: Option<bool>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_battery_search_that_finds_nothing_keeps_the_last_reading() {
+        let buds = Some(("aa".to_string(), Some(80)));
+        assert_eq!(battery_after(buds.clone(), "aa".into(), None), Some(("aa".into(), Some(80))));
+        assert_eq!(battery_after(buds.clone(), "aa".into(), Some(75)), Some(("aa".into(), Some(75))));
+        // Another device starts afresh.
+        assert_eq!(battery_after(buds, "bb".into(), None), Some(("bb".into(), None)));
+    }
 
     #[test]
     fn a_wifi_list_that_fails_at_first_is_asked_again() {
@@ -673,5 +748,11 @@ mod tests {
         };
         assert_eq!(until("Bluetooth", false, slow), Ok(()));
         assert_eq!(asked.get(), 3);
+    }
+
+    #[test]
+    fn only_the_newest_level_of_each_app_goes_out() {
+        let a = |k: &str, v: f32| ControlAction::AppVolume(k.into(), v);
+        assert_eq!(coalesce(vec![a("x", 0.1), a("y", 0.2), a("x", 0.3)]), vec![a("y", 0.2), a("x", 0.3)]);
     }
 }
