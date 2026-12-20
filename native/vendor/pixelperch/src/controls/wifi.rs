@@ -218,9 +218,9 @@ impl Wifi {
             return None;
         };
         let ssid = &attrs.wlanAssociationAttributes.dot11Ssid;
-        let out = ssid_text(ssid.uSSIDLength, &ssid.ucSSID).filter(|s| !s.is_empty());
+        let name = ssid_text(ssid.uSSIDLength, &ssid.ucSSID);
         unsafe { WlanFreeMemory(data) };
-        out
+        (!name.is_empty()).then_some(name)
     }
 
     /// One answer about the adapter, read by `read` before Windows' copy is freed.
