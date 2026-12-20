@@ -22,6 +22,12 @@ pub enum WinKeyMode {
     Always,
 }
 
+impl WinKeyMode {
+    pub fn is_desktop(&self) -> bool {
+        *self == Self::Desktop
+    }
+}
+
 pub const VK_LWIN: u32 = 0x5B;
 pub const VK_RWIN: u32 = 0x5C;
 

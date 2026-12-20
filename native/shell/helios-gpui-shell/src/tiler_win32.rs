@@ -86,6 +86,8 @@ pub enum Request {
     SwapWindows(WindowId, u32, WindowId, u32),
     TaskbarGuard(bool),
     ReleaseWindows,
+    AdoptPreview(Option<String>),
+    GuardDraining(bool),
     RemoveWorkspaces(Vec<String>),
     Enable(bool),
     Gaps(String),
@@ -1151,6 +1153,7 @@ fn run(
         use std::os::windows::io::AsRawHandle;
         let mut watcher: Option<std::process::Child> = None;
         let mut taskbar_guard = false;
+        let mut draining = false;
         let mut wanted = false;
         let mut owned = false;
         let mut waiting_reported = false;
@@ -1166,7 +1169,10 @@ fn run(
             }
             let timeout = sleep.map_or(u32::MAX, |d| d.as_millis().min(u128::from(u32::MAX - 1)) as u32);
             let result = MsgWaitForMultipleObjects(Some(&handles[..count]), false, timeout, QS_ALLINPUT);
-            if watcher.is_some() && result.0 == WAIT_OBJECT_0.0 + guard_index as u32 {
+            // The mutex has the lower wait index and can mask a simultaneous watcher exit.
+            if watcher.as_mut().is_some_and(|child| {
+                result.0 == WAIT_OBJECT_0.0 + guard_index as u32 || !matches!(child.try_wait(), Ok(None))
+            }) {
                 watcher = None;
                 if !taskbar_guard {
                     if let Some((sequence, requested)) = pending_switch.take() {
@@ -1219,6 +1225,17 @@ fn run(
                 }
             }
             while let Ok(request) = inbox.try_recv() {
+                if draining && matches!(request, Request::Switch(..) | Request::MoveWindow(..)) {
+                    if let Request::Switch(sequence, requested) = request {
+                        session.report(Report::SwitchRejected {
+                            sequence,
+                            requested,
+                            active: session.destination.clone(),
+                        });
+                    }
+                    session.report(Report::Notice("Windows are still being restored. Try again shortly.".into()));
+                    continue;
+                }
                 if matches!(request, Request::Switch(..) | Request::MoveWindow(..))
                     && !taskbar_guard
                     && watcher.is_none()
@@ -1242,6 +1259,20 @@ fn run(
                 }
                 match request {
                     Request::TaskbarGuard(active) => taskbar_guard = active,
+                    Request::AdoptPreview(to) => {
+                        session.tiler.set_desktop_workspace(to.as_deref());
+                        session.destination = to;
+                    }
+                    Request::GuardDraining(value) => {
+                        draining = value;
+                        if draining && let Some((sequence, requested)) = pending_switch.take() {
+                            session.report(Report::SwitchRejected {
+                                sequence,
+                                requested,
+                                active: session.destination.clone(),
+                            });
+                        }
+                    }
                     Request::Switch(sequence, to) => {
                         if pending_switch.is_some() || (!owned && session.destination != to) {
                             pending_switch = Some((sequence, to));

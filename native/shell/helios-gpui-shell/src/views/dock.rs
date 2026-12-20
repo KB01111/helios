@@ -237,6 +237,7 @@ pub struct Dock {
     preview_bounds: ScrollHandle,
     rail: ScrollHandle,
     workspace_scroll: ScrollHandle,
+    workspace_label: Option<ScrollHandle>,
     app_focus: HashMap<String, FocusHandle>,
     hover: Option<Hover>,
     preview: Option<Preview>,
@@ -285,6 +286,9 @@ impl Dock {
         }
         if self.preview.is_some() {
             bounds.push(self.preview_bounds.bounds());
+        }
+        if let Some(label) = &self.workspace_label {
+            bounds.push(label.bounds());
         }
         bounds
     }
@@ -350,6 +354,7 @@ impl Dock {
             preview_bounds: ScrollHandle::new(),
             rail: ScrollHandle::new(),
             workspace_scroll: ScrollHandle::new(),
+            workspace_label: None,
             app_focus: HashMap::new(),
             hover: None,
             preview: None,
@@ -738,6 +743,7 @@ impl Dock {
         cx: &mut Context<Self>,
     ) -> Option<(gpui::Stateful<gpui::Div>, bool)> {
         let vertical = edge.vertical();
+        self.workspace_label = None;
         let (choices, active) = {
             let store = self.store.read(cx);
             if store.workspaces.is_empty() {
@@ -869,6 +875,7 @@ impl Dock {
             .when(vertical && (focused.is_some() || self.peek.is_some()), |d| {
                 let Some(mut slot) = self.workspace_scroll.bounds_for_item(named) else { return d };
                 slot.origin += self.workspace_scroll.offset();
+                let label_bounds = self.workspace_label.insert(ScrollHandle::new());
                 let right = edge == crate::stage::Edge::Right;
                 let (anchor, left) = if right {
                     (gpui::Anchor::TopRight, slot.left() - px(14.))
@@ -878,6 +885,8 @@ impl Dock {
                 d.child(deferred(
                     anchored().anchor(anchor).position(point(left, slot.top())).child(
                         div()
+                            .id("workspace-label")
+                            .track_scroll(label_bounds)
                             .px(px(8.))
                             .py(px(4.))
                             .rounded(px(t.metrics.control_radius))

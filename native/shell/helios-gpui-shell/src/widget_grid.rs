@@ -184,6 +184,8 @@ pub struct WidgetLayout {
     customized: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     calm_base: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    projected: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     desktop_overrides: Vec<WidgetKind>,
     pub widgets: Vec<PlacedWidget>,
@@ -204,6 +206,7 @@ impl Default for WidgetLayout {
             automatic: Some(true),
             customized: false,
             calm_base: false,
+            projected: false,
             desktop_overrides: Vec::new(),
             widgets: vec![
                 place(WidgetKind::Clock, 0, 0, false),
@@ -235,7 +238,7 @@ impl WidgetLayout {
     /// Project stock layouts without writing transient island availability to disk.
     /// User-edited layouts (including per-display overrides) retain their choices.
     pub fn desktop(&self, island: bool, work: bool) -> Self {
-        if !island || (self.desktop_overrides.is_empty() && !self.is_stock()) {
+        if !island || (!self.projected && self.desktop_overrides.is_empty() && !self.is_stock()) {
             return self.clone();
         }
         let mut layout = Self::calm();
@@ -275,7 +278,7 @@ impl WidgetLayout {
         if !edit(&mut after, columns, rows) {
             return false;
         }
-        if self.desktop_overrides.is_empty() {
+        if !self.projected && self.desktop_overrides.is_empty() {
             if !island || !self.is_stock() {
                 *self = after;
                 return true;
@@ -302,7 +305,9 @@ impl WidgetLayout {
             }
         }
         self.customized = !self.desktop_overrides.is_empty();
-        self.calm_base &= self.customized;
+        // Manual placement chosen during projection differs from a pre-existing manual layout.
+        self.projected = !self.automatic();
+        self.calm_base &= self.customized || self.projected;
         true
     }
 
@@ -658,6 +663,30 @@ mod tests {
             assert!(layout.edit_desktop(true, true, (4, 6), None, |l, _, _| l.hide(WidgetKind::QuickLaunch)));
             assert_eq!(layout, original);
             assert!(!layout.desktop(true, false).get(WidgetKind::QuickLaunch).unwrap().hidden);
+        }
+    }
+
+    #[test]
+    fn manual_toolbar_and_return_drag_keep_stock_projection() {
+        use WidgetKind::QuickLaunch;
+        for mut layout in [WidgetLayout::calm(), WidgetLayout::default()] {
+            assert!(layout.edit_desktop(true, false, (4, 6), None, |l, _, _| l.set_automatic(false)));
+            assert!(!layout.desktop(true, false).get(QuickLaunch).unwrap().hidden);
+            for row in [3, 0] {
+                assert!(layout.edit_desktop(true, false, (4, 6), Some(QuickLaunch), |l, c, r| l.move_widget(
+                    QuickLaunch,
+                    0,
+                    row,
+                    c,
+                    r
+                )));
+            }
+            let saved: WidgetLayout = serde_json::from_str(&serde_json::to_string(&layout).unwrap()).unwrap();
+            assert!(saved.desktop_overrides.is_empty());
+            let play = saved.desktop(true, false);
+            assert!(!play.automatic());
+            assert_eq!(play.arrange(4, 6).iter().map(|s| s.kind).collect::<Vec<_>>(), [QuickLaunch]);
+            assert!(saved.desktop(true, true).get(QuickLaunch).unwrap().hidden);
         }
     }
 

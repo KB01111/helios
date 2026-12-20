@@ -123,6 +123,7 @@ pub struct ShellState {
     #[serde(default)]
     pub overview_swipe: bool,
     /// What a lone tap of the Windows key does (see `winkey.rs`). Read at start.
+    #[serde(skip_serializing_if = "crate::winkey::WinKeyMode::is_desktop")]
     pub win_key: crate::winkey::WinKeyMode,
     /// When the Helios tray shows the apps' notification-area icons in the bar (see `tray.rs`). Read at start.
     pub tray_icons: crate::tray::TrayMode,
@@ -413,6 +414,21 @@ pub fn git_branch(folder: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_key_default_is_omitted_for_older_readers() {
+        use crate::winkey::WinKeyMode;
+        let mut profile: ShellState = serde_json::from_str("{}").unwrap();
+        assert_eq!(profile.win_key, WinKeyMode::Desktop);
+        let saved = serde_json::to_value(&profile).unwrap();
+        assert!(saved.get("winKey").is_none());
+        for mode in [WinKeyMode::Windows, WinKeyMode::Always, WinKeyMode::WhenTaskbarHidden] {
+            profile.win_key = mode;
+            let saved = serde_json::to_value(&profile).unwrap();
+            assert!(saved.get("winKey").is_some());
+            assert_eq!(serde_json::from_value::<ShellState>(saved).unwrap().win_key, mode);
+        }
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("helios-shell-{name}-{}", std::process::id()));

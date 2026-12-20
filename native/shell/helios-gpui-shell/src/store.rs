@@ -748,6 +748,11 @@ impl Store {
                 tiler.send(crate::tiler_win32::Request::ReleaseWindows);
             }
         }
+        if !windowed && let Some(tiler) = &self.tiler {
+            // Preview changes selection only. Adopt it before the next real switch.
+            self.workspace_request = self.workspace_request.wrapping_add(1);
+            tiler.send(crate::tiler_win32::Request::AdoptPreview(self.state.workspace.clone()));
+        }
         self.state.windowed = windowed;
         self.save();
         crate::crash::set_presentation(windowed);
@@ -814,6 +819,9 @@ impl Store {
     fn release_takeover(&mut self, cx: &mut Context<Self>) {
         if let Some(takeover) = self.takeover.take() {
             self.takeover_released.push((takeover.generation, takeover.guard_pid));
+            if let Some(tiler) = &self.tiler {
+                tiler.send(crate::tiler_win32::Request::GuardDraining(true));
+            }
             drop(takeover);
             self.set_takeover_phase(crate::takeover::Phase::Restoring, cx);
         }
@@ -864,6 +872,11 @@ impl Store {
             Some(index) => {
                 if let GuardEvent::Exited(code) = event {
                     let (_, pid) = self.takeover_released.remove(index);
+                    if self.takeover_released.is_empty()
+                        && let Some(tiler) = &self.tiler
+                    {
+                        tiler.send(crate::tiler_win32::Request::GuardDraining(false));
+                    }
                     // Released, but it died before finishing the restore: its journal is still there. Keep its
                     // process id for scoped cleanup (the shell is alive, so its record is not "stale"), and clean up now.
                     if !NO_JOURNAL_EXIT_CODES.contains(&code) {
