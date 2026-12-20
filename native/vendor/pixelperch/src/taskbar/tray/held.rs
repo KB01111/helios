@@ -218,12 +218,17 @@ fn lifted(p: &[u8], back: [f32; 3]) -> [u8; 4] {
 
 /// Whether Explorer has an icon `uid` of window `hwnd`.
 fn holds(explorer: HWND, hwnd: u32, uid: u32) -> bool {
+    still_holds(explorer, hwnd, uid) == Some(true)
+}
+
+/// The same; None when Explorer didn't answer.
+pub fn still_holds(explorer: HWND, hwnd: u32, uid: u32) -> Option<bool> {
     let q = icon_query(QUERY_SIZE, hwnd, uid);
     let cds = COPYDATASTRUCT { dwData: DATA_ICON_RECT, cbData: q.len() as u32, lpData: q.as_ptr() as *mut _ };
     let mut answer = 0usize;
     let (wp, lp) = (WPARAM(wide_handle(hwnd) as usize), LPARAM(&cds as *const COPYDATASTRUCT as isize));
     let sent = unsafe { SendMessageTimeoutW(explorer, WM_COPYDATA, wp, lp, SMTO_ABORTIFHUNG, ASK_MS, Some(&mut answer)) };
-    sent.0 != 0 && answer != 0
+    (sent.0 != 0).then_some(answer != 0)
 }
 
 /// Every top-level and message-only window, with its program's file name
@@ -312,5 +317,18 @@ mod tests {
         println!("held {}, with picture {}, with tip {}, clickable {}", icons.len(), n(&|i| i.icon.is_some()), n(&|i| !i.tip.is_empty()), n(&|i| i.callback != 0));
         assert!(!icons.is_empty());
         assert!(icons.iter().all(|i| i.icon.is_some()));
+    }
+
+    /// Live check (run with --ignored): how many of Explorer's own icons
+    /// (Bluetooth's among them) it holds now. Counts only.
+    #[test]
+    #[ignore]
+    fn live_explorers_own_icons_held() {
+        let explorer = crate::taskbar::explorer::explorer_main_tray().expect("taskbar");
+        let settings = super::super::settings::read_settings();
+        let own: Vec<_> = settings.iter().filter(|s| s.exe.to_ascii_lowercase().ends_with("\\explorer.exe") && s.uid.is_some()).collect();
+        let windows = all_windows();
+        let held: usize = own.iter().map(|s| candidates(s, &windows).iter().filter(|w| s.uid.is_some_and(|u| holds(explorer, w.hwnd, u))).count()).sum();
+        println!("Explorer's own icons: known {}, held now {}", own.len(), held);
     }
 }

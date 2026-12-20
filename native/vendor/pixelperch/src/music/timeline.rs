@@ -15,12 +15,11 @@ pub struct SessionState {
 /// elapsed time x rate while playing, never past the end or before the
 /// last reported position.
 pub fn estimate_position(s: &MediaSnapshot, now_ms: u64) -> u64 {
-    let mut pos = s.position_ms as f64;
-    if s.playing {
+    let mut pos = s.position_ms;
+    if s.playing && s.rate.is_finite() && s.rate > 0.0 {
         let elapsed = now_ms.saturating_sub(s.updated_at_ms) as f64;
-        pos += elapsed * s.rate.max(0.0);
+        pos = pos.saturating_add((elapsed * s.rate) as u64);
     }
-    let pos = pos as u64;
     if s.duration_ms > 0 { pos.min(s.duration_ms) } else { pos }
 }
 
@@ -41,16 +40,25 @@ pub fn steady_position(last_shown: Option<u64>, estimate: u64, playing: bool) ->
 /// Which session to show: a playing one (the most recently started), else
 /// the one Windows calls current, else the most recently active.
 pub fn pick_session(list: &[SessionState], current: Option<&str>) -> Option<usize> {
-    let most_recent = |playing_only: bool| {
-        list.iter()
-            .enumerate()
-            .filter(|(_, s)| !playing_only || s.playing)
-            .max_by_key(|(_, s)| s.last_active_ms)
-            .map(|(i, _)| i)
-    };
-    most_recent(true)
-        .or_else(|| current.and_then(|c| list.iter().position(|s| s.id == c)))
-        .or_else(|| most_recent(false))
+    let is_current = |s: &SessionState| current.is_some_and(|id| id.eq_ignore_ascii_case(&s.id));
+    // Windows decides between paused players. During playback it only breaks ties.
+    list.iter().enumerate().max_by_key(|(_, s)| {
+        let active = is_current(s);
+        (s.playing, !s.playing && active, s.last_active_ms, active)
+    }).map(|(i, _)| i)
+}
+
+/// The session of the player the user chose (#27), when it has one: among
+/// several of its own (browser tabs), the playing one, else the latest.
+pub fn prefer(list: &[SessionState], player: &str) -> Option<usize> {
+    if player.is_empty() {
+        return None;
+    }
+    list.iter()
+        .enumerate()
+        .filter(|(_, s)| s.id.eq_ignore_ascii_case(player))
+        .max_by_key(|(_, s)| (s.playing, s.last_active_ms))
+        .map(|(i, _)| i)
 }
 
 /// How many times to look again for art that a player sends late.
@@ -77,6 +85,20 @@ pub fn choose_art<T: PartialEq>(read: Option<T>, current: Option<T>, before: Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn session(id: &str, playing: bool, last_active_ms: u64) -> SessionState {
+        SessionState { id: id.into(), playing, last_active_ms }
+    }
+
+    #[test]
+    fn the_chosen_player_is_shown_even_while_another_plays() {
+        let list = [session("Chrome", true, 50), session("ytm.exe", false, 10), session("ytm.exe", false, 20)];
+        assert_eq!(prefer(&list, "YTM.exe"), Some(2));
+        assert_eq!(prefer(&list, ""), None);
+        assert_eq!(prefer(&list, "Spotify.exe"), None, "not open: the usual rule picks");
+        let both = [session("ytm.exe", false, 90), session("ytm.exe", true, 10)];
+        assert_eq!(prefer(&both, "ytm.exe"), Some(1), "its playing session first");
+    }
 
     #[test]
     fn art_is_looked_at_a_few_times_after_each_new_track() {
@@ -159,5 +181,70 @@ mod tests {
         assert_eq!(pick_session(&list, Some("a")), Some(0));
         assert_eq!(pick_session(&list, None), Some(1));
         assert_eq!(pick_session(&[], None), None);
+    }
+
+    #[test]
+    fn non_finite_rates_cannot_jump_to_the_end_or_reset_the_time() {
+        for rate in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN, -1.0, 0.0] {
+            let track = snap(true, 4200, 8000, 50, rate);
+            assert_eq!(estimate_position(&track, 50), 4200);
+            assert_eq!(estimate_position(&track, 1050), 4200);
+        }
+    }
+
+    #[test]
+    fn large_stream_positions_keep_their_low_bits_and_saturate() {
+        let pos = (1u64 << 53) + 1;
+        assert_eq!(estimate_position(&snap(false, pos, 0, 0, 1.0), 5), pos);
+        assert_eq!(estimate_position(&snap(true, pos, 0, 0, 0.5), 3), pos + 1);
+        assert_eq!(estimate_position(&snap(true, u64::MAX - 1, 0, 0, 2.0), 3), u64::MAX);
+    }
+
+    #[test]
+    fn the_current_player_wins_a_tie_regardless_of_enumeration_order() {
+        let mut players = [s("music", true, 80), s("browser", true, 80)];
+        assert_eq!(pick_session(&players, Some("music")), Some(0));
+        players.reverse();
+        assert_eq!(pick_session(&players, Some("music")), Some(1));
+        players[0].last_active_ms += 1;
+        assert_eq!(pick_session(&players, Some("music")), Some(0));
+    }
+
+    #[test]
+    fn a_case_change_does_not_lose_the_current_application() {
+        let list = [s("Tunes.EXE", false, 1), s("other", false, 2)];
+        assert_eq!(pick_session(&list, Some("tunes.exe")), Some(0));
+        assert_eq!(pick_session(&list, Some("closed")), Some(1));
+    }
+
+    #[test]
+    fn a_paused_current_session_does_not_win_against_active_playback() {
+        let list = [s("browser", false, 100), s("music", true, 2), s("other", true, 1)];
+        assert_eq!(pick_session(&list, Some("browser")), Some(1));
+        assert_eq!(pick_session(&list, None), Some(1));
+        assert_eq!(pick_session(&[], Some("browser")), None);
+    }
+
+    #[test]
+    fn a_seek_just_beyond_the_jitter_window_moves_immediately() {
+        let last = 10_000;
+        let edge = last - BACK_JITTER_MS;
+        assert_eq!(steady_position(Some(last), edge, true), last);
+        assert_eq!(steady_position(Some(last), edge - 1, true), edge - 1);
+        assert_eq!(steady_position(Some(last), edge, false), edge);
+        assert_eq!(steady_position(Some(last), last + 1, true), last + 1);
+    }
+
+    #[test]
+    fn a_stale_thumbnail_cannot_replace_new_art_during_retries() {
+        let old = "previous";
+        let mut shown = Some("current");
+        for attempt in 0..ART_RETRIES {
+            assert!(art_retry_due(attempt));
+            shown = choose_art(Some(old), shown, Some(&old), false);
+            assert_eq!(shown, Some("current"));
+        }
+        assert_eq!(choose_art(None, shown, Some(&old), true), Some("current"));
+        assert_eq!(choose_art(Some("better"), shown, Some(&old), true), Some("better"));
     }
 }

@@ -33,13 +33,33 @@ pub(crate) fn surfaces(
 ) -> [gpui::Div; 2] {
     let m = &t.metrics;
     [
-        strip(l.bar_edge, Insets::default(), 0., l.bar.thickness(m, l.bar_edge)).child(bar.clone()),
-        strip(l.dock_edge, l.bounds(m).0, l.dock.gap(m), m.dock_height).child(dock.clone()),
+        strip(l.bar_edge, Insets::default(), 0., l.bar.thickness(m, l.bar_edge))
+            .child(AnyView::from(bar.clone()).cached(full())),
+        strip(l.dock_edge, l.bounds(m).0, l.dock.gap(m), m.dock_height)
+            .child(AnyView::from(dock.clone()).cached(full())),
     ]
 }
 
-impl HomeView {
-    pub(super) fn editor(&self, t: &Theme, cx: &Context<Self>) -> impl IntoElement {
+pub(super) struct Editor {
+    store: Entity<Store>,
+    widgets: Entity<desktop::DesktopCanvas>,
+    motion: PageMotion,
+}
+
+impl Editor {
+    pub(super) fn new(store: Entity<Store>, widgets: Entity<desktop::DesktopCanvas>) -> Self {
+        Self { store, widgets, motion: PageMotion::new(0) }
+    }
+    pub(super) fn enter(&mut self, cx: &mut Context<Self>) {
+        self.motion.enter(12.);
+        cx.notify();
+    }
+}
+
+impl Render for Editor {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (lift, opacity) = self.motion.sample(window, cx);
+        let t = &theme(cx);
         let state = self.store.read(cx);
         let monitors: Vec<_> =
             cx.displays().iter().filter_map(|d| d.uuid().ok().map(|u| (u.to_string(), d.bounds().size))).collect();
@@ -87,6 +107,9 @@ impl HomeView {
         let next = monitors.get((index + 1) % monitors.len().max(1)).map(|m| m.0.clone());
         div()
             .id("stage-editor")
+            .relative()
+            .top(px(lift))
+            .opacity(opacity)
             .max_w(px(440.))
             .max_h_full()
             .overflow_y_scroll()

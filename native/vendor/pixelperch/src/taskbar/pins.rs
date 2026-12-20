@@ -1,9 +1,14 @@
 //! Pinned apps: imported once from Windows' own taskbar, then kept in the
 //! config as paths or `shell:AppsFolder\<app id>` entries.
 
-use windows::Win32::Foundation::PROPERTYKEY;
+use std::sync::Once;
+use std::sync::atomic::{AtomicIsize, Ordering};
+
+use windows::Win32::Foundation::{HWND, LPARAM, PROPERTYKEY, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CLSIDFromString, CoCreateInstance, CoTaskMemFree, IPersistFile, STGM_READ};
-use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_BINARY, RegGetValueW};
+use windows::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, KEY_NOTIFY, REG_NOTIFY_CHANGE_LAST_SET, RRF_RT_REG_BINARY, RegGetValueW, RegNotifyChangeKeyValue, RegOpenKeyExW,
+};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::Win32::UI::Shell::{
@@ -11,10 +16,11 @@ use windows::Win32::UI::Shell::{
     SHCreateItemFromParsingName, SHELLEXECUTEINFOW, SHGetIDListFromObject, SHGetKnownFolderPath, SIGDN_DESKTOPABSOLUTEPARSING,
     ShellExecuteExW, ShellLink,
 };
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SW_SHOWNORMAL};
 use windows::core::{HSTRING, Interface, PWSTR, w};
 
 use super::tasks::{PinKeys, TaskWindow};
+use crate::events::WM_APP_PINS;
 use super::winwatch::PKEY_APP_USER_MODEL_ID;
 
 /// The Applications folder's parsing prefix (`shell:AppsFolder`).
@@ -154,6 +160,113 @@ pub fn import_windows_pins() -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The dock's pins once Windows' own taskbar gained some: each Windows pin
+/// not `seen` last time, and not on the dock already, goes at the end. Pins
+/// are only ever added, so one taken off the dock stays off (#30).
+pub fn merge_new_pins(dock: &[String], windows: &[String], seen: &[String], same: impl Fn(&str, &str) -> bool) -> Vec<String> {
+    let mut out = dock.to_vec();
+    for w in windows {
+        let known = seen.iter().chain(out.iter()).any(|s| same(s, w));
+        if !known {
+            out.push(w.clone());
+        }
+    }
+    out
+}
+
+/// The dock's pins once some left Windows' own taskbar: each one that was
+/// there last time (`seen`) and isn't now comes off the dock too, as when
+/// "Unpin from taskbar" is chosen in Start (#38). Pins only ever on the
+/// dock stay.
+pub fn drop_unpinned(dock: &[String], windows: &[String], seen: &[String], same: impl Fn(&str, &str) -> bool) -> Vec<String> {
+    let gone = |d: &String| seen.iter().any(|s| same(s, d)) && !windows.iter().any(|w| same(w, d));
+    dock.iter().filter(|d| !gone(d)).cloned().collect()
+}
+
+/// Which of Windows' pins (their entries, `None` where unreadable) is the
+/// same app as `entry`: the same entry, else the only one of the same app.
+/// With several (browser profiles, two shortcuts to one program) none is
+/// taken, rather than perhaps the wrong one.
+pub fn windows_pin_of(windows: &[Option<String>], entry: &str, same: impl Fn(&str, &str) -> bool) -> Option<usize> {
+    let is = |w: &Option<String>, f: &dyn Fn(&str) -> bool| w.as_deref().is_some_and(f);
+    if let Some(k) = windows.iter().position(|w| is(w, &|w| w.eq_ignore_ascii_case(entry))) {
+        return Some(k);
+    }
+    let alike: Vec<usize> = windows.iter().enumerate().filter(|(_, w)| is(w, &|w| same(w, entry))).map(|(k, _)| k).collect();
+    match alike[..] {
+        [k] => Some(k),
+        _ => None,
+    }
+}
+
+/// Takes the app off Windows' own taskbar too, so Start stops offering
+/// "Unpin from taskbar" for it (#38). It runs the shell's own unpin
+/// command on Windows' pin of that app. False when Windows has no such
+/// pin, or refused.
+pub fn unpin_from_windows(entry: &str) -> bool {
+    let Some(blob) = read_favorites() else { return false };
+    let lists = parse_favorites(&blob);
+    let entries: Vec<Option<String>> = lists.iter().map(|l| item_entry(l)).collect();
+    let Some(k) = windows_pin_of(&entries, entry, same_app) else { return false };
+    invoke_verb(lists[k], w!("taskbarunpin"))
+}
+
+/// Runs the shell command `verb` on the item an ID list names.
+fn invoke_verb(list: &[u8], verb: windows::core::PCWSTR) -> bool {
+    // A u16-aligned copy with spare zeros, so the list always ends.
+    let mut buf = vec![0u16; list.len() / 2 + 2];
+    unsafe { std::ptr::copy_nonoverlapping(list.as_ptr(), buf.as_mut_ptr().cast::<u8>(), list.len()) };
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_INVOKEIDLIST | SEE_MASK_FLAG_NO_UI,
+        lpVerb: verb,
+        lpIDList: buf.as_mut_ptr().cast(),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    unsafe { ShellExecuteExW(&mut info) }.is_ok()
+}
+
+/// Whether two pin entries open the same app, however they're written.
+pub fn same_app(a: &str, b: &str) -> bool {
+    if a.eq_ignore_ascii_case(b) {
+        return true;
+    }
+    let (x, y) = (keys_for(a), keys_for(b));
+    let eq = |p: &Option<String>, q: &Option<String>| matches!((p, q), (Some(p), Some(q)) if !p.is_empty() && p.eq_ignore_ascii_case(q));
+    eq(&x.aumid, &y.aumid) || eq(&x.exe, &y.exe)
+}
+
+/// The dock window told when Windows' pins change; 0 for none.
+static PIN_TARGET: AtomicIsize = AtomicIsize::new(0);
+static PIN_WATCH: Once = Once::new();
+
+/// Sends `WM_APP_PINS` to `hwnd` (0: to nobody) whenever Windows' own pin
+/// list changes. The watching thread starts once and lives with the app.
+pub fn watch_windows_pins(hwnd: isize) {
+    PIN_TARGET.store(hwnd, Ordering::Relaxed);
+    if hwnd == 0 {
+        return;
+    }
+    PIN_WATCH.call_once(|| {
+        std::thread::spawn(|| {
+            let mut key = HKEY::default();
+            if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, TASKBAND, Some(0), KEY_NOTIFY, &mut key) }.is_err() {
+                crate::log::debug("taskbar: can't watch Windows' pins");
+                return;
+            }
+            crate::log::debug("taskbar: watching Windows' pins");
+            // Blocks until the key's values change.
+            while unsafe { RegNotifyChangeKeyValue(key, false, REG_NOTIFY_CHANGE_LAST_SET, None, false) }.is_ok() {
+                let target = PIN_TARGET.load(Ordering::Relaxed);
+                if target != 0 {
+                    let _ = unsafe { PostMessageW(Some(HWND(target as *mut _)), WM_APP_PINS, WPARAM(0), LPARAM(0)) };
+                }
+            }
+        });
+    });
+}
+
 /// A shortcut's target program and app id.
 fn link_keys(path: &str) -> PinKeys {
     let read = || -> windows::core::Result<PinKeys> {
@@ -216,7 +329,7 @@ pub fn valid_app_id(id: &str) -> bool {
 
 /// Opens what the shell finds at `parsing` by invoking its item directly,
 /// so nothing is ever parsed as a command line.
-fn invoke_item(parsing: &str) -> bool {
+pub fn invoke_item(parsing: &str) -> bool {
     unsafe {
         let item: windows::core::Result<IShellItem> = SHCreateItemFromParsingName(&HSTRING::from(parsing), None);
         let Ok(item) = item else { return false };
@@ -240,11 +353,42 @@ pub fn launch_app(id: &str) -> bool {
     valid_app_id(id) && invoke_item(&format!("{APPS_FOLDER_SHELL}{id}"))
 }
 
+/// The version in a folder named `app-<version>`, to compare.
+fn version_of(dir: &str) -> Option<Vec<u64>> {
+    dir.to_lowercase().strip_prefix("app-")?.split('.').map(|p| p.parse().ok()).collect()
+}
+
+/// The newest `app-<version>` among a folder's `dirs`.
+pub fn newest_version(dirs: &[String]) -> Option<&str> {
+    dirs.iter().filter_map(|d| version_of(d).map(|v| (v, d))).max_by(|a, b| a.0.cmp(&b.0)).map(|(_, d)| d.as_str())
+}
+
+/// Where `exe`, in an app's version folder, is in the newest of `dirs`
+/// (its root's folders); None when `exe` isn't in a version folder.
+pub fn moved_to(exe: &str, dirs: &[String]) -> Option<String> {
+    let (rest, name) = exe.rsplit_once('\\')?;
+    let (root, dir) = rest.rsplit_once('\\')?;
+    version_of(dir)?;
+    Some(format!("{root}\\{}\\{name}", newest_version(dirs)?))
+}
+
+/// A pinned program that updated itself into a newer version folder.
+fn current_path(p: &str) -> String {
+    if std::path::Path::new(p).exists() {
+        return p.to_string();
+    }
+    let root = p.rsplitn(3, '\\').nth(2).unwrap_or_default();
+    let dirs: Vec<String> = std::fs::read_dir(root)
+        .map(|it| it.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect())
+        .unwrap_or_default();
+    moved_to(p, &dirs).filter(|n| std::path::Path::new(n).exists()).unwrap_or_else(|| p.to_string())
+}
+
 /// Opens a pin (or a new window of an app). False when it couldn't.
 pub fn launch(entry: &str) -> bool {
     let ok = match pin_target(entry) {
         PinTarget::App(id) => launch_app(&id),
-        PinTarget::Path(p) => !p.chars().any(char::is_control) && invoke_item(&p),
+        PinTarget::Path(p) => !p.chars().any(char::is_control) && invoke_item(&current_path(&p)),
     };
     if !ok {
         crate::log::debug("taskbar: an app failed to open");
@@ -264,6 +408,30 @@ pub fn entry_for_window(w: &TaskWindow) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pin_into_a_version_folder_that_is_gone_opens_the_newest_one() {
+        let dirs = ["app-1.0.9100".to_string(), "app-1.0.10".to_string(), "packages".to_string(), "app-1.0.9213".to_string()];
+        assert_eq!(newest_version(&dirs), Some("app-1.0.9213"));
+        assert_eq!(newest_version(&["packages".to_string()]), None);
+        let old = r"C:\L\Discord\app-1.0.9100\Discord.exe";
+        assert_eq!(moved_to(old, &dirs), Some(r"C:\L\Discord\app-1.0.9213\Discord.exe".to_string()));
+        // Not a version folder: nothing to look for.
+        assert_eq!(moved_to(r"C:\Tools\Discord.exe", &dirs), None);
+    }
+
+    #[test]
+    fn unpinning_finds_windows_own_pin_of_the_same_app() {
+        let windows = [Some("a.exe".to_string()), None, Some("B.EXE".to_string())];
+        let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+        assert_eq!(windows_pin_of(&windows, "b.exe", same), Some(2));
+        assert_eq!(windows_pin_of(&windows, "c.exe", same), None, "not pinned in Windows: nothing to do");
+        // Two shortcuts to one browser: only the exact one, never a guess.
+        let profiles = [Some("p1.lnk".to_string()), Some("p2.lnk".to_string())];
+        let browser = |_: &str, _: &str| true;
+        assert_eq!(windows_pin_of(&profiles, "P2.lnk", browser), Some(1));
+        assert_eq!(windows_pin_of(&profiles, "other.lnk", browser), None);
+    }
 
     #[test]
     fn favorites_blob_splits_into_item_lists_and_stops_at_the_end_mark() {
@@ -368,5 +536,49 @@ mod tests {
     fn pin_entries_name_an_app_or_a_path() {
         assert_eq!(pin_target("SHELL:AppsFolder\\Pkg!App"), PinTarget::App("Pkg!App".into()));
         assert_eq!(pin_target("E:\\x.exe"), PinTarget::Path("E:\\x.exe".into()));
+    }
+
+    fn list(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_pin_made_in_windows_since_last_time_joins_the_end_of_the_dock() {
+        let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+        let dock = list(&["a", "b"]);
+        let merged = merge_new_pins(&dock, &list(&["a", "b", "c"]), &list(&["a", "b"]), same);
+        assert_eq!(merged, list(&["a", "b", "c"]));
+    }
+
+    #[test]
+    fn a_pin_taken_off_the_dock_stays_off_while_windows_keeps_it() {
+        let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+        // "b" was seen before and the person unpinned it from the dock.
+        let merged = merge_new_pins(&list(&["a"]), &list(&["a", "b"]), &list(&["a", "b"]), same);
+        assert_eq!(merged, list(&["a"]));
+    }
+
+    #[test]
+    fn an_app_already_on_the_dock_is_not_added_twice() {
+        // Written differently, but the same app.
+        let same = |a: &str, b: &str| a.trim_start_matches("x:").eq_ignore_ascii_case(b.trim_start_matches("x:"));
+        let merged = merge_new_pins(&list(&["x:C"]), &list(&["c", "d"]), &list(&[]), same);
+        assert_eq!(merged, list(&["x:C", "d"]));
+    }
+
+    #[test]
+    fn a_pin_unpinned_in_windows_comes_off_the_dock_too() {
+        let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+        // "b" was on Windows' taskbar and was unpinned there, from Start say.
+        let kept = drop_unpinned(&list(&["a", "b", "c"]), &list(&["a"]), &list(&["a", "b"]), same);
+        // "c" was only ever on the dock: it stays.
+        assert_eq!(kept, list(&["a", "c"]));
+    }
+
+    #[test]
+    fn written_differently_an_unpinned_app_still_comes_off() {
+        let same = |a: &str, b: &str| a.trim_start_matches("x:").eq_ignore_ascii_case(b.trim_start_matches("x:"));
+        let kept = drop_unpinned(&list(&["x:B", "a"]), &list(&["a"]), &list(&["a", "b"]), same);
+        assert_eq!(kept, list(&["a"]));
     }
 }

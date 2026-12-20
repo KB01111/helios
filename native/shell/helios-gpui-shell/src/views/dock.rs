@@ -96,8 +96,8 @@ impl Motion {
         let (current, _) = self.sample(now);
         // Never sweep over unrelated icons on a jump between distant slots.
         let track = self.enabled && current.strength > 0. && x.is_some_and(|x| (current.x - x).abs() <= 2. * SLOT);
-        self.position.retarget(x.unwrap_or(current.x), TRACK_DURATION, track, now);
-        self.lift.retarget(if x.is_some() && self.enabled { 1. } else { 0. }, WAVE_DURATION, self.enabled, now);
+        self.position.spring_to(x.unwrap_or(current.x), TRACK_DURATION, track, now);
+        self.lift.spring_to(if x.is_some() && self.enabled { 1. } else { 0. }, WAVE_DURATION, self.enabled, now);
         self.target = x;
     }
 }
@@ -180,6 +180,7 @@ struct Preview {
     icon: Option<Arc<RenderImage>>,
     more: usize,
     motion: PreviewMotion,
+    bounds: Option<glide::RectSpring>,
 }
 
 impl Card {
@@ -243,6 +244,7 @@ pub struct Dock {
     preview: Option<Preview>,
     show_card: Option<Task<()>>,
     motion: Motion,
+    hop: Option<(String, Glide)>,
     /// The selected desktop's capsule, and the desktop it was last placed for.
     marker: Glide,
     marker_at: Option<usize>,
@@ -295,6 +297,7 @@ impl Dock {
 
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![
+            cx.observe_global::<crate::pixelperch::PerchGlobal>(|_, cx| cx.notify()),
             cx.observe_global::<ThemeGlobal>(|this, cx| {
                 this.dismiss(cx);
                 cx.notify();
@@ -360,6 +363,7 @@ impl Dock {
             preview: None,
             show_card: None,
             motion: Motion::new(Instant::now()),
+            hop: None,
             marker: Glide::at(0., Instant::now()),
             marker_at: None,
             peek: None,
@@ -448,13 +452,22 @@ impl Dock {
             if self.hover.is_none() {
                 self.motion.enabled = win32::animations_enabled();
             }
+            let morph = self.hover.is_some()
+                && self
+                    .preview
+                    .as_ref()
+                    .is_some_and(|p| p.motion.visible && p.cards.iter().any(|c| c.source.is_some()))
+                && self.store.read(cx).dock.get(index).is_some_and(|app| !app.windows.is_empty());
             let returning = self.preview.as_mut().is_some_and(|preview| {
                 let same_icon = preview.id == id;
-                preview.motion.retarget(same_icon, self.motion.enabled, Instant::now());
+                preview.motion.retarget(same_icon || morph, self.motion.enabled, Instant::now());
                 same_icon
             });
             self.hover = Some(Hover { id: id.to_owned(), index });
-            self.show_card = (!returning).then(|| {
+            if morph && !returning {
+                self.open_card(window, cx);
+            }
+            self.show_card = (!returning && !morph).then(|| {
                 cx.spawn_in(window, async move |dock, cx| {
                     cx.background_executor().timer(super::dock_preview::SETTLE).await;
                     let _ = dock.update_in(cx, |this, window, cx| this.open_card(window, cx));
@@ -484,13 +497,15 @@ impl Dock {
         let Some(hover) = self.hover.as_ref() else { return };
         let store = self.store.read(cx);
         let Some(app) = store.dock.get(hover.index).filter(|app| app.id() == hover.id) else { return };
+        let previous = self.preview.take().filter(|p| p.motion.visible);
         let mut preview = Preview {
+            bounds: previous.as_ref().and_then(|p| p.bounds),
             id: hover.id.clone(),
             anchor: slot,
             cards: Vec::new(),
             icon: None,
             more: 0,
-            motion: PreviewMotion::new(self.motion.enabled, Instant::now()),
+            motion: previous.map_or_else(|| PreviewMotion::new(self.motion.enabled, Instant::now()), |p| p.motion),
         };
         preview.sync_cards(app, store, window);
         self.preview = Some(preview);
@@ -525,7 +540,14 @@ impl Dock {
         let total = width * count as f32 + gap * (count - 1) as f32;
         let left = (slot.center().x - total / 2.).clamp(px(8.), (viewport.width - total - px(8.)).max(px(8.)));
         let bottom = slot.top() - px(23. - 8. * (1. - reveal));
-        let media_height = px(if count == 1 { 150. } else { 104. });
+        let now = Instant::now();
+        let target = [f32::from(left), f32::from(slot.top()), f32::from(total), if count == 1 { 150. } else { 104. }];
+        let bounds = preview.bounds.get_or_insert_with(|| glide::RectSpring::at(target, now));
+        bounds.retarget(target, glide::SNAPPY_SPRING, self.motion.enabled, now);
+        let ([x, _, span, height], morphing) = bounds.sample(now);
+        let left = px(x);
+        let width = ((px(span) - gap * (count - 1) as f32) / count as f32).max(px(14.));
+        let media_height = px(height);
         let mut retry = false;
         let cards = preview
             .cards
@@ -676,7 +698,7 @@ impl Dock {
                 )
             })
             .child(div().flex().gap(gap).children(cards));
-        if retry {
+        if retry || morphing {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
         }
         Some(
@@ -926,6 +948,20 @@ impl Render for Dock {
         let flush = layout.dock == crate::stage::Dock::Flush;
         let plank = layout.dock != crate::stage::Dock::Islands;
         let now = Instant::now();
+        if !win32::animations_enabled() {
+            self.motion.enabled = false;
+            self.motion.position.settle(now);
+            self.motion.lift = Glide::at(0., now);
+            self.hop = None;
+            self.marker.settle(now);
+            if let Some(p) = &mut self.preview {
+                p.motion.opacity.settle(now);
+            }
+        }
+        let (hop, hopping) = self.hop.as_ref().map_or((0., false), |(_, g)| g.sample(now));
+        if !hopping {
+            self.hop = None;
+        }
         let (wave, animating) = self.motion.sample(now);
         let zoom = self.motion.enabled && cx.global::<ThemeGlobal>().dock.zoom;
         let (reveal, preview_animating) =
@@ -999,7 +1035,7 @@ impl Render for Dock {
         let (desktops, marker_moving) =
             self.desktops(edge, &t, window, cx).map_or((None, false), |(row, moving)| (Some(row), moving));
         // Frames only while something moves: the magnification, the preview card or the desktop capsule.
-        if animating || preview_animating || marker_moving {
+        if hopping || animating || preview_animating || marker_moving {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
         }
 
@@ -1025,7 +1061,8 @@ impl Render for Dock {
                 let light = if !zoom { if hovered { 1. } else { 0. } } else { amount };
                 // The light follows the pointer more tightly than the artwork.
                 let intensity = light * light;
-                let lift = 5. * amount;
+                let lift =
+                    5. * amount + if self.hop.as_ref().is_some_and(|(key, _)| key == &target) { hop } else { 0. };
                 let well = (entry.focused || intensity > 0.01).then(|| {
                     let strength = if entry.focused { 0.14 } else { 0. };
                     let fill = tint.opacity(strength + intensity * 0.16);
@@ -1122,6 +1159,17 @@ impl Render for Dock {
                         }
                         this.dismiss(cx);
                         this.store.update(cx, |s, cx| s.activate_dock(activate.as_ref(), cx));
+                        if win32::animations_enabled() {
+                            let now = Instant::now();
+                            let mut hop = this
+                                .hop
+                                .take()
+                                .filter(|(k, _)| k == activate.as_ref())
+                                .map_or_else(|| Glide::at(0., now), |(_, g)| g);
+                            hop.retarget_with_velocity(0., hop.velocity(now) + 960., glide::TACTILE_PRESS, true, now);
+                            this.hop = Some((activate.to_string(), hop));
+                            cx.notify();
+                        }
                     }))
                     .on_mouse_down(
                         MouseButton::Right,
@@ -1296,7 +1344,7 @@ impl Render for Dock {
         } else {
             dock_radius(&t)
         };
-        div()
+        let slab = div()
             .id("dock-slab")
             .track_scroll(&self.slab_bounds)
             .relative()
@@ -1353,7 +1401,10 @@ impl Render for Dock {
                 move |_, cx| store.update(cx, |s, cx| s.open_settings(None, cx))
             }))
             .children(menu)
-            .children(card)
+            .children(card);
+        // Keep the cached strip at a definite size. The slab still measures
+        // its icons and owns the original hit bounds inside that strip.
+        div().size_full().flex().justify_center().when(vertical, |d| d.flex_col()).child(slab)
     }
 }
 

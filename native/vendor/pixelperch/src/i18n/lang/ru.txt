@@ -14,6 +14,7 @@ A note before events	Напоминание перед событиями
 A thin strip at the end of the dock	Тонкая полоса в конце дока
 AI	ИИ
 About this PC	О системе
+Accent colour	Цвет акцента
 Accessibility	Специальные возможности
 Activation	Активация
 Add a time, like 6pm or tomorrow	Добавьте время, например 18:00 или tomorrow
@@ -28,7 +29,6 @@ Animation speed	Скорость анимации
 Anime	Аниме
 App	Приложение
 Appearance	Внешний вид
-Apps	Приложения
 Apps listed in the Task Manager tab	Приложения на вкладке «Диспетчер задач»
 Apps on each screen	Приложения на каждом экране
 Apps, Windows settings and your files, by name	Приложения, параметры Windows и ваши файлы по имени
@@ -45,6 +45,8 @@ Bluetooth devices	Устройства Bluetooth
 Bluetooth is off	Bluetooth выключен
 Bottom	Снизу
 Brightness	Яркость
+Built-in screen	Встроенный экран
+Screen {}	Экран {}
 Brightness can't be changed on this screen	Яркость этого экрана нельзя изменить
 Busy	Занят
 CPU	ЦП
@@ -200,11 +202,11 @@ Into another format	В другой формат
 Island	Остров
 Island in the music's colour	Остров в цвет музыки
 It couldn't be put in that folder: {}	Не удалось поместить в эту папку: {}
-It couldn't be saved	Не удалось сохранить
+It couldn't be saved	Не удалось сохранить снимок экрана
 It couldn't be started: {}	Не удалось запустить: {}
 It is in {}	Расположение: {}
 It starts with Windows, for this account only.	Запускается вместе с Windows, только для этой учетной записи.
-It stays on your PC. Off in Settings, Tabs.	Остается на вашем ПК. Отключается в Параметрах, раздел «Вкладки».
+It stays on your PC. Off in Settings, Tabs.	Данные хранятся на ПК. Отключить учёт можно в разделе «Параметры › Вкладки».
 Items to keep	Сколько элементов хранить
 Its settings and history are gone too.	Его параметры и журнал тоже удалены.
 Its settings are kept for the next time.	Его параметры сохранены на будущее.
@@ -231,6 +233,7 @@ Look for updates	Искать обновления
 Looking outside…	Смотрим в окно…
 Looking…	Поиск…
 Looking… Windows may ask for your location first	Поиск… Windows может сначала запросить ваше расположение
+Lower shows more of what is behind the island and the dock	Чем ниже, тем лучше видно то, что за островом и доком
 Lyrics and colours while something plays	Текст песни и цвета во время воспроизведения
 Magnifier	Экранная лупа
 Main screen	Основной экран
@@ -284,7 +287,7 @@ No networks found	Сети не найдены
 No output device	Нет устройства вывода
 No paired devices	Нет сопряженных устройств
 No place by that name	Место с таким названием не найдено
-No screenshot	Нет снимка экрана
+No screenshot	Не удалось сделать снимок
 No sound device	Нет звукового устройства
 No wireless displays found	Беспроводные дисплеи не найдены
 None. Use the bell-off button on a notification to mute its app.	Нет. Чтобы заглушить приложение, нажмите кнопку с перечеркнутым колокольчиком в его уведомлении.
@@ -301,9 +304,9 @@ Not supported on this Windows build	Не поддерживается в это�
 Not there now	Больше нет на месте
 Notch	Вырез
 Notes	Заметки
-Nothing came out of that file	Из этого файла ничего не получилось
+Nothing came out of that file	При преобразовании не создано ни одного файла
 Nothing copied yet	Пока ничего не скопировано
-Nothing counted here yet	Здесь пока ничего не подсчитано
+Nothing counted here yet	Экранное время ещё не записано
 Nothing on this day	В этот день ничего нет
 Nothing playing	Ничего не воспроизводится
 Notification access is off	Доступ к уведомлениям выключен
@@ -317,8 +320,7 @@ Notifications: set up	Уведомления: настроены
 Ocean	Океан
 Of the words in the island, the dock and Settings	Текста на острове, в доке и в параметрах
 Off	Откл.
-Off: hidden only while the dock is on; with the dock off the icon stays, for Settings and Quit	Выкл.: скрыт только при включённом доке; при выключенном доке значок остаётся для настроек и выхода
-Off: nothing is counted. It never leaves your PC.	Откл.: ничего не подсчитывается. Данные не покидают ваш ПК.
+Off: nothing is counted. It never leaves your PC.	Если отключить вкладку, учёт экранного времени остановится. Данные останутся на ПК.
 Office couldn't be started	Не удалось запустить Office
 Office couldn't convert that file	Office не удалось преобразовать этот файл
 Office took too long	Office слишком долго не отвечал
@@ -327,8 +329,10 @@ On GitHub, every 10 minutes; they are installed when you say so	На GitHub, к�
 On the island, 10 minutes before each one starts	На острове, за 10 минут до начала каждого
 On the left, under “Settings for my calendars”, pick a calendar.	Слева в разделе «Настройки моих календарей» выберите календарь.
 One moment	Минутку
+Only icons on the buttons	Только значки на кнопках
 Only read: PixelPerch never changes your calendar.	Только чтение: PixelPerch никогда не изменяет ваш календарь.
 Only that screen's	Только этого экрана
+Opacity	Непрозрачность
 Open	Открыть
 Open Google Calendar's settings with the button below.	Откройте настройки Google Календаря кнопкой ниже.
 Open Outlook's shared calendar settings with the button below.	Откройте параметры общих календарей Outlook кнопкой ниже.
@@ -381,7 +385,6 @@ Quick Controls	Быстрое управление
 Quit	Выход
 RAM	ОЗУ
 Rain	Дождь
-Ready to paste; each one is kept in the data folder too	Можно вставлять; каждый также сохраняется в папке данных
 Recent	Недавние
 Recovery	Восстановление
 Reminder	Напоминание
@@ -426,7 +429,7 @@ Show notch	Показать вырез
 Show notifications	Показывать уведомления
 Show tray icon	Показывать значок в трее
 Showers	Ливни
-Shows when it's muted or in use; a click opens its settings	Показывает, когда он выключен или используется; щелчок открывает параметры
+Shows when it's muted or in use; a click opens its settings	Виден, когда микрофон отключён или занят. Щелчок открывает параметры микрофона
 Shrink to a thin line so it never covers tabs	Сжимать в тонкую линию, чтобы не закрывать вкладки
 Side	Сторона
 Sign-in options	Варианты входа
@@ -474,7 +477,7 @@ That link gives a web page, not a calendar: copy the secret (iCal) address.	Эт
 That picture couldn't be written	Не удалось записать изображение
 That time is over	Это время уже прошло
 The dock sits in the middle of this edge	Док располагается посередине этого края
-The last ones show here	Здесь показываются последние
+The last ones show here	Здесь появятся последние снимки экрана
 The link didn't answer: check the internet connection, or copy it again.	Ссылка не отвечает: проверьте подключение к Интернету или скопируйте ее снова.
 The notch already shows the time when nothing is playing	Вырез и так показывает время, когда ничего не играет
 The picture service didn't answer	Сервис изображений не ответил
@@ -486,12 +489,13 @@ The window couldn't be opened.	Не удалось открыть окно.
 Theme	Тема
 Theme, shape and size of the island	Тема, форма и размер острова
 Themes	Темы
+Themes without an accent of their own use it, and follow when it changes	Темы без собственного акцента используют его и следуют за ним при смене
 Then go to another folder or app and drag them out again	Затем перейдите в другую папку или приложение и перетащите их туда
 There is no room for the pictures	Недостаточно места для изображений
-There is no room to work in	Недостаточно места для работы
+There is no room to work in	Не удалось создать временную папку
 There is no update	Обновлений нет
 There is no wallpaper of your own to go back to	Нет ваших собственных обоев, чтобы вернуться к ним
-These never pop up	Эти никогда не всплывают
+These never pop up	Уведомления этих приложений не всплывают на острове
 Thin line	Тонкая линия
 Thin line thickness	Толщина тонкой линии
 This file can't be made into that format	Этот файл нельзя преобразовать в этот формат
@@ -524,6 +528,7 @@ Turn on the color filter shortcut in Settings once	Один раз включи�
 Type your town to see it here	Введите свой город, чтобы видеть погоду здесь
 Typing	Ввод
 Under “Publish a calendar”, pick a calendar and “Can view all details”, then Publish.	В разделе «Опубликовать календарь» выберите календарь и «Может просматривать все сведения», затем нажмите «Опубликовать».
+Under the record: the apps' icons, without their names	Под пластинкой: значки приложений, без их названий
 Unknown title	Без названия
 Unpin from taskbar	Открепить от панели задач
 Unread badges	Значки непрочитанного
@@ -563,6 +568,7 @@ Widgets	Виджеты
 Windows	Windows
 Windows Security	Безопасность Windows
 Windows Update	Центр обновления Windows
+Windows accent colour	Акцентный цвет Windows
 Windows asks for your permission once	Windows запросит разрешение один раз
 Windows asks once; PixelPerch then restarts	Windows спросит один раз, затем PixelPerch перезапустится
 Windows behind don't show through; music colours still do	Окна позади не просвечивают, а цвета музыки — да
@@ -633,6 +639,8 @@ Open network	Открытая сеть
 Clear sky	Ясно
 Thin line while music plays	Тонкая линия во время музыки
 The closed island stays a thin line; hover it to see the music	Закрытый остров остаётся тонкой линией; наведите указатель, чтобы увидеть музыку
+Song title on the closed island	Название песни на закрытом острове
+Wider while music plays, with the title and artist beside the cover	Шире, пока играет музыка: название и исполнитель рядом с обложкой
 Windows go under the dock	Окна заходят под док
 With Auto-hide off: maximised windows fill the screen	При выключенном автоскрытии: развернутые окна занимают весь экран
 Line on Show desktop	Линия на «Показать рабочий стол»
@@ -640,3 +648,75 @@ Without it, the strip lights up only under the pointer	Без неё полос�
 Volume with the wheel	Громкость колёсиком
 Scroll over the dock to turn the volume	Прокрутите над доком, чтобы изменить громкость
 End task	Снять задачу
+Keyboard language	Язык клавиатуры
+Shown when you have more than one; a click switches	Виден при нескольких языках ввода. Щелчок меняет язык
+Start button	Кнопка «Пуск»
+The Windows logo in your accent colour, or in Windows' blue	Логотип Windows в цвете акцента или в синем цвете Windows
+Windows blue	Синий Windows
+Keep room for the island	Оставлять место для острова
+Maximised and snapped windows stop below it	Развёрнутые и прикреплённые окна начинаются под ним
+Volume per app	Громкость приложений
+No app is playing sound	Ни одно приложение не воспроизводит звук
+Length	Длина
+Fitted to its apps, or along the whole edge like Windows' taskbar	По размеру приложений или вдоль всего края, как панель задач Windows
+Fit	По размеру
+Full width	Во всю ширину
+Full over maximised windows	Во всю ширину над развёрнутыми окнами
+Network on the dock	Сеть в доке
+Wi-Fi or cable; a click shows how fast it is	Wi-Fi или кабель. Щёлкните, чтобы увидеть скорость сети
+Network speed always shown	Всегда показывать скорость сети
+Down and up beside the icon, every second	Загрузка и отдача рядом со значком, каждую секунду
+Sound on the dock	Звук в доке
+Its level; a click opens the volume, the wheel over it turns it	Показывает громкость; щелчок открывает её, колёсико над значком меняет
+Quick settings	Быстрые настройки
+Wired	Кабель
+Not connected	Нет подключения
+Mono	Серый
+Quick settings button	Кнопка быстрых настроек
+Never	Никогда
+Add a reminder, e.g. Meeting 15:30	Добавьте напоминание, например: Встреча 15:30
+Volume, Wi-Fi and more in one click	Громкость, Wi-Fi и другое в один щелчок
+Desktop PCs only	Только настольные ПК
+Find an app	Найти приложение
+No app matches	Нет подходящих приложений
+Apps not kept	Исключённые приложения
+Their copies stay out of the history	Содержимое, скопированное из этих приложений, не попадает в журнал.
+None. Use the button on a clipboard item to skip its app.	Нет. Чтобы исключить приложение, нажмите кнопку у скопированного из него элемента буфера обмена.
+Ready to paste; each one is saved in your Screenshots folder too	Готовы для вставки; каждый также сохраняется в папке «Снимки экрана»
+Without it, right-click the island for Settings and Quit	Без него щёлкните остров правой кнопкой для настроек и выхода
+AI apps on this PC, a website, or any program	ИИ-приложения на этом ПК, сайт или любая программа
+Add a task, e.g. Pay rent friday	Добавьте задачу, например: Оплатить аренду 18:00
+Add your own	Добавить свои
+Apps show up here once they play something.	Приложения появятся здесь, когда что-то воспроизведут.
+Assistants	Ассистенты
+Automatic	Автоматически
+Click one to show or hide it in the AI tab	Нажмите на ассистента, чтобы показать или скрыть его на вкладке ИИ
+Click to add	Нажмите, чтобы добавить
+It is in the AI tab already.	Этот ассистент уже на вкладке ИИ.
+Looking for apps on this PC…	Поиск приложений на этом ПК…
+No AI apps found on this PC.	ИИ-приложения на этом ПК не найдены.
+Nothing to do	Задач нет
+Or copy a website's link or a program's path, then press Paste link.	Или скопируйте ссылку на сайт или путь к программе и нажмите «Вставить ссылку».
+Player to follow	Предпочитаемый плеер
+The AI tab is full: hide one to add another.	Вкладка ИИ заполнена. Чтобы добавить ассистента, скройте другого.
+The clipboard has no link or program path.	В буфере обмена нет ссылки или пути к программе.
+The one playing	Активный плеер
+Website	Сайт
+When several apps have music, the island shows this one	Если музыку воспроизводят несколько приложений, на острове виден выбранный плеер
+Which assistants the AI tab shows	Какие ассистенты показывает вкладка ИИ
+Pop up when Windows' banners are off	Показывать уведомления и без баннеров Windows
+Turn off an app's banners in Windows to see it only here	Отключите баннеры приложения в Windows, чтобы видеть уведомления только на острове
+Support PixelPerch	Поддержать PixelPerch
+Start on the dock	«Пуск» на доке
+Off: the Windows key still opens Start	Выкл.: клавиша Windows по-прежнему открывает «Пуск»
+Todo	Задачи
+{} done	Выполнено: {}
+Clock while music plays	Часы во время музыки
+On the closed island, between the cover and the bars	На закрытом острове, между обложкой и полосками
+Disconnected	Отключено
+When a network connects or disconnects	Когда сеть подключается или отключается
+Bluetooth devices disconnecting	Отключение устройств Bluetooth
+Frequent	Частые
+Pinned	Закреплённые
+Tray icons	Значки в трее
+Hidden	Скрыт

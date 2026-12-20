@@ -15,6 +15,7 @@ pub enum PanelId {
     Music,
     Ai,
     Calendar,
+    Todo,
     Notes,
     Widgets,
     Wallpapers,
@@ -34,6 +35,7 @@ impl PanelId {
             PanelId::Music => "music",
             PanelId::Ai => "ai",
             PanelId::Calendar => "calendar",
+            PanelId::Todo => "todo",
             PanelId::Notes => "notes",
             PanelId::Widgets => "widgets",
             PanelId::Wallpapers => "wallpapers",
@@ -53,6 +55,7 @@ impl PanelId {
             "music" => Some(PanelId::Music),
             "ai" => Some(PanelId::Ai),
             "calendar" => Some(PanelId::Calendar),
+            "todo" => Some(PanelId::Todo),
             "notes" => Some(PanelId::Notes),
             "widgets" => Some(PanelId::Widgets),
             "wallpapers" => Some(PanelId::Wallpapers),
@@ -74,6 +77,7 @@ impl PanelId {
             PanelId::Music => k!("Music"),
             PanelId::Ai => k!("AI"),
             PanelId::Calendar => k!("Calendar"),
+            PanelId::Todo => k!("Todo"),
             PanelId::Notes => k!("Notes"),
             PanelId::Widgets => k!("Widgets"),
             PanelId::Wallpapers => k!("Wallpapers"),
@@ -94,6 +98,7 @@ impl PanelId {
             PanelId::Music => '\u{E8D6}',
             PanelId::Ai => '\u{E99A}',
             PanelId::Calendar => '\u{E787}',
+            PanelId::Todo => '\u{E73A}',
             PanelId::Notes => '\u{E70B}',
             PanelId::Widgets => '\u{ECA5}',
             PanelId::Wallpapers => '\u{E91B}',
@@ -144,10 +149,12 @@ pub struct Ctx<'a> {
 }
 
 /// A small live indicator shown on the collapsed strip (music playing, unread dot).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct StripIndicator {
     pub glyph: char,
     pub color: Rgba,
+    /// A small count in the accent colour, drawn in place of the glyph (#73).
+    pub badge: Option<String>,
 }
 
 /// One tab of the expanded island. Bool returns mean "needs redraw".
@@ -180,12 +187,26 @@ pub trait Panel {
         false
     }
     fn on_press_move(&mut self, _x: f32, _y: f32) {}
+    /// The press `on_press` took is over: let go (`let_go`), or lost to
+    /// another window. True: draw again.
+    fn on_press_end(&mut self, _let_go: bool, _ctx: &mut Ctx) -> bool {
+        false
+    }
     /// Where the pointer is (before a wheel turn).
     fn on_hover(&mut self, _x: f32, _y: f32) {}
     /// In use though the pointer is elsewhere: the island stays open.
     fn holds_open(&self) -> bool {
         false
     }
+    /// The wheel scrolls smoothly here (a list or strip with a pixel offset
+    /// that `on_wheel` may be given in small steps). Such a panel also
+    /// reports its extent while drawing (`ui::scroll::report`) and takes
+    /// `set_scroll` from the scrollbar.
+    fn smooth_wheel(&self) -> bool {
+        false
+    }
+    /// The scrollbar was dragged: the offset it asks for.
+    fn set_scroll(&mut self, _offset: f32) {}
     /// Mouse wheel over the open panel (120 per notch, positive = away).
     fn on_wheel(&mut self, _delta: i32) -> bool {
         false
@@ -211,6 +232,9 @@ pub struct Live {
     pub art: Option<windows::Win32::Graphics::Direct2D::ID2D1Bitmap1>,
     pub color: crate::config::Rgba,
     pub playing: bool,
+    /// The song and who sings it, for the wider closed island.
+    pub title: String,
+    pub artist: String,
 }
 
 #[cfg(test)]

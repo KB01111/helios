@@ -162,8 +162,9 @@ GPUI is the way in to what you do every day; only deep settings start the WinUI 
   The transparent gap below the icons keeps the dock open as the pointer crosses it.
 - **Switching workspaces** (`glide.rs`, `views/dock.rs`, `views/apps.rs`). The tiles and the dock's label change at
   once; focus and content never wait for motion. The selected desktop's capsule glides to its new dot and the grid
-  slides 12 px in from the side it moved toward, with a critically damped spring bounded to 160 ms. A switch during
-  the motion continues from where it is (`Glide::retarget`, `Glide::kick`), so quick switches back and forth never
+  slides 20 px in the direction of travel with a 205 ms critical spring. The optional precision touchpad
+  listener hands horizontal displacement and release velocity to the grid. The dock uses a 160 ms spring.
+  A second switch redirects the current motion so quick switches back and forth never
   queue. With Animation effects off the state changes in place. The dots keep fixed 24 px targets and the label a
   fixed width, so hovering or focusing a dot (which names it there) never moves the dock. The selected desktop is a
   wider capsule with its name in semibold, readable without color. In the row, only the selected dot is a Tab stop;

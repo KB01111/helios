@@ -124,6 +124,22 @@ pub(super) struct Live {
 }
 
 impl Live {
+    pub(super) fn drift(&mut self, step: i8) -> bool {
+        if self.baked.is_none() || !crate::win32::animations_enabled() {
+            return false;
+        }
+        let now = Instant::now();
+        let x = &mut self.motion.get_or_insert([Glide::at(0., now); 2])[0];
+        x.retarget_with_velocity(
+            self.target[0],
+            x.velocity(now) + f32::from(step) * 22.,
+            crate::glide::SPATIAL_SPRING,
+            true,
+            now,
+        );
+        true
+    }
+
     fn schedule(&mut self, window: &mut Window, cx: &mut Context<Wallpaper>) {
         if !self.scheduled {
             self.scheduled = true;
@@ -259,6 +275,11 @@ impl Live {
             );
         }
         let now = Instant::now();
+        if (self.motion.is_some() || self.meteor.is_some()) && !crate::win32::animations_enabled() {
+            self.motion = None;
+            self.meteor = None;
+            self.target = [0.; 2];
+        }
         let [(x, mx), (y, my)] = self.motion.map(|axes| axes.map(|axis| axis.sample(now))).unwrap_or([(0., false); 2]);
         let meteor_t = self
             .meteor
@@ -282,7 +303,7 @@ impl Live {
         let layers = baked.layers.iter().zip(scene.depths()).map(|(layer, depth)| {
             img(ImageSource::Render(layer.clone()))
                 .absolute()
-                .left(snap(w * x * depth - (ew - w) / 2.))
+                .left(snap(w * x.clamp(-1., 1.) * depth - (ew - w) / 2.))
                 .top(snap(h * y * depth - (eh - h) / 2.))
                 .w(px(ew))
                 .h(px(eh))

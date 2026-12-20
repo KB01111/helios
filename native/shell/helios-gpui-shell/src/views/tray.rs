@@ -10,10 +10,9 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Animation, AnimationExt, AppContext, Bounds, Context, ElementId, Entity, FocusHandle, ImageSource,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point, Render, RenderImage, Role,
-    StatefulInteractiveElement, Styled, Subscription, Window, WindowBackgroundAppearance, WindowBounds, WindowKind,
-    WindowOptions, div, ease_out_quint, img, px, size,
+    AppContext, Bounds, Context, ElementId, Entity, FocusHandle, ImageSource, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Pixels, Point, Render, RenderImage, Role, StatefulInteractiveElement, Styled,
+    Subscription, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, img, px, size,
 };
 
 use super::widgets::tooltip;
@@ -313,6 +312,7 @@ impl Render for TrayIsland {
 
 // The desktop stays pinned below apps. Only this small window enters the topmost band.
 struct TrayPanel {
+    motion: crate::glide::Glide,
     owner: Entity<TrayIsland>,
     opened: u64,
     focus: FocusHandle,
@@ -379,7 +379,13 @@ fn open_panel(
                     }
                 }),
             ];
-            TrayPanel { owner, opened, focus, _subscriptions: subscriptions }
+            TrayPanel {
+                motion: crate::glide::Glide::at(0., Instant::now()),
+                owner,
+                opened,
+                focus,
+                _subscriptions: subscriptions,
+            }
         })
     })?;
     Ok(())
@@ -392,6 +398,12 @@ impl Render for TrayPanel {
         if island.overflow.is_none() || island.opened != self.opened {
             window.remove_window();
             return div().into_any_element();
+        }
+        let now = Instant::now();
+        self.motion.retarget(1., Duration::from_millis(115), crate::win32::animations_enabled(), now);
+        let (p, moving) = self.motion.sample(now);
+        if moving {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
         }
         let store = island.store.read(cx);
         let (bar, mut overflow) = tray::split(&store.tray);
@@ -459,12 +471,8 @@ impl Render for TrayPanel {
                     })
                     .child("Choose which icons show on the bar…"),
             )
-            .with_animation(
-                ElementId::NamedInteger("tray-overflow-enter".into(), self.opened),
-                Animation::new(Duration::from_millis(if crate::win32::animations_enabled() { 160 } else { 1 }))
-                    .with_easing(ease_out_quint()),
-                |panel, delta| panel.opacity(delta).mt(px(-6. * (1. - delta))),
-            )
+            .opacity(if t.color.glass_elevated.alpha() < 1. { p } else { 1. })
+            .mt(px(-8. * (1. - p)))
             .into_any_element()
     }
 }

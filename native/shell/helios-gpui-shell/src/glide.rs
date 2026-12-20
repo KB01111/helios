@@ -12,9 +12,28 @@
 use std::time::{Duration, Instant};
 
 /// The workspace marker and content slide: inside the 140–180 ms range for a directed hint.
-pub const WORKSPACE: Duration = Duration::from_millis(160);
+pub const SNAPPY_SPRING: Duration = Duration::from_millis(160);
+pub const SPATIAL_SPRING: Duration = Duration::from_millis(205);
+pub const TACTILE_PRESS: Duration = Duration::from_millis(100);
+pub const WORKSPACE: Duration = SNAPPY_SPRING;
+
+/// All channels use one clock, gate and resting representation.
+pub type SpringChannel = Channel<true>;
+pub type EaseChannel = Channel<false>;
+/// Existing mixed-curve callers opt into a spring with `spring_to`.
+pub type Glide = EaseChannel;
+pub type RectSpring = GlideRect;
+
+pub fn stagger(index: usize, count: usize) -> Duration {
+    let last = count.saturating_sub(1);
+    Duration::from_millis((index.min(last) * 4).min(24 * index.min(last) / last.max(1)) as u64)
+}
+pub fn exit_duration(enter: Duration) -> Duration {
+    enter.mul_f32(0.75)
+}
+
 /// How far the desktop's content travels when a workspace changes, in logical pixels.
-pub const WORKSPACE_SHIFT: f32 = 12.;
+pub const WORKSPACE_SHIFT: f32 = 20.;
 
 /// Cubic deceleration for tracking and a critically damped spring for settling.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -26,18 +45,19 @@ enum Curve {
 const EPSILON: f32 = 0.001;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Glide {
+pub struct Channel<const SPRING: bool> {
     from: f32,
     to: f32,
     started: Instant,
     duration: Duration,
+    velocity: f32,
     curve: Curve,
 }
 
-impl Glide {
+impl<const SPRING: bool> Channel<SPRING> {
     /// A value at rest.
     pub fn at(value: f32, now: Instant) -> Self {
-        Self { from: value, to: value, started: now, duration: Duration::ZERO, curve: Curve::Decelerate }
+        Self { from: value, to: value, started: now, duration: Duration::ZERO, velocity: 0., curve: Curve::Decelerate }
     }
 
     #[cfg(test)]
@@ -47,26 +67,66 @@ impl Glide {
 
     /// The value at `now`, and whether it is still moving (the caller should draw another frame).
     pub fn sample(&self, now: Instant) -> (f32, bool) {
-        if self.from == self.to || self.duration.is_zero() {
-            return (self.to, false);
+        let (position, _, active) = self.state(now);
+        (position, active)
+    }
+
+    pub fn settle(&mut self, now: Instant) {
+        *self = Self::at(self.to, now);
+    }
+
+    pub fn velocity(&self, now: Instant) -> f32 {
+        self.state(now).1
+    }
+
+    pub fn is_active(&self, now: Instant) -> bool {
+        self.state(now).2
+    }
+
+    /// Critical damping, unit mass. Velocity is in logical units per second.
+    /// Solve from the original conditions, independent of display cadence.
+    fn state(&self, now: Instant) -> (f32, f32, bool) {
+        let elapsed = now.saturating_duration_since(self.started).as_secs_f32();
+        let duration = self.duration.as_secs_f32();
+        if duration == 0. || (self.from == self.to && self.velocity == 0.) {
+            return (self.to, 0., false);
         }
-        let progress = now.saturating_duration_since(self.started).as_secs_f32() / self.duration.as_secs_f32();
-        if progress >= 1. {
-            return (self.to, false);
-        }
-        let eased = if self.curve == Curve::Spring {
-            let t = 10. * progress;
-            1. - (1. + t) * (-t).exp()
-        } else {
-            1. - (1. - progress).powi(3)
+        let delta = self.from - self.to;
+        let (offset, velocity) = match self.curve {
+            Curve::Spring => {
+                let omega = 10. / duration;
+                let b = self.velocity + omega * delta;
+                let decay = (-omega * elapsed).exp();
+                ((delta + b * elapsed) * decay, (self.velocity - omega * b * elapsed) * decay)
+            }
+            Curve::Decelerate => {
+                let left = (1. - elapsed / duration).max(0.);
+                (delta * left.powi(3), -3. * delta * left * left / duration)
+            }
         };
-        let value = self.from + (self.to - self.from) * eased;
-        if (value - self.to).abs() <= EPSILON { (self.to, false) } else { (value, true) }
+        // Relative tolerances keep large distances and tiny normalized channels on the same clock.
+        let scale = delta.abs().max(1.);
+        // Keep the velocity tolerance relative to travel, but never snap
+        // more than a quarter of a logical pixel even on a multi-monitor move.
+        if offset.abs() <= (EPSILON * scale).min(0.25) && velocity.abs() <= 0.06 * scale {
+            (self.to, 0., false)
+        } else {
+            (if elapsed == 0. { self.from } else { self.to + offset }, velocity, true)
+        }
+    }
+
+    pub fn retarget_with_velocity(&mut self, to: f32, velocity: f32, duration: Duration, animate: bool, now: Instant) {
+        let from = self.sample(now).0;
+        *self = if animate && !duration.is_zero() {
+            Self { from, to, started: now, duration, velocity, curve: Curve::Spring }
+        } else {
+            Self::at(to, now)
+        };
     }
 
     /// Moves toward `to` from wherever the value is now. `animate` false (Animation effects off) jumps there.
     pub fn retarget(&mut self, to: f32, duration: Duration, animate: bool, now: Instant) {
-        self.move_to(to, duration, animate, now, Curve::Decelerate);
+        self.move_to(to, duration, animate, now, if SPRING { Curve::Spring } else { Curve::Decelerate });
     }
 
     pub fn spring_to(&mut self, to: f32, duration: Duration, animate: bool, now: Instant) {
@@ -81,8 +141,15 @@ impl Glide {
         if to == self.to {
             return;
         }
-        let (current, _) = self.sample(now);
-        *self = Self { from: current, to, started: now, duration, curve };
+        let (from, velocity, _) = self.state(now);
+        *self = Self {
+            from,
+            to,
+            started: now,
+            duration,
+            curve,
+            velocity: if curve == Curve::Spring { velocity } else { 0. },
+        };
     }
 
     /// Pushes the value by `by` (kept within `±limit`) and lets it settle back to `rest`: the desktop's directed
@@ -95,7 +162,7 @@ impl Glide {
         }
         let (current, _) = self.sample(now);
         let from = (current + by).clamp(rest - limit, rest + limit);
-        *self = Self { from, to: rest, started: now, duration, curve: Curve::Spring };
+        *self = Self { from, to: rest, started: now, duration, velocity: self.state(now).1, curve: Curve::Spring };
     }
 }
 
@@ -115,6 +182,12 @@ impl GlideRect {
         self.edges.map(|edge| edge.target())
     }
 
+    pub fn settle(&mut self, now: Instant) {
+        for edge in &mut self.edges {
+            edge.settle(now);
+        }
+    }
+
     pub fn sample(&self, now: Instant) -> ([f32; 4], bool) {
         let mut moving = false;
         let rect = self.edges.map(|edge| {
@@ -127,7 +200,7 @@ impl GlideRect {
 
     pub fn retarget(&mut self, rect: [f32; 4], duration: Duration, animate: bool, now: Instant) {
         for (edge, value) in self.edges.iter_mut().zip(rect) {
-            edge.retarget(value, duration, animate, now);
+            edge.spring_to(value, duration, animate, now);
         }
     }
 }
@@ -137,6 +210,31 @@ mod tests {
     use super::*;
 
     const MS: fn(u64) -> Duration = Duration::from_millis;
+
+    #[test]
+    fn spring_cadence_does_not_change_position_or_restart_a_settled_channel() {
+        let start = Instant::now();
+        for hz in [60, 90, 120, 144, 165, 240] {
+            for duration in [SNAPPY_SPRING, SPATIAL_SPRING, TACTILE_PRESS] {
+                let mut g = SpringChannel::at(0., start);
+                g.retarget(3000., duration, true, start);
+                let mut previous = 0.;
+                for frame in 0..=hz / 2 {
+                    let t = start + Duration::from_secs_f64(frame as f64 / hz as f64);
+                    let (x, moving) = g.sample(t);
+                    assert!((previous..=3000.).contains(&x));
+                    if !moving {
+                        assert_eq!(x, 3000.);
+                    }
+                    previous = x;
+                }
+                assert_eq!(previous, 3000.);
+                assert!(!g.is_active(start + MS(500)));
+                g.retarget(10., duration, false, start);
+                assert_eq!(g.sample(start), (10., false));
+            }
+        }
+    }
 
     #[test]
     fn tiny_moves_settle_without_a_frame() {
@@ -242,5 +340,42 @@ mod tests {
         assert_eq!(half[1], 0., "an edge that does not move stays put");
         assert_eq!(rect.sample(now + WORKSPACE), ([200., 0., 100., 50.], false));
         assert_eq!(rect.target(), [200., 0., 100., 50.]);
+    }
+
+    #[test]
+    fn reversals_keep_momentum_and_quick_tabs_land() {
+        let mut now = Instant::now();
+        let mut g = SpringChannel::at(0., now);
+        for index in [1, 2, 3, 2, 4, 0, 1, 5, 4] {
+            let before = g.state(now);
+            g.retarget(index as f32, SNAPPY_SPRING, true, now);
+            let after = g.state(now);
+            assert_eq!((after.0, after.1), (before.0, before.1));
+            now += MS(22);
+        }
+        assert_eq!(g.sample(now + MS(250)), (4., false));
+    }
+
+    #[test]
+    fn presets_sleep_and_disabled_handoffs_snap() {
+        let now = Instant::now();
+        for duration in [SNAPPY_SPRING, SPATIAL_SPRING, TACTILE_PRESS, exit_duration(MS(120))] {
+            let mut g = EaseChannel::at(0., now);
+            g.retarget(1., duration, true, now);
+            let mut previous = 0.;
+            for ms in 0..300 {
+                let v = g.sample(now + MS(ms)).0;
+                assert!((previous..=1.).contains(&v));
+                previous = v;
+            }
+            assert!(!g.is_active(now + MS(300)));
+            g.retarget_with_velocity(20., -1500., duration, true, now);
+            assert_eq!(g.state(now).1, -1500.);
+            assert_eq!(g.sample(now + MS(400)), (20., false));
+            g.retarget_with_velocity(0., 100., duration, false, now);
+            assert_eq!(g.sample(now), (0., false));
+        }
+        assert_eq!(stagger(999, 1000), MS(24));
+        assert_eq!(stagger(0, 0), Duration::ZERO);
     }
 }

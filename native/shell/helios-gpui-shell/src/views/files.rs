@@ -36,6 +36,7 @@ impl HomeView {
         if self.files.take().is_none() {
             return;
         }
+        self.reveal_desktop(cx);
         let target = if self.store.read(cx).show_grid() {
             self.grid.read(cx).focus_handle(cx)
         } else {
@@ -116,6 +117,7 @@ impl Browser {
 }
 
 pub(super) struct Files {
+    page: super::PageMotion,
     store: Entity<Store>,
     home: gpui::WeakEntity<HomeView>,
     focus: FocusHandle,
@@ -131,6 +133,7 @@ pub(super) struct Files {
 impl Files {
     fn new(store: Entity<Store>, home: gpui::WeakEntity<HomeView>, cx: &mut Context<Self>) -> Self {
         let mut files = Self {
+            page: super::PageMotion::new(0),
             store,
             home,
             focus: cx.focus_handle().tab_stop(true),
@@ -142,6 +145,7 @@ impl Files {
             load: None,
             menu: None,
         };
+        files.page.enter(12.);
         files.refresh(cx);
         files
     }
@@ -182,6 +186,7 @@ impl Files {
     }
 
     fn navigate(&mut self, destination: Option<Location>, window: &mut Window, cx: &mut Context<Self>) {
+        self.page.enter(if destination.is_some() { 12. } else { -12. });
         self.browser.navigate(destination);
         window.focus(&self.focus, cx);
         self.refresh(cx);
@@ -277,6 +282,7 @@ impl Render for Files {
         let t = theme(cx);
         let ring = hsla(t.color.accent_bright);
         let body = hsla(t.color.text_body);
+        let (lift, opacity) = self.page.sample(window, cx);
         let browser = &self.browser;
         let button = |label: &'static str| {
             chip(&t)
@@ -383,6 +389,10 @@ impl Render for Files {
             });
         div()
             .id("desktop-browser")
+            .relative()
+            .top(px(lift))
+            .opacity(opacity)
+            .when(lift.abs() > 0., |s| s.w(gpui::relative(1. - 0.015 * (lift.abs() / 12.).min(1.))).mx_auto())
             .size_full()
             .flex()
             .flex_col()

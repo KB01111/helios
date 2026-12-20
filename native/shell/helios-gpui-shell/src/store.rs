@@ -29,6 +29,7 @@ use crate::win32::{self, AppEntry, TaskWindow};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoreEvent {
+    WorkspaceDrag,
     Mode,
     Windowed,
     Switcher,
@@ -196,6 +197,7 @@ pub struct Store {
     pub workspaces: Vec<SharedWorkspace>,
     /// The direction of the last workspace switch in the dock's order: -1 to the left, 1 to the right.
     pub workspace_step: i8,
+    pub workspace_drag: (f32, Option<f32>),
     workspace_request: u64,
     project_read: u64,
     shared_projects_loaded: bool,
@@ -458,6 +460,7 @@ impl Store {
             projects: Vec::new(),
             workspaces: Vec::new(),
             workspace_step: 0,
+            workspace_drag: (0., None),
             workspace_request: 0,
             project_read: 0,
             shared_projects_loaded: false,

@@ -35,6 +35,7 @@ mod render;
 mod screentime;
 mod search;
 mod taskmgr;
+mod todo;
 mod tools;
 mod ui;
 mod update;
@@ -103,7 +104,9 @@ fn run() -> Result<()> {
         }
 
         // A run that ended without restoring Windows' taskbar left a marker.
-        if !helios::HELIOS {
+        // With the dock on, it takes over the taskbar as it is, still hidden.
+        let (cfg, cfg_err) = app::load_startup_config();
+        if !helios::HELIOS && !taskbar::takes_over(&cfg.taskbar) {
             taskbar::explorer::recover_at_startup();
         }
         store::come_back_after_updates();
@@ -111,7 +114,6 @@ fn run() -> Result<()> {
 
         let hwnd = window::overlay::create()?;
         let (tx, rx) = events::EventSender::new(hwnd);
-        let (cfg, cfg_err) = app::load_startup_config();
         if let Some(e) = cfg_err {
             log::debug(&e.to_string());
         }

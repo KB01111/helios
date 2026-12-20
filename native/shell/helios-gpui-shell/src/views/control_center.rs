@@ -16,10 +16,9 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AccessibleAction, Anchor as Corner, Animation, AnimationExt, Context, ElementId, Entity, FocusHandle, FontWeight,
-    ImageSource, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, Orientation, ParentElement, Role,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Toggled, Window, anchored, deferred, div,
-    ease_out_quint, img, point, px,
+    AccessibleAction, Anchor as Corner, Context, ElementId, Entity, FocusHandle, FontWeight, ImageSource,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, Orientation, ParentElement, Role, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Toggled, Window, anchored, deferred, div, img, point, px,
 };
 
 use super::widgets::tooltip;
@@ -368,8 +367,6 @@ pub struct ControlCenter {
     vpns: Vec<String>,
     /// The network being joined, until the list says it is connected.
     joining: Option<String>,
-    /// Counts openings, so each one plays the entrance once.
-    opened: u64,
     /// One focus handle per [`Slot`].
     handles: Vec<FocusHandle>,
     /// Where focus was before the panel opened; Escape puts it back.
@@ -491,7 +488,6 @@ impl ControlCenter {
             wifi_name: None,
             vpns: Vec::new(),
             joining: None,
-            opened: 0,
             handles: (0..SLOTS).map(|_| cx.focus_handle()).collect(),
             previous_focus: None,
             focus_target: None,
@@ -637,16 +633,14 @@ impl ControlCenter {
     /// The one place the open state changes, so the store (and with it the volume OSD) always knows.
     fn set_open(&mut self, open: bool, cx: &mut Context<Self>) {
         self.open = open;
-        if open {
-            self.opened += 1;
-            if !self.audio_writes.active
-                && let Some(change) = self.store.read(cx).last_volume
-            {
-                let audio = Some(Audio { volume: change.volume, muted: change.muted });
-                self.audio = audio;
-                self.confirmed_audio = audio;
-                self.audio_unconfirmed = false;
-            }
+        if open
+            && !self.audio_writes.active
+            && let Some(change) = self.store.read(cx).last_volume
+        {
+            let audio = Some(Audio { volume: change.volume, muted: change.muted });
+            self.audio = audio;
+            self.confirmed_audio = audio;
+            self.audio_unconfirmed = false;
         }
         self.store.update(cx, |store, _| store.set_control_center_open(open));
         cx.notify();
@@ -1944,26 +1938,29 @@ impl ControlCenter {
 }
 
 impl super::bar_popup::Panel for ControlCenter {
+    const SIDE: bool = true;
     fn active(&self) -> Option<(&gpui::ScrollHandle, &FocusHandle)> {
         self.open.then_some((&self.panel_bounds, &self.focus))
     }
     fn dismiss(&mut self, cx: &mut Context<Self>) {
         self.close(cx);
     }
-    fn body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
-        if !self.open {
-            return div().into_any_element();
-        }
-        // Before the first audio read lands, restore the last level Core Audio reported so `focus_target` can land
-        // on the volume slider immediately.
-        let cached_volume = self.store.read(cx).last_volume;
-        if let Some(target) =
-            prepare_audio_and_focus(&mut self.audio, cached_volume, self.brightness.is_some(), &mut self.focus_target)
-        {
-            window.focus(&self.handles[target.index()], cx);
-        } else if self.focus_target.is_some() && !self.focus.contains_focused(window, cx) {
-            // The control is not on screen yet (the first audio read is still running): hold the panel itself.
-            window.focus(&self.focus, cx);
+    fn body(&mut self, progress: f32, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        if self.open {
+            // Before the first audio read lands, restore the last level Core Audio reported so `focus_target` can land
+            // on the volume slider immediately.
+            let cached_volume = self.store.read(cx).last_volume;
+            if let Some(target) = prepare_audio_and_focus(
+                &mut self.audio,
+                cached_volume,
+                self.brightness.is_some(),
+                &mut self.focus_target,
+            ) {
+                window.focus(&self.handles[target.index()], cx);
+            } else if self.focus_target.is_some() && !self.focus.contains_focused(window, cx) {
+                // The control is not on screen yet (the first audio read is still running): hold the panel itself.
+                window.focus(&self.focus, cx);
+            }
         }
         let t = bar_theme(cx);
         let ring = hsla(t.color.accent_bright);
@@ -2459,6 +2456,9 @@ impl super::bar_popup::Panel for ControlCenter {
                 .child(
                     popover_surface(&t)
                         .id("control-center")
+                        .relative()
+                        .left(px(24. * (1. - progress)))
+                        .when(t.color.glass_elevated.alpha() < 1., |s| s.opacity(progress))
                         .track_scroll(&self.panel_bounds)
                         .role(Role::Dialog)
                         .aria_label("Control Center")
@@ -2492,15 +2492,8 @@ impl super::bar_popup::Panel for ControlCenter {
                         .children(bt_panel)
                         .when(has_sliders, |this| this.child(sliders))
                         .child(div().h(px(1.)).bg(hsla(t.color.divider)))
-                        .child(links)
-                        // Drops in from the status cluster: a short fade and an 8 px slide, once per opening. Focus
-                        // and keys work from the first frame; only the panel's paint is eased.
-                        .with_animation(
-                            ElementId::NamedInteger("control-center-enter".into(), self.opened),
-                            Animation::new(Duration::from_millis(if win32::animations_enabled() { 150 } else { 1 }))
-                                .with_easing(ease_out_quint()),
-                            |panel, delta| panel.opacity(delta).mt(px(-8. * (1. - delta))),
-                        ),
+                        .child(links), // Drops in from the status cluster: a short fade and an 8 px slide, once per opening. Focus
+                                       // and keys work from the first frame; only the panel's paint is eased.
                 ),
         )
         .with_priority(2)

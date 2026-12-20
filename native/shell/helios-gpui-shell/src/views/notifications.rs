@@ -10,9 +10,9 @@ use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor as Corner, Animation, AnimationExt, Context, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Pixels, Point, Render, Role, StatefulInteractiveElement, Styled,
-    Subscription, Window, anchored, deferred, div, ease_out_quint, px,
+    Anchor as Corner, Context, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Pixels, Point, Render, Role, StatefulInteractiveElement, Styled, Subscription, Window,
+    anchored, deferred, div, px,
 };
 
 use super::widgets::tooltip;
@@ -35,7 +35,6 @@ pub struct NotificationBell {
     /// Where the center opens (under the bell), while it is open.
     open: Option<Point<Pixels>>,
     closed_at: Option<Instant>,
-    opened: u64,
     reading: bool,
     /// A change arrived while reading: read again after.
     again: bool,
@@ -66,7 +65,6 @@ impl NotificationBell {
                 StoreEvent::OpenNotifications if is_main_host => {
                     if this.open.is_none() {
                         this.open = Some(gpui::point(px(f32::MAX), px(0.)));
-                        this.opened += 1;
                         this.refresh(cx);
                     }
                     this.focus_on_open = true;
@@ -115,7 +113,6 @@ impl NotificationBell {
             toasts: Vec::new(),
             open: None,
             closed_at: None,
-            opened: 0,
             reading: false,
             again: false,
             watching: false,
@@ -245,7 +242,6 @@ impl NotificationBell {
             self.closed_at = Some(Instant::now());
         } else if self.closed_at.is_none_or(|at| at.elapsed() > Duration::from_millis(250)) {
             self.open = Some(at);
-            self.opened += 1;
             self.focus_on_open = true;
             self.refresh(cx);
         }
@@ -583,7 +579,7 @@ impl super::bar_popup::Panel for NotificationBell {
     fn dismiss(&mut self, cx: &mut Context<Self>) {
         self.close(cx);
     }
-    fn body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn body(&mut self, progress: f32, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = floating_theme(cx);
         let entity = cx.entity();
         let count = self.badge();
@@ -714,12 +710,15 @@ impl super::bar_popup::Panel for NotificationBell {
                     .child(
                         popover_surface(&t)
                             .id("notifications-panel")
+                            .relative()
+                            .top(px(-8. * (1. - progress)))
+                            .when(t.color.glass_elevated.alpha() < 1., |s| s.opacity(progress))
                             .track_scroll(&self.panel_bounds)
                             .track_focus(&self.focus)
                             .role(Role::Dialog)
                             .aria_label("Notifications")
                             .occlude()
-                            .w(px(WIDTH))
+                            .w(px(WIDTH * (0.97 + 0.03 * progress)))
                             .p(px(12.))
                             .flex()
                             .flex_col()
@@ -747,17 +746,7 @@ impl super::bar_popup::Panel for NotificationBell {
                                 |_, _| {
                                     let _ = win32::shell_open("ms-settings:notifications", None, None, None);
                                 },
-                            )))
-                            .with_animation(
-                                ElementId::NamedInteger("notifications-enter".into(), self.opened),
-                                Animation::new(Duration::from_millis(if win32::animations_enabled() {
-                                    160
-                                } else {
-                                    1
-                                }))
-                                .with_easing(ease_out_quint()),
-                                |panel, delta| panel.opacity(delta).mt(px(-6. * (1. - delta))),
-                            ),
+                            ))),
                     ),
             )
             .with_priority(2)

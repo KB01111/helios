@@ -14,6 +14,7 @@ A note before events	Une alerte avant les événements
 A thin strip at the end of the dock	Une fine bande au bout du dock
 AI	IA
 About this PC	Informations système
+Accent colour	Couleur d'accentuation
 Accessibility	Accessibilité
 Activation	Activation
 Add a time, like 6pm or tomorrow	Ajoutez une heure, comme 18:00 ou « tomorrow »
@@ -28,7 +29,6 @@ Animation speed	Vitesse d'animation
 Anime	Anime
 App	Application
 Appearance	Apparence
-Apps	Applications
 Apps listed in the Task Manager tab	Applications de l'onglet Gestionnaire des tâches
 Apps on each screen	Applications sur chaque écran
 Apps, Windows settings and your files, by name	Applications, paramètres Windows et vos fichiers, par nom
@@ -45,6 +45,8 @@ Bluetooth devices	Appareils Bluetooth
 Bluetooth is off	Bluetooth désactivé
 Bottom	Bas
 Brightness	Luminosité
+Built-in screen	Écran intégré
+Screen {}	Écran {}
 Brightness can't be changed on this screen	Impossible de modifier la luminosité de cet écran
 Busy	Occupé
 CPU	CPU
@@ -200,11 +202,11 @@ Into another format	Vers un autre format
 Island	Îlot
 Island in the music's colour	Îlot aux couleurs de la musique
 It couldn't be put in that folder: {}	Impossible de le placer dans ce dossier : {}
-It couldn't be saved	Impossible de l'enregistrer
+It couldn't be saved	Impossible d’enregistrer la capture
 It couldn't be started: {}	Impossible de le démarrer : {}
 It is in {}	Il se trouve dans {}
 It starts with Windows, for this account only.	Il démarre avec Windows, pour ce compte uniquement.
-It stays on your PC. Off in Settings, Tabs.	Tout reste sur votre PC. Désactivable dans Paramètres, Onglets.
+It stays on your PC. Off in Settings, Tabs.	Données stockées sur ce PC. Désactivez le suivi dans Paramètres › Onglets.
 Items to keep	Éléments à conserver
 Its settings and history are gone too.	Ses paramètres et son historique ont aussi été supprimés.
 Its settings are kept for the next time.	Ses paramètres sont conservés pour la prochaine fois.
@@ -231,6 +233,7 @@ Look for updates	Rechercher les mises à jour
 Looking outside…	Coup d'œil dehors…
 Looking…	Recherche…
 Looking… Windows may ask for your location first	Recherche… Windows peut d'abord demander votre position
+Lower shows more of what is behind the island and the dock	Plus bas, on voit mieux ce qui est derrière l'îlot et le dock
 Lyrics and colours while something plays	Paroles et couleurs pendant la lecture
 Magnifier	Loupe
 Main screen	Écran principal
@@ -284,7 +287,7 @@ No networks found	Aucun réseau trouvé
 No output device	Aucun périphérique de sortie
 No paired devices	Aucun appareil associé
 No place by that name	Aucun lieu de ce nom
-No screenshot	Aucune capture
+No screenshot	Échec de la capture
 No sound device	Aucun périphérique audio
 No wireless displays found	Aucun écran sans fil trouvé
 None. Use the bell-off button on a notification to mute its app.	Aucune. Utilisez le bouton cloche barrée d'une notification pour mettre son application en sourdine.
@@ -301,9 +304,9 @@ Not supported on this Windows build	Non pris en charge sur cette build de Window
 Not there now	Introuvable
 Notch	Encoche
 Notes	Notes
-Nothing came out of that file	Ce fichier n'a rien produit
+Nothing came out of that file	La conversion n’a produit aucun fichier
 Nothing copied yet	Rien n'a encore été copié
-Nothing counted here yet	Rien n'a encore été compté ici
+Nothing counted here yet	Aucun temps d’écran enregistré
 Nothing on this day	Rien ce jour-là
 Nothing playing	Aucune lecture
 Notification access is off	L'accès aux notifications est désactivé
@@ -317,8 +320,7 @@ Notifications: set up	Notifications : configurées
 Ocean	Océan
 Of the words in the island, the dock and Settings	Des textes de l'îlot, du dock et des Paramètres
 Off	Désactivé
-Off: hidden only while the dock is on; with the dock off the icon stays, for Settings and Quit	Désactivé : masqué uniquement quand le dock est activé ; dock désactivé, l'icône reste, pour Paramètres et Quitter
-Off: nothing is counted. It never leaves your PC.	Désactivé : rien n'est compté. Rien ne quitte votre PC.
+Off: nothing is counted. It never leaves your PC.	Désactiver cet onglet arrête le suivi du temps d’écran. Les données restent sur votre PC.
 Office couldn't be started	Impossible de démarrer Office
 Office couldn't convert that file	Office n'a pas pu convertir ce fichier
 Office took too long	Office a mis trop de temps
@@ -327,8 +329,10 @@ On GitHub, every 10 minutes; they are installed when you say so	Sur GitHub, tout
 On the island, 10 minutes before each one starts	Sur l'îlot, 10 minutes avant chaque début
 On the left, under “Settings for my calendars”, pick a calendar.	À gauche, sous « Paramètres de mes agendas », choisissez un agenda.
 One moment	Un instant
+Only icons on the buttons	Uniquement les icônes sur les boutons
 Only read: PixelPerch never changes your calendar.	Lecture seule : PixelPerch ne modifie jamais votre calendrier.
 Only that screen's	Celles de cet écran
+Opacity	Opacité
 Open	Ouvrir
 Open Google Calendar's settings with the button below.	Ouvrez les paramètres de Google Agenda avec le bouton ci-dessous.
 Open Outlook's shared calendar settings with the button below.	Ouvrez les paramètres des calendriers partagés d'Outlook avec le bouton ci-dessous.
@@ -381,7 +385,6 @@ Quick Controls	Contrôles rapides
 Quit	Quitter
 RAM	RAM
 Rain	Pluie
-Ready to paste; each one is kept in the data folder too	Prêtes à coller ; chacune est aussi conservée dans le dossier de données
 Recent	Récents
 Recovery	Récupération
 Reminder	Rappel
@@ -426,7 +429,7 @@ Show notch	Afficher l'encoche
 Show notifications	Afficher les notifications
 Show tray icon	Afficher l'icône de notification
 Showers	Averses
-Shows when it's muted or in use; a click opens its settings	Indique s'il est coupé ou utilisé ; un clic ouvre ses paramètres
+Shows when it's muted or in use; a click opens its settings	Visible si le micro est coupé ou utilisé. Cliquez pour ouvrir ses paramètres
 Shrink to a thin line so it never covers tabs	Se réduit à une fine ligne pour ne jamais masquer les onglets
 Side	Côté
 Sign-in options	Options de connexion
@@ -474,7 +477,7 @@ That link gives a web page, not a calendar: copy the secret (iCal) address.	Ce l
 That picture couldn't be written	Impossible d'écrire cette image
 That time is over	Cette heure est passée
 The dock sits in the middle of this edge	Le dock se place au milieu de ce bord
-The last ones show here	Les dernières captures s'affichent ici
+The last ones show here	Vos captures récentes s’affichent ici
 The link didn't answer: check the internet connection, or copy it again.	Le lien ne répond pas : vérifiez la connexion Internet ou copiez-le à nouveau.
 The notch already shows the time when nothing is playing	L'encoche affiche déjà l'heure quand rien n'est en lecture
 The picture service didn't answer	Le service d'images ne répond pas
@@ -486,12 +489,13 @@ The window couldn't be opened.	Impossible d'ouvrir la fenêtre.
 Theme	Thème
 Theme, shape and size of the island	Thème, forme et taille de l'îlot
 Themes	Thèmes
+Themes without an accent of their own use it, and follow when it changes	Les thèmes sans accent propre l'utilisent et la suivent quand elle change
 Then go to another folder or app and drag them out again	Puis allez dans un autre dossier ou une autre application et faites-les glisser à nouveau
 There is no room for the pictures	Pas assez de place pour les images
-There is no room to work in	Pas assez d'espace de travail
+There is no room to work in	Impossible de créer le dossier temporaire
 There is no update	Aucune mise à jour
 There is no wallpaper of your own to go back to	Aucun fond d'écran personnel à restaurer
-These never pop up	Celles-ci ne s'affichent jamais
+These never pop up	Les notifications de ces applications ne surgissent pas dans l’îlot
 Thin line	Ligne fine
 Thin line thickness	Épaisseur de la ligne fine
 This file can't be made into that format	Ce fichier ne peut pas être converti dans ce format
@@ -524,6 +528,7 @@ Turn on the color filter shortcut in Settings once	Activez une fois le raccourci
 Type your town to see it here	Saisissez votre ville pour l'afficher ici
 Typing	Saisie
 Under “Publish a calendar”, pick a calendar and “Can view all details”, then Publish.	Sous « Publier un calendrier », choisissez un calendrier et « Peut afficher tous les détails », puis Publier.
+Under the record: the apps' icons, without their names	Sous le disque : les icônes des applis, sans leurs noms
 Unknown title	Titre inconnu
 Unpin from taskbar	Détacher de la barre des tâches
 Unread badges	Badges non lus
@@ -563,6 +568,7 @@ Widgets	Widgets
 Windows	Windows
 Windows Security	Sécurité Windows
 Windows Update	Windows Update
+Windows accent colour	Couleur d'accentuation de Windows
 Windows asks for your permission once	Windows vous demande l'autorisation une seule fois
 Windows asks once; PixelPerch then restarts	Windows demande une fois ; PixelPerch redémarre ensuite
 Windows behind don't show through; music colours still do	Les fenêtres derrière ne transparaissent pas ; les couleurs de la musique, si
@@ -633,6 +639,8 @@ Open network	Réseau ouvert
 Clear sky	Ciel dégagé
 Thin line while music plays	Ligne fine pendant la musique
 The closed island stays a thin line; hover it to see the music	L'îlot fermé reste une ligne fine ; survolez-le pour voir la musique
+Song title on the closed island	Titre du morceau sur l'île fermée
+Wider while music plays, with the title and artist beside the cover	Plus large pendant la musique, avec le titre et l'artiste à côté de la pochette
 Windows go under the dock	Les fenêtres passent sous le dock
 With Auto-hide off: maximised windows fill the screen	Masquage auto désactivé : les fenêtres agrandies occupent tout l'écran
 Line on Show desktop	Ligne sur Afficher le Bureau
@@ -640,3 +648,75 @@ Without it, the strip lights up only under the pointer	Sans elle, la bande ne s'
 Volume with the wheel	Volume à la molette
 Scroll over the dock to turn the volume	Faites défiler sur le dock pour régler le volume
 End task	Fin de tâche
+Keyboard language	Langue du clavier
+Shown when you have more than one; a click switches	Visible si le clavier a plusieurs langues. Cliquez pour changer de langue
+Start button	Bouton Démarrer
+The Windows logo in your accent colour, or in Windows' blue	Le logo Windows dans votre couleur d'accentuation ou en bleu Windows
+Windows blue	Bleu Windows
+Keep room for the island	Réserver de la place pour l'îlot
+Maximised and snapped windows stop below it	Les fenêtres agrandies et ancrées s'arrêtent en dessous
+Volume per app	Volume par application
+No app is playing sound	Aucune application ne joue de son
+Length	Longueur
+Fitted to its apps, or along the whole edge like Windows' taskbar	Ajusté à ses applications, ou sur tout le bord comme la barre des tâches de Windows
+Fit	Ajusté
+Full width	Pleine largeur
+Full over maximised windows	Pleine largeur sur les fenêtres agrandies
+Network on the dock	Réseau sur le dock
+Wi-Fi or cable; a click shows how fast it is	Wi-Fi ou câble. Cliquez pour voir le débit du réseau
+Network speed always shown	Débit réseau toujours affiché
+Down and up beside the icon, every second	Réception et envoi à côté de l'icône, chaque seconde
+Sound on the dock	Son sur le dock
+Its level; a click opens the volume, the wheel over it turns it	Affiche le volume ; un clic l'ouvre, la molette dessus le règle
+Quick settings	Paramètres rapides
+Wired	Câble
+Not connected	Non connecté
+Mono	Gris
+Quick settings button	Bouton Paramètres rapides
+Never	Jamais
+Add a reminder, e.g. Meeting 15:30	Ajouter un rappel, ex. Réunion 15:30
+Volume, Wi-Fi and more in one click	Volume, Wi-Fi et plus en un clic
+Desktop PCs only	PC de bureau uniquement
+Find an app	Trouver une app
+No app matches	Aucune app ne correspond
+Apps not kept	Applications exclues
+Their copies stay out of the history	Le contenu copié depuis ces applications ne figure pas dans l’historique.
+None. Use the button on a clipboard item to skip its app.	Aucune. Pour exclure une application, utilisez le bouton de l’un de ses éléments dans le presse-papiers.
+Ready to paste; each one is saved in your Screenshots folder too	Prêtes à coller ; chacune est aussi enregistrée dans votre dossier Captures d'écran
+Without it, right-click the island for Settings and Quit	Sans elle, clic droit sur l'île pour Paramètres et Quitter
+AI apps on this PC, a website, or any program	Apps d'IA sur ce PC, un site web ou n'importe quel programme
+Add a task, e.g. Pay rent friday	Ajouter une tâche, ex. Payer le loyer 18:00
+Add your own	Ajouter les vôtres
+Apps show up here once they play something.	Les apps apparaissent ici dès qu'elles lisent quelque chose.
+Assistants	Assistants
+Automatic	Automatique
+Click one to show or hide it in the AI tab	Cliquez sur un assistant pour l’afficher ou le masquer dans l’onglet IA
+Click to add	Cliquer pour ajouter
+It is in the AI tab already.	Cet assistant figure déjà dans l’onglet IA.
+Looking for apps on this PC…	Recherche des apps sur ce PC…
+No AI apps found on this PC.	Aucune app d'IA trouvée sur ce PC.
+Nothing to do	Rien à faire
+Or copy a website's link or a program's path, then press Paste link.	Ou copiez le lien d'un site web ou le chemin d'un programme, puis appuyez sur Coller le lien.
+Player to follow	Lecteur préféré
+The AI tab is full: hide one to add another.	L’onglet IA est plein. Masquez un assistant pour en ajouter un autre.
+The clipboard has no link or program path.	Le presse-papiers ne contient ni lien ni chemin de programme.
+The one playing	Lecteur actif
+Website	Site web
+When several apps have music, the island shows this one	Si plusieurs applications diffusent de la musique, l’îlot affiche le lecteur choisi
+Which assistants the AI tab shows	Les assistants que montre l'onglet IA
+Pop up when Windows' banners are off	Afficher les alertes même sans bannière Windows
+Turn off an app's banners in Windows to see it only here	Désactivez les bannières de l’application dans Windows pour voir ses alertes uniquement dans l’îlot
+Support PixelPerch	Soutenir PixelPerch
+Start on the dock	Démarrer sur le dock
+Off: the Windows key still opens Start	Désactivé : la touche Windows ouvre toujours Démarrer
+Todo	Tâches
+{} done	{} terminées
+Clock while music plays	Horloge pendant la musique
+On the closed island, between the cover and the bars	Sur l'île fermée, entre la pochette et les barres
+Disconnected	Déconnecté
+When a network connects or disconnects	Quand un réseau se connecte ou se déconnecte
+Bluetooth devices disconnecting	Appareils Bluetooth qui se déconnectent
+Frequent	Fréquents
+Pinned	Épinglés
+Tray icons	Icônes de notification
+Hidden	Masqué

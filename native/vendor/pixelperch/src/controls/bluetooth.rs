@@ -126,6 +126,51 @@ fn paired() -> Vec<(String, String, bool)> {
     out
 }
 
+/// The connected paired device the tile names (address, name), from
+/// Windows' record: it answers at once.
+pub fn connected() -> Option<(String, String)> {
+    pick_connected(&devices()).map(|d| (d.address.clone(), d.name.clone()))
+}
+
+/// Headphones or a speaker before a mouse or keyboard: theirs is the
+/// battery worth showing.
+pub fn pick_connected(list: &[BtDevice]) -> Option<&BtDevice> {
+    let on = || list.iter().filter(|d| d.connected);
+    on().find(|d| d.audio).or_else(|| on().next())
+}
+
+/// Windows' device property for the battery a hands-free device reports.
+const BATTERY_KEY: &str = "{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2";
+
+/// The battery a connected device reports to Windows (earbuds and headsets
+/// often do, through hands-free); None when it doesn't. A device search:
+/// slow, so not on the controls' own thread.
+pub fn battery_of(address: &str) -> Option<u8> {
+    let props = windows::Foundation::Collections::IIterable::<HSTRING>::from(vec![HSTRING::from(BATTERY_KEY)]);
+    let found = DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(
+        &HSTRING::from("System.Devices.DeviceInstanceId:~<\"BTH\""),
+        &props,
+        DeviceInformationKind::Device,
+    )
+    .and_then(|op| op.join())
+    .ok()?;
+    found.into_iter().filter(|d| d.Id().is_ok_and(|id| address_in_path(address, &id.to_string_lossy()))).find_map(|d| {
+        let v = d.Properties().ok()?.Lookup(&HSTRING::from(BATTERY_KEY)).ok()?;
+        let n = windows::core::Interface::cast::<windows::Foundation::IPropertyValue>(&v).ok()?.GetUInt8().ok()?;
+        (n <= 100).then_some(n)
+    })
+}
+
+/// What the Bluetooth tile says: the connected device and its battery, or
+/// just "Bluetooth".
+pub fn tile_label(on: Option<bool>, device: Option<&(String, Option<u8>)>, plain: &str) -> String {
+    match device.filter(|_| on == Some(true)) {
+        Some((name, Some(pct))) if !name.is_empty() => format!("{name} \u{00B7} {pct}%"),
+        Some((name, None)) if !name.is_empty() => name.clone(),
+        _ => plain.to_string(),
+    }
+}
+
 /// Paired classic Bluetooth devices, connected first.
 pub fn devices() -> Vec<BtDevice> {
     let filters = audio_filters();
@@ -176,6 +221,38 @@ mod tests {
         let path = r"\\?\BTHENUM#{0000110b-0000-1000-8000-00805f9b34fb}_LOCALMFG&0002#7&2a1b&0&A1B2C3D4E5F6_C00000000#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\whsbtsnk";
         assert!(address_in_path(&a, path));
         assert_eq!(address_text(0x0000_0000_0A0B), "00:00:00:00:0a:0b");
+    }
+
+    #[test]
+    #[ignore = "reads this PC's Bluetooth"]
+    fn live_connected_device_battery() {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        }
+        let at = std::time::Instant::now();
+        let dev = connected();
+        // Yes/no only: names are the user's.
+        let battery = dev.as_ref().and_then(|(a, _)| battery_of(a));
+        println!("connected: {}, battery known: {}, {} ms", dev.is_some(), battery.is_some(), at.elapsed().as_millis());
+    }
+
+    #[test]
+    fn the_tile_prefers_connected_headphones_to_a_mouse() {
+        let dev = |name: &str, connected, audio| BtDevice { address: String::new(), name: name.into(), connected, audio };
+        let list = [dev("Mouse", true, false), dev("Buds", true, true), dev("Speaker", false, true)];
+        assert_eq!(pick_connected(&list).map(|d| d.name.as_str()), Some("Buds"));
+        assert_eq!(pick_connected(&list[..1]).map(|d| d.name.as_str()), Some("Mouse"));
+        assert_eq!(pick_connected(&list[2..]), None);
+    }
+
+    #[test]
+    fn the_tile_names_the_connected_device_and_its_battery() {
+        let buds = ("Buds".to_string(), Some(80));
+        assert_eq!(tile_label(Some(true), Some(&buds), "Bluetooth"), "Buds \u{00B7} 80%");
+        assert_eq!(tile_label(Some(true), Some(&("Buds".to_string(), None)), "Bluetooth"), "Buds");
+        assert_eq!(tile_label(Some(true), None, "Bluetooth"), "Bluetooth");
+        assert_eq!(tile_label(Some(false), Some(&buds), "Bluetooth"), "Bluetooth", "off: nothing is connected");
+        assert_eq!(tile_label(Some(true), Some(&(String::new(), None)), "Bluetooth"), "Bluetooth");
     }
 
     #[test]

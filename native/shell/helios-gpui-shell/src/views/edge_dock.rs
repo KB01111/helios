@@ -41,7 +41,11 @@ impl Render for Reveal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = crate::theme::bar_theme(cx);
         let height = t.metrics.dock_height;
-        let (amount, moving) = self.slide.sample(Instant::now());
+        let now = Instant::now();
+        if !win32::animations_enabled() {
+            self.slide.settle(now);
+        }
+        let (amount, moving) = self.slide.sample(now);
         if moving {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
         }
@@ -263,7 +267,7 @@ pub fn watch_edge(store: Entity<Store>, desktop: WindowHandle<super::HomeView>, 
                         {
                             view.dock = cx.new(|cx| Dock::new(store.clone(), window, cx));
                             view.closing = false;
-                            view.slide.spring_to(1., Duration::from_millis(160), win32::animations_enabled(), now);
+                            view.slide.spring_to(1., crate::glide::SNAPPY_SPRING, win32::animations_enabled(), now);
                             unsafe {
                                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                             }
@@ -314,7 +318,7 @@ pub fn watch_edge(store: Entity<Store>, desktop: WindowHandle<super::HomeView>, 
                         }
                         let dock = cx.new(|cx| Dock::new(store.clone(), window, cx));
                         let mut slide = Glide::at(0., now);
-                        slide.spring_to(1., Duration::from_millis(160), win32::animations_enabled(), now);
+                        slide.spring_to(1., crate::glide::SNAPPY_SPRING, win32::animations_enabled(), now);
                         cx.new(|_| Reveal { layout, dock, slide, closing: false, region: Vec::new() })
                     })
                     .ok();

@@ -9,8 +9,7 @@
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, Context, ElementId, Entity, FontWeight, IntoElement, ParentElement, Render, Styled,
-    Subscription, Task, Window, div, ease_out_quint, px,
+    Context, Entity, FontWeight, IntoElement, ParentElement, Render, Styled, Subscription, Task, Window, div, px,
 };
 
 use crate::power::PowerNotice;
@@ -20,8 +19,8 @@ use crate::theme::{ThemeGlobal, glyph, hsla, icon, mono, popover_shadow, theme};
 use crate::win32;
 
 const HOLD: Duration = Duration::from_millis(1500);
-const ENTER: Duration = Duration::from_millis(200);
-const LEAVE: Duration = Duration::from_millis(220);
+const ENTER: Duration = Duration::from_millis(120);
+const LEAVE: Duration = Duration::from_millis(90);
 
 /// Whether a change should be shown, given who made it and what else is on screen. Pure, for the tests.
 pub fn should_show(change: &VolumeChange, control_center_open: bool, taskbar_visible: bool, occluded: bool) -> bool {
@@ -50,10 +49,10 @@ enum Pill {
 
 pub struct VolumeOsd {
     shown: Option<Pill>,
-    /// Counts appearances, so each one restarts the entrance animation but a held pill does not.
-    session: u64,
+    /// Retarget a fading pill when the next volume or power event arrives.
+    motion: crate::glide::Glide,
     leaving: bool,
-    animate: bool,
+
     _hide: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -120,32 +119,23 @@ impl VolumeOsd {
         ];
         Self {
             shown: None,
-            session: 0,
+            motion: crate::glide::Glide::at(0., std::time::Instant::now()),
             leaving: false,
-            animate: true,
+
             _hide: Task::ready(()),
             _subscriptions: subscriptions,
         }
     }
 
     fn show(&mut self, change: Pill, cx: &mut Context<Self>) {
-        if self.shown.is_none() || self.leaving {
-            self.session += 1;
-            self.animate = win32::animations_enabled();
-        }
         self.shown = Some(change);
         self.leaving = false;
-        let animate = self.animate;
+        self.motion.retarget(1., ENTER, win32::animations_enabled(), std::time::Instant::now());
         self._hide = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(HOLD).await;
             let _ = this.update(cx, |this, cx| {
                 this.leaving = true;
-                cx.notify();
-            });
-            cx.background_executor().timer(if animate { LEAVE } else { Duration::ZERO }).await;
-            let _ = this.update(cx, |this, cx| {
-                this.shown = None;
-                this.leaving = false;
+                this.motion.retarget(0., LEAVE, win32::animations_enabled(), std::time::Instant::now());
                 cx.notify();
             });
         });
@@ -154,7 +144,7 @@ impl VolumeOsd {
 }
 
 impl Render for VolumeOsd {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(shown) = self.shown.clone() else { return div().into_any_element() };
         let t = theme(cx);
         let base = div()
@@ -174,23 +164,18 @@ impl Render for VolumeOsd {
             Pill::Brightness(level) => brightness_pill(base, &t, level),
             Pill::Keyboard(layout) => keyboard_pill(base, &t, layout),
         };
-        let (enter, leave) =
-            if self.animate { (ENTER, LEAVE) } else { (Duration::from_millis(1), Duration::from_millis(1)) };
-        if self.leaving {
-            pill.with_animation(
-                ElementId::NamedInteger("volume-osd-out".into(), self.session),
-                Animation::new(leave).with_easing(ease_out_quint()),
-                |pill, delta| pill.opacity(1. - delta).mt(px(6. * delta)),
-            )
-            .into_any_element()
-        } else {
-            pill.with_animation(
-                ElementId::NamedInteger("volume-osd-in".into(), self.session),
-                Animation::new(enter).with_easing(ease_out_quint()),
-                |pill, delta| pill.opacity(delta).mt(px(10. * (1. - delta))),
-            )
-            .into_any_element()
+        let now = std::time::Instant::now();
+        if !win32::animations_enabled() {
+            self.motion.settle(now);
         }
+        let (p, moving) = self.motion.sample(now);
+        if moving {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        } else if self.leaving {
+            self.shown = None;
+            return div().into_any_element();
+        }
+        pill.opacity(if t.color.glass_elevated.alpha() < 1. { p } else { 1. }).mt(px(8. * (1. - p))).into_any_element()
     }
 }
 

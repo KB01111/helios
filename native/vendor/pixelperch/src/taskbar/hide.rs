@@ -48,12 +48,14 @@ pub struct Seen {
 }
 
 /// What covers a screen showing `windows` (front one first) whose dock
-/// lies on `dock`.
-pub fn cover_of(windows: &[Seen], screen: RectI, dock: RectI, mode: BarHide) -> Cover {
+/// lies on `dock`; `game` when Windows says a Direct3D game holds the
+/// screen exclusively.
+pub fn cover_of(windows: &[Seen], screen: RectI, dock: RectI, mode: BarHide, game: bool) -> Cover {
     // A maximised window only wants room, even one that is exactly the
     // screen (apps drawing their own title bar are, over a tucked dock);
-    // one with no frame at all that is exactly the screen is a borderless game.
-    let fills = |w: &Seen| is_fullscreen(w.rect, screen, &w.class) && (!w.maximised || (!w.framed && w.rect == screen));
+    // one with no frame at all that is exactly the screen is a borderless
+    // game, and so is any that covers it while Windows says a game has it.
+    let fills = |w: &Seen| is_fullscreen(w.rect, screen, &w.class) && (!w.maximised || (!w.framed && w.rect == screen) || game);
     // What is behind the desktop can't be seen.
     let windows = windows.split(|w| is_desktop(&w.class)).next().unwrap_or_default();
     if windows.first().is_some_and(fills) {
@@ -78,10 +80,16 @@ pub struct Hiding {
     /// Brought out over the window by the pointer.
     called: bool,
     away: u32,
+    /// Start or Search is open: the dock is out with it, as Windows' own
+    /// taskbar is, even over a game.
+    panel: bool,
 }
 
 impl Hiding {
     pub fn place(&self) -> Place {
+        if self.panel {
+            return Place::Out;
+        }
         match self.cover {
             Cover::Clear => Place::Out,
             Cover::Window if self.called => Place::Out,
@@ -93,7 +101,7 @@ impl Hiding {
     /// Whether the dock is out over a window, and so must notice the
     /// pointer leaving.
     pub fn watching(&self) -> bool {
-        self.cover == Cover::Window && self.called
+        self.cover == Cover::Window && self.called && !self.panel
     }
 
     /// The windows changed. A dock in use (`busy`: the pointer is on it, or
@@ -102,7 +110,17 @@ impl Hiding {
         if cover == self.cover {
             return self;
         }
-        Hiding { cover, called: cover == Cover::Window && busy, away: 0 }
+        Hiding { cover, called: cover == Cover::Window && busy, away: 0, ..self }
+    }
+
+    /// Start or Search opened or closed. Closing it with the pointer on the
+    /// dock (`busy`) leaves the dock out over a window until the pointer goes.
+    pub fn set_panel(self, open: bool, busy: bool) -> Hiding {
+        if open == self.panel {
+            return self;
+        }
+        let called = if open { self.called } else { self.cover == Cover::Window && busy };
+        Hiding { panel: open, called, away: 0, ..self }
     }
 
     /// The pointer pushed against the edge.
@@ -142,7 +160,19 @@ mod tests {
     }
 
     fn cover(windows: &[Seen], mode: BarHide) -> Cover {
-        cover_of(windows, SCREEN, DOCK, mode)
+        cover_of(windows, SCREEN, DOCK, mode, false)
+    }
+
+    #[test]
+    fn a_game_windows_says_holds_the_screen_removes_the_dock_even_with_a_frame() {
+        // Older games: maximised, with a frame, exactly the screen (#37).
+        let game = win(SCREEN, true, false);
+        assert_eq!(cover_of(&[game.clone()], SCREEN, DOCK, BarHide::Maximized, false), Cover::Window);
+        assert_eq!(cover_of(&[game.clone()], SCREEN, DOCK, BarHide::Maximized, true), Cover::Fullscreen);
+        assert_eq!(cover_of(&[game], SCREEN, DOCK, BarHide::Off, true), Cover::Fullscreen);
+        // A game on another screen doesn't send this one's dock away.
+        let small = win(RectI { left: 100, top: 100, right: 800, bottom: 600 }, false, false);
+        assert_eq!(cover_of(&[small], SCREEN, DOCK, BarHide::Off, true), Cover::Clear);
     }
 
     #[test]
@@ -240,6 +270,27 @@ mod tests {
         assert_eq!((h.place(), h.call().place()), (Place::Gone, Place::Gone));
         // Back to a maximised window: tucked, not out.
         assert_eq!(h.set_cover(Cover::Window, false).place(), Place::Tucked);
+    }
+
+    #[test]
+    fn start_or_search_brings_the_dock_out_even_over_a_game() {
+        for cover in [Cover::Window, Cover::Fullscreen] {
+            let h = Hiding::default().set_cover(cover, false);
+            assert_ne!(h.place(), Place::Out, "{cover:?}");
+            let open = h.set_panel(true, false);
+            assert_eq!(open.place(), Place::Out, "{cover:?}");
+            // The windows changing under Start keep it out.
+            assert_eq!(open.set_cover(Cover::Window, false).place(), Place::Out, "{cover:?}");
+            // Closed with the pointer away: the dock goes back.
+            assert_eq!(open.set_panel(false, false).place(), h.place(), "{cover:?}");
+        }
+    }
+
+    #[test]
+    fn closing_start_with_the_pointer_on_the_dock_keeps_it_out_over_a_window() {
+        let h = Hiding::default().set_cover(Cover::Window, false).set_panel(true, false);
+        let closed = h.set_panel(false, true);
+        assert_eq!((closed.place(), closed.watching()), (Place::Out, true));
     }
 
     #[test]

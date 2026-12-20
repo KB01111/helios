@@ -1,7 +1,7 @@
 # Helios's copy of PixelPerch
 
-Vendored from https://github.com/Rover1218/PixelPerch at commit `abbf717fc511b1b0fca2a9329a5903faab3451f5`
-(2026-12-11), MIT (see `LICENSE`). Helios builds it with `cargo build --release --features helios` and ships it as its
+Vendored from https://github.com/Rover1218/PixelPerch at commit `1a185647ab010a7fdb2444cc28c166a5509524a5`
+(v1.3.0), MIT (see `LICENSE`). Helios builds it with `cargo build --release --features helios` and ships it as its
 top bar's island; see `docs/architecture/pixelperch.md` in Helios.
 
 Left out: `docs/pictures`, `scripts/` and the Store's pictures. Kept from `package/`: what the build and tests read
