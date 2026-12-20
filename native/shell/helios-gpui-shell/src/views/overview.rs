@@ -26,7 +26,11 @@ impl Palette {
     pub(super) fn grid(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let store = self.store.read(cx);
-        let can_move = store.takeover_phase == crate::takeover::Phase::Active;
+        let can_move = store.takeover_phase == crate::takeover::Phase::Active
+            && store.tiler_available()
+            && self.overview.held.as_ref().is_some_and(|source| {
+                crate::tiler_win32::movable_window(source.hwnd as _, source.pid)
+            });
         let current = store.state.workspace.clone();
         let mut spaces = vec![(None, "Desktop".to_string())];
         spaces.extend(store.workspaces.iter().map(|s| (Some(s.id.clone()), s.name.clone())));
@@ -35,6 +39,11 @@ impl Palette {
             let active = id == current;
             let accent = hsla(t.color.accent);
             let keyboard_id = id.clone();
+            let accepting = self
+                .overview
+                .held
+                .as_ref()
+                .is_none_or(|_| can_move && !active);
             strip = strip.child(
                 div()
                     .id(("space", i))
@@ -58,9 +67,8 @@ impl Palette {
                     .px_4()
                     .py_2()
                     .rounded_lg()
-                    .cursor_pointer()
+                    .when(accepting, |d| d.cursor_pointer().hover(move |d| d.bg(accent.opacity(0.5))))
                     .bg(if active { accent.opacity(0.35).into() } else { crate::theme::elevated_fill(&t) })
-                    .hover(move |d| d.bg(accent.opacity(0.5)))
                     .child(name)
                     .on_mouse_up(
                         MouseButton::Left,
@@ -134,8 +142,10 @@ impl Palette {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| {
-                    this.overview.held = None;
+                cx.listener(|this, _, _, cx| {
+                    if this.overview.held.take().is_some() {
+                        cx.notify();
+                    }
                 }),
             )
             .child(strip)

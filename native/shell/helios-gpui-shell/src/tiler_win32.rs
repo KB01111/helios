@@ -108,12 +108,24 @@ pub enum Report {
     Stopped,
 }
 
+pub fn movable_window(window: WindowId, pid: u32) -> bool {
+    let desk = Win32Desk { own_pid: std::process::id(), recording: None, inactive_windows: HashMap::new() };
+    pid != 0
+        && process_of(hwnd(window)) == pid
+        && desk.candidate(window).is_some_and(|c| helios_tiling::policy::should_tile(&c))
+}
+
 pub struct TilerThread {
+    worker: std::thread::JoinHandle<()>,
     thread_id: u32,
     requests: Sender<Request>,
 }
 
 impl TilerThread {
+    pub fn running(&self) -> bool {
+        !self.worker.is_finished()
+    }
+
     pub fn send(&self, request: Request) {
         if self.requests.send(request).is_ok() {
             // SAFETY: a thread message to our own thread; failure only means it has exited.
@@ -1015,7 +1027,7 @@ impl Session {
 pub fn start(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>) -> io::Result<TilerThread> {
     let (requests, inbox) = channel::<Request>();
     let (ready, started) = channel::<u32>();
-    std::thread::Builder::new().name("helios-shell-tiler".into()).spawn(move || {
+    let worker = std::thread::Builder::new().name("helios-shell-tiler".into()).spawn(move || {
         // SAFETY: plain thread id query, and a peek that creates this thread's message queue before anyone is told
         // the thread id: PostThreadMessageW fails on a thread that has no queue yet.
         unsafe {
@@ -1026,7 +1038,7 @@ pub fn start(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>) 
         run(data_dir, gaps, reports, inbox);
     })?;
     let thread_id = started.recv().map_err(io::Error::other)?;
-    Ok(TilerThread { thread_id, requests })
+    Ok(TilerThread { worker, thread_id, requests })
 }
 
 fn run(data_dir: PathBuf, gaps: String, reports: UnboundedSender<Report>, inbox: Receiver<Request>) {

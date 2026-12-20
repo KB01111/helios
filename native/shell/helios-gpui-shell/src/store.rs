@@ -1745,6 +1745,10 @@ impl Store {
         self.summon_generation = self.summon_generation.wrapping_add(1);
     }
 
+    pub fn tiler_available(&self) -> bool {
+        self.tiler.as_ref().is_some_and(|thread| thread.running())
+    }
+
     pub fn overview_drop(&self, source: &TaskWindow, other: Option<&TaskWindow>, workspace: Option<String>) {
         use crate::tiler_win32::Request;
         let Some(thread) = &self.tiler else { return };

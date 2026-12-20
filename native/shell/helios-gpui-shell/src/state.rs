@@ -118,6 +118,9 @@ pub struct ShellState {
     /// The system-wide Quick Access shortcut in GPUI's form (`alt-space`, `ctrl-shift-k`); empty disables the
     /// global shortcut and keeps the in-window fallback (`ctrl-shift-p`). Read at start.
     pub quick_access_shortcut: String,
+    /// Listen directly to Precision Touchpad reports when Windows swipe up is disabled.
+    #[serde(default)]
+    pub overview_swipe: bool,
     /// What a lone tap of the Windows key does (see `winkey.rs`). Read at start.
     pub win_key: crate::winkey::WinKeyMode,
     /// When the Helios tray shows the apps' notification-area icons in the bar (see `tray.rs`). Read at start.
@@ -179,6 +182,7 @@ impl Default for ShellState {
             hide_places: false,
             wallpaper: WallpaperSource::Aurora,
             quick_access_shortcut: crate::hotkey::DEFAULT.into(),
+            overview_swipe: false,
             win_key: crate::winkey::WinKeyMode::default(),
             tray_icons: crate::tray::TrayMode::default(),
             replace_taskbar: false,

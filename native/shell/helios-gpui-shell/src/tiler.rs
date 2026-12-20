@@ -296,18 +296,7 @@ impl Tiler {
                 // Without fullscreen, the swap simply replaces the occupant of the same slot.
                 tiles.tile(other)
             } else {
-                // Fullscreen belongs to a window, not its slot. Run the same swap and placement rules as the drop.
-                let mut tiles = tiles.clone();
-                if from == to {
-                    tiles.swap(window, other);
-                } else {
-                    Self::replace_tile(&mut tiles, other, window);
-                    if let Some(r) = self.spaces[from].tiles.preferred(window) {
-                        tiles.prefer(window, r);
-                    }
-                }
-                let (inner, outer) = policy::gap_pixels(&self.gaps, display.scale);
-                tiles.arrange(display.work_area, inner, outer);
+                let tiles = self.preview_swap(window, other, from, to);
                 tiles.tile(window)
             };
             let Some(rect) = rect else { return };
@@ -335,25 +324,53 @@ impl Tiler {
         })
     }
 
-    pub fn drop_zones(&self, desk: &impl Desk) -> Vec<(Rect, f64)> {
-        if self.dragging.is_none() || self.paused {
-            return Vec::new();
+    // A Mosaic swap can reflow every neighbour. Use the same simulated layout
+    // for the active target and all the surrounding outlines.
+    fn preview_swap(&self, window: WindowId, other: WindowId, from: &str, to: &str) -> Workspace {
+        let space = &self.spaces[to];
+        let display = space.display.as_ref().expect("preview requires a connected display");
+        // Fullscreen belongs to a window, not its slot. Run the same swap and placement rules as the drop.
+        let mut tiles = space.tiles.clone();
+        if from == to {
+            tiles.swap(window, other);
+        } else {
+            Self::replace_tile(&mut tiles, other, window);
+            if let Some(r) = self.spaces[from].tiles.preferred(window) {
+                tiles.prefer(window, r);
+            }
         }
-        let Some((_, space, _, _)) = self.under_pointer(desk) else { return Vec::new() };
+        let (inner, outer) = policy::gap_pixels(&self.gaps, display.scale);
+        tiles.arrange(display.work_area, inner, outer);
+        tiles
+    }
+
+    pub fn drop_zones(&self, desk: &impl Desk) -> Vec<(Rect, f64)> {
+        let Some(window) = self.dragging.filter(|_| !self.paused) else { return Vec::new() };
+        let Some((to, space, x, y)) = self.under_pointer(desk) else { return Vec::new() };
+        let preview = Self::nearest(space, x, y)
+            .filter(|&other| {
+                other != window && (space.tiles.layout == Layout::Mosaic || space.tiles.fullscreen().is_some())
+            })
+            .and_then(|other| Some(self.preview_swap(window, other, self.space_of(window)?, to)));
+        let tiles = preview.as_ref().unwrap_or(&space.tiles);
         let scale = space.display.as_ref().map_or(1., |d| d.scale);
-        space.tiles.windows().iter().filter_map(|&id| space.tiles.tile(id).map(|rect| (rect, scale))).collect()
+        tiles.windows().iter().filter_map(|&id| tiles.tile(id).map(|rect| (rect, scale))).collect()
+    }
+
+    fn nearest(space: &Space, x: i32, y: i32) -> Option<WindowId> {
+        space.tiles.windows().iter().copied().min_by_key(|&id| {
+            space.tiles.tile(id).map_or(i64::MAX, |r| {
+                let dx = i64::from(x.clamp(r.x, r.right()) - x);
+                let dy = i64::from(y.clamp(r.y, r.bottom()) - y);
+                dx * dx + dy * dy
+            })
+        })
     }
 
     fn drop_target(&self, window: WindowId, frame: Rect, desk: &impl Desk) -> Option<(&str, WindowId)> {
         if let Some((key, space, x, y)) = self.under_pointer(desk) {
             // Include the dragged slot so hovering it still means snap back.
-            let nearest = space.tiles.windows().iter().copied().min_by_key(|&id| {
-                space.tiles.tile(id).map_or(i64::MAX, |r| {
-                    let dx = i64::from(x.clamp(r.x, r.right()) - x);
-                    let dy = i64::from(y.clamp(r.y, r.bottom()) - y);
-                    dx * dx + dy * dy
-                })
-            });
+            let nearest = Self::nearest(space, x, y);
             return nearest.filter(|&id| id != window).map(|id| (key, id));
         }
         let (x, y) = (frame.x + frame.width / 2, frame.y + frame.height / 2);
@@ -1843,6 +1860,27 @@ mod tests {
     }
 
     #[test]
+    fn mosaic_outlines_predict_the_entire_swap() {
+        let mut desk = FakeDesk::new();
+        let mut tiler = tiler();
+        tiler.enable(&mut desk);
+        tiler.command(Command::Mosaic, &mut desk);
+        for id in 1..=2 {
+            desk.open(id, "a.exe");
+            desk.frames.insert(id, Rect::new(0, 0, 300 * id as i32, 400));
+            tiler.handle(Event::Shown(id), &mut desk);
+            tiler.verify(&mut desk);
+        }
+        let old = desk.frame_of(2);
+        desk.pointer = Some((old.x + 10, old.y + 10, true));
+        tiler.handle(Event::MoveSizeStart(1), &mut desk);
+        let zones = tiler.drop_zones(&desk);
+        tiler.handle(Event::MoveSizeEnd(1), &mut desk);
+        assert_ne!(desk.frame_of(2), old);
+        assert_eq!(zones, vec![(desk.frame_of(2), 1.), (desk.frame_of(1), 1.)]);
+    }
+
+    #[test]
     fn shift_and_edge_preview_match_drop_even_with_frame_on_original_tile() {
         for pointer in [(1919, 500, false), (1400, 500, true)] {
             let mut desk = FakeDesk::new();
@@ -1913,6 +1951,10 @@ mod tests {
             desk.frames.insert(1, right_slot);
             tiler.handle(Event::Moving(1), &mut desk);
             let expected = if fullscreen == 1 { MAIN } else { right_slot };
+            if fullscreen == 2 {
+                desk.pointer = Some((right_slot.x + 10, right_slot.y + 10, true));
+                assert!(tiler.drop_zones(&desk).contains(&(right_slot, 1.0)));
+            }
             assert_eq!(tiler.take_cues(), vec![Cue::Target { rect: expected, scale: 1.0, swap: true }]);
             tiler.handle(Event::MoveSizeEnd(1), &mut desk);
             assert_eq!(desk.frame_of(1), expected);
