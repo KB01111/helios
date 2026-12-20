@@ -687,10 +687,14 @@ impl Session {
         self.begin_restore();
     }
 
-    fn remove_workspaces(&mut self, removed: &[String]) {
+    fn remove_workspaces(&mut self, removed: &[String], gaps: &str) {
         let is_removed = |space: &Option<String>| space.as_ref().is_some_and(|id| removed.contains(id));
         if is_removed(&self.destination) {
             self.destination = None;
+            if self.tiler.active() || self.layouts.contains_key(&None) {
+                let work = self.layouts.remove(&None).unwrap_or_else(|| Tiler::new(SavedLayouts::default(), gaps));
+                self.retired.push(self.tiler.switch_to(work));
+            }
             self.tiler.set_desktop_workspace(None);
             self.restoring
                 .extend(self.parked.iter().filter(|(_, space)| space.is_none()).map(|(w, _)| (*w, self.desk.own_pid)));
@@ -1172,7 +1176,7 @@ fn run(
                             active: session.destination.clone(),
                         });
                     }
-                    session.remove_workspaces(&std::mem::take(&mut pending_removals));
+                    session.remove_workspaces(&std::mem::take(&mut pending_removals), &current_gaps);
                     session.release_windows();
                     session.report(Report::WorkspaceChanged);
                     session.report(Report::Notice("Window guard exited. Restoring parked windows.".into()));
@@ -1186,7 +1190,7 @@ fn run(
                 }
                 if let Some((_, to)) = pending_switch.take() {
                     session.switch(session.destination.clone(), to, &current_gaps);
-                    session.remove_workspaces(&std::mem::take(&mut pending_removals));
+                    session.remove_workspaces(&std::mem::take(&mut pending_removals), &current_gaps);
                 }
                 if wanted {
                     session.start();
@@ -1314,7 +1318,7 @@ fn run(
                         if pending_switch.is_some() {
                             pending_removals.extend(removed);
                         } else {
-                            session.remove_workspaces(&removed);
+                            session.remove_workspaces(&removed, &current_gaps);
                             if owned {
                                 session.tiler.resume_workspace(&mut session.desk, &current_gaps);
                             }
@@ -1323,7 +1327,7 @@ fn run(
                     }
                     Request::ReleaseWindows => {
                         pending_switch = None;
-                        session.remove_workspaces(&std::mem::take(&mut pending_removals));
+                        session.remove_workspaces(&std::mem::take(&mut pending_removals), &current_gaps);
                         session.release_windows();
                         session.report(Report::WorkspaceChanged);
                         if owned {

@@ -732,11 +732,12 @@ impl Dock {
     /// still moving; `None` without workspaces.
     fn desktops(
         &mut self,
-        vertical: bool,
+        edge: crate::stage::Edge,
         t: &helios_theme::Theme,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<(gpui::Stateful<gpui::Div>, bool)> {
+        let vertical = edge.vertical();
         let (choices, active) = {
             let store = self.store.read(cx);
             if store.workspaces.is_empty() {
@@ -866,8 +867,9 @@ impl Dock {
                     ),
             )
             .when(vertical && (focused.is_some() || self.peek.is_some()), |d| {
-                let Some(slot) = self.workspace_scroll.bounds_for_item(named) else { return d };
-                let right = slot.center().x > window.viewport_size().width * 0.5;
+                let Some(mut slot) = self.workspace_scroll.bounds_for_item(named) else { return d };
+                slot.origin += self.workspace_scroll.offset();
+                let right = edge == crate::stage::Edge::Right;
                 let (anchor, left) = if right {
                     (gpui::Anchor::TopRight, slot.left() - px(14.))
                 } else {
@@ -986,7 +988,7 @@ impl Render for Dock {
             .child(icon(glyph::LOGO, 23., if drawer_open { accent_bright } else { rest_mark }));
 
         let (desktops, marker_moving) =
-            self.desktops(vertical, &t, window, cx).map_or((None, false), |(row, moving)| (Some(row), moving));
+            self.desktops(edge, &t, window, cx).map_or((None, false), |(row, moving)| (Some(row), moving));
         // Frames only while something moves: the magnification, the preview card or the desktop capsule.
         if animating || preview_animating || marker_moving {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
