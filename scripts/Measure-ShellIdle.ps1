@@ -174,7 +174,10 @@ public static System.IntPtr DesktopWindow(uint pid) {
         GetClassName(hwnd, name, name.Capacity);
         Rect bounds;
         if (name.ToString() == "GpuiFast::Window" && GetWindowRect(hwnd, out bounds)) {
-            long area = (long)(bounds.Right - bounds.Left) * (bounds.Bottom - bounds.Top);
+            long width = (long)bounds.Right - bounds.Left;
+            long height = (long)bounds.Bottom - bounds.Top;
+            if (width <= 0 || height <= 0) return true;
+            long area = width * height;
             if (area > largest) { best = hwnd; largest = area; }
         }
         return true;

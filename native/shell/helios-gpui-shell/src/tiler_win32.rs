@@ -359,6 +359,8 @@ impl Desk for Win32Desk {
             let helios = pid == self.own_pid || identity.as_ref().is_some_and(|(exe, _)| is_helios_executable(exe));
             let game = identity.as_ref().is_some_and(|(exe, _)| helios_tiling::policy::looks_like_game(exe));
             Some(Candidate {
+                // This flag feeds only tiling policy. Alt+Tab uses win32::task_windows so a disabled
+                // owner stays discoverable while its modal dialog prevents tiling and parking.
                 switcher_candidate: visible && !excluded && ex & WS_EX_NOACTIVATE.0 == 0 && GetWindowTextLengthW(h) > 0,
                 resizable: style & WS_THICKFRAME.0 != 0,
                 maximizable: style & WS_MAXIMIZEBOX.0 != 0,
