@@ -871,6 +871,7 @@ impl Supervisor {
                 } else {
                     // Gone while the process lives: the clock is back and it has the start's time to return.
                     ready = false;
+                    let _ = ACTION_PID.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire);
                     deadline = now + self.timing.ready_within;
                     self.report(Report::Down);
                 }
@@ -1707,7 +1708,7 @@ mod tests {
     }
 
     fn crasher() -> Launch {
-        let args = ["/c", "exit", "1"].map(String::from).to_vec();
+        let args = ["/d", "/c", "exit", "1"].map(String::from).to_vec();
         Launch { exe: "cmd.exe".into(), args, dir: std::env::temp_dir(), reserved: String::new() }
     }
 
@@ -1818,7 +1819,10 @@ mod tests {
         let fake = Fake::new(true, false);
         let (events, mut reports) = bridge();
         // `cmd /c exit 1` ends at once, before any island.
-        let host = Host::spawn(crasher(), fake.clone(), FAST, 7, events, Vec::new()).unwrap();
+        // A busy runner can take longer than the stuck-window fixture's 400 ms to start cmd.
+        // Keep the live readiness deadline here so the process exits on its own.
+        let timing = Timing { ready_within: Timing::LIVE.ready_within, ..FAST };
+        let host = Host::spawn(crasher(), fake.clone(), timing, 7, events, Vec::new()).unwrap();
         assert!(until(|| reports.seen(Report::GaveUp(Reason::KeepsEnding))));
         assert_eq!(fake.pids().len(), 3);
         assert!(!reports.seen(Report::Ready));

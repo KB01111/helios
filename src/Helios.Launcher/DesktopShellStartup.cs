@@ -6,7 +6,7 @@ internal static class DesktopShellStartup
 {
     public const string TaskId = "HeliosDesktopSignIn";
 
-    public static bool TryOpen(out string? error)
+    public static bool TryOpen(out string? error, bool signIn = false)
     {
         var executable = Path.Combine(AppContext.BaseDirectory, "HeliosDesktop", "helios-gpui-shell.exe");
         if (!File.Exists(executable))
@@ -17,7 +17,7 @@ internal static class DesktopShellStartup
         try
         {
             var start = new ProcessStartInfo(executable) { UseShellExecute = false };
-            start.ArgumentList.Add("--windowed");
+            start.ArgumentList.Add(signIn ? "--sign-in" : "--windowed");
             start.ArgumentList.Add("--data-dir");
             start.ArgumentList.Add(MainWindow.GetDataDirectory());
             using var process = Process.Start(start);

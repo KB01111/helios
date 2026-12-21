@@ -66,7 +66,7 @@ public partial class App : Application
         if (activation.Data is global::Windows.ApplicationModel.Activation.IStartupTaskActivatedEventArgs startup
             && startup.TaskId == DesktopShellStartup.TaskId)
         {
-            if (XboxMode.IsActive() != true && !DesktopShellStartup.TryOpen(out string? error))
+            if (XboxMode.IsActive() != true && !DesktopShellStartup.TryOpen(out string? error, signIn: true))
                 LogStartupError(error);
             return;
         }

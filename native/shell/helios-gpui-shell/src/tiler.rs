@@ -56,6 +56,10 @@ pub trait Desk {
     fn foreground(&self) -> Option<WindowId>;
     /// Moves a window's visible frame to `rect` without activating it.
     fn place(&mut self, window: WindowId, rect: Rect);
+    /// Check saved screen coordinates against the displays still attached at release.
+    fn restore_target(&self, original: Rect) -> Rect {
+        original
+    }
     /// A minimized window: moves its restore position by however far `to` is from `from` (both visible frames),
     /// leaving it minimized.
     fn place_normal(&mut self, window: WindowId, from: Rect, to: Rect);
@@ -506,7 +510,7 @@ impl Tiler {
                     match maximized {
                         // It will restore to maximized again, un-maximizing to the frame it had.
                         Some(normal) => desk.restore_maximized(window, normal),
-                        None => desk.place_normal(window, placed, original),
+                        None => desk.place_normal(window, placed, desk.restore_target(original)),
                     }
                 }
                 continue;
@@ -526,7 +530,7 @@ impl Tiler {
                     desk.restore_maximized(window, original);
                 }
             } else {
-                desk.place(window, original);
+                desk.place(window, desk.restore_target(original));
             }
         }
         self.maximized.remove(&window);

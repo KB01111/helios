@@ -1,8 +1,75 @@
 # Helios Desktop daily-driver sign-off
 
-**Decision — NO-GO for stable or unattended desktop takeover.** Local working tree on Windows 11 x64, build 26300, 2026-12-21. Base commit `a1c08b4da26ffc93fde51e2a06ddb39eb71991d9` predates the changes. No candidate SHA, signed install, hosted run or reference hardware trace was available. No disposable Windows target was connected. Both packages below are unsigned developer builds. No changes were made to the stable thresholds.
+**Decision — NO-GO for unattended desktop replacement and stable promotion.** The 2026-12-21 feature-freeze check started at `cbe0008b8cab14236a3de791d8b08da0b33348df` and incorporated the two review workflow commits through `4d255a4194b30a9cc6a4a5ba91f4b29dd856b721`. The base SHA alone cannot identify the modified binaries. Windows 11 Pro x64 build 26300, Ryzen AI 9 HX 370, Radeon 890M, .NET SDK 11.0.101. Only the working console was available. No change was made to the user's startup entries, taskbar or home app.
 
-## Local verification
+## Feature freeze verification
+
+- Tray keyboard menus use the icon's screen coordinates. Overflow respects the upper or lower bar. Dock pins retain first occurrence order and failed window activation and unavailable media commands surface a notice. Custom media and clock widgets yield to a ready island outside layout editing. Saved positions survive fallback.
+- Both the guard and shell check that the title area is reachable on a remaining work area. Normal and minimized tiling releases also check the saved target. The Win32 tiler excludes disabled windows, modal frames and tool windows. Display changes, DPI changes and automatic resume trigger work area checks.
+- Only the Desktop sign-in task requests saved takeover. It requires full screen, taskbar replacement and an unspent failure budget. Recovery suppresses replacement. A second sign-in launch leaves an existing shell alone. Opening a trial from the Hub still requests a window. The acknowledgement timeout covers the guard's owner, Explorer and verification waits. A failed recovery marker write prevents a successful recovery verdict.
+- `helios doctor --json` checks the startup JSON object and selected field types. A running shell reports Quick Access registration and the active primary display reserve. A null result means unavailable or inapplicable. Additional space reserved by another app bar is permitted. `doctor --fix` creates a missing theme and asks the guard to repair stale state. It leaves malformed theme and shell settings intact and does not change user shortcuts or take over live guards. `recover` explicitly requests Windows restoration.
+
+| Command | `native` | `native/shell` |
+| --- | --- | --- |
+| `cargo fmt --all --check` | 0 | 0 |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | 0 | 0 |
+| `cargo test --workspace --locked` | 0, 77 passed | 0, 462 passed, 6 ignored |
+| `cargo build --release` | 0 | 0 |
+
+- Three ignored tests passed separately for Windows known folders, Recycle Bin and Space preview. The crash fixture ran through its parent. The two interactive tests for the tile overlay and touch keyboard remain unrun. The guard recovered a private invisible HWND after the parking process exited. The visible Explorer taskbar has a separate recovery test.
+- An island crash test under concurrent build load observed a readiness timeout instead of an early exit. The crash fixture now uses the production readiness deadline and disables command interpreter AutoRun. The distinct stuck-window test retains its short deadline. Both passed on rerun.
+- `dotnet build Helios.slnx -c Release -p:Platform=x64` exited 0 with zero warnings and errors. `dotnet test Helios.slnx -c Release -p:Platform=x64 --no-build` exited 0 with 557 library tests and 15 plugin tests passed, zero skipped. The plugin tests used the built Core executable and Focus WASM. The ReadyToRun publish exited 0. All seven PowerShell harness suites passed, including recovery and idle verdict tests. The package channel suite required the Windows PowerShell module path to find Get-FileHash. It also passed in PowerShell 7.
+
+### Desktop build and windowed checks
+
+- The unsigned Desktop MSIX 0.5.0.0 passed `Build-Package.ps1` and `Test-PackageContents.ps1 -VerifyBuild`. Its SHA-256 is `d5aaff2f5d7cfa9e259eec56ce692ca4c9a19efa6c56f94a7ba650a9894bc255`. The packaged GPUI executable matched the passive logging build byte for byte. Packaging reported one warning about missing `mspdbcmf.exe` and did not generate a symbols package. A trusted signature is required before installation.
+- `Test-PixelPerchSmoke.ps1` exited 0. The real process was ready in 1.3 seconds, restarted with one process, released its keys and left no child behind after a shell crash or repeated readiness failures. The island itself stays hidden in a preview window. `Test-OperatorSmoke.ps1` exited 0 for creation, rename, selection and deletion of an empty scratch workspace and return to Desktop.
+- The CLI found a readable local theme and startup settings, both companion binaries, no guard record and no orphaned windows. In a separate scratch profile, a sign-in launch without taskbar opt-in opened a window. The connected doctor reported Alt+Space registered, takeover off and a null reserve check. Real login activation and the active work area remain unverified.
+- `Test-TakeoverRecovery.ps1` refused to change Explorer without `-Disposable`. No scenario ran on the user's computer. Its verdict tests passed. A temporary inactive Win32 desktop shares the user's Windows session and cannot isolate a real takeover.
+
+### Rendering evidence
+
+The initial console idle run was invalidated by pointer movement. On an inactive Win32 desktop, process enumeration identified a visible 50 × 50 input indicator as the main window. The idle harness now selects the largest visible GPUI window belonging to the test process and checks the handle again before minimizing it. Earlier idle counts using the unverified handle are excluded from this decision.
+
+With the corrected harness and both budgets set to zero, startup took 239 ms. Over 60 seconds with the default live widgets and frame readout, the unminimized shell logged **85 frames** (1.42 fps, 0.048% CPU). Minimized for 60.1 seconds it logged **0 frames** (0.039% CPU). Strict idle failed with exit 1. This counts shell draws, including the readout's own updates. GPU presentation while hidden still needs a hardware trace.
+
+A separate control kept the frame readout enabled, set `HELIOS_SHELL_TIME=11:00` and showed only Projects with the telemetry widget hidden. It recorded **0 frames** over 60.1 seconds unminimized and **0 frames** over 60.0 seconds minimized (exit 0). This control changed both clock and widget inputs and cannot establish which caused individual redraws. The live configuration still fails the zero-frame requirement.
+
+With the Release shell at 1600 × 960 on the inactive desktop, three runs each posted 400 synthetic mouse moves across the top and bottom of the GPUI client. The draw histogram logged 1,333, 1,274 and 1,187 draws during those respective intervals, with maxima of **6.611, 9.839 and 10.428 ms**. Each exceeds the strict 4.16 ms target. These are GPUI draw samples including concurrent UI updates. They do not measure display presentation or physical input latency. An earlier run against the input indicator was discarded.
+
+#### Follow-up with passive logging
+
+The frame logger can now sample the same cumulative histogram without showing or updating the performance counter. The idle harness leaves that counter off and retains the live widgets. Logging remains opt-in via `HELIOS_SHELL_FRAME_LOG`. A hidden counter with logging disabled has no sampling task.
+
+The Release rerun with `-MeasureSeconds 60 -MaxVisibleFps 0 -MaxHiddenFrames 0` started in 223 ms. It logged **23 draws** in 60 seconds unminimized (0.38 fps, 0.036% CPU) and **0 draws** in 60 seconds minimized (0.015% CPU). Exit 1 is the correct verdict for the strict visible budget. The System widget samples every two seconds and redraws changed displayed values. The clock can change at the minute boundary. Freezing these inputs would invalidate a live-desktop test.
+
+Repeating the same synthetic input with passive logging produced 1,570, 1,610 and 1,578 draws with maxima of **5.796, 8.159 and 6.988 ms**. In 20 of 85 sampling intervals at least one draw reached 4.16 ms, compared with 78 of 83 intervals in the earlier run. The maximum still fails in all three runs. These interval counts cannot establish a per-frame failure rate.
+
+### Outstanding acceptance
+
+All 18 [gates](acceptance-gates.json) remain blocked for promotion on this working tree. A blocked matrix for the base SHA passed structural validation (exit 0) and failed promotion (exit 1). A signed installation and an isolated interactive Windows session are required for the [live checklist](desktop-daily-driver-checklist.md). Test slow Explorer startup and rollback, third-party tray menus, Electron and packaged app grouping, rapid Alt+Tab, UAC, actual taskbar and work area restoration, occupied workspace removal, mixed DPI, hot unplug, HDR, sleep, lock and game exit. Measure the interaction budget below 4.16 ms and verify zero idle redraws with frame logs and a presentation trace. No new polling was added.
+
+### Changed files and scope
+
+| Phase | Files | Local evidence |
+| --- | --- | --- |
+| 1 | GPUI `views/tray.rs`, `views/dock.rs`, `views/media.rs`, `media.rs`, `widget_grid.rs`, `store.rs`, `state.rs`, `pixelperch.rs` | Panel bounds, saved pins, island fallback, process exit and restart tests |
+| 2 | Shared `parking.rs`, GPUI `tiler.rs`, `tiler_win32.rs`, guard `guard.rs` | Detached display and caption bounds, process exit, recovery and policy tests |
+| 3 | GPUI `main.rs`, `takeover.rs`, `store.rs`, `state.rs`, `win32.rs`, guard `guard.rs`, CLI `main.rs` and both `operator.rs` files, Launcher `App.xaml.cs` and `DesktopShellStartup.cs` | Sign-in policy, recovery marker handling, work area geometry, configuration and operator tests |
+| 4 | GPUI `views/telemetry.rs`, `scripts/Measure-ShellIdle.ps1`, this sign-off, [GPUI architecture](../architecture/gpui-shell.md) | Passive logging, window selection, packaging, strict idle and synthetic hover measurements |
+
+### Building and enabling the Desktop candidate
+
+1. From the repository root run `pwsh -File scripts/Build-Native.ps1 -Desktop` and `pwsh -File scripts/Build-Package.ps1 -Channel Desktop -Output artifacts/Helios-Desktop.msix`.
+2. Use the trusted, signed Desktop candidate for this build. Verify the signature and install on a disposable Windows 11 PC with `pwsh -File scripts/Install-Helios.ps1 -Package ./candidate.msix`. The local unsigned build cannot be used for standard-user acceptance.
+3. Open Helios Desktop in a window and run `helios doctor --json`. Check the shell connection, shortcut registration, guard, startup fields and island availability. Close Helios before the recovery harness.
+4. Only in that disposable session, run `$pkg = Get-AppxPackage KB01111.HeliosLauncher` and `pwsh -File scripts/Test-TakeoverRecovery.ps1 -Guard (Join-Path $pkg.InstallLocation 'HeliosDesktop/helios-guard.exe') -Disposable`. Verify every scenario and the actual Windows taskbar and work area.
+5. After release acceptance, install the same signed candidate on the target machine. Choose **Replace the Windows taskbar in full screen**, press **F11**, then enable **Helios Desktop** in Windows Startup apps. On the next sign-in confirm `workAreaMatchesReserve` is true. Use **Ctrl+Alt+Shift+W** to return to Windows and disable the startup entry. Run `helios recover` if the shell cannot respond.
+
+## Previous local verification before the feature freeze
+
+The remaining baseline results, package hashes and timing samples in this section were recorded on an earlier working tree based on `a1c08b4da26ffc93fde51e2a06ddb39eb71991d9`. They cannot qualify this build.
+
 
 The following commands ran from each Rust workspace independently. Exit codes refer to the final run for each source change. Logs and JSON reports are local build outputs under `native/target/verification`.
 
@@ -46,7 +113,7 @@ The samples overlapped other builds. The script counts shell frames including te
 
 All three runs passed the script with `-MaxHiddenFrames 0`. **Strict visible idle remains open.** Repeat on a quiet machine with the same live widgets, record input and widget changes, and correlate the frame log with Ctrl+Shift+F. Do not infer the cause or the island's CPU use from these shell samples.
 
-## Phase checkpoints
+## Previous phase checkpoints
 
 | Phase | Main files changed | Local result and outstanding smoke |
 | --- | --- | --- |
@@ -61,7 +128,7 @@ All three runs passed the script with `-MaxHiddenFrames 0`. **Strict visible idl
 - **Verified by code** — Workspace changes are owned by the connected Launcher. Selecting a workspace can run with it closed. Deletion still needs a verified migration before the saved workspace disappears, including failed moves, elevated apps and process death. WM requests report dispatch rather than completed placement.
 - **Verified by code** — Stage draft actions, file drops, launch feedback, media seek and focus return have implementation coverage. Full controller parity, focus capture across native popups, a unified ring, drive and pin workflows, file drag operations, project reordering and root changes in GPUI remain incomplete or unverified.
 - **Verified by code** — Window properties retain recovery data across a shell process death and disappear with a destroyed HWND. The takeover record is on disk. Live Explorer, monitor topology, suspend, RDP, game handoffs, forced termination and the subsecond recovery objective remain open. Panic metadata covers Rust panics. Native fatal faults and raw memory dumps are outside this report.
-- **Verified by code** — Doctor checks the active shortcut, parsable theme, look fields, process responses, guard, parking and plugin state. Complete JSON Schema diagnostics, system-wide conflict detection and measured work-area alignment are still missing. Diagnostics export contains summaries and excludes raw logs and memory dumps for privacy.
+- **Verified by code** — Doctor checks the active shortcut, parsable theme, look fields, process responses, guard, parking and plugin state. Complete JSON Schema diagnostics, system-wide conflict detection and installed work-area alignment checks are still missing. Diagnostics export contains summaries and excludes raw logs and memory dumps for privacy.
 - **Verified by code** — Welcome links to a windowed trial and Windows Xbox mode settings. Desktop and island choices continue in the shell. There is no single verified action that undoes every startup, home and taskbar setting across both stacks. Validate failed task lookup, policy-controlled startup, overridden home and interrupted rollback before claiming that guarantee.
 
 ## Daily-driver checklist

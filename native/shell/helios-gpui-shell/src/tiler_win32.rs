@@ -52,13 +52,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART,
     EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
     GetWindowPlacement, GetWindowRect, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, IsZoomed, MSG, MsgWaitForMultipleObjects, OBJID_WINDOW, PM_NOREMOVE, PM_REMOVE, PeekMessageW,
-    PostThreadMessageW, QS_ALLINPUT, RegisterClassW, SPI_SETWORKAREA, SW_RESTORE, SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED,
-    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, SetForegroundWindow, SetWindowPlacement,
-    SetWindowPos, ShowWindowAsync, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WINDOWPLACEMENT,
-    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_DISPLAYCHANGE, WM_HOTKEY, WM_QUIT, WM_SETTINGCHANGE,
-    WM_USER, WNDCLASSW, WPF_RESTORETOMAXIMIZED, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_THICKFRAME,
+    IsWindowVisible, IsZoomed, MSG, MsgWaitForMultipleObjects, OBJID_WINDOW, PBT_APMRESUMEAUTOMATIC, PM_NOREMOVE,
+    PM_REMOVE, PeekMessageW, PostThreadMessageW, QS_ALLINPUT, RegisterClassW, SPI_SETWORKAREA, SW_RESTORE,
+    SW_SHOWMAXIMIZED, SW_SHOWMINIMIZED, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER,
+    SetForegroundWindow, SetWindowPlacement, SetWindowPos, ShowWindowAsync, TranslateMessage, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WINDOWPLACEMENT, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_DISPLAYCHANGE,
+    WM_DPICHANGED, WM_HOTKEY, WM_POWERBROADCAST, WM_QUIT, WM_SETTINGCHANGE, WM_USER, WNDCLASSW, WPF_RESTORETOMAXIMIZED,
+    WS_CAPTION, WS_CHILD, WS_DISABLED, WS_EX_APPWINDOW, WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_THICKFRAME,
 };
 use windows::core::{BOOL, PCWSTR, PWSTR, w};
 
@@ -217,7 +218,10 @@ unsafe extern "system" fn on_win_event(
 }
 
 unsafe extern "system" fn sink_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if message == WM_DISPLAYCHANGE || (message == WM_SETTINGCHANGE && wparam.0 == SPI_SETWORKAREA.0 as usize) {
+    if matches!(message, WM_DISPLAYCHANGE | WM_DPICHANGED)
+        || (message == WM_POWERBROADCAST && wparam.0 as u32 == PBT_APMRESUMEAUTOMATIC)
+        || (message == WM_SETTINGCHANGE && wparam.0 == SPI_SETWORKAREA.0 as usize)
+    {
         EVENTS.with(|events| events.borrow_mut().push_back(Event::DisplaysChanged));
     }
     // SAFETY: default handling for a window this thread created.
@@ -265,6 +269,22 @@ fn process_of(window: HWND) -> u32 {
     // SAFETY: accepts stale handles.
     unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
     pid
+}
+
+fn excluded_by_style(style: u32, ex: u32) -> bool {
+    // Match the task list for dual-flag app windows. Dialog and owner safety still take priority.
+    style & WS_DISABLED.0 != 0
+        || ex & WS_EX_DLGMODALFRAME.0 != 0
+        || (ex & WS_EX_TOOLWINDOW.0 != 0 && ex & WS_EX_APPWINDOW.0 == 0)
+}
+
+#[test]
+fn app_window_overrides_only_the_tool_style() {
+    let both = WS_EX_TOOLWINDOW.0 | WS_EX_APPWINDOW.0;
+    assert!(excluded_by_style(0, WS_EX_TOOLWINDOW.0));
+    assert!(!excluded_by_style(0, both));
+    assert!(excluded_by_style(WS_DISABLED.0, both));
+    assert!(excluded_by_style(0, both | WS_EX_DLGMODALFRAME.0));
 }
 
 impl Desk for Win32Desk {
@@ -320,7 +340,7 @@ impl Desk for Win32Desk {
             let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
             let mut cloaked = 0u32;
             let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, (&mut cloaked as *mut u32).cast(), 4);
-            let tool = ex & WS_EX_TOOLWINDOW.0 != 0 && ex & WS_EX_APPWINDOW.0 == 0;
+            let excluded = excluded_by_style(style, ex);
             let owned = GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid());
             let visible = IsWindowVisible(h).as_bool();
             let pid = process_of(h);
@@ -339,7 +359,9 @@ impl Desk for Win32Desk {
             let helios = pid == self.own_pid || identity.as_ref().is_some_and(|(exe, _)| is_helios_executable(exe));
             let game = identity.as_ref().is_some_and(|(exe, _)| helios_tiling::policy::looks_like_game(exe));
             Some(Candidate {
-                switcher_candidate: visible && !tool && ex & WS_EX_NOACTIVATE.0 == 0 && GetWindowTextLengthW(h) > 0,
+                // This flag feeds only tiling policy. Alt+Tab uses win32::task_windows so a disabled
+                // owner stays discoverable while its modal dialog prevents tiling and parking.
+                switcher_candidate: visible && !excluded && ex & WS_EX_NOACTIVATE.0 == 0 && GetWindowTextLengthW(h) > 0,
                 resizable: style & WS_THICKFRAME.0 != 0,
                 maximizable: style & WS_MAXIMIZEBOX.0 != 0,
                 owned,
@@ -446,6 +468,11 @@ impl Desk for Win32Desk {
                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS,
             );
         }
+    }
+
+    fn restore_target(&self, original: Rect) -> Rect {
+        let saved = RECT { left: original.x, top: original.y, right: original.right(), bottom: original.bottom() };
+        parking::visible_target(saved).map(rect).unwrap_or(original)
     }
 
     fn place_normal(&mut self, window: WindowId, from: Rect, to: Rect) {

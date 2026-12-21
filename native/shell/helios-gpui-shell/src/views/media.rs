@@ -126,7 +126,7 @@ fn play_button(t: &helios_theme::Theme, playing: bool, size: f32, store: Entity<
         .focus_visible(move |s| s.border_2().border_color(hsla(crate::access::on_accent())).shadow(focus_glow.clone()))
         .tooltip(tooltip(if playing { "Pause" } else { "Play" }))
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-        .on_click(move |_, _, cx| store.read(cx).media_command(MediaCommand::TogglePlay))
+        .on_click(move |_, _, cx| store.update(cx, |s, cx| s.media_command(MediaCommand::TogglePlay, cx)))
         .child(icon(if playing { glyph::PAUSE } else { glyph::PLAY }, size * 0.42, hsla(crate::access::on_accent())))
 }
 
@@ -189,24 +189,24 @@ fn controls(t: &helios_theme::Theme, playing: &NowPlaying, play_size: f32, store
             "Previous",
             playing.can_previous,
             move |_, cx| {
-                previous.read(cx).media_command(MediaCommand::Previous);
+                previous.update(cx, |s, cx| s.media_command(MediaCommand::Previous, cx));
             },
         ))
         .when(playing.can_seek && playing.timeline.is_some(), |this| {
             let back = store.clone();
             this.child(transport_button(t, "media-back", "−10", "Back 10 seconds", true, move |_, cx| {
-                back.read(cx).media_command(MediaCommand::SeekBy(-10));
+                back.update(cx, |s, cx| s.media_command(MediaCommand::SeekBy(-10), cx));
             }))
         })
         .when(playing.can_toggle, |this| this.child(play_button(t, playing.playing, play_size, store.clone())))
         .when(playing.can_seek && playing.timeline.is_some(), |this| {
             let forward = store.clone();
             this.child(transport_button(t, "media-forward", "+10", "Forward 10 seconds", true, move |_, cx| {
-                forward.read(cx).media_command(MediaCommand::SeekBy(10));
+                forward.update(cx, |s, cx| s.media_command(MediaCommand::SeekBy(10), cx));
             }))
         })
         .child(transport_button(t, "media-next", glyph::NEXT, "Next", playing.can_next, move |_, cx| {
-            next.read(cx).media_command(MediaCommand::Next);
+            next.update(cx, |s, cx| s.media_command(MediaCommand::Next, cx));
         }))
 }
 
