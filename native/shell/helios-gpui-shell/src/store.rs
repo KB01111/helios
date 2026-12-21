@@ -223,6 +223,7 @@ pub struct Store {
     /// The in-window Quick Access shortcut (`Alt+Space` when global succeeded, or the local fallback like
     /// `Ctrl+Shift+P` when disabled, invalid, conflicting or taken by another app).
     pub quick_access_local_shortcut: Option<String>,
+    theme_preset_task: Option<gpui::Task<()>>,
     pub hub: Option<String>,
     hub_sessions: BTreeMap<u64, String>,
     workspace_edit: Option<(u64, u64)>,
@@ -497,6 +498,7 @@ impl Store {
             control_center_focus: ControlCenterFocus::First,
             quick_access_hotkey: None,
             quick_access_local_shortcut: None,
+            theme_preset_task: None,
             hub: None,
             hub_sessions: BTreeMap::new(),
             workspace_edit: None,
@@ -1387,6 +1389,7 @@ impl Store {
                 "guardPid": self.takeover.as_ref().map(|g| g.guard_pid),
                 "pixelperch": {"enabled": self.state.island, "active": crate::pixelperch::active(cx).is_some()},
                 "quickAccessHotkey": self.quick_access_hotkey,
+                "launcherConnected": self.launcher_session().is_some(),
                 "tiling": {"enabled": self.state.tiling, "active": self.tiling.active,
                     "paused": self.tiling.paused, "windows": self.tiling.windows, "template": self.tiling.workspace}
             })),
@@ -1563,24 +1566,37 @@ impl Store {
         cx.emit(StoreEvent::OpenNotifications);
     }
 
-    /// Switches theme.json to the preset `name` (Ink or Blue Space), keeping the accent, and repaints at once
-    /// rather than waiting for the file watcher. A theme.json that does not parse is left alone and says so.
+    /// Writes the preset on a worker, then reloads and reports the result on the UI thread.
     pub fn set_theme_preset(&mut self, name: &str, cx: &mut Context<Self>) {
         let path = cx.global::<crate::theme::ThemeGlobal>().path.clone();
-        match helios_theme::Theme::write_preset(&path, name) {
-            Ok(_) => {
-                crate::views::reload_theme(cx);
-                // A failed switch said so; this one worked. Other notices are not this one's to clear.
-                if self.notice.as_deref().is_some_and(|notice| notice.starts_with(SWITCH_FAILED)) {
-                    self.notice = None;
+        let name = name.to_owned();
+        let previous = self.theme_preset_task.take();
+        self.theme_preset_task = Some(cx.spawn(async move |this, cx| {
+            // Keep presets in selection order even if a write waits on the file lock.
+            if let Some(previous) = previous {
+                previous.await;
+            }
+            let result = cx
+                .background_spawn({
+                    let name = name.clone();
+                    async move { helios_theme::Theme::write_preset(&path, &name) }
+                })
+                .await;
+            let _ = this.update(cx, |store, cx| match result {
+                Ok(_) => {
+                    crate::views::reload_theme(cx);
+                    // Only clear a notice from an earlier preset write.
+                    if store.notice.as_deref().is_some_and(|notice| notice.starts_with(SWITCH_FAILED)) {
+                        store.notice = None;
+                        cx.emit(StoreEvent::Hub);
+                    }
+                }
+                Err(error) => {
+                    store.notice = Some(format!("{SWITCH_FAILED}{name}: {error}"));
                     cx.emit(StoreEvent::Hub);
                 }
-            }
-            Err(error) => {
-                self.notice = Some(format!("{SWITCH_FAILED}{name}: {error}"));
-                cx.emit(StoreEvent::Hub);
-            }
-        }
+            });
+        }));
     }
 
     pub fn set_wallpaper_source(&mut self, source: WallpaperSource, cx: &mut Context<Self>) {

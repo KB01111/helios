@@ -337,7 +337,7 @@ public sealed partial class Dashboard
             case "helios.fullscreen": ApplyFullScreen(!_window.IsFullScreen); break;
             case "helios.shell.window": ApplyPreferences(_preferences with { ShellInWindow = !_preferences.ShellInWindow }, persist: true); break;
             case "helios.framerate": _frameRate.Toggle(); break;
-            case "helios.workspace.new": Navigate(Screen.Home, MenuCue.Switch); NewWorkspace(); break;
+            case "helios.workspace.new": Navigate(Screen.Home, MenuCue.Switch); _ = NewWorkspaceAsync(); break;
             case "helios.workspaces.export": await ExportWorkspacesAsync(); break;
             case "helios.workspaces.import": await ImportWorkspacesAsync(); break;
             case "helios.home.work": ApplyHomeCommand(HomeFocus.Work); break;

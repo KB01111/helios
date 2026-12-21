@@ -53,6 +53,10 @@ try {
         (Test-Path -LiteralPath (Join-Path $scratch 'library.db')) -and
             (Test-Path -LiteralPath (Join-Path $scratch 'shell-projects.json'))
     }
+    Wait-ForState 'Launcher connection to the windowed shell' {
+        $state = (Invoke-Operator @('status')).shell
+        $state.pid -eq $desktop.Id -and $state.launcherConnected -eq $true
+    }
     $created = Invoke-Operator @('workspace','create','Operator test')
     $id = $created.id
     if (-not $created.saved -or -not $id) { throw 'No saved workspace ID.' }

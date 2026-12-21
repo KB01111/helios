@@ -70,7 +70,16 @@ fn shell(action: Op) -> anyhow::Result<Value> {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     runtime.block_on(async {
         tokio::time::timeout(Duration::from_secs(8), async {
-            let mut client = ClientOptions::new().open(&name).context("Start Helios Desktop")?;
+            const ERROR_PIPE_BUSY: i32 = 231;
+            let mut client = loop {
+                match ClientOptions::new().open(&name) {
+                    Ok(client) => break client,
+                    Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                    Err(error) => return Err(error).context("Start Helios Desktop"),
+                }
+            };
             write_shell_async(
                 &mut client,
                 &ShellMessage::Hello { protocol: SHELL_PROTOCOL_VERSION, client: "helios-cli".into() },

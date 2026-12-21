@@ -212,9 +212,20 @@ pub fn run(args: Args) -> i32 {
         && previous.owner_pid != 0
         && previous.owner_pid != args.owner
         && !parking_owners.contains(&previous.owner_pid)
-        && !restore_parked(previous.owner_pid)
     {
         parking_owners.push(previous.owner_pid);
+    }
+    // Give queued return moves time to land during adoption. Wait between
+    // enumeration rounds, and keep any unresolved owners in the new journal.
+    parking_owners.retain(|pid| *pid != args.owner);
+    let parking_deadline = Instant::now() + Duration::from_millis(500);
+    loop {
+        parking_owners.retain(|pid| !restore_parked(*pid));
+        let remaining = parking_deadline.saturating_duration_since(Instant::now());
+        if parking_owners.is_empty() || remaining.is_zero() {
+            break;
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(50)));
     }
     let record = Record {
         version: plan::RECORD_VERSION,

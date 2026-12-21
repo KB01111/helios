@@ -488,7 +488,9 @@ impl Render for Files {
                     .on_key_down(cx.listener(Self::on_key))
                     .drag_over::<gpui::ExternalPaths>(move |style, _, _, _| style.border_color(ring))
                     .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
-                        if let [path] = paths.paths() {
+                        if let [path] = paths.paths()
+                            && path.is_dir()
+                        {
                             this.dismiss_menu(window, cx);
                             this.navigate(Some(Location::Folder(path.clone())), window, cx);
                         } else {

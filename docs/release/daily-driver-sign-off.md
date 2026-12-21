@@ -129,12 +129,30 @@ pwsh -NoProfile -File scripts/Test-OperatorSmoke.ps1
 pwsh -NoProfile -File scripts/Test-OperatorSmoke.ps1 -Hub artifacts/aot/Helios.Launcher.exe
 ```
 
-2. On a **disposable** Windows image only, start with Helios uninstalled and two signed Desktop packages in the current folder. Run lifecycle first. Reset the image before testing recovery. These commands remove packages, change taskbar settings and restart Explorer.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:d032d3477a0b2619ac1c6e01c9e6857bb652a422747a65d3fc34ce7f55d76d93 -->
+
+2. On a **disposable** Windows image only, start with Helios uninstalled and two signed Desktop packages in the current folder. Run lifecycle first. These commands remove packages, change taskbar settings and restart Explorer.
 
 ```powershell
 pwsh -NoProfile -File scripts/Test-PackageLifecycle.ps1 -Previous .\previous.msix -Current .\candidate.msix -Disposable -Report lifecycle.json
-pwsh -NoProfile -File scripts/Test-TakeoverRecovery.ps1 -Guard native/shell/target/release/helios-guard.exe -Disposable -BudgetMilliseconds 999 -Report takeover-recovery.json
 ```
+
+Copy `lifecycle.json` to storage outside the disposable image and verify the copy before resetting the image. Use that copy as lifecycle evidence in the matrix.
+
+After the reset, verify that `candidate.msix` matches the release manifest, then extract the signed candidate into a fresh directory with the Windows SDK's `MakeAppx.exe`. Run the recovery check with the packaged guard:
+
+```powershell
+$unpacked = Join-Path $PWD ("candidate-unpacked-" + [guid]::NewGuid())
+MakeAppx.exe unpack /p .\candidate.msix /d $unpacked
+if ($LASTEXITCODE -ne 0) { throw 'Could not unpack the signed candidate.' }
+pwsh -NoProfile -File scripts/Test-TakeoverRecovery.ps1 -Guard (Join-Path $unpacked 'HeliosDesktop\helios-guard.exe') -Disposable -BudgetMilliseconds 999 -Report takeover-recovery.json
+```
+
+Copy `takeover-recovery.json` to persistent storage for the matrix.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 3. Install the signed candidate for manual testing. Compare the hash with the release manifest. Check that the alias resolves to the installed package before using it. Complete rows 1–19, including an explicit Ctrl+Alt+Shift+W escape test and recovery with both GUIs closed. Use the test process IDs only.
 

@@ -546,7 +546,19 @@ mod imp {
                 else {
                     return;
                 };
-                let Some(target) = super::seek_target(position.Duration, min.Duration, max.Duration, seconds) else {
+                let playing = session
+                    .GetPlaybackInfo()
+                    .and_then(|info| info.PlaybackStatus())
+                    .is_ok_and(|status| status == Status::Playing);
+                let elapsed = if playing {
+                    timeline
+                        .LastUpdatedTime()
+                        .map_or(0, |updated| now_ticks().saturating_sub(updated.UniversalTime).max(0))
+                } else {
+                    0
+                };
+                let position = position.Duration.saturating_add(elapsed);
+                let Some(target) = super::seek_target(position, min.Duration, max.Duration, seconds) else {
                     return;
                 };
                 session.TryChangePlaybackPositionAsync(target)

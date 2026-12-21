@@ -610,7 +610,7 @@ public sealed partial class Dashboard
         {
             Add("Add an app…", "", () => ManageAppsClicked(this, new RoutedEventArgs()));
         }
-        Add("New workspace", "", NewWorkspace);
+        Add("New workspace", "", () => _ = NewWorkspaceAsync());
         menu.Items.Add(new MenuFlyoutSeparator());
         Add("Change the wallpaper…", "", () => OpenSettingsPage(SettingsPage.Appearance));
         Add("Tile open windows again", "", () => RetileClicked(this, new RoutedEventArgs()));
