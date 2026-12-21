@@ -136,7 +136,7 @@ public sealed partial class Dashboard
         string asks = string.Join("\n", plugin.Requested.Select(key => "• " + CapabilityText.GetValueOrDefault(key, key)));
         OpenPowerMenu(fromClose: false);
         ShowPowerCard($"Allow {plugin.Name}?", $"{plugin.Name} asks to:\n{asks}\n\nYou can turn it off again here at any time.",
-        [
+        (PowerChoice[])[
             new("", "Allow", () =>
             {
                 ClosePowerMenu();

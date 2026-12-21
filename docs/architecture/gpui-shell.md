@@ -84,8 +84,9 @@ The hub owns workspace projects in SQLite. It imports old GPUI folder pins once 
 
 Right-click the desktop and choose **Edit Desktop**, or press **Ctrl+Shift+E** while the shell has focus.
 Choose a bar (Orpheus, Islands, Sumi or Kairos) and a dock (Islands, Flush or Engawa). Each can use any
-edge. When both occupy the same edge, the bar sits outside the dock. Changes apply immediately. **Done**
-or **Escape** leaves the editor. Drag an unlocked widget to see the snap guides and drop outline.
+edge. When both occupy the same edge, the bar sits outside the dock. The editor previews each change. **Save** or **Ctrl+S** commits the
+layout. **Cancel** or **Escape** restores the starting layout and leaves other preferences intact.
+**Reset all displays** previews the default bar, dock and widget grid until you save. Drag an unlocked widget to see the snap guides and drop outline.
 
 The display button cycles through connected monitors. **Shared** edits the common layout. Click it to
 copy the current layout into a **This display** override before customizing a monitor. Clicking **This
@@ -309,7 +310,8 @@ Besides Wi-Fi, Bluetooth, sound and brightness, two tiles change system state:
   to move the window. Minimized windows use DWM previews when available. Protected windows retain title cards. Type to filter, press Tab for the full
   Quick Access list, or enter a calculation. `/agent` searches commands published by enabled Core plugins.
   Enter invokes the selected command. No text is sent to an external model by the overview.
-- **Failure** (`crash.rs`): every panic is appended to `shell-crash.log` with a backtrace. A panic on the UI thread
+- **Failure** (`crash.rs`): each panic appends one JSON record to `shell-crash.log` with UTC epoch seconds, build,
+  UI or worker thread, source basename and line number. The file omits panic payloads, user paths and backtraces. A panic on the UI thread
   aborts so Windows Error Reporting restarts the shell (`RegisterApplicationRestart`, after at least 60 s of run
   time), and the restarted shell says so in its notice line. A `shell-state.json` that cannot be read is kept as
   `shell-state.json.corrupt-<seconds>` instead of being overwritten by the defaults.

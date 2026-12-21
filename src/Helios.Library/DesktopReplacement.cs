@@ -47,6 +47,9 @@ public sealed record DesktopReplacement(bool Enabled = false, string? PreviousHo
 
     public static DesktopReplacement Off { get; } = new();
 
+    // The home can be restored while Windows still controls the sign-in task.
+    public static DesktopReplacement PendingStartupCleanup { get; } = new(EnabledSignInTask: true);
+
     public string ToJson() => JsonSerializer.Serialize(this, SettingsJson.Default.DesktopReplacement);
 
     public static DesktopReplacement FromJson(string? json)
@@ -88,7 +91,7 @@ public sealed record DesktopReplacement(bool Enabled = false, string? PreviousHo
     public ReplacementChange Disable(GamingHomeState home)
     {
         if (!Enabled)
-            return new ReplacementChange(null, null, false, null, Off);
+            return new ReplacementChange(null, null, false, EnabledSignInTask ? false : null, Off);
         // Only undo what is still Helios's doing: a home picked in Windows Settings since stays picked.
         bool clearHome = home.IsHelios && HomeWasUnset;
         // No recorded home (Helios was already the home when this was turned on) falls back to the Xbox app.

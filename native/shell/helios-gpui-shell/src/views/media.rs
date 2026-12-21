@@ -167,7 +167,12 @@ fn transport_button(
                 .on_click(move |_, window, cx| on_activate(window, cx))
         })
         .when(!enabled, |this| this.opacity(0.35))
-        .child(icon(glyph, 15., hsla(t.color.text_body)))
+        .child(match glyph {
+            "−10" | "+10" => {
+                div().text_size(px(11.)).text_color(hsla(t.color.text_body)).child(glyph).into_any_element()
+            }
+            _ => icon(glyph, 15., hsla(t.color.text_body)).into_any_element(),
+        })
 }
 
 fn controls(t: &helios_theme::Theme, playing: &NowPlaying, play_size: f32, store: &Entity<Store>) -> impl IntoElement {
@@ -187,7 +192,19 @@ fn controls(t: &helios_theme::Theme, playing: &NowPlaying, play_size: f32, store
                 previous.read(cx).media_command(MediaCommand::Previous);
             },
         ))
+        .when(playing.can_seek && playing.timeline.is_some(), |this| {
+            let back = store.clone();
+            this.child(transport_button(t, "media-back", "−10", "Back 10 seconds", true, move |_, cx| {
+                back.read(cx).media_command(MediaCommand::SeekBy(-10));
+            }))
+        })
         .when(playing.can_toggle, |this| this.child(play_button(t, playing.playing, play_size, store.clone())))
+        .when(playing.can_seek && playing.timeline.is_some(), |this| {
+            let forward = store.clone();
+            this.child(transport_button(t, "media-forward", "+10", "Forward 10 seconds", true, move |_, cx| {
+                forward.read(cx).media_command(MediaCommand::SeekBy(10));
+            }))
+        })
         .child(transport_button(t, "media-next", glyph::NEXT, "Next", playing.can_next, move |_, cx| {
             next.read(cx).media_command(MediaCommand::Next);
         }))

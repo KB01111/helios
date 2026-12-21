@@ -619,7 +619,7 @@ impl TopBar {
                     MenuItem::new(if collapsed { "Show widgets" } else { "Hide widgets" }, move |_, cx| {
                         widgets.update(cx, |store, cx| store.collapse_widgets(!collapsed, cx));
                     }),
-                    MenuItem::new(if editing { "Done editing" } else { "Edit Desktop" }, move |_, cx| {
+                    MenuItem::new(if editing { "Cancel editing" } else { "Edit Desktop" }, move |_, cx| {
                         edit.update(cx, |store, cx| {
                             if !editing && let Some(hwnd) = store.hwnd {
                                 win32::bring_forward(hwnd);

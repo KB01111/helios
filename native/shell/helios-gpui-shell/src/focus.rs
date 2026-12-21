@@ -1,8 +1,14 @@
-//! Windows Focus (`Windows.UI.Shell.FocusSessionManager`), which silences notification banners while it runs. The
+//! Overlay focus restoration and Windows Focus (`Windows.UI.Shell.FocusSessionManager`), which silences notification banners while it runs. The
 //! bell and the notification center follow it, wherever it is turned on (the Clock app, Settings, Windows' own
 //! notification center). Starting and ending a session is a Limited Access Feature
 //! (`com.microsoft.windows.focussessionmanager.1`, refused without Microsoft's unlock token), so the notification
 //! center opens Windows' settings to change it instead.
+
+/// Return to the control that opened an overlay if it survived the layout change.
+/// A removed control must never become the keyboard target.
+pub fn return_target<T>(previous: Option<T>, rendered: impl FnOnce(&T) -> bool, fallback: impl FnOnce() -> T) -> T {
+    previous.filter(rendered).unwrap_or_else(fallback)
+}
 
 #[cfg(windows)]
 pub use imp::*;
@@ -46,6 +52,14 @@ mod imp {
 
 #[cfg(all(test, windows))]
 mod tests {
+    #[test]
+    fn closing_an_overlay_preserves_a_live_target_or_uses_the_launcher() {
+        let restore = |previous| super::return_target(previous, |id| *id != "removed", || "launcher");
+        assert_eq!(restore(Some("files")), "files");
+        assert_eq!(restore(Some("removed")), "launcher");
+        assert_eq!(restore(None), "launcher");
+    }
+
     #[test]
     fn reads_focus_on_this_pc() {
         eprintln!("focus active={:?}", super::active());

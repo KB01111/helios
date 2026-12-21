@@ -59,19 +59,35 @@ impl Telemetry {
         self._sampler = Some(cx.spawn_in(window, async move |this, cx| {
             // (when, cumulative draw histogram, whether this sample repainted the pill itself)
             let mut history: Vec<(Instant, Histogram<u64>, bool)> = Vec::new();
+            let mut interval = SAMPLE;
             loop {
-                cx.background_executor().timer(SAMPLE).await;
+                cx.background_executor().timer(interval).await;
                 let sampled = this.update_in(cx, |_, window, cx| {
-                    let hz = window
-                        .refresh_interval(cx)
-                        .filter(|i| !i.is_zero())
-                        .map(|interval| (1.0 / interval.as_secs_f64()).round() as u32);
-                    (window.frame_duration_snapshot().draw_duration_histogram, hz)
+                    // Preserve frame logging while minimized without probing the display four times per second.
+                    let minimized = crate::win32::hwnd_of(window).is_some_and(|hwnd| {
+                        // SAFETY: IsIconic only queries the shell window.
+                        unsafe { windows::Win32::UI::WindowsAndMessaging::IsIconic(hwnd).as_bool() }
+                    });
+                    interval = if minimized { WINDOW } else { SAMPLE };
+                    let hz = if minimized {
+                        None
+                    } else {
+                        window
+                            .refresh_interval(cx)
+                            .filter(|i| !i.is_zero())
+                            .map(|interval| (1.0 / interval.as_secs_f64()).round() as u32)
+                    };
+                    (window.frame_duration_snapshot().draw_duration_histogram, hz, minimized)
                 });
-                let Ok((draws, hz)) = sampled else { break };
+                let Ok((draws, hz, minimized)) = sampled else { break };
                 let now = Instant::now();
                 if log_frames {
                     log_frames_since(history.last().map(|(_, last, _)| last), &draws);
+                }
+                if minimized {
+                    history.clear();
+                    history.push((now, draws, false));
+                    continue;
                 }
                 history.retain(|(at, _, _)| now.duration_since(*at) <= WINDOW);
                 let reading = match history.first() {

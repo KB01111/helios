@@ -1,4 +1,7 @@
-//! `helios`: developer tool for Helios plugins and Helios Core.
+//! Helios operator and plugin development commands.
+mod operator;
+use operator::*;
+use serde_json::{Value, json};
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -11,14 +14,38 @@ use helios_plugin_host::{Manifest, PluginHost};
 use tokio::net::windows::named_pipe::ClientOptions;
 
 #[derive(Parser)]
-#[command(name = "helios", version, about = "Build, check and run Helios plugins")]
+#[command(name = "helios", version, about = "Inspect and control Helios Desktop and Core")]
 struct Cli {
+    /// Emit one JSON document, including on operational failures.
+    #[arg(long, global = true)]
+    json: bool,
+    #[arg(long, global = true)]
+    data_dir: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Subcommand)]
 enum Command {
+    /// Live health. An unavailable process is represented by null.
+    Status,
+    /// Check local files and live services. --fix only asks the guard to repair stale records.
+    Doctor {
+        #[arg(long)]
+        fix: bool,
+    },
+    /// Ask the installed guard to return control to Explorer.
+    Recover,
+    #[command(subcommand)]
+    Workspace(Workspace),
+    #[command(subcommand)]
+    Wm(Wm),
+    #[command(subcommand)]
+    Theme(ThemeCommand),
+    #[command(subcommand)]
+    Plugin(PluginCommand),
+    #[command(subcommand)]
+    Diag(Diag),
     /// Checks a plugin folder's manifest and module without running it.
     Validate { folder: PathBuf },
     /// Runs a plugin in-process under its manifest's limits, then prints stats.
@@ -49,14 +76,56 @@ enum Command {
     },
 }
 
-fn main() -> anyhow::Result<()> {
-    match Cli::parse().command {
+fn main() -> std::process::ExitCode {
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error) if error.use_stderr() && std::env::args_os().any(|arg| arg == "--json") => {
+            println!("{}", json!({"error": error.to_string()}));
+            return std::process::ExitCode::from(2);
+        }
+        Err(error) => error.exit(),
+    };
+    let json = cli.json;
+    match run(cli) {
+        Ok(value) => {
+            if json {
+                println!("{value}");
+            } else if !value.is_null() {
+                println!("{}", serde_json::to_string_pretty(&value).expect("JSON value"));
+            }
+            std::process::ExitCode::SUCCESS
+        }
+        Err(error) => {
+            if json {
+                println!("{}", json!({"error":format!("{error:#}")}));
+            } else {
+                eprintln!("{error:#}");
+            }
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(cli: Cli) -> anyhow::Result<Value> {
+    let dir = || data_dir(cli.data_dir.clone());
+    match cli.command {
+        Command::Status => return Ok(status()),
+        Command::Doctor { fix } => return doctor(&dir()?, fix),
+        Command::Recover => return recover(&dir()?, false),
+        Command::Workspace(command) => return workspace(command),
+        Command::Wm(command) => return wm(command),
+        Command::Theme(command) => return theme(&dir()?, command),
+        Command::Plugin(command) => return plugin(command),
+        Command::Diag(Diag::Export { path }) => return export(&dir()?, &path),
         Command::Validate { folder } => {
             let manifest = Manifest::load(&folder)?;
             let host = PluginHost::new().map_err(|error| anyhow::anyhow!("{error:#}"))?;
             let grants = Grants::new(manifest.permissions.clone(), &manifest.permissions);
             let (id, version) = (manifest.id.clone(), manifest.version.clone());
             host.load(&folder, manifest, grants)?;
+            if cli.json {
+                return Ok(json!({"id":id,"version":version,"valid":true}));
+            }
             println!("{id} {version}: manifest and module are valid");
         }
         Command::Run { folder, invoke, args, render, grant_all } => {
@@ -66,6 +135,17 @@ fn main() -> anyhow::Result<()> {
             let grants = Grants::new(manifest.permissions.clone(), &granted);
             let host = PluginHost::new().map_err(|error| anyhow::anyhow!("{error:#}"))?;
             let mut plugin = host.load(&folder, manifest, grants)?;
+            if cli.json {
+                let mut value = match invoke {
+                    Some(command) => json!({"result": plugin.invoke(&command, &args)?}),
+                    None => json!({"commands": plugin.commands()?}),
+                };
+                if let Some(surface) = render {
+                    value["widget"] = json!(plugin.render(&surface)?);
+                }
+                value["stats"] = json!(plugin.stats());
+                return Ok(value);
+            }
             match &invoke {
                 Some(command) => println!("{}", plugin.invoke(command, &args)?),
                 None => {
@@ -79,10 +159,10 @@ fn main() -> anyhow::Result<()> {
             }
             eprintln!("{}", serde_json::to_string(plugin.stats())?);
         }
-        Command::Ping { pipe } => println!("{}", serde_json::to_string_pretty(&ask(pipe, Call::Health)?)?),
-        Command::Plugins { pipe } => println!("{}", serde_json::to_string_pretty(&ask(pipe, Call::ListPlugins)?)?),
+        Command::Ping { pipe } => return ask(pipe, Call::Health),
+        Command::Plugins { pipe } => return ask(pipe, Call::ListPlugins),
     }
-    Ok(())
+    Ok(Value::Null)
 }
 
 fn ask(pipe: Option<String>, call: Call) -> anyhow::Result<serde_json::Value> {
@@ -92,30 +172,48 @@ fn ask(pipe: Option<String>, call: Call) -> anyhow::Result<serde_json::Value> {
     };
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     runtime.block_on(async {
-        let mut client =
-            ClientOptions::new().open(&name).with_context(|| format!("Helios Core is not running at {name}"))?;
-        let mut answer = async |id: u64, call: Call| -> anyhow::Result<serde_json::Value> {
-            helios_ipc::write_frame(&mut client, &Frame::Request(Request { id, timeout_ms: Some(5_000), call }))
-                .await?;
-            loop {
-                let frame = tokio::time::timeout(Duration::from_secs(6), helios_ipc::read_frame(&mut client))
-                    .await
-                    .context("no answer")??
-                    .context("connection closed")??;
-                if let Frame::Response(response) = frame {
-                    return match response.outcome {
-                        Outcome::Ok(value) => Ok(value),
-                        Outcome::Error(error) => bail!("{:?}: {}", error.code, error.message),
-                    };
+        tokio::time::timeout(Duration::from_secs(6), async {
+            let mut client =
+                ClientOptions::new().open(&name).with_context(|| format!("Helios Core is not running at {name}"))?;
+            let mut answer = async |id: u64, call: Call| -> anyhow::Result<serde_json::Value> {
+                helios_ipc::write_frame(&mut client, &Frame::Request(Request { id, timeout_ms: Some(5_000), call }))
+                    .await?;
+                loop {
+                    let frame = tokio::time::timeout(Duration::from_secs(6), helios_ipc::read_frame(&mut client))
+                        .await
+                        .context("no answer")??
+                        .context("connection closed")??;
+                    if let Frame::Response(response) = frame
+                        && response.id == id
+                    {
+                        return match response.outcome {
+                            Outcome::Ok(value) => Ok(value),
+                            Outcome::Error(error) => bail!("{:?}: {}", error.code, error.message),
+                        };
+                    }
                 }
-            }
-        };
-        answer(1, Call::Hello { protocol: PROTOCOL_VERSION, client: "helios-cli".into() }).await?;
-        answer(2, call).await
+            };
+            answer(1, Call::Hello { protocol: PROTOCOL_VERSION, client: "helios-cli".into() }).await?;
+            answer(2, call).await
+        })
+        .await
+        .context("Core request timed out")?
     })
 }
 
 fn helios_core_pipe() -> anyhow::Result<String> {
     // Same derivation as helios-core: one pipe per user SID.
     Ok(helios_core::security::default_pipe_name()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn recovery_is_explicit_and_never_implicit_in_doctor() {
+        let cli = Cli::try_parse_from(["helios", "--json", "recover"]).unwrap();
+        assert!(cli.json && matches!(cli.command, Command::Recover));
+        assert!(matches!(Cli::try_parse_from(["helios", "doctor"]).unwrap().command, Command::Doctor { fix: false }));
+        assert!(Cli::try_parse_from(["helios", "recover", "--fix"]).is_err());
+    }
 }

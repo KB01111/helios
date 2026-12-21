@@ -19,7 +19,6 @@ use super::widgets::tooltip;
 use crate::notifications::{self, Access, Toast};
 use crate::store::{Store, StoreEvent};
 use crate::theme::{ThemeGlobal, floating_theme, glyph, hsla, icon, popover_surface};
-use crate::win32;
 
 const BUTTON: f32 = 26.;
 const WIDTH: f32 = 340.;
@@ -27,6 +26,7 @@ const WIDTH: f32 = 340.;
 const POLL: Duration = Duration::from_secs(60);
 
 pub struct NotificationBell {
+    store: Entity<Store>,
     panel_bounds: gpui::ScrollHandle,
     focus: FocusHandle,
     previous_focus: Option<FocusHandle>,
@@ -106,6 +106,7 @@ impl NotificationBell {
         })
         .detach();
         let mut bell = Self {
+            store,
             panel_bounds: gpui::ScrollHandle::new(),
             focus: cx.focus_handle(),
             previous_focus: None,
@@ -304,7 +305,8 @@ impl NotificationBell {
         cx.spawn(async move |this, cx| {
             let access = executor.spawn(async move { answer() }).await;
             if access != Access::Allowed {
-                let _ = win32::shell_open("ms-settings:privacy-notifications", None, None, None);
+                let _ = this
+                    .update(cx, |this, cx| super::open_windows(&this.store, "ms-settings:privacy-notifications", cx));
             }
             let _ = this.update(cx, |this, cx| this.refresh(cx));
         })
@@ -346,8 +348,11 @@ fn card(t: &helios_theme::Theme, toast: &Toast, now: i64, entity: Entity<Notific
         .when(opens, |this| this.cursor_pointer().hover(|s| s.bg(gpui::white().opacity(0.08))))
         .on_click(move |_, _, cx| {
             if !aumid.is_empty() {
-                let _ = win32::shell_open(format!("shell:AppsFolder\\{aumid}"), None, None, None);
-                after.update(cx, |this, cx| this.close(cx));
+                after.update(cx, |this, cx| {
+                    if super::open_windows(&this.store, &format!("shell:AppsFolder\\{aumid}"), cx) {
+                        this.close(cx);
+                    }
+                });
             }
         })
         .on_key_down({
@@ -423,7 +428,7 @@ fn card(t: &helios_theme::Theme, toast: &Toast, now: i64, entity: Entity<Notific
 
 /// Windows Focus (which silences banners): its state, and Windows' Focus settings to change it (Windows lets only
 /// its own apps start or end a session).
-fn dnd_row(t: &helios_theme::Theme, on: bool) -> impl IntoElement {
+fn dnd_row(store: Entity<Store>, t: &helios_theme::Theme, on: bool) -> impl IntoElement {
     let ring = hsla(t.color.accent_bright);
     div()
         .id("notifications-dnd")
@@ -447,8 +452,8 @@ fn dnd_row(t: &helios_theme::Theme, on: bool) -> impl IntoElement {
         .cursor_pointer()
         .hover(|s| s.bg(gpui::white().opacity(0.08)))
         .tooltip(tooltip("Focus settings"))
-        .on_click(|_, _, _| {
-            let _ = win32::shell_open("ms-settings:focus", None, None, None);
+        .on_click(move |_, _, cx| {
+            super::open_windows(&store, "ms-settings:focus", cx);
         })
         .child(icon(if on { glyph::BELL_OFF } else { glyph::BELL }, 13., hsla(t.color.text_body)))
         .child(div().flex_1().text_size(px(12.)).text_color(hsla(t.color.text_body)).child(if on {
@@ -683,8 +688,11 @@ impl super::bar_popup::Panel for NotificationBell {
                     )
                     // Without access, Windows' own notification center still has them.
                     .child(link(&t, "notifications-windows", "Open Windows' notifications", move |_, cx| {
-                        let _ = win32::shell_open("ms-actioncenter:", None, None, None);
-                        open.update(cx, |this, cx| this.close(cx));
+                        open.update(cx, |this, cx| {
+                            if super::open_windows(&this.store, "ms-actioncenter:", cx) {
+                                this.close(cx);
+                            }
+                        });
                     }))
                     .into_any_element()
                 }
@@ -696,8 +704,11 @@ impl super::bar_popup::Panel for NotificationBell {
                         "This copy of Helios runs without its package, so Windows keeps notifications to itself.",
                     )
                     .child(link(&t, "notifications-windows", "Open Windows' notifications", move |_, cx| {
-                        let _ = win32::shell_open("ms-actioncenter:", None, None, None);
-                        open.update(cx, |this, cx| this.close(cx));
+                        open.update(cx, |this, cx| {
+                            if super::open_windows(&this.store, "ms-actioncenter:", cx) {
+                                this.close(cx);
+                            }
+                        });
                     }))
                     .into_any_element()
                 }
@@ -737,14 +748,17 @@ impl super::bar_popup::Panel for NotificationBell {
                                 }
                             })
                             .child(header)
-                            .children(self.dnd.map(|on| dnd_row(&t, on)))
+                            .children(self.dnd.map(|on| dnd_row(self.store.clone(), &t, on)))
                             .child(body)
                             .child(div().flex().justify_end().child(link(
                                 &t,
                                 "notifications-settings",
                                 "Notification settings…",
-                                |_, _| {
-                                    let _ = win32::shell_open("ms-settings:notifications", None, None, None);
+                                {
+                                    let store = self.store.clone();
+                                    move |_, cx| {
+                                        super::open_windows(&store, "ms-settings:notifications", cx);
+                                    }
                                 },
                             ))),
                     ),

@@ -1135,7 +1135,7 @@ public sealed partial class SwitcherWindow : Window
             return;
         }
         InputHints.Render(Hints,
-        [
+        (InputHints.Hint[])[
             InputHints.Of("Switch", "Enter", "A"),
             InputHints.Of("Move", "← →", "◀ ▶"),
             InputHints.Of("Close app", "Del", "X"),

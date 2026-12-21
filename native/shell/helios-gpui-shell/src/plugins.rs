@@ -7,7 +7,7 @@ use std::time::Duration;
 use helios_ipc::{Call, CommandInfo, Frame, Outcome, PROTOCOL_VERSION, PluginInfo, PluginState, Request, Widget};
 use serde_json::Value;
 
-/// How long one call may take, including connecting.
+/// Deadline for one frame exchange, including opening the pipe for Hello.
 const TIMEOUT: Duration = Duration::from_secs(4);
 
 /// What a call failed with: Core is not running, or it refused.
@@ -44,11 +44,22 @@ pub struct PluginWidget {
     pub widget: Widget,
 }
 
+// Only retry before Hello. Replaying a command after the pipe breaks can invoke it twice.
+fn retry_delay(code: Option<i32>, attempt: usize) -> Option<Duration> {
+    const FILE_NOT_FOUND: i32 = 2;
+    const PIPE_BUSY: i32 = 231;
+    let delays: &[u64] = match code? {
+        FILE_NOT_FOUND => &[25, 50, 100, 200],
+        PIPE_BUSY => &[25, 50, 100, 200, 250, 250, 250],
+        _ => return None,
+    };
+    delays.get(attempt).copied().map(Duration::from_millis)
+}
+
 /// Runs `calls` in order on one connection and returns their results. Blocks: call from a background task.
 #[cfg(windows)]
 /// Each call's answer, in order: a call Core refuses fails alone; losing Core fails them all.
 fn ask(calls: Vec<Call>) -> Result<Vec<Result<Value, CoreError>>, CoreError> {
-    const ERROR_PIPE_BUSY: i32 = 231;
     let sid = crate::win32::current_user_sid().map_err(|_| CoreError::Unavailable)?;
     let name = format!(r"\\.\pipe\helios-core-{sid}");
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -58,15 +69,16 @@ fn ask(calls: Vec<Call>) -> Result<Vec<Result<Value, CoreError>>, CoreError> {
     runtime.block_on(async move {
         // Core serves one client per pipe instance: while another client (the bar, the island, Quick Access, the hub)
         // holds the free one, opening says busy. Wait for it briefly instead of reporting Core gone.
+        let handshake_deadline = tokio::time::Instant::now() + TIMEOUT;
         let mut tries = 0;
         let mut client = loop {
             match tokio::net::windows::named_pipe::ClientOptions::new().open(&name) {
                 Ok(client) => break client,
-                Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY) && tries < 20 => {
+                Err(error) => {
+                    let wait = retry_delay(error.raw_os_error(), tries).ok_or(CoreError::Unavailable)?;
                     tries += 1;
-                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    tokio::time::sleep(wait).await;
                 }
-                Err(_) => return Err(CoreError::Unavailable),
             }
         };
         let mut answers = Vec::new();
@@ -74,9 +86,13 @@ fn ask(calls: Vec<Call>) -> Result<Vec<Result<Value, CoreError>>, CoreError> {
         for (index, call) in std::iter::once(hello).chain(calls).enumerate() {
             let id = index as u64 + 1;
             let request = Frame::Request(Request { id, timeout_ms: Some(TIMEOUT.as_millis() as u32), call });
-            helios_ipc::write_frame(&mut client, &request).await.map_err(|_| CoreError::Unavailable)?;
+            let deadline = if index == 0 { handshake_deadline } else { tokio::time::Instant::now() + TIMEOUT };
+            tokio::time::timeout_at(deadline, helios_ipc::write_frame(&mut client, &request))
+                .await
+                .map_err(|_| CoreError::Refused("Helios Core did not accept the request".into()))?
+                .map_err(|_| CoreError::Unavailable)?;
             let value = loop {
-                let frame = tokio::time::timeout(TIMEOUT, helios_ipc::read_frame(&mut client))
+                let frame = tokio::time::timeout_at(deadline, helios_ipc::read_frame(&mut client))
                     .await
                     .map_err(|_| CoreError::Refused("Helios Core did not answer".into()))?
                     .map_err(|_| CoreError::Unavailable)?
@@ -175,6 +191,18 @@ fn plugin_widget(order: usize, plugin: String, value: Value) -> Option<PluginWid
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reconnect_is_bounded_and_only_for_transient_pipe_errors() {
+        for code in [2, 231] {
+            let waits: Vec<_> = (0..20).map_while(|i| retry_delay(Some(code), i)).collect();
+            assert!(waits.len() >= 2 && waits.len() < 20);
+            assert!(waits.is_sorted());
+            assert!(waits.iter().sum::<Duration>() < TIMEOUT);
+        }
+        assert_eq!(retry_delay(Some(5), 0), None);
+        assert_eq!(retry_delay(None, 0), None);
+    }
 
     #[test]
     fn keeps_core_authorized_notifications_and_rejects_invalid_trees() {

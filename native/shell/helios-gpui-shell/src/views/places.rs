@@ -237,7 +237,7 @@ impl HomeView {
         let edit_store = store.clone();
         let editing = store.read(cx).editing_widgets;
         let mut items = vec![
-            MenuItem::new(if editing { "Done editing" } else { "Edit Desktop" }, move |_, cx| {
+            MenuItem::new(if editing { "Cancel editing" } else { "Edit Desktop" }, move |_, cx| {
                 edit_store.update(cx, |store, cx| store.set_editing_widgets(!editing, cx));
             })
             .with_icon(glyph::PALETTE),

@@ -223,8 +223,11 @@ pub struct Store {
     /// The in-window Quick Access shortcut (`Alt+Space` when global succeeded, or the local fallback like
     /// `Ctrl+Shift+P` when disabled, invalid, conflicting or taken by another app).
     pub quick_access_local_shortcut: Option<String>,
+    theme_preset_task: Option<gpui::Task<()>>,
     pub hub: Option<String>,
     hub_sessions: BTreeMap<u64, String>,
+    workspace_edit: Option<(u64, u64)>,
+    workspace_edit_number: u64,
     pub ipc: Option<ShellIpc>,
     pub hwnd: Option<HWND>,
     /// The shell raised the touch keyboard for a search field (and puts it away when the field closes).
@@ -233,6 +236,7 @@ pub struct Store {
     pub notice: Option<String>,
     /// Edit widgets mode: widgets can be dragged, and hidden ones added.
     pub editing_widgets: bool,
+    stage_baseline: Option<state::SavedLayout>,
     pub stage_display: String,
     pub stage_target: Option<String>,
     /// A temporary distraction-free view. The saved layout is untouched.
@@ -494,14 +498,18 @@ impl Store {
             control_center_focus: ControlCenterFocus::First,
             quick_access_hotkey: None,
             quick_access_local_shortcut: None,
+            theme_preset_task: None,
             hub: None,
             hub_sessions: BTreeMap::new(),
+            workspace_edit: None,
+            workspace_edit_number: 0,
             ipc,
             hwnd: None,
             touch_keyboard: crate::touch::Keyboard::default(),
             pending_present: None,
             notice,
             editing_widgets: false,
+            stage_baseline: None,
             stage_display: String::new(),
             stage_target: None,
             widgets_collapsed: false,
@@ -535,7 +543,7 @@ impl Store {
     }
 
     fn save(&mut self) {
-        if let Err(error) = self.state.save(&self.state_path) {
+        if let Err(error) = self.state.save_committed(&self.state_path, self.stage_baseline.as_ref()) {
             self.notice = Some(format!("Could not save shell-state.json: {error}"));
         }
     }
@@ -1174,7 +1182,7 @@ impl Store {
         let editor = std::mem::replace(&mut self.state.code_editor, editor);
         let browser = std::mem::replace(&mut self.state.code_browser, browser);
         let ai = std::mem::replace(&mut self.state.code_ai, ai);
-        let result = self.state.save(&self.state_path);
+        let result = self.state.save_committed(&self.state_path, self.stage_baseline.as_ref());
         if let Err(error) = &result {
             self.state.code_editor = editor;
             self.state.code_browser = browser;
@@ -1303,6 +1311,150 @@ impl Store {
         }
     }
 
+    fn operator_reply(&self, session: u64, result: serde_json::Value, error: Option<String>) {
+        if let Some(ipc) = &self.ipc {
+            ipc.send_to(session, ShellMessage::OperatorResult { result, error });
+        }
+    }
+
+    /// Shell-originated edits use the upper half of the ID space. CLI requests
+    /// use their (monotonically increasing) local pipe session IDs.
+    pub fn edit_workspace(
+        &mut self,
+        operation: &str,
+        id: Option<String>,
+        name: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace_edit.is_some() {
+            self.notice = Some("A workspace change is still being saved.".into());
+        } else if let (Some(hub), Some(ipc)) = (self.launcher_session(), &self.ipc) {
+            self.workspace_edit_number = self.workspace_edit_number.wrapping_add(1);
+            let request_id = self.workspace_edit_number | (1 << 63);
+            if ipc.send_to(hub, ShellMessage::WorkspaceEdit { request_id, operation: operation.into(), id, name }) {
+                self.workspace_edit = Some((hub, request_id));
+                self.notice = Some("Saving workspace…".into());
+                cx.spawn(async move |store, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_secs(8)).await;
+                    let _ = store.update(cx, |store, cx| {
+                        if store.workspace_edit == Some((hub, request_id)) {
+                            store.workspace_edit = None;
+                            store.notice =
+                                Some("Launcher did not confirm the change. Check workspaces before retrying.".into());
+                            cx.emit(StoreEvent::Hub);
+                        }
+                    });
+                })
+                .detach();
+            } else {
+                self.notice = Some("Launcher disconnected. Reopen it and try again.".into());
+            }
+        } else {
+            self.notice = Some("Open Helios Launcher to edit its workspaces.".into());
+        }
+        cx.emit(StoreEvent::Hub);
+    }
+
+    pub fn workspace_result(
+        &mut self,
+        hub: u64,
+        session: u64,
+        id: Option<String>,
+        error: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.hub_sessions.get(&hub).is_some_and(|client| client == "helios-hub") {
+            if error.is_none() {
+                self.read_projects(cx);
+            }
+            if self.workspace_edit == Some((hub, session)) {
+                self.workspace_edit = None;
+                self.notice = Some(error.unwrap_or_else(|| "Workspace saved.".into()));
+                cx.emit(StoreEvent::Hub);
+            } else if session < 1 << 63 {
+                self.operator_reply(session, serde_json::json!({"id": id, "saved": error.is_none()}), error);
+            }
+        }
+    }
+
+    pub fn operator(&mut self, session: u64, action: helios_ipc::shell::OperatorAction, cx: &mut Context<Self>) {
+        use helios_ipc::shell::OperatorAction as Op;
+        use serde_json::json;
+        let reply = match action {
+            Op::Status => Ok(json!({
+                "pid": std::process::id(), "uptimeSeconds": crate::crash::uptime_seconds(),
+                "workspace": self.active_workspace().map(|w| &w.id),
+                "theme": cx.global::<crate::theme::ThemeGlobal>().base.name,
+                "windowed": self.state.windowed, "takeover": format!("{:?}", self.takeover_phase),
+                "guardPid": self.takeover.as_ref().map(|g| g.guard_pid),
+                "pixelperch": {"enabled": self.state.island, "active": crate::pixelperch::active(cx).is_some()},
+                "quickAccessHotkey": self.quick_access_hotkey,
+                "launcherConnected": self.launcher_session().is_some(),
+                "tiling": {"enabled": self.state.tiling, "active": self.tiling.active,
+                    "paused": self.tiling.paused, "windows": self.tiling.windows, "template": self.tiling.workspace}
+            })),
+            Op::Workspaces => Ok(json!({"active": self.state.workspace,
+                "workspaces": self.workspaces.iter().map(|w| json!({"id":w.id,"name":w.name})).collect::<Vec<_>>()})),
+            Op::Switch { id } => {
+                if id.as_ref().is_some_and(|id| !self.workspaces.iter().any(|w| &w.id == id)) {
+                    Err("Unknown workspace. Use workspace list.")
+                } else {
+                    let before = self.workspace_request;
+                    self.set_workspace(id, cx);
+                    if self.workspace_request != before {
+                        Ok(json!({"queued":self.state.workspace}))
+                    } else {
+                        Ok(json!({"selected":self.state.workspace}))
+                    }
+                }
+            }
+            Op::Create { .. } | Op::Rename { .. } | Op::Delete { .. } => {
+                let (operation, id, name) = match action {
+                    Op::Create { name } => ("create", None, Some(name)),
+                    Op::Rename { id, name } => ("rename", Some(id), Some(name)),
+                    Op::Delete { id } => ("delete", Some(id), None),
+                    _ => unreachable!(),
+                };
+                if let (Some(hub), Some(ipc)) = (self.launcher_session(), &self.ipc)
+                    && ipc.send_to(
+                        hub,
+                        ShellMessage::WorkspaceEdit { request_id: session, operation: operation.into(), id, name },
+                    )
+                {
+                    return;
+                }
+                Err("Open Helios Launcher to edit its workspaces.")
+            }
+            _ if self.state.windowed || self.tiler.is_none() => Err("Tiling requires Helios Desktop."),
+            Op::Toggle => {
+                self.toggle_tiling(cx);
+                Ok(json!({"requested":self.state.tiling}))
+            }
+            Op::Retile if !self.state.tiling => Err("Enable tiling first."),
+            Op::Retile => {
+                self.tiling_command(crate::tiler::Command::Retile, cx);
+                Ok(json!({"queued":"retile"}))
+            }
+            Op::Layout { name } => {
+                let command = match name.as_str() {
+                    "mosaic" => Some(crate::tiler::Command::Mosaic),
+                    "code" => Some(crate::tiler::Command::Workspace("code".into())),
+                    _ => None,
+                };
+                if let Some(command) = command {
+                    self.tiling_command(command, cx);
+                    Ok(json!({"queued": name}))
+                } else {
+                    Err("Select mosaic or code.")
+                }
+            }
+        };
+        match reply {
+            Ok(value) => self.operator_reply(session, value, None),
+            Err(error) => self.operator_reply(session, serde_json::Value::Null, Some(error.into())),
+        }
+    }
+
     pub fn hub_connected(&mut self, session: u64, client: String, cx: &mut Context<Self>) {
         self.hub_sessions.insert(session, client.clone());
         self.hub = Some(client);
@@ -1419,24 +1571,37 @@ impl Store {
         cx.emit(StoreEvent::OpenNotifications);
     }
 
-    /// Switches theme.json to the preset `name` (Ink or Blue Space), keeping the accent, and repaints at once
-    /// rather than waiting for the file watcher. A theme.json that does not parse is left alone and says so.
+    /// Writes the preset on a worker, then reloads and reports the result on the UI thread.
     pub fn set_theme_preset(&mut self, name: &str, cx: &mut Context<Self>) {
         let path = cx.global::<crate::theme::ThemeGlobal>().path.clone();
-        match helios_theme::Theme::write_preset(&path, name) {
-            Ok(_) => {
-                crate::views::reload_theme(cx);
-                // A failed switch said so; this one worked. Other notices are not this one's to clear.
-                if self.notice.as_deref().is_some_and(|notice| notice.starts_with(SWITCH_FAILED)) {
-                    self.notice = None;
+        let name = name.to_owned();
+        let previous = self.theme_preset_task.take();
+        self.theme_preset_task = Some(cx.spawn(async move |this, cx| {
+            // Keep presets in selection order even if a write waits on the file lock.
+            if let Some(previous) = previous {
+                previous.await;
+            }
+            let result = cx
+                .background_spawn({
+                    let name = name.clone();
+                    async move { helios_theme::Theme::write_preset(&path, &name) }
+                })
+                .await;
+            let _ = this.update(cx, |store, cx| match result {
+                Ok(_) => {
+                    crate::views::reload_theme(cx);
+                    // Only clear a notice from an earlier preset write.
+                    if store.notice.as_deref().is_some_and(|notice| notice.starts_with(SWITCH_FAILED)) {
+                        store.notice = None;
+                        cx.emit(StoreEvent::Hub);
+                    }
+                }
+                Err(error) => {
+                    store.notice = Some(format!("{SWITCH_FAILED}{name}: {error}"));
                     cx.emit(StoreEvent::Hub);
                 }
-            }
-            Err(error) => {
-                self.notice = Some(format!("{SWITCH_FAILED}{name}: {error}"));
-                cx.emit(StoreEvent::Hub);
-            }
-        }
+            });
+        }));
     }
 
     pub fn set_wallpaper_source(&mut self, source: WallpaperSource, cx: &mut Context<Self>) {
@@ -1618,8 +1783,9 @@ impl Store {
                     }
                     store.workspaces = workspaces;
                     store.refresh_drawer();
-                    if store.active_workspace().is_none() {
-                        store.state.workspace = None;
+                    if store.active_workspace().is_none() && store.state.workspace.take().is_some() {
+                        store.save();
+                        cx.emit(StoreEvent::Workspace);
                     }
                     // The desktop shows the active workspace's items, and the dock its desktops.
                     cx.emit(StoreEvent::Apps);
@@ -1741,9 +1907,12 @@ impl Store {
         }
     }
 
-    pub fn open_location(&self, app: &AppEntry) {
-        if let Some(target) = &app.target {
-            let _ = win32::shell_open("explorer.exe", None, Some(&format!("/select,\"{target}\"")), None);
+    pub fn open_location(&mut self, app: &AppEntry, cx: &mut Context<Self>) {
+        if let Some(target) = &app.target
+            && let Err(error) = win32::shell_open("explorer.exe", None, Some(&format!("/select,\"{target}\"")), None)
+        {
+            self.notice = Some(format!("Could not show file location: {error}"));
+            cx.emit(StoreEvent::Hub);
         }
     }
 
@@ -2025,11 +2194,40 @@ impl Store {
         }
     }
 
+    pub fn save_stage(&mut self, cx: &mut Context<Self>) {
+        if !self.editing_widgets {
+            return;
+        }
+        if let Err(error) = self.state.save(&self.state_path) {
+            self.notice = Some(format!("Could not save layout: {error}"));
+            cx.emit(StoreEvent::Hub);
+            return;
+        }
+        self.stage_baseline = None;
+        self.set_editing_widgets(false, cx);
+    }
+
+    pub fn reset_stage(&mut self, cx: &mut Context<Self>) {
+        if !self.editing_widgets {
+            return;
+        }
+        self.state.stage = Default::default();
+        self.state.widgets = crate::widget_grid::WidgetLayout::calm();
+        self.apply_takeover(self.takeover_scale, cx);
+        cx.emit(StoreEvent::Widgets);
+    }
+
     pub fn set_editing_widgets(&mut self, editing: bool, cx: &mut Context<Self>) {
         if editing {
             self.collapse_widgets(false, cx);
         }
         if self.editing_widgets != editing {
+            if editing {
+                self.stage_baseline = Some(state::SavedLayout::capture(&self.state));
+            } else if let Some(layout) = self.stage_baseline.take() {
+                layout.restore(&mut self.state);
+                self.apply_takeover(self.takeover_scale, cx);
+            }
             if !editing
                 && !self.palette_open
                 && self.drawer.is_none()
@@ -2055,7 +2253,9 @@ impl Store {
         let target = self.stage_target.as_deref().unwrap_or(&self.stage_display);
         self.state.stage.apply(target, change, &self.state.widgets);
         self.apply_takeover(self.takeover_scale, cx);
-        self.save();
+        if !self.editing_widgets {
+            self.save();
+        }
         cx.emit(StoreEvent::Widgets);
     }
 
@@ -2072,7 +2272,9 @@ impl Store {
         if !layout.edit_desktop(island, work, self.widget_canvas, moving, edit) {
             return false;
         }
-        self.save();
+        if !self.editing_widgets {
+            self.save();
+        }
         cx.emit(StoreEvent::Widgets);
         true
     }

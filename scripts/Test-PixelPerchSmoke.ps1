@@ -8,9 +8,8 @@ touched. It is NOT the installed-preview test (docs/release/desktop-daily-driver
 the island is not drawn in the bar. It checks what a unit test with stand-in processes cannot:
 
   ready      The real island is up (its own window, a look file newer than the start) within 10 s.
-  keys       A key in PixelPerch's saved config.toml that Helios owns (Ctrl+Space) stays free, while another key in the
-             same file (Ctrl+Shift+F9, the control) is registered, so the check can tell the two apart. The config file
-             is unchanged.
+  keys       PixelPerch leaves GPUI's in-window Ctrl+Shift+F free system-wide while registering Ctrl+Shift+F9.
+             GPUI holds Ctrl+Space even when PixelPerch is gone. The saved config stays unchanged.
   restart    Ending the island's process starts a new one with a window; exactly one is left.
   crash      Ending the shell leaves no pixelperch.exe of this build behind (the job object).
   stuck      A program that never shows an island is tried three times, given up (the shell says so on stderr) and
@@ -68,7 +67,7 @@ function Wait-Until([scriptblock] $Condition, [int] $Seconds) {
     $false
 }
 
-$CTRL = 2; $SHIFT = 4; $VK_SPACE = 0x20; $VK_F9 = 0x78
+$CTRL = 2; $SHIFT = 4; $VK_SPACE = 0x20; $VK_F = 0x46; $VK_F9 = 0x78
 $checks = [ordered]@{}
 $blocked = @()
 $scratch = Join-Path ([IO.Path]::GetTempPath()) ("helios-perch-smoke-" + [guid]::NewGuid().ToString('N'))
@@ -77,8 +76,10 @@ New-Item -ItemType Directory $scratch | Out-Null
 if (Get-Process helios-gpui-shell -ErrorAction SilentlyContinue) { $blocked += 'a Helios shell is already running (a second one would hand off to it)' }
 if (Mine) { $blocked += 'a pixelperch.exe of this build is already running' }
 if (-not [PerchSmoke]::Free($CTRL, $VK_SPACE)) { $blocked += 'Ctrl+Space is held by another program' }
+if (-not [PerchSmoke]::Free($CTRL -bor $SHIFT, $VK_F)) { $blocked += 'Ctrl+Shift+F is held by another program' }
 if (-not [PerchSmoke]::Free($CTRL -bor $SHIFT, $VK_F9)) { $blocked += 'Ctrl+Shift+F9 is held by another program' }
 
+$p = $null
 function Start-Shell([string] $Data, [string] $Stderr) {
     # Start-Process joins the arguments without quoting them: quote the folder.
     Start-Process $shell -ArgumentList '--windowed', '--data-dir', "`"$Data`"" -PassThru -RedirectStandardError $Stderr
@@ -105,7 +106,7 @@ enabled = false
 shape = "island"
 
 [search]
-key = "ctrl+space"
+key = "ctrl+shift+f"
 
 [screenshots]
 key = "ctrl+shift+f9"
@@ -124,15 +125,20 @@ key = "ctrl+shift+f9"
         if ($ready -and $checks.ready.seconds -gt 10) { $checks.ready.pass = $false }
         if ($ready) {
             Start-Sleep -Seconds 2
-            $reservedFree = [PerchSmoke]::Free($CTRL, $VK_SPACE)
+            $reservedFree = [PerchSmoke]::Free($CTRL -bor $SHIFT, $VK_F)
+            $appsHeld = -not [PerchSmoke]::Free($CTRL, $VK_SPACE)
             $controlHeld = -not [PerchSmoke]::Free($CTRL -bor $SHIFT, $VK_F9)
             $checks.keys = [ordered]@{
-                pass = ($reservedFree -and $controlHeld -and ((Get-FileHash $config).Hash -eq $hash))
+                pass = ($appsHeld -and $reservedFree -and $controlHeld -and ((Get-FileHash $config).Hash -eq $hash))
                 reservedKeyStillFree = $reservedFree; controlKeyHeldByIsland = $controlHeld
                 configUnchanged = ((Get-FileHash $config).Hash -eq $hash)
             }
             $old = $first.Id
             Stop-Process -Id $old -Force
+            # Probe during the restart gap, after the island has released the control key.
+            $released = Wait-Until { [PerchSmoke]::Free($CTRL -bor $SHIFT, $VK_F9) } 2
+            $checks.keys.appsHeldWithoutIsland = $released -and -not [PerchSmoke]::Free($CTRL, $VK_SPACE)
+            $checks.keys.pass = $checks.keys.pass -and $checks.keys.appsHeldWithoutIsland
             $new = $null
             $restarted = Wait-Until { $script:new = Mine | Where-Object { $_.Id -ne $old } | Select-Object -First 1; [bool]$script:new } 20
             $up = $restarted -and (Wait-Until { [PerchSmoke]::Overlay([uint32]$script:new.Id) } 20)
@@ -161,8 +167,8 @@ key = "ctrl+shift+f9"
     }
 }
 finally {
-    Get-Process helios-gpui-shell -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $shell } | Stop-Process -Force
-    Mine | Stop-Process -Force
+    # A blocked preflight must never stop an existing desktop or its island.
+    if ($p -and -not $p.HasExited) { Stop-Process -InputObject $p -Force -ErrorAction SilentlyContinue }
     Remove-Item $scratch -Recurse -Force -ErrorAction SilentlyContinue
 }
 

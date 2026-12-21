@@ -507,6 +507,22 @@ impl Theme {
         Ok(true)
     }
 
+    /// Import under the same lock as Hub accent changes, validating before replacement.
+    pub fn import(path: &Path, source: &Path) -> Result<Self, ThemeError> {
+        let length = std::fs::metadata(source)?.len();
+        if length > MAX_FILE_BYTES {
+            return Err(ThemeError::TooLarge(length));
+        }
+        let text = std::fs::read_to_string(source)?;
+        if text.len() as u64 > MAX_FILE_BYTES {
+            return Err(ThemeError::TooLarge(text.len() as u64));
+        }
+        let theme = Self::from_json(&text)?;
+        let _lock = lock(path)?;
+        write_atomically(path, &text)?;
+        Ok(theme)
+    }
+
     pub fn to_json(&self) -> String {
         serde_json::to_string_pretty(self).expect("a theme always serializes")
     }

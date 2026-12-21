@@ -206,6 +206,11 @@ public sealed partial class MainWindow : Window
 
     internal static string GetDataDirectory()
     {
+        // Off-screen integration runs can share a scratch profile with GPUI and the CLI.
+        // A normal launch always uses the Windows-owned location.
+        if (Inspection.Enabled && Environment.GetEnvironmentVariable("HELIOS_DATA_DIR") is { } scratch
+            && Path.IsPathFullyQualified(scratch) && Directory.Exists(scratch))
+            return scratch;
         try
         {
             return ApplicationData.Current.LocalFolder.Path;

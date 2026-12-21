@@ -158,7 +158,8 @@ fn app_menu(store: &Entity<Store>, app: &AppEntry, cx: &App) -> Vec<MenuItem> {
         MenuItem::new("Open", move |_, cx| s1.update(cx, |s, cx| s.launch(&a1, false, cx))),
         MenuItem::new("Run as administrator", move |_, cx| s2.update(cx, |s, cx| s.launch(&a2, true, cx)))
             .enabled(has_target),
-        MenuItem::new("Open file location", move |_, cx| s3.read(cx).open_location(&a3)).enabled(has_target),
+        MenuItem::new("Open file location", move |_, cx| s3.update(cx, |s, cx| s.open_location(&a3, cx)))
+            .enabled(has_target),
         MenuItem::new(if on_desktop { "Unpin from Apps" } else { "Pin to Apps" }, move |_, cx| {
             s4.update(cx, |s, cx| s.toggle_desktop_app(&a4.id, cx))
         })

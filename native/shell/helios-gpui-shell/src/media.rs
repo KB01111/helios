@@ -29,6 +29,7 @@ pub struct NowPlaying {
     pub playing: bool,
     pub can_previous: bool,
     pub can_next: bool,
+    pub can_seek: bool,
     pub can_toggle: bool,
     pub timeline: Option<Timeline>,
     pub art: Option<Artwork>,
@@ -204,6 +205,34 @@ pub enum MediaCommand {
     TogglePlay,
     Next,
     Previous,
+    SeekBy(i32),
+}
+
+fn advance_position(position: i64, elapsed: i64, rate: Option<f64>) -> i64 {
+    let rate = rate.filter(|r| r.is_finite()).unwrap_or(1.0);
+    position.saturating_add((elapsed as f64 * rate).round() as i64)
+}
+
+#[test]
+fn seek_uses_session_rate() {
+    assert_eq!(advance_position(30, 15, Some(2.0)), 60);
+    assert_eq!(advance_position(30, 10, Some(0.5)), 35);
+    assert_eq!(advance_position(30, 0, Some(2.0)), 30);
+    assert_eq!(advance_position(30, 10, None), 40);
+    assert_eq!(advance_position(30, 10, Some(f64::NAN)), 40);
+}
+
+fn seek_target(position: i64, start: i64, end: i64, seconds: i32) -> Option<i64> {
+    (start < end).then(|| position.clamp(start, end).saturating_add(i64::from(seconds) * 10_000_000).clamp(start, end))
+}
+
+#[test]
+fn seek_respects_nonzero_bounds_and_invalid_timelines() {
+    assert_eq!(seek_target(i64::MAX, 0, 300_000_000, -10), Some(200_000_000));
+    assert_eq!(seek_target(100, 50, 200, -10), Some(50));
+    assert_eq!(seek_target(i64::MAX - 1, 0, i64::MAX, 10), Some(i64::MAX));
+    assert_eq!(seek_target(100, 0, 0, 10), None);
+    assert_eq!(seek_target(0, 0, 200_000_000, 10), Some(100_000_000));
 }
 
 #[cfg(windows)]
@@ -525,6 +554,34 @@ mod imp {
             MediaCommand::TogglePlay => session.TryTogglePlayPauseAsync(),
             MediaCommand::Next => session.TrySkipNextAsync(),
             MediaCommand::Previous => session.TrySkipPreviousAsync(),
+            MediaCommand::SeekBy(seconds) => {
+                let Ok(timeline) = session.GetTimelineProperties() else { return };
+                let (Ok(position), Ok(min), Ok(max)) =
+                    (timeline.Position(), timeline.MinSeekTime(), timeline.MaxSeekTime())
+                else {
+                    return;
+                };
+                let info = session.GetPlaybackInfo().ok();
+                let playing = info
+                    .as_ref()
+                    .and_then(|info| info.PlaybackStatus().ok())
+                    .is_some_and(|status| status == Status::Playing);
+                let elapsed = if playing {
+                    timeline
+                        .LastUpdatedTime()
+                        .ok()
+                        .filter(|updated| updated.UniversalTime > 0)
+                        .map_or(0, |updated| now_ticks().saturating_sub(updated.UniversalTime).max(0))
+                } else {
+                    0
+                };
+                let rate = info.and_then(|info| info.PlaybackRate().ok()).and_then(|rate| rate.Value().ok());
+                let position = super::advance_position(position.Duration, elapsed, rate);
+                let Some(target) = super::seek_target(position, min.Duration, max.Duration, seconds) else {
+                    return;
+                };
+                session.TryChangePlaybackPositionAsync(target)
+            }
         };
         match operation {
             Ok(operation) => {
@@ -604,6 +661,7 @@ mod imp {
             playing,
             can_previous: controls.IsPreviousEnabled().unwrap_or(false),
             can_next: controls.IsNextEnabled().unwrap_or(false),
+            can_seek: controls.IsPlaybackPositionEnabled().unwrap_or(false),
             can_toggle: controls.IsPlayPauseToggleEnabled().unwrap_or(false),
             timeline,
             art,

@@ -94,30 +94,38 @@ public sealed partial class Dashboard
             return;
         }
 
-        var existing = _workspaces.FirstOrDefault(project =>
-            string.Equals(project.ProjectRoot, root, StringComparison.OrdinalIgnoreCase));
-        if (existing is not null)
+        string? selectedId = null;
+        if (await SaveWorkspaces(current =>
         {
-            if (workspaceId is not null && workspaceId != existing.Id)
+            var existing = current.FirstOrDefault(project =>
+                string.Equals(project.ProjectRoot, root, StringComparison.OrdinalIgnoreCase));
+            if (existing is not null)
             {
-                Status.Text = $"That folder is already pinned as {existing.Name}.";
-                return;
+                if (workspaceId is not null && workspaceId != existing.Id)
+                {
+                    Status.Text = $"That folder is already pinned as {existing.Name}.";
+                    return null;
+                }
+                if (workspaceId is null)
+                    selectedId = existing.Id;
+                return current;
             }
-            SelectWorkspace(existing.Id, fromInput: true);
-            FocusProjectPill(existing.Id);
-            return;
-        }
-        if (workspaceId is not null)
+            if (workspaceId is not null)
+            {
+                if (!current.Any(project => project.Id == workspaceId))
+                    return null;
+                return current.Select(project => project.Id == workspaceId ? project with { ProjectRoot = root } : project).ToArray();
+            }
+            var project = ShellProjectFile.CreateProject(current, root, folder.DisplayName);
+            selectedId = project.Id;
+            return (Workspace[])[.. current, project];
+        }) && !_closed)
         {
-            UpdateWorkspace(workspaceId, project => project with { ProjectRoot = root });
-            FocusProjectPill(workspaceId);
-            return;
+            if (selectedId is not null && _workspaces.Any(project => project.Id == selectedId))
+                SelectWorkspace(selectedId, fromInput: true);
+            if ((selectedId ?? workspaceId) is { } id)
+                FocusProjectPill(id);
         }
-
-        var project = ShellProjectFile.CreateProject(_workspaces, root, folder.DisplayName);
-        _ = SaveWorkspaces([.. _workspaces, project]);
-        SelectWorkspace(project.Id, fromInput: true);
-        FocusProjectPill(project.Id);
     }
 
     private void FocusProjectPill(string id)

@@ -24,6 +24,9 @@ use crate::{
 
 impl HomeView {
     pub(super) fn open_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.files.is_none() {
+            self.before_files = window.focused(cx);
+        }
         let home = cx.entity().downgrade();
         let files = cx.new(|cx| Files::new(self.store.clone(), home, cx));
         let focus = files.read(cx).focus.clone();
@@ -37,11 +40,17 @@ impl HomeView {
             return;
         }
         self.reveal_desktop(cx);
-        let target = if self.store.read(cx).show_grid() {
-            self.grid.read(cx).focus_handle(cx)
-        } else {
-            self.dock.read(cx).launcher_focus.clone()
-        };
+        let target = crate::focus::return_target(
+            self.before_files.take(),
+            |h| h.is_rendered(window),
+            || {
+                if self.store.read(cx).show_grid() {
+                    self.grid.read(cx).focus_handle(cx)
+                } else {
+                    self.dock.read(cx).launcher_focus.clone()
+                }
+            },
+        );
         window.focus(&target, cx);
         cx.notify();
     }
@@ -127,6 +136,7 @@ pub(super) struct Files {
     read_error: Option<String>,
     message: Option<String>,
     load: Option<Task<()>>,
+    drop_check: Option<Task<()>>,
     menu: Option<MenuState>,
 }
 
@@ -143,6 +153,7 @@ impl Files {
             read_error: None,
             message: None,
             load: None,
+            drop_check: None,
             menu: None,
         };
         files.page.enter(12.);
@@ -151,6 +162,7 @@ impl Files {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.drop_check = None;
         self.menu = None;
         self.browser.listing = None;
         self.browser.selected = 0;
@@ -312,7 +324,7 @@ impl Render for Files {
             let open = cx.entity().downgrade();
             let copy = open.clone();
             let close = open.clone();
-            let items = vec![
+            let mut items = vec![
                 MenuItem::new("Open", move |window, cx| {
                     let _ = open.update(cx, |this, cx| this.activate(this.browser.selected, window, cx));
                 })
@@ -322,6 +334,31 @@ impl Render for Files {
                 })
                 .with_icon(glyph::FILE),
             ];
+            if let Some(item) = browser.matches().nth(browser.selected).filter(|item| item.folder) {
+                for (title, glyph, editor) in
+                    [("Terminal here", glyph::TERMINAL, false), ("Open in coding app", glyph::CODE, true)]
+                {
+                    let owner = cx.entity().downgrade();
+                    let folder = item.path.clone();
+                    items.push(
+                        MenuItem::new(title, move |_, cx| {
+                            let _ = owner.update(cx, |this, cx| {
+                                let result = if editor {
+                                    match &this.store.read(cx).coding_app {
+                                        Some(app) => super::cards::open_project_coding_app(app, &folder),
+                                        None => win32::open_hub_settings(Some("apps")),
+                                    }
+                                } else {
+                                    super::cards::open_terminal(&folder)
+                                };
+                                this.message = result.err().map(|e| format!("{title} failed: {e}"));
+                                cx.notify();
+                            });
+                        })
+                        .with_icon(glyph),
+                    );
+                }
+            }
             render_menu(&t, "file-menu", "File options", state, items, window, move |window, cx| {
                 let _ = close.update(cx, |this, cx| {
                     this.dismiss_menu(window, cx);
@@ -452,6 +489,29 @@ impl Render for Files {
                     .track_focus(&self.focus)
                     .tab_index(0)
                     .on_key_down(cx.listener(Self::on_key))
+                    .drag_over::<gpui::ExternalPaths>(move |style, _, _, _| style.border_color(ring))
+                    .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
+                        this.drop_check = None;
+                        let [path] = paths.paths() else {
+                            this.message = Some("Drop one folder to browse it".into());
+                            cx.notify();
+                            return;
+                        };
+                        let path = path.clone();
+                        let check = cx.background_spawn(async move { path.is_dir().then_some(path) });
+                        this.drop_check = Some(cx.spawn_in(window, async move |this, cx| {
+                            let folder = check.await;
+                            let _ = this.update_in(cx, |this, window, cx| {
+                                if let Some(path) = folder {
+                                    this.dismiss_menu(window, cx);
+                                    this.navigate(Some(Location::Folder(path)), window, cx);
+                                } else {
+                                    this.message = Some("Drop one folder to browse it".into());
+                                    cx.notify();
+                                }
+                            });
+                        }));
+                    }))
                     .flex_1()
                     .min_h_0()
                     .flex()
