@@ -333,7 +333,7 @@ public sealed partial class Dashboard
             {
                 id = $"manual:{path.ToUpperInvariant()}";
                 await UpdateGamesAsync(store, () => store.ApplyScan(GameSource.Manual,
-                    [new GameEntry(id, Path.GetFileNameWithoutExtension(path), GameSource.Manual, path)], false));
+                    (GameEntry[])[new GameEntry(id, Path.GetFileNameWithoutExtension(path), GameSource.Manual, path)], false));
                 ShowAllGames();
             }
             _returnFocusId = id;

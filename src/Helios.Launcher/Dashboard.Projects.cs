@@ -115,7 +115,7 @@ public sealed partial class Dashboard
         }
 
         var project = ShellProjectFile.CreateProject(_workspaces, root, folder.DisplayName);
-        _ = SaveWorkspaces([.. _workspaces, project]);
+        _ = SaveWorkspaces((Workspace[])[.. _workspaces, project]);
         SelectWorkspace(project.Id, fromInput: true);
         FocusProjectPill(project.Id);
     }

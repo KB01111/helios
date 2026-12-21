@@ -139,6 +139,7 @@ jobs:
       - name: Build and check the Desktop and Xbox packages
         shell: pwsh
         run: |
+          ./scripts/Build-Native.ps1
           ./scripts/Build-Package.ps1 -Channel Desktop -Output artifacts/packages/Helios-Desktop-ci-x64.msix
           ./scripts/Build-Package.ps1 -Channel Xbox -Output artifacts/packages/Helios-Launcher-ci-x64.msix
 

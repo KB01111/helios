@@ -388,6 +388,7 @@ impl Exit {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
     Guard(Args),
+    CheckParking,
     WatchWindows {
         owner: u32,
         ack: String,
@@ -442,6 +443,9 @@ fn event_arg(name: Option<String>, kind: &str) -> Result<String, String> {
 /// the `helios-recover` alias run.
 pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
     let args: Vec<String> = args.into_iter().collect();
+    if args == ["--check-parking"] {
+        return Ok(Command::CheckParking);
+    }
     if let [flag, owner, key, ack] = args.as_slice()
         && flag == "--watch-windows"
         && key == "--ack"

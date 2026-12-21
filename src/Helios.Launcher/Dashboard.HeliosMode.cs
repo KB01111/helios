@@ -27,6 +27,12 @@ public sealed partial class Dashboard
     /// <summary>After the desktop replacement has loaded: undoes a session a crash or a restart left behind.</summary>
     private void LoadHeliosMode(IReadOnlyDictionary<string, string> settings)
     {
+        if (Inspection.Enabled)
+        {
+            // An inspection process never owns the user's taskbar or gaming home.
+            UpdateXboxChrome();
+            return;
+        }
         _heliosMode = HeliosModeSession.FromJson(settings.GetValueOrDefault(HeliosModeSession.SettingKey));
         // A taskbar guard that was killed along with Helios leaves its record behind; finish what it started.
         ExplorerTaskbar.RecoverAbandoned();

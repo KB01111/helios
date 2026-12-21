@@ -32,13 +32,13 @@ public sealed partial class Dashboard
     private void InitializePalette()
     {
         _paletteSearch = new PaletteSearch(
-            [
+            (IPaletteProvider[])[
                 new ListProvider("Helios", HeliosCommands),
                 new ListProvider("Library", LibraryItems),
                 new ListProvider("Workspaces", () => _workspaces.Select(workspace => new PaletteItem(
                     "workspace:" + workspace.Id, workspace.Name, workspace.ProjectRoot is null ? "Workspace" : "Project",
                     PaletteCategory.Workspace, workspace.Icon, workspace.ProjectRoot is { } root
-                        ? ["workspace", "project", Path.GetFileName(root)] : ["workspace"], Rank: 5)).ToArray()),
+                        ? (string[])["workspace", "project", Path.GetFileName(root)] : (string[])["workspace"], Rank: 5)).ToArray()),
                 new ListProvider("Plugins", () => _pluginCommands),
                 new CalculatorProvider(),
                 new PathProvider(),
@@ -228,7 +228,7 @@ public sealed partial class Dashboard
     private IReadOnlyList<PaletteItem> LibraryItems() =>
         _games.Where(game => game.IsAvailable).Select(game => new PaletteItem(
             game.Id, game.Title, Tile.SourceLabel(game.Source), game.IsApp ? PaletteCategory.App : PaletteCategory.Game,
-            game.IsApp ? "" : "", game.IsFavorite ? ["favorite"] : null, Rank: game.IsApp ? 2 : 0)).ToArray();
+            game.IsApp ? "" : "", game.IsFavorite ? (string[])["favorite"] : null, Rank: game.IsApp ? 2 : 0)).ToArray();
 
     /// <summary>Built-in commands. Ones that do not apply right now (Return to Windows outside Helios mode) are left out.</summary>
     private IReadOnlyList<PaletteItem> HeliosCommands()
@@ -278,19 +278,19 @@ public sealed partial class Dashboard
         foreach (var (page, glyph, label) in SettingsCategories)
             commands.Add(new PaletteItem($"helios.settings.{page.ToString().ToLowerInvariant()}", $"Settings: {label}", null,
                 PaletteCategory.Setting, glyph, page == SettingsPage.XboxMode
-                    ? ["settings", "preferences", label.ToLowerInvariant(), "xbox mode"]
-                    : ["settings", "preferences", label.ToLowerInvariant()]));
+                    ? (string[])["settings", "preferences", label.ToLowerInvariant(), "xbox mode"]
+                    : (string[])["settings", "preferences", label.ToLowerInvariant()]));
         foreach (var preset in ConsoleTheme.Presets)
             commands.Add(new PaletteItem($"helios.theme.{preset.Name.ToLowerInvariant()}", $"Theme: {preset.Name}", null,
-                PaletteCategory.Setting, "", ["theme", "appearance", "color"]));
+                PaletteCategory.Setting, "", (string[])["theme", "appearance", "color"]));
         if (_media?.Current is { } media)
         {
             commands.Add(new PaletteItem("helios.media.toggle", media.IsPlaying ? $"Pause {media.Title}" : $"Play {media.Title}",
-                MediaSessions.DisplayName(media.SourceApp), PaletteCategory.Media, media.IsPlaying ? "" : "", ["music", "media", "pause", "play"], Rank: 3));
+                MediaSessions.DisplayName(media.SourceApp), PaletteCategory.Media, media.IsPlaying ? "" : "", (string[])["music", "media", "pause", "play"], Rank: 3));
             if (media.CanNext)
-                commands.Add(new PaletteItem("helios.media.next", "Next track", null, PaletteCategory.Media, "", ["music", "skip", "media"]));
+                commands.Add(new PaletteItem("helios.media.next", "Next track", null, PaletteCategory.Media, "", (string[])["music", "skip", "media"]));
             if (media.CanPrevious)
-                commands.Add(new PaletteItem("helios.media.previous", "Previous track", null, PaletteCategory.Media, "", ["music", "back", "media"]));
+                commands.Add(new PaletteItem("helios.media.previous", "Previous track", null, PaletteCategory.Media, "", (string[])["music", "back", "media"]));
         }
         return commands;
 

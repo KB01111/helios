@@ -202,7 +202,32 @@ impl Default for ShellState {
     }
 }
 
+/// Only the layout participates in a Stage edit. Other preferences remain live.
+#[derive(Clone)]
+pub struct SavedLayout {
+    stage: crate::stage::Stage,
+    widgets: WidgetLayout,
+}
+
+impl SavedLayout {
+    pub fn capture(state: &ShellState) -> Self {
+        Self { stage: state.stage.clone(), widgets: state.widgets.clone() }
+    }
+
+    pub fn restore(self, state: &mut ShellState) {
+        state.stage = self.stage;
+        state.widgets = self.widgets;
+    }
+}
+
 impl ShellState {
+    pub fn save_committed(&self, path: &Path, baseline: Option<&SavedLayout>) -> std::io::Result<()> {
+        let Some(layout) = baseline else { return self.save(path) };
+        let mut committed = self.clone();
+        layout.clone().restore(&mut committed);
+        committed.save(path)
+    }
+
     pub fn move_dock_pin(&mut self, dragged: &str, target: &str) -> bool {
         let Some(from) = self.dock_apps.iter().position(|pin| pin == dragged) else { return false };
         let Some(to) = self.dock_apps.iter().position(|pin| pin == target) else { return false };
@@ -628,6 +653,27 @@ mod tests {
             loaded.save(&path).unwrap();
             assert_eq!(ShellState::load(&path), loaded);
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn stage_preview_does_not_leak_into_other_saves_or_undo_other_preferences() {
+        let dir = scratch("stage-preview");
+        let path = dir.join(FILE_NAME);
+        std::fs::write(&path, r#"{"wake":"08:30"}"#).unwrap();
+        let mut state = ShellState::load(&path);
+        let baseline = SavedLayout::capture(&state);
+        state.stage.shared.margin = 32;
+        state.stage.apply("display", crate::stage::Change::Override, &state.widgets);
+        state.wake = "09:00".into();
+        state.save_committed(&path, Some(&baseline)).unwrap();
+        let saved = ShellState::load(&path);
+        assert_eq!(saved.stage, baseline.stage);
+        assert_eq!(saved.wake, "09:00");
+        state.save(&path).unwrap();
+        assert_eq!(ShellState::load(&path).stage, state.stage);
+        baseline.restore(&mut state);
+        assert_eq!(state, saved);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

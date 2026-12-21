@@ -64,6 +64,11 @@ pub fn until_next_minute() -> std::time::Duration {
 
 pub fn apply_hub_message(store: &mut Store, session: u64, message: ShellMessage, cx: &mut Context<Store>) {
     match message {
+        ShellMessage::Operator { action } => store.operator(session, action, cx),
+        ShellMessage::WorkspaceEditResult { request_id, id, error } => {
+            store.workspace_result(session, request_id, id, error, cx)
+        }
+        ShellMessage::OperatorResult { .. } | ShellMessage::WorkspaceEdit { .. } => {}
         ShellMessage::Mode { mode } => store.set_mode(mode, cx),
         ShellMessage::ThemeChanged => cx.defer(reload_theme),
         ShellMessage::PinFolder { path, .. } => store.edit_legacy_project(&path, true, cx),
@@ -396,11 +401,24 @@ impl OverlayMotion {
     }
 }
 
+fn open_windows(store: &Entity<Store>, target: &str, cx: &mut gpui::App) -> bool {
+    if let Err(error) = crate::win32::shell_open(target, None, None, None) {
+        store.update(cx, |store, cx| {
+            store.notice = Some(format!("Windows could not open this item: {error}"));
+            cx.emit(StoreEvent::Hub);
+        });
+        return false;
+    }
+    true
+}
+
 pub struct HomeView {
     store: Entity<Store>,
     focus: FocusHandle,
     wallpaper: Entity<Wallpaper>,
     stage_open: bool,
+    before_stage: Option<FocusHandle>,
+    before_files: Option<FocusHandle>,
     editor: Entity<stage::Editor>,
     places: Entity<places::Strip>,
     top_bar: Entity<top_bar::TopBar>,
@@ -462,9 +480,11 @@ impl HomeView {
                             || drawer.contains_focused(window, cx)
                             || window.focused(cx).is_none()
                         {
-                            let target = previous
-                                .filter(|h| h.is_rendered(window))
-                                .unwrap_or_else(|| this.dock.read(cx).launcher_focus.clone());
+                            let target = crate::focus::return_target(
+                                previous,
+                                |h| h.is_rendered(window),
+                                || this.dock.read(cx).launcher_focus.clone(),
+                            );
                             window.focus(&target, cx);
                         }
                     }
@@ -518,12 +538,17 @@ impl HomeView {
                     if editing != this.stage_open {
                         this.stage_open = editing;
                         if editing {
+                            this.before_stage = window.focused(cx);
                             this.editor.update(cx, stage::Editor::enter);
                             window.focus(&this.focus, cx);
                         } else if !this.store.read(cx).palette_open && this.store.read(cx).drawer.is_none() {
                             this.reveal_desktop(cx);
-                            let launcher = this.dock.read(cx).launcher_focus.clone();
-                            window.focus(&launcher, cx);
+                            let target = crate::focus::return_target(
+                                this.before_stage.take(),
+                                |h| h.is_rendered(window),
+                                || this.dock.read(cx).launcher_focus.clone(),
+                            );
+                            window.focus(&target, cx);
                         }
                     }
                     cx.notify()
@@ -579,6 +604,8 @@ impl HomeView {
             wallpaper: cx.new(|cx| Wallpaper::new(store.clone(), cx)),
             osd: cx.new(|cx| osd::VolumeOsd::new(store.clone(), window, cx)),
             stage_open: false,
+            before_stage: None,
+            before_files: None,
             top_bar: cx.new(|cx| top_bar::TopBar::new(store.clone(), window.window_handle(), window, cx)),
             widgets,
             dock,
@@ -680,6 +707,19 @@ impl Render for HomeView {
             }))
             .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
+                if menu_closed
+                    && editing
+                    && !drawer_open
+                    && !palette_open
+                    && key.modifiers.control
+                    && !key.modifiers.alt
+                    && !key.modifiers.platform
+                    && key.key.eq_ignore_ascii_case("s")
+                {
+                    this.store.update(cx, |s, cx| s.save_stage(cx));
+                    cx.stop_propagation();
+                    return;
+                }
                 if menu_closed
                     && !drawer_open
                     && !palette_open

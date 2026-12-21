@@ -130,7 +130,7 @@ fn preview_task(windows: &[win32::TaskWindow], hwnd: isize, pid: u32) -> Option<
 
 /// Only target the windows shown by the selected dock group. Never close by
 /// process name: Explorer also hosts the Windows desktop and other surfaces.
-fn close_tasks(store: &mut Store, targets: &[(isize, u32)], cx: &mut Context<Store>) {
+pub(super) fn close_tasks(store: &mut Store, targets: &[(isize, u32)], cx: &mut Context<Store>) {
     let mut failed = false;
     for &(hwnd, pid) in targets {
         if let Some(task) = preview_task(store.windows(), hwnd, pid) {

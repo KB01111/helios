@@ -179,6 +179,27 @@ impl Render for Editor {
                             })))
                             .child(label("Drag to snap • Right-click a widget for options"))
                     })
+                    .child(row().children([("Reset all displays", true), ("Cancel", false)].map(|(name, reset)| {
+                        let store = self.store.clone();
+                        crate::theme::chip(t)
+                            .id(name)
+                            .role(gpui::Role::Button)
+                            .aria_label(name)
+                            .tab_index(0)
+                            .cursor_pointer()
+                            .hover(crate::theme::chip_hover(t))
+                            .focus_visible(|s| s.border_color(hsla(t.color.accent_bright)))
+                            .on_click(move |_, _, cx| {
+                                store.update(cx, |s, cx| {
+                                    if reset {
+                                        s.reset_stage(cx);
+                                    } else {
+                                        s.set_editing_widgets(false, cx);
+                                    }
+                                })
+                            })
+                            .child(name)
+                    })))
                     .child(desktop::DesktopCanvas::toolbar(
                         self.widgets.clone(),
                         self.store.clone(),

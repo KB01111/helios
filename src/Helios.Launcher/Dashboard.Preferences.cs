@@ -277,49 +277,49 @@ public sealed partial class Dashboard
     private void BuildMotionRows()
     {
         AddPreferenceRow(MotionRows, "Animation speed",
-            [(AnimationSpeed.Relaxed, "Relaxed"), (AnimationSpeed.Standard, "Standard"), (AnimationSpeed.Snappy, "Snappy")],
+            ((AnimationSpeed, string)[])[(AnimationSpeed.Relaxed, "Relaxed"), (AnimationSpeed.Standard, "Standard"), (AnimationSpeed.Snappy, "Snappy")],
             preferences => preferences.Speed, (preferences, value) => preferences with { Speed = value });
         AddPreferenceRow(MotionRows, "Motion curve",
             Enum.GetValues<MotionCurve>().Select(curve => (curve, UiPreferences.Label(curve))).ToArray(),
             preferences => preferences.Curve, (preferences, value) => preferences with { Curve = value });
         AddPreferenceRow(MotionRows, "Screen transitions",
-            [(TransitionStyle.Zoom, UiPreferences.Label(TransitionStyle.Zoom)), (TransitionStyle.Slide, UiPreferences.Label(TransitionStyle.Slide)),
+            ((TransitionStyle, string)[])[(TransitionStyle.Zoom, UiPreferences.Label(TransitionStyle.Zoom)), (TransitionStyle.Slide, UiPreferences.Label(TransitionStyle.Slide)),
                 (TransitionStyle.Fade, UiPreferences.Label(TransitionStyle.Fade))],
             preferences => preferences.Transition, (preferences, value) => preferences with { Transition = value });
         AddPreferenceRow(MotionRows, "Selected tile",
-            [(FocusStyle.Glow, UiPreferences.Label(FocusStyle.Glow)), (FocusStyle.Border, UiPreferences.Label(FocusStyle.Border))],
+            ((FocusStyle, string)[])[(FocusStyle.Glow, UiPreferences.Label(FocusStyle.Glow)), (FocusStyle.Border, UiPreferences.Label(FocusStyle.Border))],
             preferences => preferences.Focus, (preferences, value) => preferences with { Focus = value });
         AddPreferenceRow(MotionRows, "Selected tile size",
-            [(FocusZoom.Subtle, UiPreferences.Label(FocusZoom.Subtle)), (FocusZoom.Standard, UiPreferences.Label(FocusZoom.Standard)),
+            ((FocusZoom, string)[])[(FocusZoom.Subtle, UiPreferences.Label(FocusZoom.Subtle)), (FocusZoom.Standard, UiPreferences.Label(FocusZoom.Standard)),
                 (FocusZoom.Large, UiPreferences.Label(FocusZoom.Large))],
             preferences => preferences.Zoom, (preferences, value) => preferences with { Zoom = value });
         // What Home is: Work (windowed, the desktop; full screen, projects) or Play (the featured game first).
         AddPreferenceRow(AppearanceRows, "Home",
-            [(HomeFocus.Work, "Work (desktop)"), (HomeFocus.Play, "Play (games first)")],
+            ((HomeFocus, string)[])[(HomeFocus.Work, "Work (desktop)"), (HomeFocus.Play, "Play (games first)")],
             preferences => preferences.Home, (preferences, value) => preferences with { Home = value }, selectHome: true);
         AddPreferenceRow(SwitcherRows, "Switcher style",
-            [(SwitcherStyle.Ring, "Ring of icons"), (SwitcherStyle.Frames, "Frames")],
+            ((SwitcherStyle, string)[])[(SwitcherStyle.Ring, "Ring of icons"), (SwitcherStyle.Frames, "Frames")],
             preferences => preferences.Switcher, (preferences, value) => preferences with { Switcher = value });
         AddPreferenceRow(TilingRows, "Layout",
-            [(TilingLayout.Dwindle, TilingPolicy.Label(TilingLayout.Dwindle)), (TilingLayout.Master, TilingPolicy.Label(TilingLayout.Master)),
+            ((TilingLayout, string)[])[(TilingLayout.Dwindle, TilingPolicy.Label(TilingLayout.Dwindle)), (TilingLayout.Master, TilingPolicy.Label(TilingLayout.Master)),
                 (TilingLayout.Columns, TilingPolicy.Label(TilingLayout.Columns))],
             preferences => preferences.Layout, (preferences, value) => preferences with { Layout = value });
         AddPreferenceRow(TilingRows, "Gaps",
-            [(TilingGaps.None, TilingPolicy.Label(TilingGaps.None)), (TilingGaps.Small, TilingPolicy.Label(TilingGaps.Small)),
+            ((TilingGaps, string)[])[(TilingGaps.None, TilingPolicy.Label(TilingGaps.None)), (TilingGaps.Small, TilingPolicy.Label(TilingGaps.Small)),
                 (TilingGaps.Medium, TilingPolicy.Label(TilingGaps.Medium)), (TilingGaps.Large, TilingPolicy.Label(TilingGaps.Large))],
             preferences => preferences.Gaps, (preferences, value) => preferences with { Gaps = value });
         TilingShortcuts.Text = TilingPolicy.Shortcuts;
         AddPreferenceRow(DesktopRows, "Clock",
-            [(ClockFace.Grand, ShellWidgets.Label(ClockFace.Grand)), (ClockFace.Stacked, ShellWidgets.Label(ClockFace.Stacked)),
+            ((ClockFace, string)[])[(ClockFace.Grand, ShellWidgets.Label(ClockFace.Grand)), (ClockFace.Stacked, ShellWidgets.Label(ClockFace.Stacked)),
                 (ClockFace.Minimal, ShellWidgets.Label(ClockFace.Minimal))],
             preferences => preferences.Clock, (preferences, value) => preferences with { Clock = value });
         AddPreferenceRow(DesktopRows, "Bar",
-            [(BarStyle.Islands, ShellWidgets.Label(BarStyle.Islands)), (BarStyle.Rail, ShellWidgets.Label(BarStyle.Rail)),
+            ((BarStyle, string)[])[(BarStyle.Islands, ShellWidgets.Label(BarStyle.Islands)), (BarStyle.Rail, ShellWidgets.Label(BarStyle.Rail)),
                 (BarStyle.Kairos, ShellWidgets.Label(BarStyle.Kairos))],
             preferences => preferences.Bar, (preferences, value) => preferences with { Bar = value });
         // Tile labels belong with the other appearance choices.
         AddPreferenceRow(AppearanceRows, "Tile labels",
-            [(TileLabels.Always, UiPreferences.Label(TileLabels.Always)), (TileLabels.Focused, UiPreferences.Label(TileLabels.Focused))],
+            ((TileLabels, string)[])[(TileLabels.Always, UiPreferences.Label(TileLabels.Always)), (TileLabels.Focused, UiPreferences.Label(TileLabels.Focused))],
             preferences => preferences.Labels, (preferences, value) => preferences with { Labels = value });
     }
 

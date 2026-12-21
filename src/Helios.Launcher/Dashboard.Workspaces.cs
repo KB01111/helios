@@ -355,7 +355,7 @@ public sealed partial class Dashboard
             Add("Unpin project folder", () => UpdateWorkspace(id, current => current with { ProjectRoot = null }));
         }
         Add("Rename", () => RenameWorkspace(pill, workspace));
-        Add("Duplicate", () => _ = SaveWorkspaces([.. _workspaces.Take(index + 1),
+        Add("Duplicate", () => _ = SaveWorkspaces((Workspace[])[.. _workspaces.Take(index + 1),
             workspace with { Id = Workspace.NewId(workspace.Name, _workspaces.Select(w => w.Id)), Name = $"{workspace.Name} copy" },
             .. _workspaces.Skip(index + 1)]));
         Add("Move left", () => Move(index, index - 1), index > 0);
@@ -386,7 +386,7 @@ public sealed partial class Dashboard
         if (!_shellProjectsLoaded)
             return;
         var workspace = new Workspace(Workspace.NewId("Workspace", _workspaces.Select(w => w.Id)), "New workspace", Workspace.Icons[0], []);
-        _ = SaveWorkspaces([.. _workspaces, workspace]);
+        _ = SaveWorkspaces((Workspace[])[.. _workspaces, workspace]);
         _activeWorkspaceId = null;
         SelectWorkspace(workspace.Id, fromInput: true);
         if (WorkspacePillHost.Children.OfType<Button>().FirstOrDefault(pill => (string?)pill.Tag == workspace.Id) is { } pill)
@@ -407,7 +407,7 @@ public sealed partial class Dashboard
                 Status.Text = "Use a full http or https address.";
                 return;
             }
-            UpdateWorkspace(id, current => current with { Items = [.. current.Items, item] });
+            UpdateWorkspace(id, current => current with { Items = (WorkspaceItem[])[.. current.Items, item] });
         });
 
     private async Task AddFolderAsync(string id)
@@ -415,7 +415,7 @@ public sealed partial class Dashboard
         if (await PickWorkspaceFolderAsync() is { } folder && !_closed)
             UpdateWorkspace(id, current => current with
             {
-                Items = [.. current.Items, new WorkspaceItem(WorkspaceItemKind.Folder, folder.Name, folder.Path)],
+                Items = (WorkspaceItem[])[.. current.Items, new WorkspaceItem(WorkspaceItemKind.Folder, folder.Name, folder.Path)],
             });
     }
 
@@ -423,7 +423,7 @@ public sealed partial class Dashboard
     private void ToggleWorkspaceApp(string workspaceId, GameEntry game) =>
         UpdateWorkspace(workspaceId, current => current.Items.Any(item => item.Kind == WorkspaceItemKind.App && item.Target == game.Id)
             ? current with { Items = current.Items.Where(item => !(item.Kind == WorkspaceItemKind.App && item.Target == game.Id)).ToArray() }
-            : current with { Items = [.. current.Items, new WorkspaceItem(WorkspaceItemKind.App, game.Title, game.Id)] });
+            : current with { Items = (WorkspaceItem[])[.. current.Items, new WorkspaceItem(WorkspaceItemKind.App, game.Title, game.Id)] });
 
     private void UpdateWorkspace(string id, Func<Workspace, Workspace> change) =>
         _ = SaveWorkspaces(_workspaces.Select(workspace => workspace.Id == id ? change(workspace) : workspace).ToArray());
@@ -514,7 +514,7 @@ public sealed partial class Dashboard
                 Status.Text = "That file is not a Helios workspaces export, or it comes from a newer version.";
                 return;
             }
-            if (await SaveWorkspaces([.. _workspaces, .. imported]))
+            if (await SaveWorkspaces((Workspace[])[.. _workspaces, .. imported]))
                 Status.Text = $"Imported {imported.Count} workspaces.";
         }
         catch (Exception error) when (IsLocalError(error))

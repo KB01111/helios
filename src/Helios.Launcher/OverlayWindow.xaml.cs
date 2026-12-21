@@ -209,7 +209,7 @@ public sealed partial class OverlayWindow : Window
     {
         _onMain = false;
         ShowCard("Power", null,
-        [
+        (Choice[])[
             new("", "Sleep", () => Run(OverlayCommand.Sleep)),
             new("", "Restart", () => Confirm("Restart now?", "Restart", OverlayCommand.Restart)),
             new("", "Shut down", () => Confirm("Shut down now?", "Shut down", OverlayCommand.ShutDown)),
@@ -219,14 +219,14 @@ public sealed partial class OverlayWindow : Window
 
     private void Confirm(string title, string label, OverlayCommand command) =>
         ShowCard(title, "Save your game first. Unsaved progress may be lost.",
-            [new("", label, () => Run(command), Accent: true), new("", "Back", ShowPower, Cue: MenuCue.Back)], ShowPower);
+            (Choice[])[new("", label, () => Run(command), Accent: true), new("", "Back", ShowPower, Cue: MenuCue.Back)], ShowPower);
 
     private void ConfirmQuit()
     {
         _onMain = false;
         ShowCard($"Quit {_game?.Title}?",
             "Helios asks the game to close, as its own close button would. Some games ask you to confirm. Unsaved progress may be lost.",
-            [new("", "Quit game", () => Run(OverlayCommand.QuitGame), Accent: true), new("", "Back", ShowMain, Cue: MenuCue.Back)], ShowMain);
+            (Choice[])[new("", "Quit game", () => Run(OverlayCommand.QuitGame), Accent: true), new("", "Back", ShowMain, Cue: MenuCue.Back)], ShowMain);
     }
 
     private void ShowCard(string? title, string? message, IReadOnlyList<Choice> choices, Action back)
@@ -344,7 +344,7 @@ public sealed partial class OverlayWindow : Window
     }
 
     private void RenderHints() => InputHints.Render(Hints,
-    [
+    (InputHints.Hint[])[
         InputHints.Of("Select", "Enter", "A"),
         InputHints.Of(_onMain ? "Resume" : "Back", "Esc", "B"),
         InputHints.Of("Power", string.Empty, "View"),

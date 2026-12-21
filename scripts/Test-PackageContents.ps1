@@ -14,17 +14,37 @@ or a standard user could not install it with Developer Mode off. Throws on the f
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string] $Package,
-    [Parameter(Mandatory)][ValidateSet('Desktop', 'Xbox')][string] $Channel
+    [Parameter(Mandatory)][ValidateSet('Desktop', 'Xbox')][string] $Channel,
+    [switch] $VerifyBuild
 )
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $Package).Path)
 try {
-    foreach ($file in 'HeliosDesktop/helios-gpui-shell.exe', 'HeliosDesktop/helios-guard.exe',
-        'HeliosDesktop/pixelperch.exe', 'HeliosDesktop/PixelPerch-LICENSE.txt') {
+    $root = Split-Path $PSScriptRoot -Parent
+    $payload = @{
+        'HeliosCore/helios-core.exe' = 'native/target/release/helios-core.exe'
+        'HeliosDesktop/helios.exe' = 'native/target/release/helios.exe'
+        'HeliosDesktop/helios-gpui-shell.exe' = 'native/shell/target/release/helios-gpui-shell.exe'
+        'HeliosDesktop/helios-guard.exe' = 'native/shell/target/release/helios-guard.exe'
+        'HeliosDesktop/pixelperch.exe' = 'native/shell/target/release/pixelperch.exe'
+        'HeliosDesktop/PixelPerch-LICENSE.txt' = 'native/vendor/pixelperch/LICENSE'
+        'Plugins/focus/helios-plugin.toml' = 'plugins/focus/helios-plugin.toml'
+        'Plugins/focus/plugin.wasm' = 'plugins/focus/plugin.wasm'
+    }
+    foreach ($file in $payload.Keys) {
         $entry = $archive.GetEntry($file)
         if (-not $entry -or $entry.Length -eq 0) { throw "$file is missing from $Package." }
+        if ($VerifyBuild) {
+            $inputHash = (Get-FileHash -LiteralPath (Join-Path $root $payload[$file]) -Algorithm SHA256).Hash
+            $stream = $entry.Open()
+            try { $packagedHash = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
+            finally { $stream.Dispose() }
+            if ($inputHash -ne $packagedHash) {
+                throw "$file differs from the release build. Finish native builds before packaging and rebuild the MSIX."
+            }
+        }
     }
     $reader = [IO.StreamReader]::new($archive.GetEntry('AppxManifest.xml').Open())
     try { [xml]$manifest = $reader.ReadToEnd() } finally { $reader.Dispose() }
@@ -37,6 +57,7 @@ function Find([string] $xpath) { [bool]$manifest.SelectSingleNode($xpath) }
 if (-not (Find '//*[local-name()="StartupTask" and @TaskId="HeliosDesktopSignIn" and @Enabled="false"]')) {
     throw 'The opt-in Helios Desktop startup task is missing.'
 }
+if (-not (Find '//*[local-name()="Extension" and @Executable="HeliosDesktop\helios.exe"]//*[local-name()="ExecutionAlias" and @Alias="helios.exe"]')) { throw 'The helios operator alias is missing.' }
 # Helios Recovery: a Start entry and the helios-recover alias that run the guard with GPUI and WinUI closed.
 if (-not (Find '//*[local-name()="Application" and @Id="Recovery" and @Executable="HeliosDesktop\helios-guard.exe"]')) {
     throw 'The Helios Recovery entry is missing.'

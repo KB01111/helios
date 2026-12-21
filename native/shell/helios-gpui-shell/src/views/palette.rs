@@ -43,6 +43,7 @@ enum Command {
     Mode(ShellMode),
     Home,
     EditWidgets,
+    Theme(&'static str),
     Telemetry,
     Windowed,
     ReplaceTaskbar,
@@ -151,6 +152,27 @@ fn commands(store: &Store) -> Vec<Entry<Row>> {
         mode(ShellMode::Work, "Work", glyph::CODE),
         mode(ShellMode::Play, "Play", glyph::MUSIC),
         mode(ShellMode::Games, "Games", glyph::PLAY),
+        command(
+            "PixelPerch theme",
+            "Apply desktop theme",
+            "appearance colors",
+            glyph::SETTINGS,
+            Command::Theme(helios_theme::PIXELPERCH),
+        ),
+        command(
+            "Ink theme",
+            "Apply desktop theme",
+            "appearance colors",
+            glyph::SETTINGS,
+            Command::Theme(helios_theme::INK),
+        ),
+        command(
+            "Blue Space theme",
+            "Apply desktop theme",
+            "appearance colors",
+            glyph::SETTINGS,
+            Command::Theme(helios_theme::BLUE_SPACE),
+        ),
         command("Home", "Close overlays and scroll to the top", "desktop reset top", glyph::HOME, Command::Home),
         command(
             "Edit Desktop",
@@ -817,6 +839,7 @@ impl Palette {
                 }
                 Command::Home => store.reset_view(cx),
                 Command::EditWidgets => store.set_editing_widgets(true, cx),
+                Command::Theme(name) => store.set_theme_preset(name, cx),
                 Command::Telemetry => store.toggle_telemetry(cx),
                 Command::Windowed => store.toggle_windowed(window, cx),
                 Command::ReplaceTaskbar => store.toggle_replace_taskbar(window.scale_factor(), cx),

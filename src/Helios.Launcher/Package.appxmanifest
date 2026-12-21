@@ -61,6 +61,12 @@
           <uap3:AppExtension Name="windows.gamingApp" Id="App" DisplayName="Helios Launcher"
             Description="Windows gaming home and library" />
         </uap3:Extension>
+        <uap3:Extension Category="windows.appExecutionAlias"
+          Executable="HeliosDesktop\helios.exe" EntryPoint="Windows.FullTrustApplication">
+          <uap3:AppExecutionAlias>
+            <desktop:ExecutionAlias Alias="helios.exe" />
+          </uap3:AppExecutionAlias>
+        </uap3:Extension>
         <uap:Extension Category="windows.protocol">
           <uap:Protocol Name="helios-launcher">
             <uap:DisplayName>Helios Launcher</uap:DisplayName>

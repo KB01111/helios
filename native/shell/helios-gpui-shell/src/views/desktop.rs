@@ -222,7 +222,7 @@ impl DesktopCanvas {
         let editing = store.read(cx).editing_widgets;
         let edit_item = {
             let store = store.clone();
-            MenuItem::new(if editing { "Done editing" } else { "Edit Desktop" }, move |_, cx| {
+            MenuItem::new(if editing { "Cancel editing" } else { "Edit Desktop" }, move |_, cx| {
                 store.update(cx, |store, cx| store.set_editing_widgets(!editing, cx));
             })
         };
@@ -305,7 +305,7 @@ impl DesktopCanvas {
             active_pill(t)
                 .id("widgets-done")
                 .role(Role::Button)
-                .aria_label("Done editing widgets")
+                .aria_label("Save desktop layout")
                 .tab_index(0)
                 .focus_visible(|s| s.border_color(hsla(t.color.accent_bright)))
                 .h(px(24.))
@@ -316,8 +316,8 @@ impl DesktopCanvas {
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(hsla(t.color.text_primary))
                 .cursor_pointer()
-                .on_click(move |_, _, cx| store.update(cx, |store, cx| store.set_editing_widgets(false, cx)))
-                .child("Done")
+                .on_click(move |_, _, cx| store.update(cx, |store, cx| store.save_stage(cx)))
+                .child("Save")
         };
         let mode_store = store.clone();
         let arrange = chip(t)

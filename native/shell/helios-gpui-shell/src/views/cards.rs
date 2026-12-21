@@ -157,6 +157,8 @@ fn project_row(
         (project.path.clone(), project.path.clone(), project.path.clone(), project.path.clone());
     let unpin_store = store.clone();
     let coding_store = store.clone();
+    let explorer_store = store.clone();
+    let terminal_store = store.clone();
     let ide_label =
         coding.as_ref().map_or_else(|| "Choose a coding app in Launcher".into(), |app| format!("Open {}", app.name));
     div()
@@ -234,8 +236,13 @@ fn project_row(
                     ElementId::NamedInteger("explorer".into(), index as u64),
                     glyph::EXPLORER,
                     "Open in File Explorer",
-                    move |_, _| {
-                        let _ = win32::shell_open(&explorer, None, None, None);
+                    move |_, cx| {
+                        if let Err(error) = win32::shell_open(&explorer, None, None, None) {
+                            explorer_store.update(cx, |store, cx| {
+                                store.notice = Some(format!("Could not open explorer: {error}"));
+                                cx.emit(StoreEvent::Hub);
+                            });
+                        }
                     },
                 ))
                 .child(icon_button(
@@ -243,8 +250,13 @@ fn project_row(
                     ElementId::NamedInteger("terminal".into(), index as u64),
                     glyph::TERMINAL,
                     "Terminal here",
-                    move |_, _| {
-                        let _ = open_terminal(&terminal);
+                    move |_, cx| {
+                        if let Err(error) = open_terminal(&terminal) {
+                            terminal_store.update(cx, |store, cx| {
+                                store.notice = Some(format!("Could not open terminal: {error}"));
+                                cx.emit(StoreEvent::Hub);
+                            });
+                        }
                     },
                 ))
                 .child(icon_button(

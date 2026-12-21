@@ -751,11 +751,38 @@ pub fn watch_windows(pid: u32, ack: &str) -> i32 {
     Exit::Restored.code()
 }
 
+fn orphan_owners() -> windows::core::Result<std::collections::BTreeSet<u32>> {
+    unsafe extern "system" fn inspect(h: HWND, data: LPARAM) -> windows::core::BOOL {
+        if let Some(pid) = crate::parking::orphaned(h) {
+            // SAFETY: EnumWindows runs synchronously with a pointer to the local set.
+            unsafe { &mut *(data.0 as *mut std::collections::BTreeSet<u32>) }.insert(pid);
+        }
+        windows::core::BOOL(1)
+    }
+    let mut owners = std::collections::BTreeSet::new();
+    // SAFETY: no callback outlives owners.
+    unsafe {
+        windows::Win32::UI::WindowsAndMessaging::EnumWindows(
+            Some(inspect),
+            LPARAM(std::ptr::from_mut(&mut owners) as isize),
+        )?;
+    }
+    Ok(owners)
+}
+
+pub fn check_parking() -> i32 {
+    match orphan_owners() {
+        Ok(owners) if owners.is_empty() => 0,
+        Ok(_) => 20,
+        Err(_) => Exit::SetupFailed.code(),
+    }
+}
+
 fn restore_parked(pid: u32) -> bool {
     unsafe extern "system" fn recover_window(h: HWND, owner: LPARAM) -> windows::core::BOOL {
         // SAFETY: synchronous enumeration receives a live stack tuple.
         let (pid, ok) = unsafe { &mut *(owner.0 as *mut (u32, bool)) };
-        *ok &= crate::parking::restore(h, *pid);
+        *ok &= crate::parking::restore_round(h, *pid);
         windows::core::BOOL(1)
     }
     let mut state = (pid, true);
@@ -829,7 +856,12 @@ fn recover_after_parking_process_exits() {
         assert_eq!(child.wait().unwrap().code(), Some(42));
         pump_for(Duration::from_millis(50));
         assert!(bounds().right < GetSystemMetrics(SM_XVIRTUALSCREEN));
-        assert!(restore_parked(child.id()));
+        let started = Instant::now();
+        while !restore_parked(child.id()) {
+            assert!(started.elapsed() < Duration::from_secs(1), "guard did not recover the fixture");
+            pump_for(Duration::from_millis(10));
+        }
+        assert!(started.elapsed() < Duration::from_secs(1));
         assert_eq!(bounds(), before);
         assert!(restore_parked(child.id()));
         DestroyWindow(h).unwrap();
@@ -995,6 +1027,27 @@ pub fn recover(
         let hidden = bars.is_empty() || bars.iter().any(|&bar| !unsafe { IsWindowVisible(bar) }.as_bool());
         if hidden {
             outcome = if show_taskbars() { Recovery::Restored } else { Recovery::Incomplete };
+        }
+    }
+    // Window-only guards have no taskbar record. A manual recovery must
+    // also find their dead owners without interfering with any live shell.
+    if only_guard.is_none() && only_kind.is_none() {
+        let deadline = Instant::now() + Duration::from_millis(plan::RESTORE_DEADLINE_MS);
+        match orphan_owners() {
+            Ok(mut owners) => {
+                while !owners.is_empty() {
+                    owners.retain(|pid| !restore_parked(*pid));
+                    if owners.is_empty() {
+                        break;
+                    }
+                    if Instant::now() >= deadline {
+                        outcome = Recovery::Incomplete;
+                        break;
+                    }
+                    pump_for(Duration::from_millis(25));
+                }
+            }
+            Err(_) => outcome = Recovery::Incomplete,
         }
     }
     let elapsed = started.elapsed().as_millis();

@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 $script = Join-Path $PSScriptRoot '../scripts/Set-PackageChannel.ps1'
 $manifest = Join-Path $PSScriptRoot '../src/Helios.Launcher/Package.appxmanifest'
-$folder = Join-Path ([IO.Path]::GetTempPath()) "helios-channel-tests-$PID"
+$folder = Join-Path ([IO.Path]::GetTempPath()) ("helios-channel-tests-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force $folder | Out-Null
 
 function Read-Manifest([string] $path) { [xml](Get-Content $path -Raw) }
@@ -29,6 +29,7 @@ try {
             '//*[local-name()="Application" and @Id="App"]',
             '//*[local-name()="Application" and @Id="Recovery"]',
             '//*[local-name()="ExecutionAlias" and @Alias="helios-recover.exe"]',
+            '//*[local-name()="Extension" and @Executable="HeliosDesktop\helios.exe"]//*[local-name()="ExecutionAlias" and @Alias="helios.exe"]',
             '//*[local-name()="StartupTask" and @TaskId="HeliosDesktopSignIn"]',
             '//*[local-name()="Capability" and @Name="runFullTrust"]',
             '//*[local-name()="DeviceCapability" and @Name="radios"]')) {
@@ -47,6 +48,42 @@ try {
     $xbox = Join-Path $folder 'xbox.xml'
     & $script -Manifest $manifest -Channel Xbox -Output $xbox | Out-Null
     if ((Get-FileHash $xbox).Hash -ne (Get-FileHash $manifest).Hash) { throw 'Xbox changed the manifest.' }
+
+    # Verify a scratch package against its own build tree. Updating the CLI
+    # after packaging must make the release check fail even if the alias exists.
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $scripts = New-Item -ItemType Directory -Path (Join-Path $folder 'scripts')
+    $verify = Join-Path $scripts.FullName 'Test-PackageContents.ps1'
+    Copy-Item (Join-Path $PSScriptRoot '../scripts/Test-PackageContents.ps1') $verify
+    $files = @{
+        'HeliosCore/helios-core.exe' = 'native/target/release/helios-core.exe'
+        'HeliosDesktop/helios.exe' = 'native/target/release/helios.exe'
+        'HeliosDesktop/helios-gpui-shell.exe' = 'native/shell/target/release/helios-gpui-shell.exe'
+        'HeliosDesktop/helios-guard.exe' = 'native/shell/target/release/helios-guard.exe'
+        'HeliosDesktop/pixelperch.exe' = 'native/shell/target/release/pixelperch.exe'
+        'HeliosDesktop/PixelPerch-LICENSE.txt' = 'native/vendor/pixelperch/LICENSE'
+        'Plugins/focus/helios-plugin.toml' = 'plugins/focus/helios-plugin.toml'
+        'Plugins/focus/plugin.wasm' = 'plugins/focus/plugin.wasm'
+    }
+    $package = Join-Path $folder 'fixture.msix'
+    $zip = [IO.Compression.ZipFile]::Open($package, 'Create')
+    try {
+        [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $desktop, 'AppxManifest.xml') | Out-Null
+        foreach ($file in $files.Keys) {
+            $source = Join-Path $folder $files[$file]
+            New-Item -ItemType Directory -Force (Split-Path $source -Parent) | Out-Null
+            Set-Content -LiteralPath $source -Value $file -Encoding ascii
+            [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $source, $file) | Out-Null
+        }
+    } finally { $zip.Dispose() }
+    & $verify -Package $package -Channel Desktop -VerifyBuild
+    Set-Content -LiteralPath (Join-Path $folder $files['HeliosDesktop/helios.exe']) -Value 'changed'
+    try {
+        & $verify -Package $package -Channel Desktop -VerifyBuild
+        throw 'A stale CLI was accepted.'
+    } catch {
+        if ($_.Exception.Message -notlike 'HeliosDesktop/helios.exe differs*') { throw }
+    }
 }
 finally {
     Remove-Item $folder -Recurse -Force -ErrorAction SilentlyContinue

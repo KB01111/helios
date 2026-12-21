@@ -157,6 +157,19 @@ public sealed partial class Dashboard
             var change = enable
                 ? DesktopReplacement.Enable(home, appId, supported, taskOn)
                 : _replacement.Disable(home);
+            // Keep the ownership record until the task we enabled is known to be off. A failed
+            // lookup or a policy change must leave a retry path, even if Windows is offline.
+            if (change.SignInTask == false)
+            {
+                if (task?.State == StartupTaskState.Enabled)
+                    task.Disable();
+                if (task is null || task.State is not (StartupTaskState.Disabled or StartupTaskState.DisabledByPolicy
+                    or StartupTaskState.DisabledByUser))
+                {
+                    Status.Text = "Windows could not confirm that Helios startup is off. Check Apps > Startup and retry.";
+                    return;
+                }
+            }
             // Turning on: the restoration record is saved before Windows changes, so a failure part-way through can
             // still be undone by turning the switch off.
             if (enable && !await TrySaveReplacementAsync(store, change.Saved))
@@ -173,34 +186,35 @@ public sealed partial class Dashboard
                 return;
             }
             _replacement = change.Saved;
-            if (task is not null && change.SignInTask is { } wantTask)
+            if (task is not null && change.SignInTask == true)
             {
-                if (wantTask)
+                var state = await task.RequestEnableAsync();
+                if (state is not (StartupTaskState.Enabled or StartupTaskState.EnabledByPolicy))
                 {
-                    var state = await task.RequestEnableAsync();
-                    if (state is not (StartupTaskState.Enabled or StartupTaskState.EnabledByPolicy))
+                    // Disabled in Windows Settings (or by policy): Helios cannot turn it back on, and does not own it.
+                    _replacement = _replacement with { EnabledSignInTask = false };
+                    if (supported == false)
                     {
-                        // Disabled in Windows Settings (or by policy): Helios cannot turn it back on, and does not own it.
-                        _replacement = _replacement with { EnabledSignInTask = false };
-                        if (supported == false)
+                        // Without Xbox mode the sign-in task is the whole takeover; undo the home change.
+                        var undo = _replacement.Disable(XboxMode.ReadHome());
+                        if (!await Task.Run(() => XboxMode.WriteHome(undo.HomeApp, undo.StartupToHome, undo.ClearStartup, undo.ClearHome)))
                         {
-                            // Without Xbox mode the sign-in task is the whole takeover; undo the home change.
-                            var undo = _replacement.Disable(XboxMode.ReadHome());
-                            await Task.Run(() => XboxMode.WriteHome(undo.HomeApp, undo.StartupToHome, undo.ClearStartup, undo.ClearHome));
-                            _replacement = previous;
-                            await TrySaveReplacementAsync(store, previous);
                             if (!_closed)
-                                Status.Text = "Turn on Helios in Windows Settings → Apps → Startup first, then try again.";
+                                Status.Text = "Windows could not restore the previous home. Turn off desktop replacement to retry.";
                             return;
                         }
+                        if (!await TrySaveReplacementAsync(store, previous))
+                            return;
+                        _replacement = previous;
+                        if (!_closed)
+                            Status.Text = "Turn on Helios in Windows Settings → Apps → Startup first, then try again.";
+                        return;
                     }
-                }
-                else if (task.State == StartupTaskState.Enabled)
-                {
-                    task.Disable();
                 }
             }
             bool saved = await TrySaveReplacementAsync(store, _replacement);
+            if (!saved && !enable)
+                _replacement = previous; // The persisted record still owns the change. Allow a retry.
             var status = _replacement.Status(XboxMode.ReadHome(), XboxMode.IsActive(), supported);
             if (!_closed && saved)
                 Status.Text = enable ? DesktopReplacement.Describe(status)
@@ -234,7 +248,7 @@ public sealed partial class Dashboard
         catch (Microsoft.Data.Sqlite.SqliteException error)
         {
             if (!_closed)
-                Status.Text = $"The desktop replacement setting could not be saved, so nothing was changed. {error.Message}";
+                Status.Text = $"The desktop replacement setting could not be saved. Check Windows startup and retry. {error.Message}";
             return false;
         }
         finally

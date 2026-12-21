@@ -261,6 +261,13 @@ impl Registry {
         for key in granted {
             set.insert(Capability::from_key(key).ok_or_else(|| format!("unknown permission {key}"))?);
         }
+        // A failed persistence attempt must not change the live sandbox or its permissions.
+        let mut settings = self.settings.clone();
+        settings.version = 1;
+        let granted = if enabled { set.clone() } else { slot.granted.clone() };
+        settings.plugins.insert(id.to_owned(), PluginSettings { enabled, granted });
+        write_settings(&self.state_directory.join(SETTINGS_FILE), &settings).map_err(|error| error.to_string())?;
+        self.settings = settings;
         slot.enabled = enabled;
         if enabled {
             slot.granted = set;
@@ -271,9 +278,6 @@ impl Registry {
         }
         // Grants may have changed, so the next use loads a fresh instance with the new set.
         slot.plugin = None;
-        self.settings.version = 1;
-        self.settings.plugins.insert(id.to_owned(), PluginSettings { enabled, granted: slot.granted.clone() });
-        write_settings(&self.state_directory.join(SETTINGS_FILE), &self.settings).map_err(|error| error.to_string())?;
         Ok(slot.info())
     }
 
@@ -369,6 +373,18 @@ mod tests {
         let safe = Registry::scan(Some(&bundled), Some(&user), &state_dir, true);
         assert_eq!(state(&safe, "someone.widget"), PluginState::Disabled, "safe mode keeps user plugins off");
         assert_eq!(state(&safe, "helios.loud"), PluginState::Ready);
+    }
+
+    #[test]
+    fn failed_write_leaves_the_live_plugin_disabled() {
+        let temp = tempfile::tempdir().unwrap();
+        let state_dir = temp.path().join("blocked");
+        std::fs::write(&state_dir, "not a directory").unwrap();
+        plugin(temp.path(), "sample.widget", "");
+        let mut registry = Registry::scan(None, Some(temp.path()), &state_dir, false);
+        assert!(registry.set_enabled("sample.widget", true, &[]).is_err());
+        assert_eq!(state(&registry, "sample.widget"), PluginState::Disabled);
+        assert!(registry.settings.plugins.is_empty());
     }
 
     #[test]

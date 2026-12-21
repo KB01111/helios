@@ -25,7 +25,6 @@ use super::widgets::tooltip;
 use crate::quick::{self, Audio, Battery, SEGMENTS, VolumeChange};
 use crate::store::{ControlCenterFocus, Store, StoreEvent};
 use crate::theme::{ThemeGlobal, bar_theme, chip_hover, glyph, hsla, icon, mono, popover_surface};
-use crate::win32;
 
 /// One keyboard stop in the panel, in Tab order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -895,7 +894,7 @@ impl ControlCenter {
     /// Bluetooth settings.
     fn bt_device_clicked(&mut self, device: crate::bluetooth::Device, cx: &mut Context<Self>) {
         if !device.audio {
-            let _ = win32::shell_open("ms-settings:bluetooth", None, None, None);
+            super::open_windows(&self.store, "ms-settings:bluetooth", cx);
             return;
         }
         if self.bt_switching.is_some() {
@@ -943,7 +942,7 @@ impl ControlCenter {
 
     fn toggle_wifi_radio(&mut self, cx: &mut Context<Self>) {
         let Some(on) = self.wifi_radio else {
-            let _ = win32::shell_open("ms-settings:network-wifi", None, None, None);
+            super::open_windows(&self.store, "ms-settings:network-wifi", cx);
             return;
         };
         if self.wifi_busy {
@@ -971,7 +970,7 @@ impl ControlCenter {
             return;
         }
         let Some(profile) = network.profile.clone() else {
-            let _ = win32::shell_open("ms-availablenetworks:", None, None, None);
+            super::open_windows(&self.store, "ms-availablenetworks:", cx);
             return;
         };
         self.joining = Some(network.ssid.clone());
@@ -983,7 +982,7 @@ impl ControlCenter {
             let _ = this.update(cx, |this, cx| {
                 if result.is_err() {
                     this.joining = None;
-                    let _ = win32::shell_open("ms-availablenetworks:", None, None, None);
+                    super::open_windows(&this.store, "ms-availablenetworks:", cx);
                 }
                 this.refresh_wifi(false, cx);
             });
@@ -1074,7 +1073,7 @@ impl ControlCenter {
 
     fn toggle_microphone(&mut self, cx: &mut Context<Self>) {
         let Some(muted) = self.microphone else {
-            let _ = win32::shell_open("ms-settings:sound", None, None, None);
+            super::open_windows(&self.store, "ms-settings:sound", cx);
             return;
         };
         if self.microphone_busy {
@@ -1116,7 +1115,7 @@ impl ControlCenter {
                 this.output_busy = false;
                 if !done {
                     // Windows would not switch from here: its own Sound settings can.
-                    let _ = win32::shell_open("ms-settings:sound", None, None, None);
+                    super::open_windows(&this.store, "ms-settings:sound", cx);
                 }
                 this.refresh_outputs(cx);
                 this.refresh_audio(cx);
@@ -1262,7 +1261,7 @@ impl ControlCenter {
 
     fn toggle_bluetooth(&mut self, cx: &mut Context<Self>) {
         let Some(on) = self.bluetooth else {
-            let _ = win32::shell_open("ms-settings:bluetooth", None, None, None);
+            super::open_windows(&self.store, "ms-settings:bluetooth", cx);
             return;
         };
         if self.bluetooth_busy {
@@ -1423,6 +1422,7 @@ fn slider(
 
 /// A Settings shortcut: icon over a short label.
 fn link(
+    store: Entity<Store>,
     t: &helios_theme::Theme,
     id: &'static str,
     focus: &FocusHandle,
@@ -1450,8 +1450,8 @@ fn link(
         .cursor_pointer()
         .hover(|s| s.bg(gpui::white().opacity(0.06)))
         .tooltip(tooltip(format!("Open {label} settings")))
-        .on_click(move |_, _, _| {
-            let _ = win32::shell_open(target, None, None, None);
+        .on_click(move |_, _, cx| {
+            super::open_windows(&store, target, cx);
         })
         .child(icon(glyph, 15., hsla(t.color.text_body)))
         .child(div().text_size(px(11.)).text_color(hsla(t.color.text_body)).child(label))
@@ -1745,8 +1745,11 @@ impl ControlCenter {
                 row("cc-bt-more".into(), Slot::BtMore)
                     .role(Role::Link)
                     .aria_label("Bluetooth settings")
-                    .on_click(|_, _, _| {
-                        let _ = win32::shell_open("ms-settings:bluetooth", None, None, None);
+                    .on_click({
+                        let store = self.store.clone();
+                        move |_, _, cx| {
+                            super::open_windows(&store, "ms-settings:bluetooth", cx);
+                        }
                     })
                     .child(div().flex_none().w(px(14.)).flex().justify_center().child(icon(
                         glyph::CHEVRON,
@@ -1923,8 +1926,11 @@ impl ControlCenter {
                 row("cc-wifi-more".into(), Slot::WifiMore)
                     .role(Role::Link)
                     .aria_label("More networks in Windows")
-                    .on_click(|_, _, _| {
-                        let _ = win32::shell_open("ms-availablenetworks:", None, None, None);
+                    .on_click({
+                        let store = self.store.clone();
+                        move |_, _, cx| {
+                            super::open_windows(&store, "ms-availablenetworks:", cx);
+                        }
                     })
                     .child(div().flex_none().w(px(14.)).flex().justify_center().child(icon(
                         glyph::CHEVRON,
@@ -2076,8 +2082,11 @@ impl super::bar_popup::Panel for ControlCenter {
             ),
             None => tiles.push(
                 tile(&t, "cc-power", self.handle(Slot::Power), glyph::BATTERY, "Power", "Battery and sleep", false)
-                    .on_click(|_, _, _| {
-                        let _ = win32::shell_open("ms-settings:powersleep", None, None, None);
+                    .on_click({
+                        let store = self.store.clone();
+                        move |_, _, cx| {
+                            super::open_windows(&store, "ms-settings:powersleep", cx);
+                        }
                     })
                     .into_any_element(),
             ),
@@ -2271,7 +2280,7 @@ impl super::bar_popup::Panel for ControlCenter {
                                 this.outputs_open = !this.outputs_open;
                                 cx.notify();
                             } else {
-                                let _ = win32::shell_open("ms-settings:sound", None, None, None);
+                                super::open_windows(&this.store, "ms-settings:sound", cx);
                             }
                         })
                     })
@@ -2389,10 +2398,35 @@ impl super::bar_popup::Panel for ControlCenter {
             .flex()
             .flex_wrap()
             .gap(px(6.))
-            .child(link(&t, "cc-settings", self.handle(Slot::Link(0)), glyph::SETTINGS, "Settings", "ms-settings:"))
-            .child(link(&t, "cc-display", self.handle(Slot::Link(1)), glyph::MONITOR, "Display", "ms-settings:display"))
-            .child(link(&t, "cc-sound", self.handle(Slot::Link(2)), glyph::VOLUME, "Sound", "ms-settings:sound"))
             .child(link(
+                self.store.clone(),
+                &t,
+                "cc-settings",
+                self.handle(Slot::Link(0)),
+                glyph::SETTINGS,
+                "Settings",
+                "ms-settings:",
+            ))
+            .child(link(
+                self.store.clone(),
+                &t,
+                "cc-display",
+                self.handle(Slot::Link(1)),
+                glyph::MONITOR,
+                "Display",
+                "ms-settings:display",
+            ))
+            .child(link(
+                self.store.clone(),
+                &t,
+                "cc-sound",
+                self.handle(Slot::Link(2)),
+                glyph::VOLUME,
+                "Sound",
+                "ms-settings:sound",
+            ))
+            .child(link(
+                self.store.clone(),
                 &t,
                 "cc-devices",
                 self.handle(Slot::Link(3)),
@@ -2401,6 +2435,7 @@ impl super::bar_popup::Panel for ControlCenter {
                 "ms-settings:bluetooth",
             ))
             .child(link(
+                self.store.clone(),
                 &t,
                 "cc-battery",
                 self.handle(Slot::Link(4)),
@@ -2408,8 +2443,17 @@ impl super::bar_popup::Panel for ControlCenter {
                 "Power",
                 "ms-settings:powersleep",
             ))
-            .child(link(&t, "cc-network", self.handle(Slot::Link(5)), glyph::WIFI, "Network", "ms-settings:network"))
             .child(link(
+                self.store.clone(),
+                &t,
+                "cc-network",
+                self.handle(Slot::Link(5)),
+                glyph::WIFI,
+                "Network",
+                "ms-settings:network",
+            ))
+            .child(link(
+                self.store.clone(),
                 &t,
                 "cc-personalize",
                 self.handle(Slot::Link(6)),
@@ -2417,7 +2461,15 @@ impl super::bar_popup::Panel for ControlCenter {
                 "Personalize",
                 "ms-settings:personalization",
             ))
-            .child(link(&t, "cc-apps", self.handle(Slot::Link(7)), glyph::ALL_APPS, "Apps", "ms-settings:appsfeatures"))
+            .child(link(
+                self.store.clone(),
+                &t,
+                "cc-apps",
+                self.handle(Slot::Link(7)),
+                glyph::ALL_APPS,
+                "Apps",
+                "ms-settings:appsfeatures",
+            ))
             .child(
                 div()
                     .id("cc-helios")

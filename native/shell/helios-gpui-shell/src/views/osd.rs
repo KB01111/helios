@@ -61,6 +61,18 @@ impl VolumeOsd {
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![
             cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
+            // An island can become ready while a fallback pill is still on screen.
+            cx.observe_global::<crate::pixelperch::PerchGlobal>(|this, cx| {
+                if matches!(this.shown, Some(Pill::Volume(_) | Pill::Brightness(_)))
+                    && crate::pixelperch::active(cx).is_some()
+                {
+                    this.shown = None;
+                    this._hide = Task::ready(());
+                    this.motion = crate::glide::Glide::at(0., std::time::Instant::now());
+                    this.leaving = false;
+                    cx.notify();
+                }
+            }),
             cx.subscribe_in(&store, window, |this, store, event, window, cx| {
                 if !matches!(
                     event,

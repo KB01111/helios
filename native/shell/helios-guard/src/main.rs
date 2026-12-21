@@ -32,6 +32,7 @@ fn main() {
     std::process::exit(match command {
         plan::Command::WatchWindows { owner, ack } => guard::watch_windows(owner, &ack),
         plan::Command::Guard(args) => guard::run(args),
+        plan::Command::CheckParking => guard::check_parking(),
         plan::Command::Recover { record, quiet, only_stale, no_marker, only_kind, only_guard } => {
             guard::recover(record, quiet, only_stale, no_marker, only_kind, only_guard)
         }

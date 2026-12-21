@@ -29,6 +29,7 @@ pub struct NowPlaying {
     pub playing: bool,
     pub can_previous: bool,
     pub can_next: bool,
+    pub can_seek: bool,
     pub can_toggle: bool,
     pub timeline: Option<Timeline>,
     pub art: Option<Artwork>,
@@ -204,6 +205,19 @@ pub enum MediaCommand {
     TogglePlay,
     Next,
     Previous,
+    SeekBy(i32),
+}
+
+fn seek_target(position: i64, start: i64, end: i64, seconds: i32) -> Option<i64> {
+    (start < end).then(|| position.saturating_add(i64::from(seconds) * 10_000_000).clamp(start, end))
+}
+
+#[test]
+fn seek_respects_nonzero_bounds_and_invalid_timelines() {
+    assert_eq!(seek_target(100, 50, 200, -10), Some(50));
+    assert_eq!(seek_target(i64::MAX - 1, 0, i64::MAX, 10), Some(i64::MAX));
+    assert_eq!(seek_target(100, 0, 0, 10), None);
+    assert_eq!(seek_target(0, 0, 200_000_000, 10), Some(100_000_000));
 }
 
 #[cfg(windows)]
@@ -525,6 +539,18 @@ mod imp {
             MediaCommand::TogglePlay => session.TryTogglePlayPauseAsync(),
             MediaCommand::Next => session.TrySkipNextAsync(),
             MediaCommand::Previous => session.TrySkipPreviousAsync(),
+            MediaCommand::SeekBy(seconds) => {
+                let Ok(timeline) = session.GetTimelineProperties() else { return };
+                let (Ok(position), Ok(min), Ok(max)) =
+                    (timeline.Position(), timeline.MinSeekTime(), timeline.MaxSeekTime())
+                else {
+                    return;
+                };
+                let Some(target) = super::seek_target(position.Duration, min.Duration, max.Duration, seconds) else {
+                    return;
+                };
+                session.TryChangePlaybackPositionAsync(target)
+            }
         };
         match operation {
             Ok(operation) => {
@@ -604,6 +630,7 @@ mod imp {
             playing,
             can_previous: controls.IsPreviousEnabled().unwrap_or(false),
             can_next: controls.IsNextEnabled().unwrap_or(false),
+            can_seek: controls.IsPlaybackPositionEnabled().unwrap_or(false),
             can_toggle: controls.IsPlayPauseToggleEnabled().unwrap_or(false),
             timeline,
             art,

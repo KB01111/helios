@@ -187,7 +187,19 @@ fn controls(t: &helios_theme::Theme, playing: &NowPlaying, play_size: f32, store
                 previous.read(cx).media_command(MediaCommand::Previous);
             },
         ))
+        .when(playing.can_seek && playing.timeline.is_some(), |this| {
+            let back = store.clone();
+            this.child(transport_button(t, "media-back", "−", "Back 10 seconds", true, move |_, cx| {
+                back.read(cx).media_command(MediaCommand::SeekBy(-10));
+            }))
+        })
         .when(playing.can_toggle, |this| this.child(play_button(t, playing.playing, play_size, store.clone())))
+        .when(playing.can_seek && playing.timeline.is_some(), |this| {
+            let forward = store.clone();
+            this.child(transport_button(t, "media-forward", "+", "Forward 10 seconds", true, move |_, cx| {
+                forward.read(cx).media_command(MediaCommand::SeekBy(10));
+            }))
+        })
         .child(transport_button(t, "media-next", glyph::NEXT, "Next", playing.can_next, move |_, cx| {
             next.read(cx).media_command(MediaCommand::Next);
         }))

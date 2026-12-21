@@ -357,6 +357,19 @@ mod tests {
     }
 
     #[test]
+    fn repeated_layout_passes_at_240_hz_do_not_wake_settled_rectangles() {
+        let start = Instant::now();
+        let target = [16., 40., 256., 120.];
+        let mut rect = RectSpring::at([0.; 4], start);
+        rect.retarget(target, SPATIAL_SPRING, true, start);
+        for frame in 240..480 {
+            let time = start + Duration::from_secs_f64(f64::from(frame) / 240.);
+            rect.retarget(target, SPATIAL_SPRING, true, time);
+            assert_eq!(rect.sample(time), (target, false));
+        }
+    }
+
+    #[test]
     fn presets_sleep_and_disabled_handoffs_snap() {
         let now = Instant::now();
         for duration in [SNAPPY_SPRING, SPATIAL_SPRING, TACTILE_PRESS, exit_duration(MS(120))] {
