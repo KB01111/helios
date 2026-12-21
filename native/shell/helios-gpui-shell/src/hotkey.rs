@@ -12,6 +12,7 @@ pub const MOD_WIN: u32 = 0x8;
 /// Alt+Space in apps whenever Helios's shortcut is set to something else or turned off.
 pub const DEFAULT: &str = "alt-space";
 pub const APPS: &str = "ctrl-space";
+pub const AI: &str = "alt-a";
 pub const OVERVIEW: &str = "ctrl-alt-o";
 /// Return to Windows from anywhere: releases the taskbar takeover and puts the shell in a minimized window. A chord
 /// Windows does not use, registered with `RegisterHotKey`, so no other shortcut is swallowed.
@@ -30,6 +31,7 @@ pub const SHELL_BINDINGS: &[(&str, &str)] = &[
     ("ctrl-shift-f", "performance readout"),
     ("f11", "Helios window mode"),
     (APPS, "All apps drawer"),
+    (AI, "Helios AI"),
     (OVERVIEW, "window overview"),
     ("win-v", "Windows clipboard history"),
     ("win-shift-s", "Windows capture"),
@@ -218,6 +220,7 @@ mod tests {
     fn detects_conflicts_with_existing_shell_bindings() {
         assert_eq!(shell_conflict("ctrl-win-3"), Some("workspace"));
         assert_eq!(shell_conflict("ctrl-space"), Some("All apps drawer"));
+        assert_eq!(shell_conflict("alt-a"), Some("Helios AI"));
         assert_eq!(shell_conflict("Shift-Ctrl-E"), Some("Stage Editor"));
         assert_eq!(shell_conflict("Shift-Ctrl-F"), Some("performance readout"));
         assert_eq!(shell_conflict("F11"), Some("Helios window mode"));

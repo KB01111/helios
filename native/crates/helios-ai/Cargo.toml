@@ -1,0 +1,46 @@
+[package]
+name = "helios-ai"
+description = "Helios AI: isolated native AI assistant worker with policy engine, streaming LLM router, native tools, and MCP hub"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "helios-ai"
+path = "src/main.rs"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+anyhow.workspace = true
+futures-util = "0.3"
+helios-ipc.workspace = true
+helios-theme.workspace = true
+rand = "0.10"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "default-tls"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "process", "fs"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Credentials",
+    "Win32_System_DataExchange",
+    "Win32_System_JobObjects",
+    "Win32_System_Memory",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true
