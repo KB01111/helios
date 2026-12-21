@@ -12,6 +12,7 @@ pub(super) struct Grid {
     pub(super) held: Option<TaskWindow>,
     pub(super) list: bool,
     edit: Option<WorkspaceEdit>,
+    editor_buttons: Option<[FocusHandle; 2]>,
 }
 
 pub(super) fn agent_query(query: &str) -> Option<&str> {
@@ -72,11 +73,16 @@ impl Palette {
             "Type a name. Enter to save, Esc to cancel."
         };
         let accent = hsla(t.color.accent_bright);
+        let buttons =
+            self.overview.editor_buttons.get_or_insert_with(|| [cx.focus_handle(), cx.focus_handle()]).clone();
+        let valid = edit.valid();
+        let targets = buttons.clone();
         let button = |label: &'static str, confirm: bool| {
             crate::theme::chip(&t)
                 .id(label)
                 .role(Role::Button)
                 .aria_label(label)
+                .track_focus(&buttons[usize::from(confirm)])
                 .tab_index(0)
                 .cursor_pointer()
                 .focus_visible(move |s| s.border_color(accent))
@@ -106,14 +112,15 @@ impl Palette {
                 cx.stop_propagation();
                 cx.notify();
             }))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
                 if key.key == "tab" {
-                    if key.modifiers.shift {
-                        window.focus_prev(cx);
-                    } else {
-                        window.focus_next(cx);
-                    }
+                    let stops = [this.focus.clone(), targets[0].clone(), targets[1].clone()];
+                    let count = if valid { 3 } else { 2 };
+                    let at = stops.iter().position(|h| h.is_focused(window)).unwrap_or(0);
+                    let step = if key.modifiers.shift { count - 1 } else { 1 };
+                    window.focus(&stops[(at + step) % count], cx);
+                    window.prevent_default();
                 } else if this.focus.is_focused(window) {
                     if key.key == "enter" {
                         if !event.is_held {
@@ -145,6 +152,9 @@ impl Palette {
             }))
             .child(
                 div()
+                    .id("workspace-editor")
+                    .role(Role::Dialog)
+                    .aria_label(title)
                     .flex()
                     .flex_col()
                     .gap_3()
@@ -152,11 +162,25 @@ impl Palette {
                     .rounded_lg()
                     .bg(hsla(t.color.glass_elevated))
                     .child(title)
-                    .child(div().border_1().border_color(accent).p_2().child(if edit.name.is_empty() {
-                        "Workspace name".into()
-                    } else {
-                        edit.name.clone()
-                    }))
+                    .child(
+                        div()
+                            .id("workspace-name")
+                            .when(!deleting, |field| {
+                                field
+                                    .role(Role::TextInput)
+                                    .aria_label("Workspace name")
+                                    .aria_value(SharedString::from(edit.name.clone()))
+                                    .aria_placeholder("Workspace name")
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, window, cx| window.focus(&this.focus, cx)),
+                                    )
+                            })
+                            .border_1()
+                            .border_color(accent)
+                            .p_2()
+                            .child(if edit.name.is_empty() { "Workspace name".into() } else { edit.name.clone() }),
+                    )
                     .child(hint)
                     .child(
                         div()

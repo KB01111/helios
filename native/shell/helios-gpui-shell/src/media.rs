@@ -209,11 +209,12 @@ pub enum MediaCommand {
 }
 
 fn seek_target(position: i64, start: i64, end: i64, seconds: i32) -> Option<i64> {
-    (start < end).then(|| position.saturating_add(i64::from(seconds) * 10_000_000).clamp(start, end))
+    (start < end).then(|| position.clamp(start, end).saturating_add(i64::from(seconds) * 10_000_000).clamp(start, end))
 }
 
 #[test]
 fn seek_respects_nonzero_bounds_and_invalid_timelines() {
+    assert_eq!(seek_target(i64::MAX, 0, 300_000_000, -10), Some(200_000_000));
     assert_eq!(seek_target(100, 50, 200, -10), Some(50));
     assert_eq!(seek_target(i64::MAX - 1, 0, i64::MAX, 10), Some(i64::MAX));
     assert_eq!(seek_target(100, 0, 0, 10), None);
@@ -553,6 +554,8 @@ mod imp {
                 let elapsed = if playing {
                     timeline
                         .LastUpdatedTime()
+                        .ok()
+                        .filter(|updated| updated.UniversalTime > 0)
                         .map_or(0, |updated| now_ticks().saturating_sub(updated.UniversalTime).max(0))
                 } else {
                     0

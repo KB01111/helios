@@ -1400,7 +1400,11 @@ impl Store {
                     Err("Unknown workspace. Use workspace list.")
                 } else {
                     self.set_workspace(id, cx);
-                    Ok(json!({"selected":self.state.workspace}))
+                    if !self.state.windowed && self.tiler.is_some() {
+                        Ok(json!({"queued":self.state.workspace}))
+                    } else {
+                        Ok(json!({"selected":self.state.workspace}))
+                    }
                 }
             }
             Op::Create { .. } | Op::Rename { .. } | Op::Delete { .. } => {

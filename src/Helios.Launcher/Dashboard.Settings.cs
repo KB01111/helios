@@ -157,19 +157,8 @@ public sealed partial class Dashboard
             var change = enable
                 ? DesktopReplacement.Enable(home, appId, supported, taskOn)
                 : _replacement.Disable(home);
-            // Keep the ownership record until the task we enabled is known to be off. A failed
-            // lookup or a policy change must leave a retry path, even if Windows is offline.
-            if (change.SignInTask == false)
-            {
-                if (task?.State == StartupTaskState.Enabled)
-                    task.Disable();
-                if (task is null || task.State is not (StartupTaskState.Disabled or StartupTaskState.DisabledByPolicy
-                    or StartupTaskState.DisabledByUser))
-                {
-                    Status.Text = "Windows could not confirm that Helios startup is off. Check Apps > Startup and retry.";
-                    return;
-                }
-            }
+            // A policy-controlled or unavailable sign-in task must not block home restoration.
+            bool startupUnconfirmed = false;
             // Turning on: the restoration record is saved before Windows changes, so a failure part-way through can
             // still be undone by turning the switch off.
             if (enable && !await TrySaveReplacementAsync(store, change.Saved))
@@ -186,6 +175,20 @@ public sealed partial class Dashboard
                 return;
             }
             _replacement = change.Saved;
+            if (change.SignInTask == false)
+            {
+                try
+                {
+                    if (task?.State == StartupTaskState.Enabled)
+                        task.Disable();
+                    startupUnconfirmed = task is null || task.State is not (StartupTaskState.Disabled
+                        or StartupTaskState.DisabledByPolicy or StartupTaskState.DisabledByUser);
+                }
+                catch (Exception error) when (IsLocalError(error))
+                {
+                    startupUnconfirmed = true;
+                }
+            }
             if (task is not null && change.SignInTask == true)
             {
                 var state = await task.RequestEnableAsync();
@@ -218,6 +221,8 @@ public sealed partial class Dashboard
             var status = _replacement.Status(XboxMode.ReadHome(), XboxMode.IsActive(), supported);
             if (!_closed && saved)
                 Status.Text = enable ? DesktopReplacement.Describe(status)
+                    : startupUnconfirmed
+                    ? "Desktop replacement is off. Windows could not confirm Helios startup is off. Check Apps > Startup or your administrator’s policy."
                     : "Windows will show its own desktop at the next sign-in. Helios stays installed.";
         }
         catch (Exception error) when (IsLocalError(error))
