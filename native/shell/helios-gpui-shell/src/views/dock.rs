@@ -403,9 +403,7 @@ impl Dock {
         self.dismiss(cx);
         self.store.update(cx, |store, cx| {
             let selected = preview_task(store.windows(), hwnd, pid).cloned();
-            if !selected.is_some_and(|task| store.focus_window(&task)) {
-                store.refresh_windows_now(cx);
-            }
+            store.focus_dock_window(selected.as_ref(), cx);
         });
     }
 
@@ -1260,19 +1258,15 @@ impl Render for Dock {
                 items.extend(entry.windows.iter().map(|task| {
                     let window = task.clone();
                     let title = if task.minimized { format!("{} (minimized)", task.title) } else { task.title.clone() };
-                    MenuItem::new(title, move |_, _| {
-                        win32::focus_task_window(&window);
+                    let store = self.store.clone();
+                    MenuItem::new(title, move |_, cx| {
+                        store.update(cx, |s, cx| s.focus_dock_window(Some(&window), cx));
                     })
                 }));
-            } else if !entry.windows.is_empty() {
-                let id = entry.id().to_owned();
+            } else if let Some(window) = entry.windows.first().cloned() {
                 let store = self.store.clone();
                 items.push(MenuItem::new("Bring to front", move |_, cx| {
-                    if let Some(window) =
-                        store.read(cx).dock.iter().find(|app| app.id() == id).and_then(|app| app.windows.first())
-                    {
-                        win32::focus_task_window(window);
-                    }
+                    store.update(cx, |s, cx| s.focus_dock_window(Some(&window), cx));
                 }));
             }
             if !entry.windows.is_empty() {

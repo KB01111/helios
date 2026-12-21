@@ -199,6 +199,37 @@ fn look_valid(value: &Value) -> bool {
         && value["dock"].get("zoom").is_none_or(Value::is_boolean)
 }
 
+// Inspect only startup fields. Never launch the shell or invoke its quarantine-on-load path.
+fn startup_settings(path: &Path) -> &'static str {
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return "missing",
+        Err(_) => return "unreadable",
+    };
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    const LIMIT: u64 = 256 * 1024;
+    if file.take(LIMIT + 1).read_to_end(&mut bytes).is_err() {
+        return "unreadable";
+    }
+    if bytes.len() as u64 > LIMIT {
+        return "too large";
+    }
+    let Ok(Value::Object(fields)) = serde_json::from_slice(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes))
+    else {
+        return "invalid JSON object";
+    };
+    if ["windowed", "replaceTaskbar", "island", "tiling", "desktopAltTab"]
+        .iter()
+        .any(|k| fields.get(*k).is_some_and(|v| !v.is_boolean()))
+        || fields.get("quickAccessShortcut").is_some_and(|v| !v.is_string())
+        || fields.get("takeoverFailures").is_some_and(|v| v.as_u64().is_none_or(|n| n > 255))
+    {
+        return "invalid startup fields";
+    }
+    "readable"
+}
+
 pub fn doctor(dir: &Path, fix: bool) -> anyhow::Result<Value> {
     let file = dir.join(helios_theme::FILE_NAME);
     let record = dir.join("taskbar-guard.json");
@@ -229,6 +260,10 @@ pub fn doctor(dir: &Path, fix: bool) -> anyhow::Result<Value> {
     });
     Ok(json!({"shellConnected":!health["shell"].is_null(),"coreConnected":!health["core"].is_null(),
         "themeReadable":Theme::load(&file).is_ok(),"lookV1":look.exists().then(||fs::read(&look).ok().and_then(|b|serde_json::from_slice::<Value>(&b).ok()).is_some_and(|v|look_valid(&v))),
+        "shellStartupSettings": startup_settings(&dir.join("shell-state.json")),
+        "recoveryMarker":dir.join("taskbar-recovered.json").exists(),
+        "quickAccessStatus":health["shell"]["quickAccessStatus"],
+        "workAreaMatchesReserve":health["shell"]["workAreaMatchesReserve"],
         "quickAccessHotkey":health["shell"]["quickAccessHotkey"],"takeover":health["shell"]["takeover"],
         "orphanedWindows":orphaned_windows(), "guardInstalled":sibling("helios-guard.exe")?.is_file(),"guardRecord":record.exists(),
         "pixelperchInstalled":sibling("pixelperch.exe")?.is_file(),"pixelperch":health["shell"]["pixelperch"],

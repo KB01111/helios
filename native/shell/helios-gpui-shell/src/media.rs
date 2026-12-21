@@ -275,8 +275,8 @@ mod imp {
     }
 
     impl MediaHandle {
-        pub fn send(&self, command: MediaCommand) {
-            let _ = self.wake.send(Wake::Command(command));
+        pub fn send(&self, command: MediaCommand) -> bool {
+            self.wake.send(Wake::Command(command)).is_ok()
         }
     }
 

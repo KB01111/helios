@@ -260,6 +260,19 @@ impl WidgetLayout {
         layout
     }
 
+    /// Suppress island-owned surfaces only in the rendered view. Edits use the full saved layout.
+    pub fn visible_desktop(&self, island: bool, work: bool, editing: bool) -> Self {
+        let mut layout = self.desktop(island, work);
+        if island && !editing {
+            for widget in &mut layout.widgets {
+                if matches!(widget.kind, WidgetKind::Clock | WidgetKind::Media) {
+                    widget.hidden = true;
+                }
+            }
+        }
+        layout
+    }
+
     fn is_stock(&self) -> bool {
         *self == Self::default() || *self == Self::calm()
     }
@@ -634,6 +647,17 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn island_hides_custom_clock_and_media_without_losing_their_positions() {
+        let mut layout = WidgetLayout::default();
+        layout.set_automatic(false);
+        for kind in [WidgetKind::Clock, WidgetKind::Media] {
+            assert!(layout.visible_desktop(true, true, false).get(kind).unwrap().hidden);
+            assert!(!layout.visible_desktop(true, true, true).get(kind).unwrap().hidden);
+        }
+        assert_eq!(layout.visible_desktop(false, true, false), layout);
+    }
 
     #[test]
     fn adding_clock_in_play_keeps_the_saved_layout_for_other_widgets() {

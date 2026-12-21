@@ -22,7 +22,7 @@ helios-gpui-shell.exe (always on, per user)                    Helios.Launcher.e
   no hub? opens helios-launcher://settings/<page>  ───────────►  LaunchRequest → Settings page
 ```
 
-- The launcher MSIX includes the shell. Its opt-in **Helios Desktop** startup task starts it in a window at regular Windows sign-in. The pipe is created with `first_pipe_instance`, so only one copy runs per user.
+- The launcher MSIX includes the shell. Its opt-in **Helios Desktop** startup task opens a window at regular Windows sign-in unless full-screen taskbar replacement was explicitly saved and recovery has not disabled it. The pipe is created with `first_pipe_instance`, so only one copy runs per user.
 - When the hub is running, Helios Settings (in the top bar's Helios menu or the Control Center) sends `open_settings` over the pipe. When it is not, the shell activates `helios-launcher://settings[/page]`. The page name may contain only letters, digits and dashes. Windows starts the packaged hub, and its `LaunchRequest` opens that page once the intro has finished.
 - Play and Games use `helios-launcher://play` and `helios-launcher://library`. Windows redirects them to the live hub or starts it. Each click requests the destination, including when that mode is already selected.
 - Closing the hub sends `hub_closing`. The shell stays up and keeps the desktop.
@@ -317,7 +317,8 @@ Besides Wi-Fi, Bluetooth, sound and brightness, two tiles change system state:
   `shell-state.json.corrupt-<seconds>` instead of being overwritten by the defaults.
 - **Measuring:**
   - Ctrl+Shift+F shows the telemetry pill: fps, slowest frame and display rate from GPUI's own draw histograms. It leaves out its own repaints.
-  - Set `HELIOS_SHELL_FRAME_LOG=1` to also print per-250 ms frame percentiles to stderr.
+  - Set `HELIOS_SHELL_FRAME_LOG=1` to log draw percentiles to stderr even with the readout hidden.
+    The idle harness uses this path so the counter does not generate its own repaints.
   - `scripts/Measure-ShellIdle.ps1 -Shell <release exe>` turns that log into budgets, and CI runs it on every pull
     request. It measures time to the first window, then a quiet visible stretch (live widgets tick about once a
     second: at most 3 fps and 0.5 % of the machine) and a stretch minimized without focus (no frames beyond the one

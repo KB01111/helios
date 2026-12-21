@@ -16,6 +16,7 @@ use gpui::{
 };
 
 use super::widgets::tooltip;
+use crate::stage::Surface;
 use crate::store::{Store, StoreEvent};
 use crate::theme::{ThemeGlobal, floating_theme, glyph, hsla, icon, popover_surface};
 use crate::tray::{self, Click, TrayItem};
@@ -39,7 +40,6 @@ pub struct TrayIsland {
     /// The chevron, which Escape returns focus to.
     chevron: FocusHandle,
     capacity: usize,
-    viewport: gpui::Size<Pixels>,
     count: usize,
     _subscriptions: Vec<Subscription>,
 }
@@ -68,7 +68,6 @@ impl TrayIsland {
             opened: 0,
             chevron: cx.focus_handle(),
             capacity: 0,
-            viewport: Default::default(),
             count: 0,
             _subscriptions: subscriptions,
         }
@@ -155,8 +154,13 @@ fn icon_button(
     };
     let right = send.clone();
     let menu = send.clone();
+    let anchor = std::rc::Rc::new(std::cell::Cell::new(None));
+    let painted = anchor.clone();
     let ring = hsla(t.color.accent_bright);
     div()
+        .on_children_prepainted(move |children, _, _| {
+            painted.set(children.first().map(|bounds| bounds.center()));
+        })
         .id(ElementId::Name(format!("tray-{:?}", item.key).into()))
         .role(Role::Button)
         .aria_label(label)
@@ -200,7 +204,9 @@ fn icon_button(
         .on_key_down(move |event, window, cx| {
             let keys = &event.keystroke;
             if keys.key == "f10" && keys.modifiers.shift || keys.key == "menu" {
-                menu(Click::Right, None, window, cx);
+                let at = anchor.get().and_then(|at| crate::win32::to_screen(window, at));
+                menu(Click::Right, at, window, cx);
+                window.prevent_default();
                 cx.stop_propagation();
             }
         })
@@ -231,7 +237,6 @@ impl Render for TrayIsland {
         let none = |_: Click, _: &mut Window, _: &mut gpui::App| {};
         let bar_icons: Vec<_> =
             bar.iter().map(|item| icon_button(&t, self.store.clone(), item, image(item), none)).collect();
-        self.viewport = window.viewport_size();
         self.count = overflow.len();
         if overflow.is_empty() {
             self.overflow = None;
@@ -320,11 +325,12 @@ struct TrayPanel {
 }
 
 const PANEL_WIDTH: f32 = COLUMNS as f32 * (BUTTON + 4.) + 20.;
-fn panel_bounds(x: Pixels, bar: f32, viewport: gpui::Size<Pixels>, count: usize) -> Bounds<Pixels> {
+fn panel_bounds(x: Pixels, bar: f32, bottom: bool, viewport: gpui::Size<Pixels>, count: usize) -> Bounds<Pixels> {
     let left = (x + px(BUTTON) - px(PANEL_WIDTH)).min(viewport.width - px(PANEL_WIDTH + 8.)).max(px(8.));
-    let top = px(bar + 6.);
+    let clearance = px(bar + 6.);
     let height =
-        px(56. + count.div_ceil(COLUMNS) as f32 * (BUTTON + 4.)).min(viewport.height - top - px(8.)).max(px(1.));
+        px(56. + count.div_ceil(COLUMNS) as f32 * (BUTTON + 4.)).min(viewport.height - clearance - px(8.)).max(px(1.));
+    let top = if bottom { (viewport.height - clearance - height).max(px(8.)) } else { clearance };
     Bounds::new(gpui::point(left, top), size(px(PANEL_WIDTH), height))
 }
 
@@ -337,11 +343,20 @@ fn open_panel(
     let island = owner.read(cx);
     let Some(at) = island.overflow else { return Ok(()) };
     let t = floating_theme(cx);
-    let mut bounds = panel_bounds(at.x, t.metrics.top_bar_height, island.viewport, island.count);
-    let (origin, display_id) = desktop.update(cx, |_, window, cx| {
+    let store = island.store.clone();
+    let count = island.count;
+    let (mut bounds, origin, display_id) = desktop.update(cx, |_, window, cx| {
+        let layout = super::stage::layout(&store, window, cx);
+        let bar = layout.bar.thickness(&t.metrics, layout.bar_edge);
+        let bounds =
+            panel_bounds(at.x, bar, layout.bar_edge == crate::stage::Edge::Bottom, window.viewport_size(), count);
         let (x, y) = crate::win32::to_screen(window, gpui::point(px(0.), px(0.))).unwrap_or_default();
         let scale = window.scale_factor();
-        (gpui::point(px(x as f32 / scale), px(y as f32 / scale)), window.display(cx).map(|display| display.id()))
+        (
+            bounds,
+            gpui::point(px(x as f32 / scale), px(y as f32 / scale)),
+            window.display(cx).map(|display| display.id()),
+        )
     })?;
     bounds.origin += origin;
     let options = WindowOptions {
@@ -484,12 +499,16 @@ mod tests {
     #[test]
     fn overflow_stays_below_bar_and_scrolls_within_the_screen() {
         let viewport = size(px(1280.), px(720.));
-        let first = panel_bounds(px(1279.), 42., viewport, COLUMNS);
+        let first = panel_bounds(px(1279.), 42., false, viewport, COLUMNS);
         assert_eq!(first.right(), px(1272.));
         assert_eq!(first.top(), px(48.));
-        let second = panel_bounds(px(900.), 42., viewport, COLUMNS + 1);
+        let second = panel_bounds(px(900.), 42., false, viewport, COLUMNS + 1);
         assert_eq!(second.size.height - first.size.height, px(BUTTON + 4.));
-        assert_eq!(panel_bounds(px(900.), 42., viewport, 200).bottom(), px(712.));
+        assert_eq!(panel_bounds(px(900.), 42., false, viewport, 200).bottom(), px(712.));
+        let lower = panel_bounds(px(0.), 42., true, viewport, 200);
+        assert_eq!(lower.top(), px(8.));
+        assert_eq!(lower.left(), px(8.));
+        assert_eq!(lower.bottom(), px(672.));
     }
 
     #[test]

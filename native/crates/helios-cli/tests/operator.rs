@@ -19,7 +19,31 @@ fn status_and_doctor_are_machine_readable_and_read_only() {
     assert!(cli(&["status"], &dir, true).get("core").is_some());
     let report = cli(&["doctor"], &dir, true);
     assert_eq!(report["themeReadable"], false);
+    assert_eq!(report["shellStartupSettings"], "missing");
     assert!(!dir.exists());
+}
+
+#[test]
+fn doctor_reports_invalid_startup_without_overwriting_user_files() {
+    let dir = std::env::temp_dir().join(format!("helios-doctor-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let state = dir.join("shell-state.json");
+    std::fs::write(&state, "{").unwrap();
+    assert_eq!(cli(&["doctor"], &dir, true)["shellStartupSettings"], "invalid JSON object");
+    let bad = r#"{"replaceTaskbar":"yes"}"#;
+    std::fs::write(&state, bad).unwrap();
+    // Never let --fix discover a developer's real recovery guard beside the CLI.
+    let exe = dir.join("helios.exe");
+    std::fs::copy(env!("CARGO_BIN_EXE_helios"), &exe).unwrap();
+    let output = Command::new(exe).arg("--data-dir").arg(&dir).args(["doctor", "--fix", "--json"]).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["shellStartupSettings"], "invalid startup fields");
+    assert_eq!(report["repair"]["createdMissingTheme"], true);
+    assert_eq!(std::fs::read_to_string(&state).unwrap(), bad);
+    std::fs::write(&state, "\u{feff}{}").unwrap();
+    assert_eq!(cli(&["doctor"], &dir, true)["shellStartupSettings"], "readable");
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
