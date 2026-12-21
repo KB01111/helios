@@ -22,7 +22,7 @@ helios-gpui-shell.exe (always on, per user)                    Helios.Launcher.e
   no hub? opens helios-launcher://settings/<page>  ───────────►  LaunchRequest → Settings page
 ```
 
-- The launcher MSIX includes the shell. Its opt-in **Helios Desktop** startup task opens a window at regular Windows sign-in unless full-screen taskbar replacement was explicitly saved and recovery has not disabled it. The pipe is created with `first_pipe_instance`, so only one copy runs per user.
+- The launcher MSIX includes the shell. Its opt-in **Helios Desktop** startup task opens a window by default. At Windows sign-in it requests takeover only if full-screen taskbar replacement was explicitly saved, fewer than three consecutive starts failed and no recovery marker is present. The pipe is created with `first_pipe_instance`, so only one copy runs per user.
 - When the hub is running, Helios Settings (in the top bar's Helios menu or the Control Center) sends `open_settings` over the pipe. When it is not, the shell activates `helios-launcher://settings[/page]`. The page name may contain only letters, digits and dashes. Windows starts the packaged hub, and its `LaunchRequest` opens that page once the intro has finished.
 - Play and Games use `helios-launcher://play` and `helios-launcher://library`. Windows redirects them to the live hub or starts it. Each click requests the destination, including when that mode is already selected.
 - Closing the hub sends `hub_closing`. The shell stays up and keeps the desktop.
@@ -415,7 +415,7 @@ them.
   original.
 - Corrupt records are moved aside as `taskbar-guard.json.corrupt-<seconds>` and the taskbar is shown.
 
-The takeover is opt-in (`replaceTaskbar` is off by default) and the sign-in task starts the shell windowed.
+Takeover is opt-in (`replaceTaskbar` is off by default). A recovery marker or three consecutive failed starts force a windowed start at sign-in even if full-screen replacement was saved.
 `scripts/Test-TakeoverRecovery.ps1 -Guard <exe> -Disposable` times each of these routes against a 5 s budget on a
 throw-away PC; CI runs it on its runner and uploads `takeover-recovery`. It refuses to run without `-Disposable`.
 

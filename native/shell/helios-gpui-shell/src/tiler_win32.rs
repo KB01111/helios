@@ -58,8 +58,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetForegroundWindow, SetWindowPlacement, SetWindowPos, ShowWindowAsync, TranslateMessage, WINDOW_EX_STYLE,
     WINDOW_STYLE, WINDOWPLACEMENT, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_DISPLAYCHANGE,
     WM_DPICHANGED, WM_HOTKEY, WM_POWERBROADCAST, WM_QUIT, WM_SETTINGCHANGE, WM_USER, WNDCLASSW, WPF_RESTORETOMAXIMIZED,
-    WS_CAPTION, WS_CHILD, WS_DISABLED, WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_MAXIMIZEBOX, WS_THICKFRAME,
+    WS_CAPTION, WS_CHILD, WS_DISABLED, WS_EX_APPWINDOW, WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_THICKFRAME,
 };
 use windows::core::{BOOL, PCWSTR, PWSTR, w};
 
@@ -271,6 +271,22 @@ fn process_of(window: HWND) -> u32 {
     pid
 }
 
+fn excluded_by_style(style: u32, ex: u32) -> bool {
+    // Match the task list for dual-flag app windows. Dialog and owner safety still take priority.
+    style & WS_DISABLED.0 != 0
+        || ex & WS_EX_DLGMODALFRAME.0 != 0
+        || (ex & WS_EX_TOOLWINDOW.0 != 0 && ex & WS_EX_APPWINDOW.0 == 0)
+}
+
+#[test]
+fn app_window_overrides_only_the_tool_style() {
+    let both = WS_EX_TOOLWINDOW.0 | WS_EX_APPWINDOW.0;
+    assert!(excluded_by_style(0, WS_EX_TOOLWINDOW.0));
+    assert!(!excluded_by_style(0, both));
+    assert!(excluded_by_style(WS_DISABLED.0, both));
+    assert!(excluded_by_style(0, both | WS_EX_DLGMODALFRAME.0));
+}
+
 impl Desk for Win32Desk {
     fn drag_pointer(&self) -> Option<(i32, i32, bool)> {
         use windows::Win32::UI::{
@@ -324,7 +340,7 @@ impl Desk for Win32Desk {
             let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
             let mut cloaked = 0u32;
             let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, (&mut cloaked as *mut u32).cast(), 4);
-            let tool = ex & (WS_EX_TOOLWINDOW.0 | WS_EX_DLGMODALFRAME.0) != 0 || style & WS_DISABLED.0 != 0;
+            let excluded = excluded_by_style(style, ex);
             let owned = GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid());
             let visible = IsWindowVisible(h).as_bool();
             let pid = process_of(h);
@@ -343,7 +359,7 @@ impl Desk for Win32Desk {
             let helios = pid == self.own_pid || identity.as_ref().is_some_and(|(exe, _)| is_helios_executable(exe));
             let game = identity.as_ref().is_some_and(|(exe, _)| helios_tiling::policy::looks_like_game(exe));
             Some(Candidate {
-                switcher_candidate: visible && !tool && ex & WS_EX_NOACTIVATE.0 == 0 && GetWindowTextLengthW(h) > 0,
+                switcher_candidate: visible && !excluded && ex & WS_EX_NOACTIVATE.0 == 0 && GetWindowTextLengthW(h) > 0,
                 resizable: style & WS_THICKFRAME.0 != 0,
                 maximizable: style & WS_MAXIMIZEBOX.0 != 0,
                 owned,
