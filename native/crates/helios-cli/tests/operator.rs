@@ -63,7 +63,7 @@ fn theme_round_trip_invalid_import_and_sanitized_export() {
     assert_eq!(archive.len(), 3);
     for i in 0..archive.len() {
         let entry = archive.by_index(i).unwrap();
-        let name = entry.name().to_owned();
+        let name = entry.name().unwrap().into_owned();
         let value: Value = serde_json::from_reader(entry).unwrap();
         assert!(!value.to_string().contains("private-marker"));
         if name == "crashes.json" {

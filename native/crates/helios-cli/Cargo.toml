@@ -17,7 +17,7 @@ clap.workspace = true
 helios-core = { path = "../helios-core" }
 helios-ipc.workspace = true
 helios-theme.workspace = true
-zip = { version = "4", default-features = false }
+zip = { version = "9", default-features = false }
 helios-permissions.workspace = true
 helios-plugin-host.workspace = true
 serde_json.workspace = true
