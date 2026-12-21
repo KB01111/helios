@@ -1399,8 +1399,9 @@ impl Store {
                 if id.as_ref().is_some_and(|id| !self.workspaces.iter().any(|w| &w.id == id)) {
                     Err("Unknown workspace. Use workspace list.")
                 } else {
+                    let before = self.workspace_request;
                     self.set_workspace(id, cx);
-                    if !self.state.windowed && self.tiler.is_some() {
+                    if self.workspace_request != before {
                         Ok(json!({"queued":self.state.workspace}))
                     } else {
                         Ok(json!({"selected":self.state.workspace}))

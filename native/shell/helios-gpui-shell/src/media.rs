@@ -208,6 +208,20 @@ pub enum MediaCommand {
     SeekBy(i32),
 }
 
+fn advance_position(position: i64, elapsed: i64, rate: Option<f64>) -> i64 {
+    let rate = rate.filter(|r| r.is_finite()).unwrap_or(1.0);
+    position.saturating_add((elapsed as f64 * rate).round() as i64)
+}
+
+#[test]
+fn seek_uses_session_rate() {
+    assert_eq!(advance_position(30, 15, Some(2.0)), 60);
+    assert_eq!(advance_position(30, 10, Some(0.5)), 35);
+    assert_eq!(advance_position(30, 0, Some(2.0)), 30);
+    assert_eq!(advance_position(30, 10, None), 40);
+    assert_eq!(advance_position(30, 10, Some(f64::NAN)), 40);
+}
+
 fn seek_target(position: i64, start: i64, end: i64, seconds: i32) -> Option<i64> {
     (start < end).then(|| position.clamp(start, end).saturating_add(i64::from(seconds) * 10_000_000).clamp(start, end))
 }
@@ -547,10 +561,11 @@ mod imp {
                 else {
                     return;
                 };
-                let playing = session
-                    .GetPlaybackInfo()
-                    .and_then(|info| info.PlaybackStatus())
-                    .is_ok_and(|status| status == Status::Playing);
+                let info = session.GetPlaybackInfo().ok();
+                let playing = info
+                    .as_ref()
+                    .and_then(|info| info.PlaybackStatus().ok())
+                    .is_some_and(|status| status == Status::Playing);
                 let elapsed = if playing {
                     timeline
                         .LastUpdatedTime()
@@ -560,7 +575,8 @@ mod imp {
                 } else {
                     0
                 };
-                let position = position.Duration.saturating_add(elapsed);
+                let rate = info.and_then(|info| info.PlaybackRate().ok()).and_then(|rate| rate.Value().ok());
+                let position = super::advance_position(position.Duration, elapsed, rate);
                 let Some(target) = super::seek_target(position, min.Duration, max.Duration, seconds) else {
                     return;
                 };

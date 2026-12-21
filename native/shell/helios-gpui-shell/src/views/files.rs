@@ -136,6 +136,7 @@ pub(super) struct Files {
     read_error: Option<String>,
     message: Option<String>,
     load: Option<Task<()>>,
+    drop_check: Option<Task<()>>,
     menu: Option<MenuState>,
 }
 
@@ -152,6 +153,7 @@ impl Files {
             read_error: None,
             message: None,
             load: None,
+            drop_check: None,
             menu: None,
         };
         files.page.enter(12.);
@@ -160,6 +162,7 @@ impl Files {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.drop_check = None;
         self.menu = None;
         self.browser.listing = None;
         self.browser.selected = 0;
@@ -488,15 +491,26 @@ impl Render for Files {
                     .on_key_down(cx.listener(Self::on_key))
                     .drag_over::<gpui::ExternalPaths>(move |style, _, _, _| style.border_color(ring))
                     .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
-                        if let [path] = paths.paths()
-                            && path.is_dir()
-                        {
-                            this.dismiss_menu(window, cx);
-                            this.navigate(Some(Location::Folder(path.clone())), window, cx);
-                        } else {
+                        this.drop_check = None;
+                        let [path] = paths.paths() else {
                             this.message = Some("Drop one folder to browse it".into());
                             cx.notify();
-                        }
+                            return;
+                        };
+                        let path = path.clone();
+                        let check = cx.background_spawn(async move { path.is_dir().then_some(path) });
+                        this.drop_check = Some(cx.spawn_in(window, async move |this, cx| {
+                            let folder = check.await;
+                            let _ = this.update_in(cx, |this, window, cx| {
+                                if let Some(path) = folder {
+                                    this.dismiss_menu(window, cx);
+                                    this.navigate(Some(Location::Folder(path)), window, cx);
+                                } else {
+                                    this.message = Some("Drop one folder to browse it".into());
+                                    cx.notify();
+                                }
+                            });
+                        }));
                     }))
                     .flex_1()
                     .min_h_0()

@@ -116,6 +116,8 @@ public sealed partial class Dashboard
         ReplaceDesktopToggle.IsEnabled = !_changingReplacement && XboxMode.AppUserModelId is not null && _store is not null;
         ReplaceDesktopMessage.Text = XboxMode.AppUserModelId is null
             ? "Install the MSIX package to let Helios replace the Windows desktop."
+            : !_replacement.Enabled && _replacement.EnabledSignInTask
+            ? "Desktop replacement is off. Helios startup cleanup is pending. Check Apps > Startup."
             : DesktopReplacement.Describe(status);
         _renderingReplacement = false;
     }
@@ -157,6 +159,8 @@ public sealed partial class Dashboard
             var change = enable
                 ? DesktopReplacement.Enable(home, appId, supported, taskOn)
                 : _replacement.Disable(home);
+            if (enable && previous.EnabledSignInTask)
+                change = change with { Saved = change.Saved with { EnabledSignInTask = true } };
             // A policy-controlled or unavailable sign-in task must not block home restoration.
             bool startupUnconfirmed = false;
             // Turning on: the restoration record is saved before Windows changes, so a failure part-way through can
@@ -215,6 +219,8 @@ public sealed partial class Dashboard
                     }
                 }
             }
+            if (startupUnconfirmed)
+                _replacement = DesktopReplacement.PendingStartupCleanup;
             bool saved = await TrySaveReplacementAsync(store, _replacement);
             if (!saved && !enable)
                 _replacement = previous; // The persisted record still owns the change. Allow a retry.
@@ -305,6 +311,13 @@ public sealed partial class Dashboard
                 await task.RequestEnableAsync();
             else
                 task.Disable();
+            if (!requested && !_replacement.Enabled && _replacement.EnabledSignInTask
+                && task.State is StartupTaskState.Disabled or StartupTaskState.DisabledByPolicy or StartupTaskState.DisabledByUser
+                && _store is { } store && await TrySaveReplacementAsync(store, DesktopReplacement.Off))
+            {
+                _replacement = DesktopReplacement.Off;
+                RenderXboxMode();
+            }
             RenderStartup(task);
         }
         catch (Exception error) when (IsLocalError(error))
