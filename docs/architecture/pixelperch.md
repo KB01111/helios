@@ -21,7 +21,7 @@ Windows 11 written in Rust. Helios ships it as the middle of its top bar, and it
 
 | Where | What |
 | --- | --- |
-| `native/vendor/pixelperch` | PixelPerch's source, vendored from upstream commit `abbf717f` (2026-12-11). Built with `--features helios`. `HELIOS.md` there lists every change. |
+| `native/vendor/pixelperch` | PixelPerch's source, vendored from upstream commit `1a185647` (v1.3.0). Built with `--features helios`. `HELIOS.md` there lists every change. |
 | `native/shell/helios-gpui-shell/src/pixelperch.rs` | Starts and supervises `pixelperch.exe`, reads its look, fits the bar and dock to it. |
 | `theme.rs` (`compose`, `bar_theme`) | The dock follows the island palette. Floating controls use desktop colours when the island switches foreground polarity. |
 | `views/top_bar.rs`, `views/dock.rs` | The controls around the island; the dock's shape. |
@@ -62,9 +62,13 @@ Windows 11 written in Rust. Helios ships it as the middle of its top bar, and it
   (`WM_APP_QUIT` to its window, so it takes its tray icon away and keeps its files), and the job ends what is left
   after 3 s (400 ms when the shell quits). The bar has its clock back at once. Each start is numbered, so a report
   from the previous run's supervisor (switched off and on quickly) is ignored.
+- **Notifications.** To keep only Windows banners, turn off PixelPerch popups. For list-only notifications, go to
+  Windows Settings > System > Notifications, select an app and clear Show notification banners. The island respects
+  that setting and lists the app's notifications without showing another popup.
 - **Helios's keys stay Helios's.** The shell hands the island `HELIOS_RESERVED_KEYS`: Quick Access as configured in
   `shell-state.json` (Alt+Space unless the user chose another), the shell's own shortcuts (Ctrl+Space, Ctrl+Shift+F,
-  F11, Shift+F10, Return to Windows), the in-window fallbacks and the tiler's chords. The island does not register
+  Ctrl+Alt+O, F11, Shift+F10, Return to Windows), Win, Win+1 through Win+9, Ctrl+Win+1 through Ctrl+Win+9,
+  Win+V and Win+Shift+S, the in-window fallbacks and the tiler's chords. The island does not register
   these, whatever its saved `config.toml` says (it is read on every start and every reload, and left as the user wrote
   it); it tells the user once. A PixelPerch installed on its own has no such list and is unchanged.
 - The island's events change only how the bar is composed (`views::recompose_theme`): theme.json is read again only

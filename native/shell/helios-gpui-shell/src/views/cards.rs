@@ -23,10 +23,7 @@ use crate::win32;
 
 /// These two cards sit directly on the wallpaper. Keep the theme tint, with enough coverage for bright photos.
 fn context_card(t: &helios_theme::Theme) -> gpui::Div {
-    let base = hsla(t.color.glass_base);
-    let matte = base.alpha(base.a.max(0.82));
-    let rim = hsla(t.color.hairline_hover);
-    crate::theme::widget_surface(t).size_full().overflow_hidden().bg(matte).hover(move |s| s.border_color(rim))
+    crate::theme::widget_surface(t).size_full().overflow_hidden().hover(crate::theme::widget_hover(t))
 }
 
 // Projects -------------------------------------------------------------------------------------------------------
@@ -160,6 +157,8 @@ fn project_row(
         (project.path.clone(), project.path.clone(), project.path.clone(), project.path.clone());
     let unpin_store = store.clone();
     let coding_store = store.clone();
+    let explorer_store = store.clone();
+    let terminal_store = store.clone();
     let ide_label =
         coding.as_ref().map_or_else(|| "Choose a coding app in Launcher".into(), |app| format!("Open {}", app.name));
     div()
@@ -237,8 +236,13 @@ fn project_row(
                     ElementId::NamedInteger("explorer".into(), index as u64),
                     glyph::EXPLORER,
                     "Open in File Explorer",
-                    move |_, _| {
-                        let _ = win32::shell_open(&explorer, None, None, None);
+                    move |_, cx| {
+                        if let Err(error) = win32::shell_open(&explorer, None, None, None) {
+                            explorer_store.update(cx, |store, cx| {
+                                store.notice = Some(format!("Could not open explorer: {error}"));
+                                cx.emit(StoreEvent::Hub);
+                            });
+                        }
                     },
                 ))
                 .child(icon_button(
@@ -246,8 +250,13 @@ fn project_row(
                     ElementId::NamedInteger("terminal".into(), index as u64),
                     glyph::TERMINAL,
                     "Terminal here",
-                    move |_, _| {
-                        let _ = open_terminal(&terminal);
+                    move |_, cx| {
+                        if let Err(error) = open_terminal(&terminal) {
+                            terminal_store.update(cx, |store, cx| {
+                                store.notice = Some(format!("Could not open terminal: {error}"));
+                                cx.emit(StoreEvent::Hub);
+                            });
+                        }
                     },
                 ))
                 .child(icon_button(
@@ -363,7 +372,12 @@ impl SleepCard {
                     let now = now_minute();
                     if now != this.now {
                         this.now = now;
-                        cx.notify();
+                        let s = this.store.read(cx);
+                        if !s.widgets_collapsed
+                            && s.desktop_widgets(cx).get(WidgetKind::Night).is_some_and(|w| !w.hidden)
+                        {
+                            cx.notify();
+                        }
                     }
                 });
                 if updated.is_err() {
@@ -393,8 +407,7 @@ impl Render for SleepCard {
         let t = theme(cx);
         let night = self.night;
         let tonight = night.is_night(self.now);
-        let large =
-            self.store.read(cx).state.widgets.get(WidgetKind::Night).is_some_and(|w| w.size == Footprint::Large);
+        let large = self.store.read(cx).widgets().get(WidgetKind::Night).is_some_and(|w| w.size == Footprint::Large);
         let progress = if tonight { night.progress(self.now) } else { 0. };
         let sleep = hsla(t.color.sleep);
         let display_store = self.store.clone();
@@ -584,10 +597,7 @@ impl VitalsCard {
                         let state = store.read(cx);
                         !state.widgets_collapsed
                             && !state.editing_widgets
-                            && (state.state.mode == helios_ipc::shell::ShellMode::Work
-                                || !state.state.widgets.automatic()
-                                || crate::pixelperch::active(cx).is_none())
-                            && state.state.widgets.get(WidgetKind::Telemetry).is_some_and(|w| !w.hidden)
+                            && state.desktop_widgets(cx).get(WidgetKind::Telemetry).is_some_and(|w| !w.hidden)
                             && crate::win32::hwnd_of(window).is_none_or(|hwnd| !win32::desktop_occluded(hwnd))
                     })
                     .unwrap_or(false);

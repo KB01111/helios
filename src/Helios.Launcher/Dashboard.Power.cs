@@ -140,12 +140,12 @@ public sealed partial class Dashboard
 
     private void Confirm(string title, PowerAction action, string label, string progress) =>
         ShowPowerCard(title, "Save your progress in any open game first. Unsaved work in other apps may be lost.",
-            [new("", label, () => RunPower(action, progress), Accent: true), new("", "Back", () => OpenPowerMenu(false), Cue: MenuCue.Back)]);
+            (PowerChoice[])[new("", label, () => RunPower(action, progress), Accent: true), new("", "Back", () => OpenPowerMenu(false), Cue: MenuCue.Back)]);
 
     private void ConfirmClose() =>
         ShowPowerCard("Close Helios?",
             "Closing Helios can leave Xbox mode without a home screen. Use Win+F11 to return to the Windows desktop.",
-            [new("", "Close Helios", () => _window.CloseForReal(), Accent: true), new("", "Back", () => OpenPowerMenu(false), Cue: MenuCue.Back)]);
+            (PowerChoice[])[new("", "Close Helios", () => _window.CloseForReal(), Accent: true), new("", "Back", () => OpenPowerMenu(false), Cue: MenuCue.Back)]);
 
     private void ExitFromPowerMenu()
     {

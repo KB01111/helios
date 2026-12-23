@@ -181,16 +181,58 @@ mod imp {
     }
 }
 
+#[cfg(windows)]
+mod swipe;
+
 /// Windows Precision Touchpad advanced gestures can emit a custom keystroke.
 /// Leave system gesture ownership and the user's existing mappings intact.
 pub fn start_overview(store: &gpui::Entity<crate::store::Store>, cx: &mut gpui::App) {
     use futures::StreamExt;
     let (tx, mut rx) = futures::channel::mpsc::unbounded();
-    let Ok(key) = crate::hotkey::parse("ctrl-alt-o") else { return };
-    let Ok(thread) = crate::win32::start_hotkey(key, tx) else {
+    let Ok(key) = crate::hotkey::parse(crate::hotkey::OVERVIEW) else { return };
+    #[cfg(windows)]
+    if store.read(cx).state.overview_swipe {
+        let (drag, mut changes) = futures::channel::mpsc::unbounded();
+        swipe::start(tx.clone(), drag);
+        let target = store.downgrade();
+        cx.spawn(async move |cx| {
+            while let Some((dx, release)) = changes.next().await {
+                if target
+                    .update(cx, |s, cx| {
+                        if s.workspaces.is_empty()
+                            || s.palette_open
+                            || s.drawer.is_some()
+                            || s.editing_widgets
+                            || s.state.mode != helios_ipc::shell::ShellMode::Work
+                        {
+                            if s.workspace_drag.1.is_none() && s.workspace_drag.0 != 0. {
+                                s.workspace_drag = (0., Some(0.));
+                                cx.emit(crate::store::StoreEvent::WorkspaceDrag);
+                            }
+                            return;
+                        }
+                        if release.is_some() && dx.abs() >= 0.16 {
+                            let current = s.workspace_index(s.state.workspace.as_deref());
+                            let next =
+                                if dx < 0. { (current + 1).min(s.workspaces.len()) } else { current.saturating_sub(1) };
+                            let id = next.checked_sub(1).map(|i| s.workspaces[i].id.clone());
+                            s.set_workspace(id, cx);
+                        }
+                        s.workspace_drag = (dx, release);
+                        cx.emit(crate::store::StoreEvent::WorkspaceDrag);
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+    let thread = crate::win32::start_hotkey(key, tx);
+    if thread.is_err() {
         eprintln!("Overview shortcut Ctrl+Alt+O unavailable");
-        return;
-    };
+    }
     let weak = store.downgrade();
     cx.spawn(async move |cx| {
         let _thread = thread;

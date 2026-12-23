@@ -35,10 +35,16 @@ pub const WM_APP_PICKER: u32 = WM_APP + 10;
 pub const WM_APP_QUIT: u32 = WM_APP + 11;
 /// Windows' news for a dock registered as an app bar.
 pub const WM_APP_APPBAR: u32 = WM_APP + 12;
+/// Windows' own taskbar pins changed (#30).
+pub const WM_APP_PINS: u32 = WM_APP + 13;
+/// The network connection changed, for the dock's network button.
+pub const WM_APP_NET: u32 = WM_APP + 14;
 
 #[derive(Debug)]
 pub enum AppEvent {
     ConfigChanged,
+    /// A bar along a screen edge took, moved or gave back its space.
+    WorkArea,
     ShowRequested,
     /// config.toml failed to parse; the last good config stays active.
     ConfigError(crate::config::ConfigError),
@@ -48,6 +54,10 @@ pub enum AppEvent {
     CapsLock(bool),
     Brightness(u8),
     BluetoothConnected { name: String, battery: Option<u8> },
+    /// A Bluetooth device that was connected went away (#74).
+    BluetoothDisconnected { name: String },
+    /// The Wi-Fi network `name` was joined, or left (#74).
+    WifiChanged { name: String, connected: bool },
     /// The default audio device changed; re-bind volume watchers.
     AudioDeviceChanged,
     /// The media session to show changed (None: nothing is playing anywhere).
@@ -77,6 +87,8 @@ pub enum AppEvent {
     Notifications(Vec<crate::notifications::store::NotifItem>),
     /// Whether Windows allowed reading notifications.
     NotificationAccess(bool),
+    /// An app's picture, read for its notifications.
+    AppIcon { aumid: String, size: (u32, u32), pixels: Vec<u8> },
     /// Quick Controls state (only while that tab is open).
     Controls(crate::controls::service::ControlsState),
     /// A command picked from the dock's own menu (as from the tray icon's).

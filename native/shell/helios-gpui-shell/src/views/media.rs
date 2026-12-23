@@ -39,7 +39,7 @@ impl MediaCard {
                     if should_tick(
                         state.widgets_collapsed,
                         state.editing_widgets,
-                        state.state.widgets.get(WidgetKind::Media).is_some_and(|w| !w.hidden),
+                        state.desktop_widgets(cx).get(WidgetKind::Media).is_some_and(|w| !w.hidden),
                         state.now_playing.as_ref().is_some_and(|playing| playing.playing && playing.timeline.is_some()),
                         visible,
                     ) {
@@ -54,8 +54,12 @@ impl MediaCard {
         Self {
             _subscriptions: vec![
                 cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
-                cx.subscribe(&store, |_, _, event, cx| {
-                    if matches!(event, StoreEvent::Media | StoreEvent::Widgets | StoreEvent::Apps) {
+                cx.subscribe(&store, |_, source, event, cx| {
+                    if matches!(event, StoreEvent::Widgets | StoreEvent::Apps)
+                        || (matches!(event, StoreEvent::Media)
+                            && !source.read(cx).widgets_collapsed
+                            && source.read(cx).desktop_widgets(cx).get(WidgetKind::Media).is_some_and(|w| !w.hidden))
+                    {
                         cx.notify();
                     }
                 }),
@@ -122,7 +126,7 @@ fn play_button(t: &helios_theme::Theme, playing: bool, size: f32, store: Entity<
         .focus_visible(move |s| s.border_2().border_color(hsla(crate::access::on_accent())).shadow(focus_glow.clone()))
         .tooltip(tooltip(if playing { "Pause" } else { "Play" }))
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-        .on_click(move |_, _, cx| store.read(cx).media_command(MediaCommand::TogglePlay))
+        .on_click(move |_, _, cx| store.update(cx, |s, cx| s.media_command(MediaCommand::TogglePlay, cx)))
         .child(icon(if playing { glyph::PAUSE } else { glyph::PLAY }, size * 0.42, hsla(crate::access::on_accent())))
 }
 
@@ -163,7 +167,12 @@ fn transport_button(
                 .on_click(move |_, window, cx| on_activate(window, cx))
         })
         .when(!enabled, |this| this.opacity(0.35))
-        .child(icon(glyph, 15., hsla(t.color.text_body)))
+        .child(match glyph {
+            "−10" | "+10" => {
+                div().text_size(px(11.)).text_color(hsla(t.color.text_body)).child(glyph).into_any_element()
+            }
+            _ => icon(glyph, 15., hsla(t.color.text_body)).into_any_element(),
+        })
 }
 
 fn controls(t: &helios_theme::Theme, playing: &NowPlaying, play_size: f32, store: &Entity<Store>) -> impl IntoElement {
@@ -180,12 +189,24 @@ fn controls(t: &helios_theme::Theme, playing: &NowPlaying, play_size: f32, store
             "Previous",
             playing.can_previous,
             move |_, cx| {
-                previous.read(cx).media_command(MediaCommand::Previous);
+                previous.update(cx, |s, cx| s.media_command(MediaCommand::Previous, cx));
             },
         ))
+        .when(playing.can_seek && playing.timeline.is_some(), |this| {
+            let back = store.clone();
+            this.child(transport_button(t, "media-back", "−10", "Back 10 seconds", true, move |_, cx| {
+                back.update(cx, |s, cx| s.media_command(MediaCommand::SeekBy(-10), cx));
+            }))
+        })
         .when(playing.can_toggle, |this| this.child(play_button(t, playing.playing, play_size, store.clone())))
+        .when(playing.can_seek && playing.timeline.is_some(), |this| {
+            let forward = store.clone();
+            this.child(transport_button(t, "media-forward", "+10", "Forward 10 seconds", true, move |_, cx| {
+                forward.update(cx, |s, cx| s.media_command(MediaCommand::SeekBy(10), cx));
+            }))
+        })
         .child(transport_button(t, "media-next", glyph::NEXT, "Next", playing.can_next, move |_, cx| {
-            next.read(cx).media_command(MediaCommand::Next);
+            next.update(cx, |s, cx| s.media_command(MediaCommand::Next, cx));
         }))
 }
 
@@ -221,7 +242,7 @@ impl Render for MediaCard {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let store = self.store.read(cx);
-        let large = store.state.widgets.get(WidgetKind::Media).is_some_and(|w| w.size == Footprint::Large);
+        let large = store.widgets().get(WidgetKind::Media).is_some_and(|w| w.size == Footprint::Large);
         let playing = store.now_playing.clone();
         let player = playing.as_ref().map(|p| store.player_name(&p.app_id));
 

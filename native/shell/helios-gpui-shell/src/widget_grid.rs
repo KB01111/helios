@@ -179,6 +179,15 @@ pub struct WidgetLayout {
     /// Absent in older files. Only an untouched stock layout opts in during migration.
     #[serde(default)]
     automatic: Option<bool>,
+    /// An explicit edit can produce stock values when it undoes a temporary desktop override.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    customized: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    calm_base: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    projected: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    desktop_overrides: Vec<WidgetKind>,
     pub widgets: Vec<PlacedWidget>,
 }
 
@@ -195,6 +204,10 @@ impl Default for WidgetLayout {
         };
         Self {
             automatic: Some(true),
+            customized: false,
+            calm_base: false,
+            projected: false,
+            desktop_overrides: Vec::new(),
             widgets: vec![
                 place(WidgetKind::Clock, 0, 0, false),
                 place(WidgetKind::Workspace, 1, 0, false),
@@ -220,6 +233,95 @@ impl WidgetLayout {
             }
         }
         layout
+    }
+
+    /// Project stock layouts without writing transient island availability to disk.
+    /// User-edited layouts (including per-display overrides) retain their choices.
+    pub fn desktop(&self, island: bool, work: bool) -> Self {
+        if !island || (!self.projected && self.desktop_overrides.is_empty() && !self.is_stock()) {
+            return self.clone();
+        }
+        let mut layout = Self::calm();
+        if !work {
+            for w in &mut layout.widgets {
+                w.hidden = w.kind != WidgetKind::QuickLaunch;
+                if !w.hidden {
+                    w.row = 0;
+                    w.size = Footprint::Medium;
+                }
+            }
+        }
+        layout.automatic = self.automatic;
+        for &kind in &self.desktop_overrides {
+            if let (Some(saved), Some(slot)) = (self.get(kind), layout.get_mut(kind)) {
+                *slot = *saved;
+            }
+        }
+        layout
+    }
+
+    /// Suppress island-owned surfaces only in the rendered view. Edits use the full saved layout.
+    pub fn visible_desktop(&self, island: bool, work: bool, editing: bool) -> Self {
+        let mut layout = self.desktop(island, work);
+        if island && !editing {
+            for widget in &mut layout.widgets {
+                if matches!(widget.kind, WidgetKind::Clock | WidgetKind::Media) {
+                    widget.hidden = true;
+                }
+            }
+        }
+        layout
+    }
+
+    fn is_stock(&self) -> bool {
+        *self == Self::default() || *self == Self::calm()
+    }
+
+    /// Edit the visible canvas but only save the fields changed by the edit.
+    pub fn edit_desktop(
+        &mut self,
+        island: bool,
+        work: bool,
+        (columns, rows): (u8, u8),
+        moving: Option<WidgetKind>,
+        edit: impl FnOnce(&mut Self, u8, u8) -> bool,
+    ) -> bool {
+        let before = self.desktop(island, work);
+        let mut after = before.clone();
+        if !edit(&mut after, columns, rows) {
+            return false;
+        }
+        if !self.projected && self.desktop_overrides.is_empty() {
+            if !island || !self.is_stock() {
+                *self = after;
+                return true;
+            }
+            self.calm_base = *self == Self::calm();
+        }
+        let base = if self.calm_base { Self::calm() } else { Self::default() };
+        let stock = base.desktop(island, work);
+        self.automatic = after.automatic;
+        for saved in &mut self.widgets {
+            let kind = saved.kind;
+            let (Some(old), Some(new)) = (before.get(kind), after.get(kind)) else { continue };
+            if old == new && moving != Some(kind) {
+                continue;
+            }
+            if stock.get(kind).is_some_and(|slot| slot == new || (slot.hidden && new.hidden)) {
+                self.desktop_overrides.retain(|&other| other != kind);
+                *saved = *base.get(kind).unwrap();
+            } else {
+                if !self.desktop_overrides.contains(&kind) {
+                    self.desktop_overrides.push(kind);
+                }
+                *saved = *new;
+            }
+        }
+        self.customized = !self.desktop_overrides.is_empty();
+        // Manual placement chosen during projection differs from a pre-existing manual layout.
+        self.projected = !self.automatic();
+        self.calm_base &= self.customized || self.projected;
+        true
     }
 
     /// Repairs a layout read from disk: one entry per kind, supported footprints only, and every kind present
@@ -526,7 +628,129 @@ fn first_free(slots: &[Slot], size: Footprint, columns: u8, rows: u8) -> Option<
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn island_owns_stock_cards_only_while_active() {
+        for layout in [WidgetLayout::default(), WidgetLayout::calm()] {
+            let visible = |work| {
+                layout.desktop(true, work).arrange(4, 6).into_iter().map(|s| (s.kind, s.size)).collect::<Vec<_>>()
+            };
+            let work = visible(true);
+            assert_eq!(work.len(), 2);
+            assert!(work.contains(&(WidgetKind::Projects, Footprint::Medium)));
+            assert!(work.contains(&(WidgetKind::Telemetry, Footprint::Medium)));
+            assert_eq!(visible(false), [(WidgetKind::QuickLaunch, Footprint::Medium)]);
+            assert_eq!(layout.desktop(false, true), layout);
+            let mut custom = layout;
+            custom.set_automatic(false);
+            assert_eq!(custom.desktop(true, false), custom);
+        }
+    }
+
     use super::*;
+
+    #[test]
+    fn island_hides_custom_clock_and_media_without_losing_their_positions() {
+        let mut layout = WidgetLayout::default();
+        layout.set_automatic(false);
+        for kind in [WidgetKind::Clock, WidgetKind::Media] {
+            assert!(layout.visible_desktop(true, true, false).get(kind).unwrap().hidden);
+            assert!(!layout.visible_desktop(true, true, true).get(kind).unwrap().hidden);
+        }
+        assert_eq!(layout.visible_desktop(false, true, false), layout);
+    }
+
+    #[test]
+    fn adding_clock_in_play_keeps_the_saved_layout_for_other_widgets() {
+        let original = WidgetLayout::calm();
+        let mut layout = original.clone();
+        assert!(layout.edit_desktop(true, false, (4, 4), None, |l, c, r| l.show(WidgetKind::Clock, c, r)));
+        assert!(!layout.get(WidgetKind::Clock).unwrap().hidden);
+        let reopened: WidgetLayout = serde_json::from_str(&serde_json::to_string(&layout).unwrap()).unwrap();
+        for work in [false, true] {
+            let view = reopened.desktop(true, work);
+            assert!(!view.get(WidgetKind::Clock).unwrap().hidden);
+            assert_eq!(view.get(WidgetKind::QuickLaunch).unwrap().hidden, work);
+            assert_eq!(view.get(WidgetKind::Projects).unwrap().hidden, !work);
+            assert_eq!(view.get(WidgetKind::Telemetry).unwrap().hidden, !work);
+        }
+        for kind in WidgetKind::ALL.into_iter().filter(|&kind| kind != WidgetKind::Clock) {
+            assert_eq!(layout.get(kind), original.get(kind));
+        }
+    }
+
+    #[test]
+    fn reverting_a_work_override_restores_play_after_restart() {
+        for mut layout in [WidgetLayout::default(), WidgetLayout::calm()] {
+            let original = layout.clone();
+            assert!(layout.edit_desktop(true, true, (4, 6), None, |l, c, r| l.show(WidgetKind::QuickLaunch, c, r)));
+            let mut layout: WidgetLayout = serde_json::from_str(&serde_json::to_string(&layout).unwrap()).unwrap();
+            assert!(layout.edit_desktop(true, true, (4, 6), None, |l, _, _| l.hide(WidgetKind::QuickLaunch)));
+            assert_eq!(layout, original);
+            assert!(!layout.desktop(true, false).get(WidgetKind::QuickLaunch).unwrap().hidden);
+        }
+    }
+
+    #[test]
+    fn manual_toolbar_and_return_drag_keep_stock_projection() {
+        use WidgetKind::QuickLaunch;
+        for mut layout in [WidgetLayout::calm(), WidgetLayout::default()] {
+            assert!(layout.edit_desktop(true, false, (4, 6), None, |l, _, _| l.set_automatic(false)));
+            assert!(!layout.desktop(true, false).get(QuickLaunch).unwrap().hidden);
+            for row in [3, 0] {
+                assert!(layout.edit_desktop(true, false, (4, 6), Some(QuickLaunch), |l, c, r| l.move_widget(
+                    QuickLaunch,
+                    0,
+                    row,
+                    c,
+                    r
+                )));
+            }
+            let saved: WidgetLayout = serde_json::from_str(&serde_json::to_string(&layout).unwrap()).unwrap();
+            assert!(saved.desktop_overrides.is_empty());
+            let play = saved.desktop(true, false);
+            assert!(!play.automatic());
+            assert_eq!(play.arrange(4, 6).iter().map(|s| s.kind).collect::<Vec<_>>(), [QuickLaunch]);
+            assert!(saved.desktop(true, true).get(QuickLaunch).unwrap().hidden);
+        }
+    }
+
+    #[test]
+    fn offline_island_edits_join_existing_overrides() {
+        let mut layout = WidgetLayout::calm();
+        assert!(layout.edit_desktop(true, true, (4, 6), None, |l, c, r| l.show(WidgetKind::Clock, c, r)));
+        assert!(layout.edit_desktop(false, true, (4, 6), None, |l, _, _| l.hide(WidgetKind::Projects)));
+        let work = layout.desktop(true, true);
+        assert!(work.get(WidgetKind::Projects).unwrap().hidden);
+        assert!(!work.get(WidgetKind::Clock).unwrap().hidden);
+    }
+
+    #[test]
+    fn edits_to_projected_widgets_take_effect_on_the_saved_layout() {
+        use WidgetKind::QuickLaunch;
+        let mut pinned = WidgetLayout::calm();
+        let projected = pinned.desktop(true, false).arrange(4, 4)[0];
+        assert!(pinned.edit_desktop(true, false, (4, 4), None, |l, c, r| l.toggle_pinned(QuickLaunch, c, r)));
+        assert!(pinned.arrange(4, 4).contains(&Slot { pinned: true, ..projected }));
+
+        let mut moved = WidgetLayout::calm();
+        assert!(moved.edit_desktop(true, false, (4, 4), Some(QuickLaunch), |l, c, r| {
+            l.move_widget(QuickLaunch, 0, 3, c, r)
+        }));
+        assert!(moved.arrange(4, 4).contains(&Slot { column: 0, row: 3, ..projected }));
+
+        let mut resized = WidgetLayout::calm();
+        assert!(
+            resized
+                .edit_desktop(true, false, (4, 4), None, |l, c, r| { l.resize(QuickLaunch, Footprint::Large, c, r) })
+        );
+        assert!(resized.arrange(4, 4).iter().any(|s| s.kind == QuickLaunch && s.size == Footprint::Large));
+
+        let mut hidden = WidgetLayout::calm();
+        assert!(hidden.edit_desktop(true, false, (4, 4), None, |l, _, _| l.hide(QuickLaunch)));
+        let restored: WidgetLayout = serde_json::from_str(&serde_json::to_string(&hidden).unwrap()).unwrap();
+        assert!(restored.desktop(true, false).get(QuickLaunch).unwrap().hidden);
+        assert!(restored.automatic());
+    }
 
     fn manual() -> WidgetLayout {
         let mut layout = WidgetLayout::default();

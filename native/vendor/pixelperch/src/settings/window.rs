@@ -6,13 +6,15 @@
 
 use std::cell::Cell;
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 use windows::Foundation::Numerics::Vector2;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{CompositionDrawingSurface, CompositionStretch, SpriteVisual};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmExtendFrameIntoClientArea,
+    DWMSBT_MAINWINDOW, DWMWA_CAPTION_COLOR, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DwmExtendFrameIntoClientArea,
     DwmSetWindowAttribute,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -31,6 +33,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, Result, w};
 
+use super::apps::{self, AppsHit};
 use super::calendars::{self, CalHit, PROVIDERS};
 use super::edit::{toml_array, toml_string};
 use crate::calendar::feeds::{self, Check};
@@ -58,7 +61,7 @@ const SUBTITLE_Y: f32 = 64.0;
 /// Where the page's cards start to show (they scroll under the title).
 const TOP: f32 = 104.0;
 /// Pages get no wider than this, however wide the window.
-const CONTENT_MAX_W: f32 = 820.0;
+const CONTENT_MAX_W: f32 = 1400.0;
 /// Between two cards.
 const CARD_GAP: f32 = 18.0;
 /// Room left under the last card when scrolled to the end.
@@ -66,9 +69,17 @@ const BOTTOM_ROOM: f32 = 28.0;
 const WHEEL_STEP: f32 = 60.0;
 /// The sidebar's pages: where the first is, how far apart, how tall.
 const NAV_TOP: f32 = 82.0;
-const NAV_STEP: f32 = 36.0;
-const NAV_H: f32 = 32.0;
-const TILE: f32 = 24.0;
+const NAV_STEP: f32 = 40.0;
+const NAV_H: f32 = 36.0;
+/// From the window's side to a sidebar line.
+const NAV_X: f32 = 8.0;
+/// A sidebar line's icon, and the accent bar of the chosen one.
+const NAV_ICON: f32 = 16.0;
+const NAV_BAR_W: f32 = 3.0;
+const NAV_BAR_H: f32 = 16.0;
+/// The Support link's gap from the sidebar's foot, and its heart's colour.
+const SUPPORT_FOOT: f32 = 16.0;
+const SUPPORT_PINK: Rgba = Rgba(0xE0, 0x4F, 0x8A, 0xFF);
 /// The island preview at the top of Appearance.
 const PREVIEW_H: f32 = 122.0;
 /// Windows' message when the pointer leaves the window.
@@ -91,17 +102,26 @@ enum Hit {
     Panel(&'static str, bool),
     Theme(String),
     Unmute(String),
+    /// Keep the clipboard copies of this app again.
+    Unskip(String),
     OpenData,
     OpenConfig,
     Project,
+    Support,
     CheckUpdate,
     InstallUpdate,
     Cal(CalHit),
+    Apps(AppsHit),
 }
 
 /// Looks again while a calendar link is being checked.
 const TIMER_CHECK: usize = 1;
+/// Looks again while the apps on this PC are being read.
+const TIMER_APPS: usize = 2;
 const CHECK_MS: u32 = 250;
+/// Redraws a switch while it slides.
+const TIMER_SLIDE: usize = 3;
+const SLIDE_FRAME_MS: u32 = 15;
 
 struct Win {
     hwnd: HWND,
@@ -129,10 +149,14 @@ struct View {
     drag: Option<(usize, RectF, f32)>,
     /// Whose steps "Your calendars" shows.
     provider: usize,
+    /// What the last Paste link found wrong.
+    apps_said: Option<&'static str>,
     /// The mouse, for what lights up under it.
     ptr: Pointer,
     /// The client area in DIPs.
     size: (f32, f32),
+    /// The switch flipped last: its table, key, the side it went to, and when.
+    flip: Option<(&'static str, &'static str, bool, Instant)>,
 }
 
 /// Opens the Settings window, or brings it forward if it is already open.
@@ -226,12 +250,24 @@ pub fn raise(h: HWND) {
     }
 }
 
-/// Dark title bar and acrylic glass behind the whole window.
+/// The title bar and its title: Windows' own, so the Mica behind the window
+/// runs up through it as in Windows' Settings.
+const CAPTION: u32 = 0xFFFF_FFFF;
+const CAPTION_TEXT: u32 = 0xFFFF_FFFF;
+
+/// The window's colour where Windows shows no Mica (transparency off).
+const SOLID: Rgba = Rgba(0x20, 0x20, 0x20, 0xFF);
+
+/// Dark title bar and Windows 11's Mica behind the whole window.
 pub fn glass(hwnd: HWND) {
     unsafe {
         let dark = BOOL(1);
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, (&dark as *const BOOL).cast(), size_of::<BOOL>() as u32);
-        let kind = DWMSBT_TRANSIENTWINDOW;
+        // Older Windows 11 builds ignore these and keep the dark title bar.
+        for (attr, color) in [(DWMWA_CAPTION_COLOR, CAPTION), (DWMWA_TEXT_COLOR, CAPTION_TEXT)] {
+            let _ = DwmSetWindowAttribute(hwnd, attr, (&color as *const u32).cast(), size_of::<u32>() as u32);
+        }
+        let kind = DWMSBT_MAINWINDOW;
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &kind as *const _ as *const std::ffi::c_void, size_of_val(&kind) as u32);
         let m = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
         let _ = DwmExtendFrameIntoClientArea(hwnd, &m);
@@ -285,7 +321,7 @@ impl Win {
             content,
             surface,
             text: TextCache::default(),
-            view: View { pages: pages(), page: 0, cfg: read_config(), scroll: 0.0, drag: None, provider: 0, ptr: Pointer::default(), size: (0.0, 0.0) },
+            view: View { pages: pages(), page: 0, cfg: read_config(), scroll: 0.0, drag: None, provider: 0, apps_said: None, ptr: Pointer::default(), size: (0.0, 0.0), flip: None },
             hits: Vec::new(),
             finger: None,
             tracking: false,
@@ -374,6 +410,24 @@ impl Win {
                 self.view.scroll -= delta / 120.0 * WHEEL_STEP;
                 self.redraw();
             }
+            WM_TIMER if wparam.0 == TIMER_APPS => {
+                if !apps::looking() {
+                    unsafe {
+                        let _ = KillTimer(Some(self.hwnd), TIMER_APPS);
+                    }
+                }
+                self.redraw();
+            }
+            WM_TIMER if wparam.0 == TIMER_SLIDE => {
+                let done = self.view.flip.is_none_or(|(.., at)| at.elapsed() >= Duration::from_millis(widgets::SWITCH_MS));
+                if done {
+                    self.view.flip = None;
+                    unsafe {
+                        let _ = KillTimer(Some(self.hwnd), TIMER_SLIDE);
+                    }
+                }
+                self.redraw();
+            }
             WM_TIMER if wparam.0 == TIMER_CHECK => {
                 if feeds::check() != Check::Checking {
                     unsafe {
@@ -454,6 +508,14 @@ impl Win {
         self.content.SetSize(Vector2 { x: pw, y: ph })
     }
 
+    /// Slides the switch for `table`.`key` over to `on`.
+    fn start_slide(&mut self, table: &'static str, key: &'static str, on: bool) {
+        self.view.flip = Some((table, key, on, Instant::now()));
+        unsafe {
+            SetTimer(Some(self.hwnd), TIMER_SLIDE, SLIDE_FRAME_MS, None);
+        }
+    }
+
     fn redraw(&mut self) {
         let accent = self.view.cfg.active_theme().accent;
         let theme = Theme { text: WHITE, subtext: faint(0x9E), accent: Rgba(accent.0, accent.1, accent.2, 0xFF), ..Theme::default() };
@@ -483,8 +545,19 @@ impl Win {
             Hit::Nav(i) => {
                 self.view.page = i;
                 self.view.scroll = 0.0;
+                self.view.apps_said = None;
+                if self.view.pages[i].rows.iter().any(|r| matches!(r.control, Control::AiAdd)) {
+                    // What was installed since is found too.
+                    apps::look_again();
+                    unsafe {
+                        SetTimer(Some(self.hwnd), TIMER_APPS, CHECK_MS, None);
+                    }
+                }
             }
-            Hit::Toggle(t, k, on) => self.write(t, k, &on.to_string()),
+            Hit::Toggle(t, k, on) => {
+                self.start_slide(t, k, on);
+                self.write(t, k, &on.to_string());
+            }
             Hit::Choice(t, k, v) => self.write(t, k, &toml_string(v)),
             Hit::Panel(name, on) => {
                 let list = toggle_panel(&self.view.cfg.panels, name, on);
@@ -493,6 +566,7 @@ impl Win {
                     self.redraw();
                     return;
                 }
+                self.start_slide("panels", name, on);
                 self.write_all("", &[("panels", &toml_array(&list)), ("panels_version", &config::PANELS_VERSION.to_string())]);
             }
             Hit::Theme(name) => self.write("", "theme", &toml_string(&name)),
@@ -501,9 +575,14 @@ impl Win {
                 let list: Vec<String> = self.view.cfg.notifications.muted_apps.iter().filter(|a| **a != app).cloned().collect();
                 self.write("notifications", "muted_apps", &toml_array(&list));
             }
+            Hit::Unskip(app) => {
+                let list: Vec<String> = self.view.cfg.clipboard.skip_apps.iter().filter(|a| **a != app).cloned().collect();
+                self.write("clipboard", "skip_apps", &toml_array(&list));
+            }
             Hit::OpenData => shell_open(&config::data_dir().to_string_lossy()),
             Hit::OpenConfig => shell_open(&config::config_path().to_string_lossy()),
             Hit::Project => shell_open(crate::update::PAGE),
+            Hit::Support => shell_open(crate::update::SPONSOR),
             Hit::CheckUpdate => crate::update::check_now(),
             Hit::InstallUpdate => crate::update::ask_install(),
             Hit::Slider(i, track) => {
@@ -515,8 +594,41 @@ impl Win {
                 return;
             }
             Hit::Cal(h) => self.on_calendar(h),
+            Hit::Apps(h) => self.on_apps(h),
         }
         self.redraw();
+    }
+
+    fn on_apps(&mut self, h: AppsHit) {
+        let cfg = &self.view.cfg;
+        let add = |w: &mut Self, new: config::AiApp| match apps::apps_after_adding(&w.view.cfg, new) {
+            Some(list) => {
+                w.write("ai", "apps", &crate::ai::apps_toml(&list));
+                w.view.apps_said = None;
+            }
+            None => w.view.apps_said = Some(k!("It is in the AI tab already.")),
+        };
+        match h {
+            AppsHit::Show(id, show) => {
+                if let Some(list) = apps::hidden_after(cfg, id, show) {
+                    self.write("ai", "hidden", &toml_array(&list));
+                }
+            }
+            AppsHit::Remove(i) => {
+                let list: Vec<config::AiApp> = cfg.ai.apps.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, a)| a.clone()).collect();
+                self.write("ai", "apps", &crate::ai::apps_toml(&list));
+            }
+            AppsHit::Add(new) => add(self, new),
+            AppsHit::Paste => {
+                // Only on a press: the clipboard is read once and not kept.
+                let text = crate::clipboard::watch::read_text(self.hwnd).unwrap_or_default();
+                match crate::ai::from_paste(&text) {
+                    Some(new) => add(self, new),
+                    None => self.view.apps_said = Some(k!("The clipboard has no link or program path.")),
+                }
+            }
+            AppsHit::Player(id) => self.write("music", "player", &toml_string(&id)),
+        }
     }
 
     fn on_calendar(&mut self, h: CalHit) {
@@ -589,40 +701,39 @@ impl View {
     fn draw(&self, p: &mut Painter, backdrop: bool, hits: &mut Vec<(RectF, Hit)>) {
         let (w, h) = self.size;
         if backdrop {
-            aurora(p, w, h);
+            p.round_rect(RectF { x: 0.0, y: 0.0, w, h }, 0.0, SOLID);
         }
         self.draw_sidebar(p, h, hits);
         self.draw_page(p, RectF { x: SIDEBAR_W, y: 0.0, w: w - SIDEBAR_W, h }, hits);
     }
 
     fn draw_sidebar(&self, p: &mut Painter, h: f32, hits: &mut Vec<(RectF, Hit)>) {
-        p.round_rect(RectF { x: 0.0, y: 0.0, w: SIDEBAR_W, h }, 0.0, faint(0x06));
-        p.round_rect(RectF { x: SIDEBAR_W - 1.0, y: 0.0, w: 1.0, h }, 0.0, faint(0x0E));
         draw_brand(p);
+        let step = NAV_STEP.min((h - NAV_TOP) / self.pages.len().max(1) as f32);
         for (i, page) in self.pages.iter().enumerate() {
-            let r = RectF { x: 12.0, y: NAV_TOP + i as f32 * NAV_STEP, w: SIDEBAR_W - 24.0, h: NAV_H };
+            let r = RectF { x: NAV_X, y: NAV_TOP + i as f32 * step, w: SIDEBAR_W - 2.0 * NAV_X, h: NAV_H.min(step - 2.0) };
             self.draw_nav(p, r, page, i == self.page);
             hits.push((r, Hit::Nav(i)));
         }
+        if let Some(r) = support_spot(h, self.pages.len()) {
+            self.draw_support(p, r);
+            hits.push((r, Hit::Support));
+        }
     }
 
-    /// One page in the sidebar: its icon tile and name, on a glass pill when chosen.
+    /// The sidebar's Support link: a heart and its words, lit on hover.
+    fn draw_support(&self, p: &mut Painter, r: RectF) {
+        nav_item(p, r, self.ptr.look(r), false, SUPPORT_PINK, '\u{EB52}', tr("Support PixelPerch"));
+    }
+
+    /// One page in the sidebar: its icon in its colour and its name, on a
+    /// lighter layer with the accent's bar beside it when chosen.
     fn draw_nav(&self, p: &mut Painter, r: RectF, page: &Page, on: bool) {
-        let look = self.ptr.look(r);
-        if on {
-            p.round_rect(r, R_CONTROL, lit(0x1A, look));
-            p.sheen(r, R_CONTROL, WHITE, 0x0C);
-            p.round_rect_stroke(r, R_CONTROL, 1.0, faint(0x16));
-        } else if look != Look::Idle {
-            p.round_rect(r, R_CONTROL, lit(0x00, look));
-        }
-        widgets::tile(p, RectF { x: r.x + 5.0, y: r.y + (r.h - TILE) / 2.0, w: TILE, h: TILE }, page.colour, page.glyph);
-        let st = TextStyle { size: 13.0, weight: if on { 600 } else { 400 }, color: if on { WHITE } else { faint(0xD0) }, ..TextStyle::default() };
-        p.text(tr(page.title), RectF { x: r.x + 40.0, w: r.w - 46.0, ..r }, &st);
+        nav_item(p, r, self.ptr.look(r), on, page.colour, page.glyph, tr(page.title));
     }
 
     fn row_height(&self, r: &Row) -> f32 {
-        row_height(r, self.content_w(), self.cfg.themes.len())
+        row_height(r, self.content_w(), &self.cfg)
     }
 
     /// How wide the page's cards are.
@@ -671,19 +782,18 @@ impl View {
         let shows = |r: RectF| r.y + r.h > view.y && r.y < view.y + view.h;
         for g in groups {
             let last = g.end - 1;
-            let c = RectF { x, y: y + ys[g.start], w, h: ys[last] + heights[last] - ys[g.start] };
-            if !shows(c) {
-                continue;
-            }
-            widgets::card(p, c);
             for i in g.clone() {
                 let r = RectF { x, y: y + ys[i], w, h: heights[i] };
-                if i > g.start {
-                    widgets::hairline(p, x + INSET, r.y, w - 2.0 * INSET);
+                if !shows(r) {
+                    continue;
                 }
-                if shows(r) {
-                    self.draw_row(p, r, i, &page.rows[i], hits);
+                // Each setting on a card of its own, a little apart.
+                let c = row_card(r, i == g.start, i == last);
+                widgets::card(p, c);
+                if page.rows[i].control.flips() {
+                    widgets::card_lit(p, c, self.ptr.look(r));
                 }
+                self.draw_row(p, r, i, &page.rows[i], hits);
             }
         }
         p.pop_clip();
@@ -711,32 +821,47 @@ impl View {
     /// How wide a row's control is, so its words stop short of it.
     fn control_w(&self, p: &Painter, row: &Row) -> f32 {
         match &row.control {
-            Control::Toggle { .. } | Control::Panel(_) => widgets::SWITCH_W,
+            Control::Toggle { .. } | Control::Panel(_) => {
+                let st = TextStyle { size: 14.0, ..TextStyle::default() };
+                let words = p.text_width(tr("On"), &st).max(p.text_width(tr("Off"), &st)).ceil();
+                widgets::SWITCH_W + widgets::SWITCH_WORDS_GAP + words
+            }
             Control::Choice { options, .. } => widgets::segments_width(p, &labels(options)),
             Control::Slider { .. } => SLIDER_W + VALUE_W,
             _ => 0.0,
         }
     }
 
-    fn draw_row(&self, p: &mut Painter, r: RectF, i: usize, row: &Row, hits: &mut Vec<(RectF, Hit)>) {
-        // A switch's whole row is pressed to flip it, so the whole row lights up.
-        let flips = matches!(row.control, Control::Toggle { .. } | Control::Panel(_));
-        let look = if flips { self.ptr.look(r) } else { Look::Idle };
-        if look != Look::Idle {
-            p.round_rect(r.inset(4.0), R_CARD - 4.0, lit(0x00, look));
+    /// How far on the switch for `table`.`key` is drawn, from 0 to 1: `on`,
+    /// unless it was just flipped there and is still sliding.
+    fn slid(&self, table: &str, key: &str, on: bool) -> f32 {
+        let settled = if on { 1.0 } else { 0.0 };
+        match self.flip {
+            Some((t, k, to, at)) if t == table && k == key && to == on => {
+                let s = widgets::slide(at.elapsed().as_millis() as u64);
+                if on { s } else { 1.0 - s }
+            }
+            _ => settled,
         }
+    }
+
+    fn draw_row(&self, p: &mut Painter, r: RectF, i: usize, row: &Row, hits: &mut Vec<(RectF, Hit)>) {
+        // A switch's whole card is pressed to flip it, so the whole card lights up.
+        let look = if row.control.flips() { self.ptr.look(r) } else { Look::Idle };
         self.draw_label(p, r, row);
         let cy = r.y + r.h / 2.0;
         let right = r.x + r.w - INSET;
         match &row.control {
             Control::Toggle { table, key, get } => {
                 let on = get(&self.cfg);
-                widgets::switch_as(p, right, cy, on, look);
+                widgets::switch_at(p, right, cy, self.slid(table, key, on), look);
+                widgets::switch_words(p, right, cy, tr(if on { "On" } else { "Off" }));
                 hits.push((r, Hit::Toggle(table, key, !on)));
             }
             Control::Panel(name) => {
                 let on = self.cfg.panels.iter().any(|p| p == name);
-                widgets::switch_as(p, right, cy, on, look);
+                widgets::switch_at(p, right, cy, self.slid("panels", name, on), look);
+                widgets::switch_words(p, right, cy, tr(if on { "On" } else { "Off" }));
                 hits.push((r, Hit::Panel(name, !on)));
             }
             Control::Choice { table, key, options, get } => {
@@ -749,7 +874,14 @@ impl View {
             }
             Control::Slider { .. } => self.draw_slider(p, right, cy, i, row, hits),
             Control::Themes => self.draw_themes(p, r, hits),
-            Control::Muted => self.draw_muted(p, r, hits),
+            Control::Muted => {
+                let hint = tr("None. Use the bell-off button on a notification to mute its app.");
+                self.draw_chips(p, r, &self.cfg.notifications.muted_apps, hint, Hit::Unmute, hits);
+            }
+            Control::Skipped => {
+                let hint = tr("None. Use the button on a clipboard item to skip its app.");
+                self.draw_chips(p, r, &self.cfg.clipboard.skip_apps, hint, Hit::Unskip, hits);
+            }
             Control::DataFolder => draw_data(p, &self.ptr, r, hits),
             Control::Updates => draw_updates(p, &self.ptr, r, &crate::update::status(), hits),
             Control::Language => self.draw_languages(p, r, hits),
@@ -757,6 +889,15 @@ impl View {
                 let mut cal = Vec::new();
                 calendars::draw(p, &self.ptr, r, self.provider, &mut cal);
                 hits.extend(cal.into_iter().map(|(r, h)| (r, Hit::Cal(h))));
+            }
+            Control::AiAssistants | Control::AiAdd | Control::Player => {
+                let mut got = Vec::new();
+                match row.control {
+                    Control::AiAssistants => apps::draw_assistants(p, &self.ptr, r, &self.cfg, &mut got),
+                    Control::AiAdd => apps::draw_add(p, &self.ptr, r, &self.cfg, self.apps_said.map(tr), &mut got),
+                    _ => apps::draw_player(p, &self.ptr, r, &self.cfg, &mut got),
+                }
+                hits.extend(got.into_iter().map(|(r, h)| (r, Hit::Apps(h))));
             }
         }
     }
@@ -767,10 +908,10 @@ impl View {
         let w = r.w - 2.0 * INSET - if room > 0.0 { room + 16.0 } else { 0.0 };
         let has_desc = !row.desc.is_empty();
         let top = if row.control.is_block() || has_desc { r.y + 12.0 } else { r.y + (r.h - 20.0) / 2.0 };
-        let label = TextStyle { size: 13.5, weight: 600, color: WHITE, ..TextStyle::default() };
+        let label = TextStyle { size: 14.0, color: WHITE, ..TextStyle::default() };
         p.text(tr(row.label), RectF { x: r.x + INSET, y: top, w, h: 20.0 }, &label);
         if has_desc {
-            let d = TextStyle { size: 11.5, color: faint(0x96), ..TextStyle::default() };
+            let d = TextStyle { size: 12.0, color: faint(0xA8), ..TextStyle::default() };
             p.text(tr(row.desc), RectF { x: r.x + INSET, y: top + 21.0, w, h: 18.0 }, &d);
         }
     }
@@ -835,26 +976,26 @@ impl View {
         }
     }
 
-    fn draw_muted(&self, p: &mut Painter, r: RectF, hits: &mut Vec<(RectF, Hit)>) {
-        let muted = &self.cfg.notifications.muted_apps;
+    /// A list of apps as chips, each with × to take it off; `hint` when empty.
+    fn draw_chips(&self, p: &mut Painter, r: RectF, list: &[String], hint: &str, off: fn(String) -> Hit, hits: &mut Vec<(RectF, Hit)>) {
         let y = r.y + 58.0;
-        if muted.is_empty() {
+        if list.is_empty() {
             let st = TextStyle { size: 12.0, color: faint(0x80), ..TextStyle::default() };
-            p.text(tr("None. Use the bell-off button on a notification to mute its app."), RectF { x: r.x + INSET, y, w: r.w - 2.0 * INSET, h: 20.0 }, &st);
+            p.text(hint, RectF { x: r.x + INSET, y, w: r.w - 2.0 * INSET, h: 20.0 }, &st);
             return;
         }
         let st = TextStyle { size: 12.0, color: WHITE, ..TextStyle::default() };
-        let mut x = r.x + INSET;
-        for app in muted {
-            let w = p.text_width(app, &st).ceil() + 40.0;
-            let chip = RectF { x, y, w, h: 28.0 };
+        let cols = chip_columns(r.w);
+        let pitch = (r.w - 2.0 * INSET + 8.0) / cols as f32;
+        for (i, app) in list.iter().enumerate() {
+            let x = r.x + INSET + (i % cols) as f32 * pitch;
+            let chip = RectF { x, y: y + (i / cols) as f32 * 36.0, w: pitch - 8.0, h: 28.0 };
             p.round_rect(chip, R_CONTROL, faint(0x14));
             p.round_rect_stroke(chip, R_CONTROL, 1.0, faint(0x14));
             p.text(app, RectF { x: chip.x + 12.0, w: chip.w - 34.0, ..chip }, &st);
             let x_btn = RectF { x: chip.x + chip.w - 26.0, w: 24.0, ..chip };
             widgets::cross(p, &self.ptr, x_btn, 9.0);
-            hits.push((x_btn, Hit::Unmute(app.clone())));
-            x += w + 8.0;
+            hits.push((x_btn, off(app.clone())));
         }
     }
 
@@ -867,22 +1008,62 @@ impl View {
 }
 
 /// A tiny island as the logo, the app's name and "Settings".
-fn draw_brand(p: &mut Painter) {
-    let accent = p.theme.accent;
-    p.round_rect(RectF { x: 22.0, y: 30.0, w: 34.0, h: 13.0 }, 6.5, Rgba(0, 0, 0, 0xFF));
-    p.circle(49.0, 36.5, 2.6, accent);
-    let title = TextStyle { size: 17.0, weight: 700, color: WHITE, ..TextStyle::default() };
-    p.text("PixelPerch", RectF { x: 66.0, y: 24.0, w: 150.0, h: 24.0 }, &title);
-    let sub = TextStyle { size: 11.5, color: faint(0x88), ..TextStyle::default() };
-    p.text(tr("Settings"), RectF { x: 66.0, y: 45.0, w: 150.0, h: 16.0 }, &sub);
+/// Where the Support link sits: at the sidebar's foot, when that is
+/// clear of the pages above it; otherwise only the About card has it.
+fn support_spot(h: f32, pages: usize) -> Option<RectF> {
+    let y = h - SUPPORT_FOOT - NAV_H;
+    let below_pages = NAV_TOP + pages as f32 * NAV_STEP;
+    (y >= below_pages).then_some(RectF { x: NAV_X, y, w: SIDEBAR_W - 2.0 * NAV_X, h: NAV_H })
 }
 
-/// The page's title, large, with its one line under it.
+/// A sidebar line, as Windows' navigation draws it: lit under the pointer;
+/// when chosen, on a lighter layer with a short accent bar at its start.
+fn nav_item(p: &mut Painter, r: RectF, look: Look, on: bool, colour: Rgba, glyph: char, name: &str) {
+    let fill = match (on, look) {
+        (true, Look::Pressed) | (false, Look::Hover) => 0x0A,
+        (true, _) => 0x0F,
+        (false, Look::Pressed) => 0x06,
+        (false, Look::Idle) => 0x00,
+    };
+    if fill > 0 {
+        p.round_rect(r, R_CONTROL, faint(fill));
+    }
+    if on {
+        let bar = RectF { x: r.x, y: r.y + (r.h - NAV_BAR_H) / 2.0, w: NAV_BAR_W, h: NAV_BAR_H };
+        p.round_rect(bar, NAV_BAR_W / 2.0, p.theme.accent);
+    }
+    p.icon(glyph, RectF { x: r.x + 14.0, w: NAV_ICON, ..r }, NAV_ICON, colour);
+    let st = TextStyle { size: 14.0, color: WHITE, ..TextStyle::default() };
+    p.text(name, RectF { x: r.x + 44.0, w: r.w - 50.0, ..r }, &st);
+}
+
+/// The app's name over "Settings", beside its little notch.
+fn draw_brand(p: &mut Painter) {
+    let accent = p.theme.accent;
+    p.round_rect(RectF { x: 20.0, y: 32.0, w: 26.0, h: 10.0 }, 5.0, Rgba(0, 0, 0, 0xFF));
+    p.circle(41.0, 37.0, 2.0, accent);
+    let title = TextStyle { size: 14.0, weight: 600, color: WHITE, ..TextStyle::default() };
+    p.text("PixelPerch", RectF { x: 56.0, y: 22.0, w: 160.0, h: 20.0 }, &title);
+    let sub = TextStyle { size: 12.0, color: faint(0xA8), ..TextStyle::default() };
+    p.text(tr("Settings"), RectF { x: 56.0, y: 41.0, w: 160.0, h: 16.0 }, &sub);
+}
+
+/// The page's title, large as Windows' Settings has it, with its one line under it.
 fn draw_head(p: &mut Painter, page: &Page, x: f32, w: f32) {
-    let title = TextStyle { size: 28.0, weight: 700, color: WHITE, ..TextStyle::default() };
+    let title = TextStyle { size: 28.0, weight: 600, color: WHITE, ..TextStyle::default() };
     p.text(tr(page.title), RectF { x, y: TITLE_Y, w, h: 38.0 }, &title);
-    let sub = TextStyle { size: 13.0, color: faint(0x9A), ..TextStyle::default() };
+    let sub = TextStyle { size: 13.0, color: faint(0xA8), ..TextStyle::default() };
     p.text(tr(page.subtitle), RectF { x, y: SUBTITLE_Y, w, h: 20.0 }, &sub);
+}
+
+/// Between two settings' cards in a group.
+const ROW_GAP: f32 = 4.0;
+
+/// A row's card: its rect, a little in from the next row on each side it has one.
+fn row_card(r: RectF, first: bool, last: bool) -> RectF {
+    let top = if first { 0.0 } else { ROW_GAP / 2.0 };
+    let bottom = if last { 0.0 } else { ROW_GAP / 2.0 };
+    RectF { y: r.y + top, h: r.h - top - bottom, ..r }
 }
 
 /// A row: without a description, and with one.
@@ -910,6 +1091,14 @@ fn languages_in_row(w: f32) -> usize {
     ((w - 2.0 * INSET + LANG_GAP) / (LANG_W + LANG_GAP)).max(1.0) as usize
 }
 
+fn chip_columns(w: f32) -> usize {
+    (((w - 2.0 * INSET + 8.0) / 160.0) as usize).max(1)
+}
+
+fn chip_height(w: f32, count: usize) -> f32 {
+    100.0 + count.div_ceil(chip_columns(w)).saturating_sub(1) as f32 * 36.0
+}
+
 /// The language row's height in a card this wide.
 fn language_height(w: f32) -> f32 {
     LANG_TOP + languages().len().div_ceil(languages_in_row(w)) as f32 * LANG_STEP - LANG_GAP + 20.0
@@ -920,10 +1109,14 @@ fn themes_in_row(w: f32) -> usize {
     ((w - 2.0 * INSET + SWATCH_GAP) / (SWATCH_W + SWATCH_GAP)).max(1.0) as usize
 }
 
-fn row_height(r: &Row, w: f32, themes: usize) -> f32 {
+fn row_height(r: &Row, w: f32, cfg: &Config) -> f32 {
     match r.control {
-        Control::Themes => 66.0 + themes.div_ceil(themes_in_row(w)) as f32 * SWATCH_STEP,
-        Control::Muted => 100.0,
+        Control::Themes => 66.0 + cfg.themes.len().div_ceil(themes_in_row(w)) as f32 * SWATCH_STEP,
+        Control::AiAssistants => apps::assistants_height(cfg, w),
+        Control::AiAdd => apps::add_height(cfg, w),
+        Control::Player => apps::player_height(cfg, w),
+        Control::Muted => chip_height(w, cfg.notifications.muted_apps.len()),
+        Control::Skipped => chip_height(w, cfg.clipboard.skip_apps.len()),
         Control::DataFolder => 150.0,
         Control::Updates => 112.0,
         Control::Calendars => calendars::height(feeds::feeds().len()),
@@ -993,7 +1186,7 @@ fn draw_updates(p: &mut Painter, ptr: &Pointer, r: RectF, status: &Status, hits:
         None => version,
     };
     p.text(&line, RectF { x: r.x + INSET, y: r.y + 40.0, w: r.w - 2.0 * INSET, h: 18.0 }, &st);
-    draw_buttons(p, ptr, r.x + INSET, r.y + 68.0, [(label, hit), (tr("Project page"), Hit::Project)], hits);
+    draw_buttons(p, ptr, r.x + INSET, r.y + 68.0, [(label, hit), (tr("Project page"), Hit::Project), (tr("Support PixelPerch"), Hit::Support)], hits);
 }
 
 /// What a theme card says: the built-in ones in the current language,
@@ -1002,6 +1195,7 @@ fn theme_name(name: &str) -> String {
     let builtin = match name {
         config::WALLPAPER_THEME => k!("Wallpaper"),
         "glass" => k!("Glass"),
+        "mono" => k!("Mono"),
         "black" => k!("Black"),
         "graphite" => k!("Graphite"),
         "light" => k!("Light"),
@@ -1065,7 +1259,7 @@ mod tests {
     fn view(title: &str, ptr: Pointer) -> View {
         let pages = pages();
         let page = pages.iter().position(|p| p.title == title).expect("page");
-        let mut v = View { pages, page, cfg: Config::default(), scroll: 0.0, drag: None, provider: 0, ptr, size: (W, H) };
+        let mut v = View { pages, page, cfg: Config::default(), scroll: 0.0, drag: None, provider: 0, apps_said: None, ptr, size: (W, H), flip: None };
         v.clamp_scroll();
         v
     }
@@ -1077,6 +1271,25 @@ mod tests {
     }
 
     #[test]
+    fn chip_rows_grow_at_column_boundaries() {
+        for w in [200.0, 480.0, 800.0] {
+            let cols = chip_columns(w);
+            assert_eq!(chip_height(w, 0), 100.0);
+            assert_eq!(chip_height(w, cols), 100.0);
+            assert_eq!(chip_height(w, cols + 1), 136.0);
+        }
+    }
+
+    #[test]
+    fn support_sits_at_the_sidebar_foot_only_when_it_fits_under_the_pages() {
+        let n = pages().len();
+        let r = support_spot(H, n).expect("room at the first size");
+        assert!(r.y >= NAV_TOP + n as f32 * NAV_STEP, "under the last page");
+        assert!(r.y + r.h <= H, "inside the window");
+        assert_eq!(support_spot(NAV_TOP + n as f32 * NAV_STEP, n), None, "no room, no link");
+    }
+
+    #[test]
     fn every_page_draws_inside_the_window() {
         for page in pages() {
             let hits = drawn("settings-any", &view(page.title, Pointer::default()));
@@ -1085,6 +1298,17 @@ mod tests {
                 assert!(r.x >= 0.0 && r.x + r.w <= W && r.y + r.h > 0.0, "{}: {h:?} at {r:?}", page.title);
             }
         }
+    }
+
+    #[test]
+    fn a_flipped_switch_slides_from_its_old_side() {
+        let mut v = view("General", Pointer::default());
+        v.flip = Some(("general", "start_with_windows", true, Instant::now()));
+        assert!(v.slid("general", "start_with_windows", true) < 0.2, "just flipped: still near off");
+        assert_eq!(v.slid("general", "other", true), 1.0, "other switches stay put");
+        assert_eq!(v.slid("general", "start_with_windows", false), 0.0, "the change did not take: no slide");
+        v.flip = Some(("general", "start_with_windows", false, Instant::now() - Duration::from_secs(1)));
+        assert_eq!(v.slid("general", "start_with_windows", false), 0.0, "settled off");
     }
 
     #[test]
@@ -1101,11 +1325,36 @@ mod tests {
     #[ignore]
     fn picture_settings_languages() {
         use crate::i18n::{Lang, set};
-        for (lang, name) in [(Lang::Ja, "ja"), (Lang::Hi, "hi"), (Lang::De, "de"), (Lang::Ru, "ru"), (Lang::ZhCn, "zh"), (Lang::Ko, "ko")] {
+        for (lang, name) in [(Lang::Ja, "ja"), (Lang::Hi, "hi"), (Lang::De, "de"), (Lang::Ru, "ru"), (Lang::ZhCn, "zh"), (Lang::Ko, "ko"), (Lang::Es, "es")] {
             set(lang);
             drawn(&format!("settings-taskbar-{name}"), &view("Taskbar", Pointer::default()));
         }
         set(Lang::En);
+    }
+
+    #[test]
+    #[ignore = "pictures to look at"]
+    fn picture_settings_about() {
+        drawn("settings-about", &view("Data & about", Pointer::default()));
+    }
+
+    #[test]
+    #[ignore = "pictures to look at"]
+    fn picture_settings_ai() {
+        let mut v = view("AI", Pointer::default());
+        v.cfg.ai.hidden = vec!["poe".into(), "kimi".into()];
+        v.cfg.ai.apps = vec![
+            config::AiApp { name: "Claude".into(), target: r"shell:AppsFolder\Claude_pzs8sxrjxfjjc!Claude".into() },
+            config::AiApp { name: "Phind".into(), target: "https://www.phind.com/".into() },
+        ];
+        v.apps_said = Some("The clipboard has no link or program path.");
+        drawn("settings-ai", &v);
+        v.scroll = f32::MAX;
+        v.clamp_scroll();
+        drawn("settings-ai-end", &v);
+        let mut m = view("Music", Pointer::default());
+        m.cfg.music.player = "Spotify.exe".into();
+        drawn("settings-music", &m);
     }
 
     #[test]

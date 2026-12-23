@@ -78,6 +78,9 @@ thread_local! {
 /// taken from Windows' taskbar, and then to answer when asked again. Several
 /// times: at sign-in everything starts at once, and slowly.
 const ADOPT_AFTER: [Duration; 4] = [Duration::from_secs(3), Duration::from_secs(5), Duration::from_secs(15), Duration::from_secs(40)];
+/// After that, how often the icons only Windows' taskbar is told about are
+/// checked: Explorer adds and removes its own (Bluetooth's) without us.
+const FOLLOW_EVERY: Duration = Duration::from_secs(5);
 /// How long Windows' taskbar gets to answer a passed-on message.
 const FORWARD_MS: u32 = 2000;
 /// `COPYDATASTRUCT::dwData` of an icon message.
@@ -147,6 +150,12 @@ impl TrayHost {
                 }
                 adopt_missing(&shared);
                 ask_silent(&shared, HWND(hwnd as *mut _));
+            }
+            while !shared.stopping.load(Ordering::SeqCst) {
+                std::thread::sleep(FOLLOW_EVERY);
+                if !shared.stopping.load(Ordering::SeqCst) {
+                    follow_explorer(&shared, HWND(hwnd as *mut _));
+                }
             }
         });
         if let Err(e) = spawned {
@@ -264,13 +273,29 @@ fn ask_silent(shared: &Shared, hwnd: HWND) {
     }
 }
 
+/// Drops the taken icons Explorer let go of and takes any new ones.
+fn follow_explorer(shared: &Shared, hwnd: HWND) {
+    let Some(explorer) = explorer::explorer_main_tray() else { return };
+    // Asked outside the lock: Explorer may be slow.
+    let adopted = lock(&shared.store).adopted();
+    let gone: Vec<TrayId> = adopted.into_iter().filter(|&(_, hwnd, uid)| held::still_holds(explorer, hwnd, uid) == Some(false)).map(|(id, ..)| id).collect();
+    if !gone.is_empty() && lock(&shared.store).drop_adopted(&gone) {
+        log::debug(&format!("tray: {} icon(s) Windows' taskbar let go of", gone.len()));
+        shared.tx.send(AppEvent::TrayChanged);
+    }
+    if adopt_from(shared, explorer) > 0 {
+        ask_silent(shared, hwnd);
+    }
+}
+
 fn adopt_missing(shared: &Shared) {
     if let Some(tray) = explorer::explorer_main_tray() {
         adopt_from(shared, tray);
     }
 }
 
-fn adopt_from(shared: &Shared, explorer: HWND) {
+/// Takes the icons only Explorer holds; how many.
+fn adopt_from(shared: &Shared, explorer: HWND) -> usize {
     // Not under the lock: Explorer may be slow, and apps may be adding.
     let known: Vec<TrayId> = lock(&shared.store).icons().iter().map(|i| i.id).collect();
     let found = held::missing_icons(&settings::read_settings(), explorer, &known);
@@ -279,6 +304,7 @@ fn adopt_from(shared: &Shared, explorer: HWND) {
         log::debug(&format!("tray: {added} icon(s) taken from Windows' taskbar"));
         shared.tx.send(AppEvent::TrayChanged);
     }
+    added
 }
 
 /// The tray thread: our windows, then their messages until `stop`.

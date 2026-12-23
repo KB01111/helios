@@ -27,7 +27,7 @@ use crate::switcher_keys::{self, Gate, Gesture, Hook};
 use crate::views::switcher::{Entry, SwitcherView};
 use crate::win32::{self, TaskWindow};
 
-const SHOW_DELAY: Duration = Duration::from_millis(100);
+const QUICK_TAP: Duration = Duration::from_millis(60);
 const WATCH_INTERVAL: Duration = Duration::from_millis(65);
 type WindowId = (isize, u32);
 static FOREGROUND: Mutex<VecDeque<WindowId>> = Mutex::new(VecDeque::new());
@@ -313,7 +313,9 @@ impl Switcher {
             return;
         }
         if let Gesture::Start { origin: observed_origin, backward } = event {
-            self.hide(cx);
+            if self.session.is_some() {
+                self.hide(cx);
+            }
             let handoff = self.handoff.take();
             // SAFETY: reads the current foreground and its top-level owner without changing either.
             let foreground = unsafe { GetForegroundWindow() };
@@ -337,8 +339,9 @@ impl Switcher {
             self.session = Some(session);
             if self.gate.active.load(SeqCst) == id {
                 switcher_keys::suppress_alt_menu();
+                self.draw(cx);
                 cx.spawn(async move |cx| {
-                    cx.background_executor().timer(SHOW_DELAY).await;
+                    cx.background_executor().timer(WATCH_INTERVAL).await;
                     while cx.update(|cx| cx.update_global::<Switcher, _>(|switcher, cx| switcher.watch(id, cx))) {
                         cx.background_executor().timer(WATCH_INTERVAL).await;
                     }
@@ -360,11 +363,16 @@ impl Switcher {
                     if selected_survived {
                         session.step(backward);
                     }
-                    if session.displayed || session.opening.elapsed() >= SHOW_DELAY {
+                    if self.gate.active.load(SeqCst) == id {
                         self.draw(cx);
                     }
                 } else {
                     self.hide(cx);
+                }
+            }
+            Gesture::Close => {
+                if let Some(task) = session.windows.get(session.selected) {
+                    task.request_close();
                 }
             }
             Gesture::Commit => {
@@ -379,9 +387,9 @@ impl Switcher {
                         destination: target.hwnd,
                     });
                 }
-                self.hide(cx);
+                self.finish(true, cx);
             }
-            Gesture::Cancel => self.hide(cx),
+            Gesture::Cancel => self.finish(false, cx),
         }
     }
 
@@ -427,38 +435,39 @@ impl Switcher {
         }
         let start = session.selected.saturating_sub(visible / 2).min(session.windows.len() - visible);
         let entries = self.store.update(cx, |store, _| {
-            session.windows[start..start + visible]
+            session
+                .windows
                 .iter()
-                .map(|window| Entry {
-                    title: window.title.clone(),
-                    icon: store.switcher_icon(window),
-                    minimized: window.minimized,
+                .enumerate()
+                .map(|(i, task)| Entry {
+                    task: task.clone(),
+                    icon: if (start.saturating_sub(1)..start + visible + 1).contains(&i) {
+                        store.switcher_icon(task)
+                    } else {
+                        None
+                    },
                 })
                 .collect()
         });
-        let selected = session.selected - start;
+        let selected = session.selected;
+        let token = session.id;
         let first = !session.displayed;
         if self
             .popup
             .update(cx, |view, _, cx| {
-                if first {
-                    view.present(entries, selected, cx);
-                } else {
-                    view.update_selection(entries, selected, cx);
-                }
+                view.present(token, entries, selected, visible, cx);
             })
             .is_err()
         {
             self.fail_to_open(cx);
             return;
         }
-        let label = crate::theme::theme(cx).type_scale.label;
-        let w = ((visible as f32 * 112. + 20.) * scale).round() as i32;
-        let h = ((100. + (label - 13.).max(0.) * 1.3) * scale).round() as i32;
-        let x = work.left + (work.right - work.left - w) / 2;
-        let y = work.top + (work.bottom - work.top - h) / 2;
-        let rect = RECT { left: x, top: y, right: x + w, bottom: y + h };
+        let rect = work;
+        let (x, y, w, h) = (work.left, work.top, work.right - work.left, work.bottom - work.top);
         let popup = hwnd(self.gate.picker);
+        if first {
+            pass_through(popup, false);
+        }
         let mut current = RECT::default();
         // SAFETY: the popup is ours. Position in physical pixels on the origin's monitor and never activate it.
         let positioned = unsafe {
@@ -491,9 +500,37 @@ impl Switcher {
         }
     }
 
-    fn hide(&mut self, cx: &mut App) {
+    fn finish(&mut self, commit: bool, cx: &mut App) {
         let Some(session) = self.session.take() else { return };
         self.gate.abandon(session.id);
+        if session.displayed
+            && session.opening.elapsed() >= QUICK_TAP
+            && win32::animations_enabled()
+            && self.popup.update(cx, |view, _, cx| view.dismiss(session.selected, commit, cx)).is_ok()
+        {
+            pass_through(hwnd(self.gate.picker), true);
+            // A minimized or occluded popup may stop receiving frames during handoff.
+            let token = session.id;
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(Duration::from_millis(130)).await;
+                cx.update(|cx| {
+                    cx.update_global::<Switcher, _>(|picker, cx| {
+                        if picker.session.is_none() && picker.gate.latest.load(SeqCst) == token {
+                            picker.hide(cx);
+                        }
+                    })
+                });
+            })
+            .detach();
+            return;
+        }
+        self.hide(cx);
+    }
+
+    fn hide(&mut self, cx: &mut App) {
+        if let Some(session) = self.session.take() {
+            self.gate.abandon(session.id);
+        }
         let _ = self.popup.update(cx, |view, _, cx| view.hide(cx));
         // SAFETY: hide our passive popup; it never had the foreground.
         unsafe {
@@ -502,6 +539,35 @@ impl Switcher {
     }
 }
 
+/// Defer until GPUI releases the popup borrow. A stale pointer event must
+/// never commit a different session or a recycled HWND.
+pub(crate) fn pointer(token: u64, target: Option<WindowId>, event: Gesture, cx: &mut App) {
+    cx.defer(move |cx| {
+        cx.update_global::<Switcher, _>(|picker, cx| {
+            if picker.gate.active.load(SeqCst) != token {
+                return;
+            }
+            let Some(session) = picker.session.as_mut().filter(|s| s.id == token) else { return };
+            if let Some(key) = target {
+                let Some(i) = session.windows.iter().position(|w| id(w) == key) else { return };
+                session.selected = i;
+            }
+            picker.handle(token, event, cx);
+        })
+    });
+}
+
+fn pass_through(popup: HWND, enabled: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_EX_TRANSPARENT,
+    };
+    // SAFETY: the popup belongs to this UI thread. Preserve WS_EX_NOACTIVATE.
+    unsafe {
+        let ex = GetWindowLongPtrW(popup, GWL_EXSTYLE);
+        let flag = WS_EX_TRANSPARENT.0 as isize;
+        SetWindowLongPtrW(popup, GWL_EXSTYLE, if enabled { ex | flag } else { ex & !flag });
+    }
+}
 fn monitor(origin: HWND) -> Option<(f32, RECT)> {
     let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
     // SAFETY: DPI and work-area queries use a current monitor handle.

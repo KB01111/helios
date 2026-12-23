@@ -40,6 +40,9 @@ pub enum Body {
     Text(String),
     /// Nothing to see inside: its icon.
     Icon(Option<Pixels>),
+    /// Shown by Windows' preview handler for its kind; its thumbnail or
+    /// icon until the handler has drawn.
+    Handler(windows::core::GUID, Option<Pixels>),
 }
 
 #[derive(Debug)]
@@ -121,6 +124,16 @@ fn other_body(path: &str) -> Body {
     icon_body(path)
 }
 
+/// A file Windows has a preview handler for.
+fn handled(path: &str) -> Option<Body> {
+    let clsid = super::handler::handler_for(path)?;
+    let under = match other_body(path) {
+        Body::Picture(p) | Body::Icon(Some(p)) => Some(p),
+        _ => None,
+    };
+    Some(Body::Handler(clsid, under))
+}
+
 fn icon_body(path: &str) -> Body {
     let icon = icon_pixels(path, ICON_PX).map(|(w, h, data)| Pixels { size: (w, h), data });
     Body::Icon(icon.ok())
@@ -167,7 +180,7 @@ pub fn load(path: &str) -> Loaded {
             None => text_body(path, m.len()),
         };
         facts.push(size_text(m.len()));
-        body.unwrap_or_else(|| other_body(path))
+        body.unwrap_or_else(|| handled(path).unwrap_or_else(|| other_body(path)))
     };
     facts.extend(changed(&m));
     Loaded { path: path.into(), name, facts: facts.join("  ·  "), body }

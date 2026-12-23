@@ -153,7 +153,25 @@ async fn serve(
         _ => return, // Wrong version, garbage or silence: hang up.
     };
     let hello = ShellMessage::Hello { protocol: SHELL_PROTOCOL_VERSION, client: "helios-gpui-shell".into() };
-    if write_shell_async(&mut writer, &hello).await.is_err() {
+    if !matches!(tokio::time::timeout(HELLO_TIMEOUT, write_shell_async(&mut writer, &hello)).await, Ok(Ok(_))) {
+        return;
+    }
+    // A one-shot operator must never count as a Hub, subscribe to broadcasts,
+    // or hold a slot indefinitely. No retry after forwarding a mutation.
+    if client == "helios-cli" {
+        let _ = tokio::time::timeout(Duration::from_secs(8), async {
+            let Ok(Some(message @ ShellMessage::Operator { .. })) = read_shell_async(&mut reader).await else { return };
+            if inbound.unbounded_send(Inbound::Message(session, message)).is_err() {
+                return;
+            }
+            while let Ok((target, response)) = outbound.recv().await {
+                if target == Some(session) && matches!(response, ShellMessage::OperatorResult { .. }) {
+                    let _ = write_shell_async(&mut writer, &response).await;
+                    break;
+                }
+            }
+        })
+        .await;
         return;
     }
     if inbound.unbounded_send(Inbound::Connected(session, client)).is_err() {
@@ -165,7 +183,7 @@ async fn serve(
     let receive = async {
         loop {
             match read_shell_async(&mut reader).await {
-                Ok(Some(ShellMessage::Hello { .. })) => {}
+                Ok(Some(ShellMessage::Hello { .. } | ShellMessage::Operator { .. })) => {}
                 Ok(Some(ShellMessage::HubClosing)) => break,
                 Ok(Some(message)) => {
                     if inbound.unbounded_send(Inbound::Message(session, message)).is_err() {
@@ -182,7 +200,10 @@ async fn serve(
         loop {
             match outbound.recv().await {
                 Ok((target, message)) if target.is_none_or(|id| id == session) => {
-                    if write_shell_async(&mut writer, &message).await.is_err() {
+                    if !matches!(
+                        tokio::time::timeout(HELLO_TIMEOUT, write_shell_async(&mut writer, &message)).await,
+                        Ok(Ok(_))
+                    ) {
                         break;
                     }
                 }
@@ -204,6 +225,39 @@ mod tests {
     use futures::StreamExt;
     use helios_ipc::shell::{ShellMode, encode_shell};
     use tokio::io::{AsyncWriteExt, duplex};
+
+    #[tokio::test]
+    async fn operator_is_not_a_hub_and_only_receives_its_own_result() {
+        let (mut client, pipe) = duplex(512);
+        let (inbound, mut events) = futures::channel::mpsc::unbounded();
+        let (outbound, broadcast) = broadcast::channel(4);
+        let server = tokio::spawn(serve(7, pipe, inbound, broadcast));
+        let hello = ShellMessage::Hello { protocol: SHELL_PROTOCOL_VERSION, client: "helios-cli".into() };
+        write_shell_async(&mut client, &hello).await.unwrap();
+        read_shell_async(&mut client).await.unwrap().unwrap();
+        let command = ShellMessage::Operator { action: helios_ipc::shell::OperatorAction::Status };
+        write_shell_async(&mut client, &command).await.unwrap();
+        assert!(matches!(events.next().await, Some(Inbound::Message(7, _))));
+        outbound.send((None, ShellMessage::ThemeChanged)).unwrap();
+        outbound.send((Some(6), ShellMessage::OperatorResult { result: false.into(), error: None })).unwrap();
+        let reply = ShellMessage::OperatorResult { result: true.into(), error: None };
+        outbound.send((Some(7), reply.clone())).unwrap();
+        assert_eq!(read_shell_async(&mut client).await.unwrap(), Some(reply));
+        server.await.unwrap();
+        assert!(events.next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn peer_that_never_reads_hello_does_not_hold_a_session() {
+        let (mut client, pipe) = duplex(8);
+        let (inbound, mut events) = futures::channel::mpsc::unbounded();
+        let (_outbound, broadcast) = broadcast::channel(4);
+        let server = tokio::spawn(serve(1, pipe, inbound, broadcast));
+        let hello = ShellMessage::Hello { protocol: SHELL_PROTOCOL_VERSION, client: "test".into() };
+        write_shell_async(&mut client, &hello).await.unwrap();
+        tokio::time::timeout(HELLO_TIMEOUT + Duration::from_secs(2), server).await.unwrap().unwrap();
+        assert!(events.next().await.is_none());
+    }
 
     #[tokio::test]
     async fn outbound_frames_do_not_cancel_a_partial_read() {

@@ -525,6 +525,9 @@ pub fn reserved_keys(quick_access: &str) -> String {
     for key in specs.filter_map(|spec| hotkey::parse(spec).ok()) {
         add(key.modifiers, key.vk);
     }
+    for key in [crate::winkey::VK_LWIN, crate::winkey::VK_RWIN] {
+        add(0, key);
+    }
     for digit in 0x31..=0x39 {
         add(hotkey::MOD_WIN, digit);
         add(hotkey::MOD_WIN | hotkey::MOD_CONTROL, digit);
@@ -868,6 +871,7 @@ impl Supervisor {
                 } else {
                     // Gone while the process lives: the clock is back and it has the start's time to return.
                     ready = false;
+                    let _ = ACTION_PID.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire);
                     deadline = now + self.timing.ready_within;
                     self.report(Report::Down);
                 }
@@ -1543,6 +1547,7 @@ mod tests {
     fn helios_reserves_alt_space_and_its_own_shortcuts() {
         let keys = reserved_keys("alt-space");
         let listed = |modifiers: u32, vk: u32| keys.split(',').any(|pair| pair == format!("{modifiers:x}:{vk:x}"));
+        assert!(listed(0, 0x5b) && listed(0, 0x5c) && listed(3, 0x4f));
         assert!(listed(8, 0x56) && listed(12, 0x53));
         assert!((0x31..=0x39).all(|vk| listed(8, vk)));
         assert!(listed(hotkey::MOD_ALT, 0x20), "Quick Access: {keys}");
@@ -1703,7 +1708,7 @@ mod tests {
     }
 
     fn crasher() -> Launch {
-        let args = ["/c", "exit", "1"].map(String::from).to_vec();
+        let args = ["/d", "/c", "exit", "1"].map(String::from).to_vec();
         Launch { exe: "cmd.exe".into(), args, dir: std::env::temp_dir(), reserved: String::new() }
     }
 
@@ -1814,7 +1819,10 @@ mod tests {
         let fake = Fake::new(true, false);
         let (events, mut reports) = bridge();
         // `cmd /c exit 1` ends at once, before any island.
-        let host = Host::spawn(crasher(), fake.clone(), FAST, 7, events, Vec::new()).unwrap();
+        // A busy runner can take longer than the stuck-window fixture's 400 ms to start cmd.
+        // Keep the live readiness deadline here so the process exits on its own.
+        let timing = Timing { ready_within: Timing::LIVE.ready_within, ..FAST };
+        let host = Host::spawn(crasher(), fake.clone(), timing, 7, events, Vec::new()).unwrap();
         assert!(until(|| reports.seen(Report::GaveUp(Reason::KeepsEnding))));
         assert_eq!(fake.pids().len(), 3);
         assert!(!reports.seen(Report::Ready));

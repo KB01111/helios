@@ -29,6 +29,7 @@ use crate::win32::{self, AppEntry, TaskWindow};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoreEvent {
+    WorkspaceDrag,
     Mode,
     Windowed,
     Switcher,
@@ -112,21 +113,37 @@ impl DockApp {
 #[derive(Debug, Default)]
 pub struct Drawer {
     pub query: String,
+    catalog: Arc<[AppEntry]>,
     pub results: Arc<[AppEntry]>,
     pub selected: usize,
 }
 
 impl Drawer {
-    pub fn set_open(current: &mut Option<Self>, open: bool, apps: &[AppEntry]) -> bool {
+    fn ordered_catalog<'a>(apps: impl Iterator<Item = &'a AppEntry>) -> Arc<[AppEntry]> {
+        let mut seen = HashSet::new();
+        apps.filter(|app| seen.insert(&app.id)).cloned().collect()
+    }
+
+    pub fn set_open(current: &mut Option<Self>, open: bool, apps: impl FnOnce() -> Arc<[AppEntry]>) -> bool {
         if current.is_some() == open {
             return false;
         }
-        *current = open.then(|| Self { results: apps.into(), ..Self::default() });
+        *current = open.then(|| {
+            let catalog = apps();
+            Self { results: catalog.clone(), catalog, ..Self::default() }
+        });
         true
     }
 
     /// Navigation, rendering and Enter share one ranked list, even between frames.
-    pub fn search(&mut self, query: String, apps: &[AppEntry]) {
+    pub fn search(&mut self, query: String) {
+        let apps = &self.catalog;
+        if query.is_empty() {
+            self.results = apps.clone();
+            self.selected = 0;
+            self.query = query;
+            return;
+        }
         let mut found: Vec<_> =
             apps.iter().filter_map(|app| crate::palette::score(&query, &app.name).map(|score| (score, app))).collect();
         found.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
@@ -180,6 +197,8 @@ pub struct Store {
     pub workspaces: Vec<SharedWorkspace>,
     /// The direction of the last workspace switch in the dock's order: -1 to the left, 1 to the right.
     pub workspace_step: i8,
+    pub workspace_drag: (f32, Option<f32>),
+    workspace_request: u64,
     project_read: u64,
     shared_projects_loaded: bool,
     pub coding_app: Option<CodingApp>,
@@ -204,8 +223,11 @@ pub struct Store {
     /// The in-window Quick Access shortcut (`Alt+Space` when global succeeded, or the local fallback like
     /// `Ctrl+Shift+P` when disabled, invalid, conflicting or taken by another app).
     pub quick_access_local_shortcut: Option<String>,
+    theme_preset_task: Option<gpui::Task<()>>,
     pub hub: Option<String>,
     hub_sessions: BTreeMap<u64, String>,
+    workspace_edit: Option<(u64, u64)>,
+    workspace_edit_number: u64,
     pub ipc: Option<ShellIpc>,
     pub hwnd: Option<HWND>,
     /// The shell raised the touch keyboard for a search field (and puts it away when the field closes).
@@ -214,6 +236,9 @@ pub struct Store {
     pub notice: Option<String>,
     /// Edit widgets mode: widgets can be dragged, and hidden ones added.
     pub editing_widgets: bool,
+    stage_baseline: Option<state::SavedLayout>,
+    pub stage_display: String,
+    pub stage_target: Option<String>,
     /// A temporary distraction-free view. The saved layout is untouched.
     pub widgets_collapsed: bool,
     /// The widget canvas's size in cells, as last laid out. Layout edits are checked against it.
@@ -390,12 +415,16 @@ impl Store {
         let mut notice = notice;
         if state.replace_taskbar && data_dir.join(crate::takeover::RECOVERED_FILE_NAME).exists() {
             state.replace_taskbar = false;
-            let _ = state.save(&state_path);
+            let saved = state.save(&state_path);
             notice = Some(
                 "Helios Recovery brought back the Windows taskbar, so Replace the Windows taskbar is off. Turn it on \
                  again from Quick Access when you want it."
                     .into(),
             );
+            if let Err(error) = saved {
+                notice =
+                    Some(format!("Recovery disabled taskbar replacement but could not save shell-state.json: {error}"));
+            }
         }
         // A shell and guard that both died leave their record behind; with the takeover off nobody would adopt it.
         if !state.replace_taskbar {
@@ -404,7 +433,12 @@ impl Store {
 
         // Tiling: one thread for the session, off until the setting is on. It waits for the hub's tiler to let go.
         let (tiling_reports, mut tiling_events) = unbounded::<crate::tiler_win32::Report>();
-        let tiler = match crate::tiler_win32::start(data_dir.to_path_buf(), state.tiling_gaps.clone(), tiling_reports) {
+        let tiler = match crate::tiler_win32::start(
+            data_dir.to_path_buf(),
+            state.tiling_gaps.clone(),
+            state.workspace.clone(),
+            tiling_reports,
+        ) {
             Ok(tiler) => Some(tiler),
             Err(error) => {
                 eprintln!("helios-gpui-shell: window tiling could not start: {error}");
@@ -434,6 +468,8 @@ impl Store {
             projects: Vec::new(),
             workspaces: Vec::new(),
             workspace_step: 0,
+            workspace_drag: (0., None),
+            workspace_request: 0,
             project_read: 0,
             shared_projects_loaded: false,
             coding_app: None,
@@ -466,14 +502,20 @@ impl Store {
             control_center_focus: ControlCenterFocus::First,
             quick_access_hotkey: None,
             quick_access_local_shortcut: None,
+            theme_preset_task: None,
             hub: None,
             hub_sessions: BTreeMap::new(),
+            workspace_edit: None,
+            workspace_edit_number: 0,
             ipc,
             hwnd: None,
             touch_keyboard: crate::touch::Keyboard::default(),
             pending_present: None,
             notice,
             editing_widgets: false,
+            stage_baseline: None,
+            stage_display: String::new(),
+            stage_target: None,
             widgets_collapsed: false,
             widget_canvas: (3, 5),
             now_playing: None,
@@ -505,7 +547,7 @@ impl Store {
     }
 
     fn save(&mut self) {
-        if let Err(error) = self.state.save(&self.state_path) {
+        if let Err(error) = self.state.save_committed(&self.state_path, self.stage_baseline.as_ref()) {
             self.notice = Some(format!("Could not save shell-state.json: {error}"));
         }
     }
@@ -548,10 +590,8 @@ impl Store {
                     }
                     store.save();
                 }
-                if let Some(drawer) = &mut store.drawer {
-                    drawer.search(drawer.query.clone(), &apps);
-                }
                 store.apps = apps;
+                store.refresh_drawer();
                 store.apps_loaded = true;
                 store.update_dock(cx);
                 cx.emit(StoreEvent::Apps);
@@ -578,21 +618,23 @@ impl Store {
     }
 
     pub fn show_grid(&self) -> bool {
-        self.state.show_grid(&self.workspaces)
+        self.state.show_grid()
     }
 
-    /// Shows a workspace's items on the desktop (`None`: the apps pinned to the desktop).
+    /// Selects the workspace for windows, the app catalog and optional shortcuts (`None`: the apps pinned to the desktop).
     pub fn set_workspace(&mut self, id: Option<String>, cx: &mut Context<Self>) {
         if self.state.workspace != id {
             let from = self.workspace_index(self.active_workspace().map(|w| w.id.as_str()));
             let to = self.workspace_index(id.as_deref());
             self.workspace_step = if to >= from { 1 } else { -1 };
-            if self.takeover_phase == crate::takeover::Phase::Active
+            if !self.state.windowed
                 && let Some(tiler) = &self.tiler
             {
-                tiler.send(crate::tiler_win32::Request::Switch(self.state.workspace.clone(), id.clone()));
+                self.workspace_request = self.workspace_request.wrapping_add(1);
+                tiler.send(crate::tiler_win32::Request::Switch(self.workspace_request, id.clone()));
             }
             self.state.workspace = id;
+            self.refresh_drawer();
             self.save();
             // The content changes now; the views only animate the change.
             cx.emit(StoreEvent::Apps);
@@ -717,6 +759,14 @@ impl Store {
         }
         if windowed {
             crate::switcher::suspend(cx);
+            if let Some(tiler) = &self.tiler {
+                tiler.send(crate::tiler_win32::Request::ReleaseWindows);
+            }
+        }
+        if !windowed && let Some(tiler) = &self.tiler {
+            // Preview changes selection only. Adopt it before the next real switch.
+            self.workspace_request = self.workspace_request.wrapping_add(1);
+            tiler.send(crate::tiler_win32::Request::AdoptPreview(self.state.workspace.clone()));
         }
         self.state.windowed = windowed;
         self.save();
@@ -743,6 +793,9 @@ impl Store {
                 && let Some(tiler) = &self.tiler
             {
                 tiler.send(crate::tiler_win32::Request::ReleaseWindows);
+            }
+            if let Some(tiler) = &self.tiler {
+                tiler.send(crate::tiler_win32::Request::TaskbarGuard(phase == crate::takeover::Phase::Active));
             }
             self.takeover_phase = phase;
             cx.emit(StoreEvent::Takeover);
@@ -781,6 +834,9 @@ impl Store {
     fn release_takeover(&mut self, cx: &mut Context<Self>) {
         if let Some(takeover) = self.takeover.take() {
             self.takeover_released.push((takeover.generation, takeover.guard_pid));
+            if let Some(tiler) = &self.tiler {
+                tiler.send(crate::tiler_win32::Request::GuardDraining(true));
+            }
             drop(takeover);
             self.set_takeover_phase(crate::takeover::Phase::Restoring, cx);
         }
@@ -791,7 +847,11 @@ impl Store {
         use crate::takeover::Phase;
         self.takeover_scale = scale;
         let wanted = self.state.replace_taskbar && !self.state.windowed;
-        let reserve = crate::takeover::reserve(&crate::theme::theme(cx).metrics, scale);
+        let reserve = crate::takeover::reserve(
+            &crate::theme::theme(cx).metrics,
+            scale,
+            self.state.stage.layout(&self.stage_display),
+        );
         if self.takeover.as_ref().is_some_and(|current| !wanted || current.reserve() != reserve) {
             self.release_takeover(cx);
         }
@@ -827,6 +887,11 @@ impl Store {
             Some(index) => {
                 if let GuardEvent::Exited(code) = event {
                     let (_, pid) = self.takeover_released.remove(index);
+                    if self.takeover_released.is_empty()
+                        && let Some(tiler) = &self.tiler
+                    {
+                        tiler.send(crate::tiler_win32::Request::GuardDraining(false));
+                    }
                     // Released, but it died before finishing the restore: its journal is still there. Keep its
                     // process id for scoped cleanup (the shell is alive, so its record is not "stale"), and clean up now.
                     if !NO_JOURNAL_EXIT_CODES.contains(&code) {
@@ -864,7 +929,7 @@ impl Store {
                 if self.state.island
                     && let Some(takeover) = &self.takeover
                 {
-                    crate::pixelperch::align_with_bar(takeover.reserve().0);
+                    crate::pixelperch::align_with_bar(takeover.reserve()[0]);
                 }
             }
             Reaction::Retry => {
@@ -916,7 +981,14 @@ impl Store {
         self.state.replace_taskbar = !self.state.replace_taskbar;
         if self.state.replace_taskbar {
             // Turned on by the user: a fresh start, whatever Recovery or a failure budget decided before.
-            let _ = std::fs::remove_file(self.data_dir().join(crate::takeover::RECOVERED_FILE_NAME));
+            if let Err(error) = std::fs::remove_file(self.data_dir().join(crate::takeover::RECOVERED_FILE_NAME))
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                self.state.replace_taskbar = false;
+                self.notice = Some(format!("Taskbar replacement is off. Could not clear the recovery marker: {error}"));
+                cx.emit(StoreEvent::Hub);
+                return;
+            }
             self.state.takeover_failures = 0;
             self.takeover_blocked_until = None;
         }
@@ -927,6 +999,16 @@ impl Store {
     fn tiling_report(&mut self, report: crate::tiler_win32::Report, cx: &mut Context<Self>) {
         use crate::tiler_win32::Report;
         match report {
+            Report::SwitchRejected { sequence, requested, active } => {
+                if sequence == self.workspace_request && !self.state.windowed && self.state.workspace == requested {
+                    self.state.workspace = active.filter(|id| self.workspaces.iter().any(|w| w.id == *id));
+                    self.refresh_drawer();
+                    self.save();
+                    cx.emit(StoreEvent::Apps);
+                    cx.emit(StoreEvent::Workspace);
+                }
+                return;
+            }
             Report::WorkspaceChanged => {
                 self.refresh_windows_now(cx);
                 return;
@@ -1111,7 +1193,7 @@ impl Store {
         let editor = std::mem::replace(&mut self.state.code_editor, editor);
         let browser = std::mem::replace(&mut self.state.code_browser, browser);
         let ai = std::mem::replace(&mut self.state.code_ai, ai);
-        let result = self.state.save(&self.state_path);
+        let result = self.state.save_committed(&self.state_path, self.stage_baseline.as_ref());
         if let Err(error) = &result {
             self.state.code_editor = editor;
             self.state.code_browser = browser;
@@ -1164,6 +1246,7 @@ impl Store {
             return;
         };
         self.leaving_windows = true;
+        tiler.send(crate::tiler_win32::Request::ReleaseWindows);
         tiler.send(crate::tiler_win32::Request::Enable(false));
         // The tiler normally answers within its restore settle time. If it never does, leaving must still work.
         cx.spawn(async move |this, cx| {
@@ -1239,6 +1322,169 @@ impl Store {
         }
     }
 
+    fn quick_access_status(&self) -> &'static str {
+        let spec = self.state.quick_access_shortcut.trim();
+        if spec.is_empty() {
+            "disabled"
+        } else if crate::hotkey::parse(spec).is_err() {
+            "invalid"
+        } else if crate::hotkey::shell_conflict(spec).is_some() {
+            "shell conflict"
+        } else if self.quick_access_hotkey.is_none() {
+            "registration failed"
+        } else {
+            "registered"
+        }
+    }
+
+    fn operator_reply(&self, session: u64, result: serde_json::Value, error: Option<String>) {
+        if let Some(ipc) = &self.ipc {
+            ipc.send_to(session, ShellMessage::OperatorResult { result, error });
+        }
+    }
+
+    /// Shell-originated edits use the upper half of the ID space. CLI requests
+    /// use their (monotonically increasing) local pipe session IDs.
+    pub fn edit_workspace(
+        &mut self,
+        operation: &str,
+        id: Option<String>,
+        name: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace_edit.is_some() {
+            self.notice = Some("A workspace change is still being saved.".into());
+        } else if let (Some(hub), Some(ipc)) = (self.launcher_session(), &self.ipc) {
+            self.workspace_edit_number = self.workspace_edit_number.wrapping_add(1);
+            let request_id = self.workspace_edit_number | (1 << 63);
+            if ipc.send_to(hub, ShellMessage::WorkspaceEdit { request_id, operation: operation.into(), id, name }) {
+                self.workspace_edit = Some((hub, request_id));
+                self.notice = Some("Saving workspace…".into());
+                cx.spawn(async move |store, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_secs(8)).await;
+                    let _ = store.update(cx, |store, cx| {
+                        if store.workspace_edit == Some((hub, request_id)) {
+                            store.workspace_edit = None;
+                            store.notice =
+                                Some("Launcher did not confirm the change. Check workspaces before retrying.".into());
+                            cx.emit(StoreEvent::Hub);
+                        }
+                    });
+                })
+                .detach();
+            } else {
+                self.notice = Some("Launcher disconnected. Reopen it and try again.".into());
+            }
+        } else {
+            self.notice = Some("Open Helios Launcher to edit its workspaces.".into());
+        }
+        cx.emit(StoreEvent::Hub);
+    }
+
+    pub fn workspace_result(
+        &mut self,
+        hub: u64,
+        session: u64,
+        id: Option<String>,
+        error: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.hub_sessions.get(&hub).is_some_and(|client| client == "helios-hub") {
+            if error.is_none() {
+                self.read_projects(cx);
+            }
+            if self.workspace_edit == Some((hub, session)) {
+                self.workspace_edit = None;
+                self.notice = Some(error.unwrap_or_else(|| "Workspace saved.".into()));
+                cx.emit(StoreEvent::Hub);
+            } else if session < 1 << 63 {
+                self.operator_reply(session, serde_json::json!({"id": id, "saved": error.is_none()}), error);
+            }
+        }
+    }
+
+    pub fn operator(&mut self, session: u64, action: helios_ipc::shell::OperatorAction, cx: &mut Context<Self>) {
+        use helios_ipc::shell::OperatorAction as Op;
+        use serde_json::json;
+        let reply = match action {
+            Op::Status => Ok(json!({
+                "pid": std::process::id(), "uptimeSeconds": crate::crash::uptime_seconds(),
+                "workspace": self.active_workspace().map(|w| &w.id),
+                "theme": cx.global::<crate::theme::ThemeGlobal>().base.name,
+                "windowed": self.state.windowed, "takeover": format!("{:?}", self.takeover_phase),
+                "guardPid": self.takeover.as_ref().map(|g| g.guard_pid),
+                "pixelperch": {"enabled": self.state.island, "active": crate::pixelperch::active(cx).is_some()},
+                "quickAccessHotkey": self.quick_access_hotkey,
+                "quickAccessStatus": self.quick_access_status(),
+                "workAreaMatchesReserve": self.takeover.as_ref()
+                    .filter(|_| self.takeover_phase == crate::takeover::Phase::Active)
+                    .and_then(|guard| win32::primary_work_area_matches(guard.reserve())),
+                "launcherConnected": self.launcher_session().is_some(),
+                "tiling": {"enabled": self.state.tiling, "active": self.tiling.active,
+                    "paused": self.tiling.paused, "windows": self.tiling.windows, "template": self.tiling.workspace}
+            })),
+            Op::Workspaces => Ok(json!({"active": self.state.workspace,
+                "workspaces": self.workspaces.iter().map(|w| json!({"id":w.id,"name":w.name})).collect::<Vec<_>>()})),
+            Op::Switch { id } => {
+                if id.as_ref().is_some_and(|id| !self.workspaces.iter().any(|w| &w.id == id)) {
+                    Err("Unknown workspace. Use workspace list.")
+                } else {
+                    let before = self.workspace_request;
+                    self.set_workspace(id, cx);
+                    if self.workspace_request != before {
+                        Ok(json!({"queued":self.state.workspace}))
+                    } else {
+                        Ok(json!({"selected":self.state.workspace}))
+                    }
+                }
+            }
+            Op::Create { .. } | Op::Rename { .. } | Op::Delete { .. } => {
+                let (operation, id, name) = match action {
+                    Op::Create { name } => ("create", None, Some(name)),
+                    Op::Rename { id, name } => ("rename", Some(id), Some(name)),
+                    Op::Delete { id } => ("delete", Some(id), None),
+                    _ => unreachable!(),
+                };
+                if let (Some(hub), Some(ipc)) = (self.launcher_session(), &self.ipc)
+                    && ipc.send_to(
+                        hub,
+                        ShellMessage::WorkspaceEdit { request_id: session, operation: operation.into(), id, name },
+                    )
+                {
+                    return;
+                }
+                Err("Open Helios Launcher to edit its workspaces.")
+            }
+            _ if self.state.windowed || self.tiler.is_none() => Err("Tiling requires Helios Desktop."),
+            Op::Toggle => {
+                self.toggle_tiling(cx);
+                Ok(json!({"requested":self.state.tiling}))
+            }
+            Op::Retile if !self.state.tiling => Err("Enable tiling first."),
+            Op::Retile => {
+                self.tiling_command(crate::tiler::Command::Retile, cx);
+                Ok(json!({"queued":"retile"}))
+            }
+            Op::Layout { name } => {
+                let command = match name.as_str() {
+                    "mosaic" => Some(crate::tiler::Command::Mosaic),
+                    "code" => Some(crate::tiler::Command::Workspace("code".into())),
+                    _ => None,
+                };
+                if let Some(command) = command {
+                    self.tiling_command(command, cx);
+                    Ok(json!({"queued": name}))
+                } else {
+                    Err("Select mosaic or code.")
+                }
+            }
+        };
+        match reply {
+            Ok(value) => self.operator_reply(session, value, None),
+            Err(error) => self.operator_reply(session, serde_json::Value::Null, Some(error.into())),
+        }
+    }
+
     pub fn hub_connected(&mut self, session: u64, client: String, cx: &mut Context<Self>) {
         self.hub_sessions.insert(session, client.clone());
         self.hub = Some(client);
@@ -1289,9 +1535,12 @@ impl Store {
         .detach();
     }
 
-    pub fn media_command(&self, command: MediaCommand) {
-        if let Some(media) = &self.media {
-            media.send(command);
+    pub fn media_command(&mut self, command: MediaCommand, cx: &mut Context<Self>) {
+        if !self.media.as_ref().is_some_and(|media| media.send(command)) {
+            self.now_playing = None;
+            self.notice = Some("Media controls are unavailable. Restart Helios to reconnect.".into());
+            cx.emit(StoreEvent::Media);
+            cx.emit(StoreEvent::Hub);
         }
     }
 
@@ -1355,24 +1604,37 @@ impl Store {
         cx.emit(StoreEvent::OpenNotifications);
     }
 
-    /// Switches theme.json to the preset `name` (Ink or Blue Space), keeping the accent, and repaints at once
-    /// rather than waiting for the file watcher. A theme.json that does not parse is left alone and says so.
+    /// Writes the preset on a worker, then reloads and reports the result on the UI thread.
     pub fn set_theme_preset(&mut self, name: &str, cx: &mut Context<Self>) {
         let path = cx.global::<crate::theme::ThemeGlobal>().path.clone();
-        match helios_theme::Theme::write_preset(&path, name) {
-            Ok(_) => {
-                crate::views::reload_theme(cx);
-                // A failed switch said so; this one worked. Other notices are not this one's to clear.
-                if self.notice.as_deref().is_some_and(|notice| notice.starts_with(SWITCH_FAILED)) {
-                    self.notice = None;
+        let name = name.to_owned();
+        let previous = self.theme_preset_task.take();
+        self.theme_preset_task = Some(cx.spawn(async move |this, cx| {
+            // Keep presets in selection order even if a write waits on the file lock.
+            if let Some(previous) = previous {
+                previous.await;
+            }
+            let result = cx
+                .background_spawn({
+                    let name = name.clone();
+                    async move { helios_theme::Theme::write_preset(&path, &name) }
+                })
+                .await;
+            let _ = this.update(cx, |store, cx| match result {
+                Ok(_) => {
+                    crate::views::reload_theme(cx);
+                    // Only clear a notice from an earlier preset write.
+                    if store.notice.as_deref().is_some_and(|notice| notice.starts_with(SWITCH_FAILED)) {
+                        store.notice = None;
+                        cx.emit(StoreEvent::Hub);
+                    }
+                }
+                Err(error) => {
+                    store.notice = Some(format!("{SWITCH_FAILED}{name}: {error}"));
                     cx.emit(StoreEvent::Hub);
                 }
-            }
-            Err(error) => {
-                self.notice = Some(format!("{SWITCH_FAILED}{name}: {error}"));
-                cx.emit(StoreEvent::Hub);
-            }
-        }
+            });
+        }));
     }
 
     pub fn set_wallpaper_source(&mut self, source: WallpaperSource, cx: &mut Context<Self>) {
@@ -1534,7 +1796,7 @@ impl Store {
                 }
                 if store.workspaces != workspaces {
                     let was_available = store.active_workspace().is_some();
-                    if store.takeover_phase == crate::takeover::Phase::Active
+                    if !store.state.windowed
                         && let Some(tiler) = &store.tiler
                     {
                         use crate::tiler_win32::Request;
@@ -1545,15 +1807,18 @@ impl Store {
                             .map(|old| old.id.clone())
                             .collect();
                         if store.state.workspace.as_ref().is_some_and(|id| removed.contains(id)) {
-                            tiler.send(Request::Switch(store.state.workspace.clone(), None));
+                            store.workspace_request = store.workspace_request.wrapping_add(1);
+                            tiler.send(Request::Switch(store.workspace_request, None));
                         }
                         if !removed.is_empty() {
                             tiler.send(Request::RemoveWorkspaces(removed));
                         }
                     }
                     store.workspaces = workspaces;
-                    if store.active_workspace().is_none() {
-                        store.state.workspace = None;
+                    store.refresh_drawer();
+                    if store.active_workspace().is_none() && store.state.workspace.take().is_some() {
+                        store.save();
+                        cx.emit(StoreEvent::Workspace);
                     }
                     // The desktop shows the active workspace's items, and the dock its desktops.
                     cx.emit(StoreEvent::Apps);
@@ -1675,9 +1940,12 @@ impl Store {
         }
     }
 
-    pub fn open_location(&self, app: &AppEntry) {
-        if let Some(target) = &app.target {
-            let _ = win32::shell_open("explorer.exe", None, Some(&format!("/select,\"{target}\"")), None);
+    pub fn open_location(&mut self, app: &AppEntry, cx: &mut Context<Self>) {
+        if let Some(target) = &app.target
+            && let Err(error) = win32::shell_open("explorer.exe", None, Some(&format!("/select,\"{target}\"")), None)
+        {
+            self.notice = Some(format!("Could not show file location: {error}"));
+            cx.emit(StoreEvent::Hub);
         }
     }
 
@@ -1697,6 +1965,7 @@ impl Store {
 
     pub fn toggle_desktop_app(&mut self, id: &str, cx: &mut Context<Self>) {
         self.state.toggle_app(id);
+        self.refresh_drawer();
         self.save();
         cx.emit(StoreEvent::Apps);
     }
@@ -1718,11 +1987,34 @@ impl Store {
         }
     }
 
+    fn drawer_catalog(&self) -> Arc<[AppEntry]> {
+        let workspace =
+            self.active_workspace().map(|space| workspace_entries(&space.items, &self.apps)).unwrap_or_default();
+        let pins = self.state.pinned_apps.iter().flatten().filter_map(|id| self.app(id));
+        Drawer::ordered_catalog(workspace.iter().chain(pins).chain(&self.apps))
+    }
+
+    fn refresh_drawer(&mut self) {
+        if let Some(mut drawer) = self.drawer.take() {
+            let selected = drawer.selected_app().map(|app| app.id.clone());
+            drawer.catalog = self.drawer_catalog();
+            let query = std::mem::take(&mut drawer.query);
+            drawer.search(query);
+            if let Some(id) = selected {
+                drawer.selected = drawer.results.iter().position(|app| app.id == id).unwrap_or(0);
+            }
+            self.drawer = Some(drawer);
+        }
+    }
+
     pub fn set_drawer(&mut self, open: bool, cx: &mut Context<Self>) {
         if open {
             self.set_palette(false, cx);
         }
-        if Drawer::set_open(&mut self.drawer, open, &self.apps) {
+        let mut current = self.drawer.take();
+        let changed = Drawer::set_open(&mut current, open, || self.drawer_catalog());
+        self.drawer = current;
+        if changed {
             self.follow_touch_keyboard(open);
             cx.emit(StoreEvent::Drawer);
         }
@@ -1745,12 +2037,16 @@ impl Store {
         self.summon_generation = self.summon_generation.wrapping_add(1);
     }
 
+    pub fn tiler_available(&self) -> bool {
+        self.tiler.as_ref().is_some_and(|thread| thread.running())
+    }
+
     pub fn overview_drop(&self, source: &TaskWindow, other: Option<&TaskWindow>, workspace: Option<String>) {
         use crate::tiler_win32::Request;
         let Some(thread) = &self.tiler else { return };
         if let Some(target) = other {
             thread.send(Request::SwapWindows(source.hwnd as _, source.pid, target.hwnd as _, target.pid));
-        } else if self.takeover_phase == crate::takeover::Phase::Active && self.state.workspace != workspace {
+        } else if !self.state.windowed && self.state.workspace != workspace {
             thread.send(Request::MoveWindow(source.hwnd as _, source.pid, workspace));
         }
     }
@@ -1931,11 +2227,40 @@ impl Store {
         }
     }
 
+    pub fn save_stage(&mut self, cx: &mut Context<Self>) {
+        if !self.editing_widgets {
+            return;
+        }
+        if let Err(error) = self.state.save(&self.state_path) {
+            self.notice = Some(format!("Could not save layout: {error}"));
+            cx.emit(StoreEvent::Hub);
+            return;
+        }
+        self.stage_baseline = None;
+        self.set_editing_widgets(false, cx);
+    }
+
+    pub fn reset_stage(&mut self, cx: &mut Context<Self>) {
+        if !self.editing_widgets {
+            return;
+        }
+        self.state.stage = Default::default();
+        self.state.widgets = crate::widget_grid::WidgetLayout::calm();
+        self.apply_takeover(self.takeover_scale, cx);
+        cx.emit(StoreEvent::Widgets);
+    }
+
     pub fn set_editing_widgets(&mut self, editing: bool, cx: &mut Context<Self>) {
         if editing {
             self.collapse_widgets(false, cx);
         }
         if self.editing_widgets != editing {
+            if editing {
+                self.stage_baseline = Some(state::SavedLayout::capture(&self.state));
+            } else if let Some(layout) = self.stage_baseline.take() {
+                layout.restore(&mut self.state);
+                self.apply_takeover(self.takeover_scale, cx);
+            }
             if !editing
                 && !self.palette_open
                 && self.drawer.is_none()
@@ -1943,22 +2268,50 @@ impl Store {
             {
                 crate::zorder::settle(hwnd);
             }
+            self.stage_target = None;
             self.editing_widgets = editing;
             cx.emit(StoreEvent::Widgets);
         }
+    }
+
+    pub fn desktop_widgets(&self, cx: &gpui::App) -> crate::widget_grid::WidgetLayout {
+        self.widgets().visible_desktop(
+            crate::pixelperch::active(cx).is_some(),
+            self.state.mode == ShellMode::Work,
+            self.editing_widgets,
+        )
+    }
+
+    pub fn widgets(&self) -> &crate::widget_grid::WidgetLayout {
+        self.state.stage.widgets(&self.stage_display).unwrap_or(&self.state.widgets)
+    }
+
+    pub fn change_stage(&mut self, change: crate::stage::Change, cx: &mut Context<Self>) {
+        let target = self.stage_target.as_deref().unwrap_or(&self.stage_display);
+        self.state.stage.apply(target, change, &self.state.widgets);
+        self.apply_takeover(self.takeover_scale, cx);
+        if !self.editing_widgets {
+            self.save();
+        }
+        cx.emit(StoreEvent::Widgets);
     }
 
     /// Applies one layout edit against the canvas as it is laid out now; saves and repaints only when it changed.
     pub fn edit_widgets(
         &mut self,
         cx: &mut Context<Self>,
+        moving: Option<crate::widget_grid::WidgetKind>,
         edit: impl FnOnce(&mut crate::widget_grid::WidgetLayout, u8, u8) -> bool,
     ) -> bool {
-        let (columns, rows) = self.widget_canvas;
-        if !edit(&mut self.state.widgets, columns, rows) {
+        let island = crate::pixelperch::active(cx).is_some();
+        let work = self.state.mode == ShellMode::Work;
+        let layout = self.state.stage.widgets_mut(&self.stage_display).unwrap_or(&mut self.state.widgets);
+        if !layout.edit_desktop(island, work, self.widget_canvas, moving, edit) {
             return false;
         }
-        self.save();
+        if !self.editing_widgets {
+            self.save();
+        }
         cx.emit(StoreEvent::Widgets);
         true
     }
@@ -2095,10 +2448,18 @@ impl Store {
         true
     }
 
+    pub fn focus_dock_window(&mut self, task: Option<&TaskWindow>, cx: &mut Context<Self>) {
+        if !task.is_some_and(|window| self.focus_window(window)) {
+            self.notice = Some("Could not switch to that window. Check the open windows list.".into());
+            self.refresh_windows_now(cx);
+            cx.emit(StoreEvent::Hub);
+        }
+    }
+
     pub fn activate_dock(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(entry) = self.dock.iter().find(|d| d.id() == id) else { return };
-        if let Some(window) = entry.windows.first() {
-            win32::focus_task_window(window);
+        if let Some(window) = entry.windows.first().cloned() {
+            self.focus_dock_window(Some(&window), cx);
         } else if let Some(app) = entry.app.clone() {
             self.launch(&app, false, cx);
         }
@@ -2192,7 +2553,7 @@ pub fn workspace_entries(items: &[SharedItem], apps: &[AppEntry]) -> Vec<AppEntr
                 Some(app) => app.clone(),
                 None => AppEntry {
                     id: format!("{WORKSPACE_ENTRY}{}", item.launch),
-                    name: item.title.clone(),
+                    name: if item.kind == "app" { win32::app_label(&item.title) } else { item.title.clone() },
                     target: None,
                     launch: Some(item.launch.clone()),
                 },
@@ -2224,6 +2585,21 @@ mod tests {
 
     fn app(id: &str, name: &str, target: Option<&str>) -> AppEntry {
         AppEntry { id: id.into(), name: name.into(), target: target.map(Into::into), launch: None }
+    }
+
+    #[test]
+    fn drawer_preserves_workspace_and_pin_priority_after_search() {
+        let apps = [app("1", "Alpha", None), app("2", "Editor", None), app("3", "Xbox", None)];
+        let mut current = None;
+        Drawer::set_open(&mut current, true, || {
+            Drawer::ordered_catalog([&apps[2], &apps[1], &apps[2]].into_iter().chain(&apps))
+        });
+        let mut drawer = current.unwrap();
+        drawer.search("edit".into());
+        assert_eq!(drawer.selected_app(), Some(&apps[1]));
+        drawer.search(String::new());
+        assert_eq!(drawer.results.iter().map(|app| app.id.as_str()).collect::<Vec<_>>(), ["3", "2", "1"]);
+        assert!(Arc::ptr_eq(&drawer.results, &drawer.catalog));
     }
 
     #[test]

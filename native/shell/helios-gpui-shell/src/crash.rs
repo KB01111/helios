@@ -1,7 +1,7 @@
 //! What happens when the shell fails. The desktop is the one window a person cannot do without, so a failure must
 //! leave a record and bring the desktop back:
 //!
-//! - Every panic, on any thread, is appended to `shell-crash.log` in the data folder with its location and backtrace.
+//! - Every panic, on any thread, is appended to `shell-crash.log` in the data folder as a JSON line with a source basename and line number.
 //! - A panic on the main (UI) thread starts a fresh shell and then aborts. The fresh shell gets `--restarted` (it
 //!   starts safe and says so) and `--after <pid>`, so it waits for this process to be gone before taking the hub pipe.
 //!   Only a shell that ran at least [`MIN_UPTIME`] restarts itself, which stops a crash loop at startup.
@@ -11,7 +11,6 @@
 //! - A panic on a worker thread (media, icons, wallpaper) ends only that worker: it is logged and the desktop keeps
 //!   running without that feature.
 
-use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -40,21 +39,12 @@ pub fn install(data_dir: &Path, windowed: Option<bool>) {
     args.extend(windowed.map(|windowed| presentation_arg(windowed).to_string()));
     set_restart_args(args);
     let log = data_dir.join(LOG_FILE_NAME);
-    let previous = std::panic::take_hook();
+    let ui_thread = std::thread::current().id();
     std::panic::set_hook(Box::new(move |info| {
-        let thread = std::thread::current();
-        let name = thread.name().unwrap_or("unnamed");
-        let message = info
-            .payload()
-            .downcast_ref::<&str>()
-            .map(|s| (*s).to_string())
-            .or_else(|| info.payload().downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "a panic without a message".into());
-        let location = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
-        let backtrace = std::backtrace::Backtrace::force_capture();
-        append(&log, &entry(name, &message, &location, &backtrace.to_string()));
-        previous(info);
-        if name == "main" {
+        let ui = std::thread::current().id() == ui_thread;
+        let location = info.location().map(|l| (l.file(), l.line()));
+        append(&log, &entry(ui, location));
+        if ui {
             // Unwinding out of the UI thread would leave a desktop that no longer draws. Start a fresh one, then abort
             // so Windows still records the crash.
             if STARTED.get().is_some_and(|started| started.elapsed() >= MIN_UPTIME) && restart_now() {
@@ -63,6 +53,10 @@ pub fn install(data_dir: &Path, windowed: Option<bool>) {
             std::process::abort();
         }
     }));
+}
+
+pub fn uptime_seconds() -> u64 {
+    STARTED.get().map_or(0, |t| t.elapsed().as_secs())
 }
 
 /// Records whether the shell runs as a preview window or as the desktop, so a restart comes back the same way. Called
@@ -122,17 +116,16 @@ pub fn wait_for(pid: u32) {
 #[cfg(not(windows))]
 pub fn wait_for(_: u32) {}
 
-fn entry(thread: &str, message: &str, location: &str, backtrace: &str) -> String {
+// Panic payloads, thread names, full paths and backtraces can include personal data.
+// Keep the hook bounded: symbol resolution can delay recovery on the UI thread.
+fn entry(ui: bool, location: Option<(&str, u32)>) -> String {
     let seconds = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let mut text = String::new();
-    let _ =
-        writeln!(text, "--- {seconds} helios-gpui-shell {} panicked on thread '{thread}'", env!("CARGO_PKG_VERSION"));
-    let _ = writeln!(text, "{message}");
-    if !location.is_empty() {
-        let _ = writeln!(text, "at {location}");
-    }
-    let _ = writeln!(text, "{backtrace}");
-    text
+    let source = location.and_then(|(file, _)| file.rsplit(['/', '\\']).next());
+    let record = serde_json::json!({
+        "version": 1, "event": "panic", "unixSeconds": seconds, "build": env!("CARGO_PKG_VERSION"),
+        "thread": if ui { "ui" } else { "worker" }, "source": source, "line": location.map(|(_, line)| line),
+    });
+    format!("{record}\n")
 }
 
 fn append(path: &PathBuf, text: &str) {
@@ -223,11 +216,15 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_names_the_thread_the_message_and_the_place() {
-        let text = entry("media", "boom", "src/media.rs:10", "<backtrace>");
-        assert!(text.contains("panicked on thread 'media'"));
-        assert!(text.contains("\nboom\n"));
-        assert!(text.contains("at src/media.rs:10"));
+    fn panic_log_excludes_private_paths_and_stays_one_json_line() {
+        let text = entry(false, Some((r"C:\Users\Private\src\media.rs", 10)));
+        assert_eq!(text.lines().count(), 1);
+        assert!(!text.contains("Private"));
+        let record: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(record["source"], "media.rs");
+        assert_eq!(record["line"], 10);
+        assert_eq!(record["thread"], "worker");
+        assert!(entry(true, None).contains("\"ui\""));
     }
 
     #[test]

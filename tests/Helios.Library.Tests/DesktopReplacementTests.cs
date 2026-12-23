@@ -38,6 +38,20 @@ public sealed class DesktopReplacementTests
     }
 
     [Fact]
+    public void PendingStartupCleanupSurvivesRestartWithoutRewritingTheHome()
+    {
+        var pending = DesktopReplacement.FromJson(DesktopReplacement.PendingStartupCleanup.ToJson());
+        Assert.False(pending.Enabled);
+        var retry = pending.Disable(Home(Steam, true));
+        Assert.False(retry.SignInTask);
+        Assert.Null(retry.HomeApp);
+        Assert.Null(retry.StartupToHome);
+        Assert.False(retry.ClearHome);
+        Assert.False(retry.ClearStartup);
+        Assert.Equal(DesktopReplacement.Off, retry.Saved);
+    }
+
+    [Fact]
     public void DisableRestoresExactlyThePreviousValues()
     {
         var saved = new DesktopReplacement(true, Steam, PreviousStartup: null, EnabledSignInTask: true);

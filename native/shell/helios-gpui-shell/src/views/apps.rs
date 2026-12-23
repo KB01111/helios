@@ -1,7 +1,7 @@
 //! The desktop app grid and All apps drawer. Each icon sits directly on its glass tile.
 //!
-//! Switching workspace swaps the tiles at once; the grid then slides in from the side it moved toward (12 px,
-//! 160 ms, `glide.rs`), continuing from where it is on a quick switch back. An empty desktop or workspace offers
+//! Switching workspace swaps the tiles at once; the grid then slides in from the side it moved toward (20 px,
+//! 205 ms, `glide.rs`), continuing from where it is on a quick switch back. An empty desktop or workspace offers
 //! what to do next (open an app, the Code workspace) instead of a decorative panel.
 
 use std::time::Instant;
@@ -29,6 +29,51 @@ const SEARCH_PLACEHOLDER: &str = "Type to search apps";
 
 /// One tile. `selected` is keyboard focus (a crisp accent border and halo); hover brightens the glass. `place` is the tile's
 /// index and the number of tiles, which a screen reader reads as "3 of 40".
+/// A focus outline is an absolute sibling, so moving it never changes the
+/// selected tile's measured size or the keyboard scroll indices.
+#[derive(Default)]
+struct TileFocus(Option<glide::RectSpring>);
+impl TileFocus {
+    fn outline<T: 'static>(
+        &mut self,
+        t: &Theme,
+        index: Option<usize>,
+        columns: usize,
+        window: &mut Window,
+        cx: &mut Context<T>,
+    ) -> Option<gpui::Div> {
+        let Some(index) = index else {
+            self.0 = None;
+            return None;
+        };
+        let m = &t.metrics;
+        let target = [
+            (index % columns) as f32 * (m.tile_width + TILE_GAP),
+            (index / columns) as f32 * (m.tile_height + TILE_GAP),
+            m.tile_width,
+            m.tile_height,
+        ];
+        let now = Instant::now();
+        let ring = self.0.get_or_insert_with(|| glide::RectSpring::at(target, now));
+        ring.retarget(target, glide::SNAPPY_SPRING, crate::win32::animations_enabled(), now);
+        let ([x, y, w, h], moving) = ring.sample(now);
+        if moving {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
+        Some(
+            div()
+                .absolute()
+                .left(px(x))
+                .top(px(y))
+                .w(px(w))
+                .h(px(h))
+                .rounded(px(m.tile_radius))
+                .border_2()
+                .border_color(hsla(t.color.accent_bright)),
+        )
+    }
+}
+
 fn tile(
     t: &Theme,
     store: &Entity<Store>,
@@ -79,7 +124,8 @@ fn tile(
         .cursor_pointer()
         // Hover brightens the hairline and lifts the glass a shade; the accent is kept for selection.
         .hover(move |s| s.bg(hsla(t.color.glass_elevated)).border_color(hsla(t.color.hairline_hover)))
-        .when(selected, |this| this.border_2().border_color(accent).shadow(glow(t)))
+        .active(move |s| s.bg(accent.opacity(0.18)))
+        .when(selected, |this| this.shadow(glow(t)))
         .child(plate)
         .child(
             div()
@@ -112,8 +158,9 @@ fn app_menu(store: &Entity<Store>, app: &AppEntry, cx: &App) -> Vec<MenuItem> {
         MenuItem::new("Open", move |_, cx| s1.update(cx, |s, cx| s.launch(&a1, false, cx))),
         MenuItem::new("Run as administrator", move |_, cx| s2.update(cx, |s, cx| s.launch(&a2, true, cx)))
             .enabled(has_target),
-        MenuItem::new("Open file location", move |_, cx| s3.read(cx).open_location(&a3)).enabled(has_target),
-        MenuItem::new(if on_desktop { "Unpin from desktop" } else { "Pin to desktop" }, move |_, cx| {
+        MenuItem::new("Open file location", move |_, cx| s3.update(cx, |s, cx| s.open_location(&a3, cx)))
+            .enabled(has_target),
+        MenuItem::new(if on_desktop { "Unpin from Apps" } else { "Pin to Apps" }, move |_, cx| {
             s4.update(cx, |s, cx| s.toggle_desktop_app(&a4.id, cx))
         })
         .enabled(pinnable),
@@ -180,24 +227,62 @@ pub struct AppGrid {
     scroll: ScrollHandle,
     selected: usize,
     columns: usize,
+    outline: TileFocus,
     menu: Option<(MenuState, AppEntry)>,
     /// The workspace slide: a horizontal offset that settles to 0.
     slide: Glide,
+    page: super::PageMotion,
+    dragging: bool,
     _subscriptions: Vec<Subscription>,
 }
 
 impl AppGrid {
+    pub(super) fn reveal_desktop(&mut self, cx: &mut Context<Self>) {
+        self.page.enter(-20.);
+        cx.notify();
+    }
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![
             cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
             cx.subscribe_in(&store, window, |this, _, event, window, cx| match event {
-                StoreEvent::Apps | StoreEvent::Icons | StoreEvent::WidgetVisibility => cx.notify(),
+                StoreEvent::Apps | StoreEvent::Icons | StoreEvent::Widgets | StoreEvent::WidgetVisibility => {
+                    cx.notify()
+                }
+                StoreEvent::Mode => {
+                    this.page.mode(this.store.read(cx));
+                    cx.notify();
+                }
+                StoreEvent::WorkspaceDrag => {
+                    let (dx, release) = this.store.read(cx).workspace_drag;
+                    let width = f32::from(window.viewport_size().width);
+                    let now = Instant::now();
+                    let animate = crate::win32::animations_enabled();
+                    this.dragging = release.is_none();
+                    this.slide = Glide::at(if animate { dx * width } else { 0. }, now);
+                    if let Some(v) = release {
+                        this.slide.retarget_with_velocity(0., v * width, glide::SPATIAL_SPRING, animate, now);
+                    }
+                    cx.notify();
+                }
                 StoreEvent::Workspace => {
                     // The tiles are already the new workspace's; the slide only shows which way it went.
                     let step = f32::from(this.store.read(cx).workspace_step);
                     let shift = glide::WORKSPACE_SHIFT;
                     let animate = crate::win32::animations_enabled();
-                    this.slide.kick(step * shift, shift, 0., glide::WORKSPACE, animate, Instant::now());
+                    if !this.dragging {
+                        let now = Instant::now();
+                        if this.slide.is_active(now) {
+                            this.slide.retarget_with_velocity(
+                                0.,
+                                this.slide.velocity(now) + step * shift * 15.,
+                                glide::SPATIAL_SPRING,
+                                animate,
+                                now,
+                            );
+                        } else {
+                            this.slide.kick(step * shift, shift, 0., glide::SPATIAL_SPRING, animate, now);
+                        }
+                    }
                     this.selected = 0;
                     if let Some((menu, _)) = this.menu.take() {
                         menu.restore_focus(window, cx);
@@ -217,14 +302,17 @@ impl AppGrid {
             }),
         ];
         Self {
+            page: super::PageMotion::new(super::top_bar::index_of(store.read(cx).state.mode)),
             store,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             selected: 0,
             columns: 1,
+            outline: TileFocus::default(),
             menu: None,
             alphabetical: false,
             slide: Glide::at(0., Instant::now()),
+            dragging: false,
             _subscriptions: subscriptions,
         }
     }
@@ -311,9 +399,15 @@ impl Render for AppGrid {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let m = &t.metrics;
+        let (offset, fade) = self.page.sample(window, cx);
         let collapsed = self.store.read(cx).widgets_collapsed;
         // The grid's width is the window's minus the margins, the rail and the gap (HomeView's layout).
+        let stage = super::stage::layout(&self.store, window, cx);
+        let (_, bounds) = stage.bounds(m);
         let width = f32::from(window.viewport_size().width)
+            - bounds.left
+            - bounds.right
+            - 2. * f32::from(stage.margin)
             - m.margin_x
             - if collapsed { m.margin_x } else { m.margin_x.min(super::desktop::EDGE) }
             - if collapsed { 0. } else { super::desktop::canvas_width(&t, self.store.read(cx).widget_canvas.0) + 32. };
@@ -322,6 +416,10 @@ impl Render for AppGrid {
         self.selected = self.selected.min(apps.len().saturating_sub(1));
         let focused = self.focus.is_focused(window);
         let count = apps.len();
+        let outline = self
+            .outline
+            .outline(&t, (focused && count > 0).then_some(self.selected), self.columns, window, cx)
+            .map(|d| d.mt(px(4.)));
         let tiles = apps
             .iter()
             .enumerate()
@@ -360,7 +458,11 @@ impl Render for AppGrid {
         });
         let empty = apps.is_empty() && self.store.read(cx).apps_loaded;
         let in_workspace = self.store.read(cx).active_workspace().is_some();
-        let (shift, sliding) = self.slide.sample(Instant::now());
+        let now = Instant::now();
+        if (self.dragging || self.slide.is_active(now)) && !crate::win32::animations_enabled() {
+            self.slide = Glide::at(0., now);
+        }
+        let (shift, sliding) = self.slide.sample(now);
         if sliding {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
         }
@@ -384,9 +486,14 @@ impl Render for AppGrid {
             .pb(px(16.))
             // The workspace slide: offset toward where it came from, a little faded, settling in place.
             .relative()
-            .left(px(shift))
-            .opacity(1. - 0.22 * (shift.abs() / glide::WORKSPACE_SHIFT))
+            .left(px(shift + offset))
+            .opacity(if t.color.glass_elevated.alpha() < 1. {
+                fade * (1. - 0.22 * (shift.abs() / glide::WORKSPACE_SHIFT).min(1.))
+            } else {
+                1.
+            })
             .children(tiles)
+            .children(outline)
             .when(empty, |this| this.child(self.empty_state(&t, in_workspace)))
             .children(menu);
         let store = self.store.clone();
@@ -449,7 +556,7 @@ impl Render for AppGrid {
                         .child(if self.alphabetical { "Original order" } else { "A–Z" }),
                 )
             });
-        div().size_full().flex().flex_col().gap(px(super::desktop::HEADER_GAP - 4.)).child(header).child(grid)
+        div().size_full().flex().flex_col().gap(px(4.)).child(header).child(grid)
     }
 }
 
@@ -466,10 +573,12 @@ fn drawer_metrics(t: &mut Theme, width: f32) -> usize {
 }
 
 pub struct Drawer {
+    motion: super::OverlayMotion,
     store: Entity<Store>,
     focus: FocusHandle,
     scroll: ScrollHandle,
     columns: usize,
+    outline: TileFocus,
     menu: Option<(MenuState, AppEntry)>,
     _subscriptions: Vec<Subscription>,
 }
@@ -483,16 +592,23 @@ impl Drawer {
                     this.menu = None;
                     this.scroll.set_offset(point(px(0.), px(0.)));
                     cx.notify();
-                } else if matches!(event, StoreEvent::Apps | StoreEvent::Icons) && store.read(cx).drawer.is_some() {
+                } else if matches!(event, StoreEvent::Apps | StoreEvent::Icons)
+                    && let Some(drawer) = &store.read(cx).drawer
+                {
+                    if *event == StoreEvent::Apps {
+                        this.scroll.scroll_to_item(drawer.selected);
+                    }
                     cx.notify();
                 }
             }),
         ];
         Self {
+            motion: super::OverlayMotion::new(false),
             store,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             columns: 1,
+            outline: TileFocus::default(),
             menu: None,
             _subscriptions: subscriptions,
         }
@@ -502,7 +618,7 @@ impl Drawer {
         self.scroll.set_offset(point(px(0.), px(0.)));
         self.store.update(cx, |store, _| {
             if let Some(drawer) = store.drawer.as_mut() {
-                drawer.search(query, &store.apps);
+                drawer.search(query);
             }
         });
         cx.notify();
@@ -570,12 +686,21 @@ impl Render for Drawer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut t = (*theme(cx)).clone();
         self.columns = drawer_metrics(&mut t, f32::from(window.viewport_size().width));
-        let Some(drawer) = &self.store.read(cx).drawer else { return div().into_any_element() };
+        let open = self.store.read(cx).drawer.is_some();
+        let progress = self.motion.sample(open, window, cx);
+        // Keep the content width fixed while the outer frame grows. A
+        // single-column reflow under the pointer would move every hit target.
+        let width = f32::from(window.viewport_size().width).min(DRAWER_WIDTH);
+        let inset = width * 0.02 * (1. - progress);
+        let Some(drawer) = &self.store.read(cx).drawer else { return self.motion.scrim(progress) };
+        let translucent = t.color.glass_elevated.alpha() < 1.;
+        self.motion.dim = if translucent { 0.45 } else { 0. };
         let query = drawer.query.clone();
         let selected = drawer.selected;
         let found = drawer.results.clone();
         let focused = self.focus.is_focused(window);
         let count = found.len();
+        let outline = self.outline.outline(&t, (focused && count > 0).then_some(selected), self.columns, window, cx);
         let tiles = found
             .iter()
             .enumerate()
@@ -583,6 +708,10 @@ impl Render for Drawer {
                 let launch = app.clone();
                 let context = app.clone();
                 tile(&t, &self.store, app, true, focused && index == selected, (index, count), cx)
+                    .when(translucent && progress < 1., |tile| {
+                        let delay = glide::stagger(index, count.min(24)).as_secs_f32() / 0.12;
+                        tile.opacity(((progress - delay) / (1. - delay)).clamp(0., 1.))
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.store.update(cx, |store, cx| {
                             store.launch(&launch, false, cx);
@@ -669,6 +798,7 @@ impl Render for Drawer {
             );
         let apps_list = div()
             .id("drawer-scroll")
+            .relative()
             .role(Role::ListBox)
             .aria_label("Apps")
             .flex_1()
@@ -680,6 +810,7 @@ impl Render for Drawer {
             .content_start()
             .gap(px(TILE_GAP))
             .children(tiles)
+            .children(outline)
             .when(count == 0, |list| {
                 list.child(
                     div()
@@ -695,7 +826,11 @@ impl Render for Drawer {
             .items_center()
             .justify_center()
             .occlude()
-            .bg(hsla(t.color.wallpaper_top).alpha(if t.color.glass_elevated.alpha() == 1. { 1. } else { 0.45 }))
+            .bg(hsla(t.color.wallpaper_top).alpha(if t.color.glass_elevated.alpha() == 1. {
+                1.
+            } else {
+                0.45 * progress
+            }))
             .on_mouse_down(MouseButton::Left, move |_, _, cx| close_store.update(cx, |s, cx| s.set_drawer(false, cx)))
             .child(
                 div()
@@ -703,13 +838,15 @@ impl Render for Drawer {
                     .role(Role::Dialog)
                     .aria_label("All apps")
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .w(px(DRAWER_WIDTH))
+                    .w(px(width - 2. * inset))
+                    .when(translucent, |s| s.opacity(progress))
                     .max_w_full()
-                    .h(gpui::relative(0.78))
+                    .h(gpui::relative(0.78 * (0.96 + 0.04 * progress)))
                     .max_h(px(660.))
                     .flex()
                     .flex_col()
                     .p(px(DRAWER_PADDING))
+                    .px(px(DRAWER_PADDING - inset))
                     .rounded(px(t.metrics.card_radius + 4.))
                     .bg(crate::theme::elevated_fill(&t))
                     .border_1()
@@ -768,19 +905,19 @@ mod tests {
             .map(|(i, name)| AppEntry { id: i.to_string(), name: name.into(), launch: None, target: None })
             .collect();
         let mut current = None;
-        assert!(Drawer::set_open(&mut current, true, &apps));
+        assert!(Drawer::set_open(&mut current, true, || apps.as_slice().into()));
         let drawer = current.as_mut().unwrap();
         assert_eq!(&*drawer.results, &apps);
-        drawer.search("code".into(), &apps);
+        drawer.search("code".into());
         assert_eq!(drawer.selected_app(), Some(&apps[2]));
         drawer.selected = step(drawer.selected, drawer.results.len(), 2, "right");
         drawer.selected = step(drawer.selected, drawer.results.len(), 2, "down");
         assert_eq!(drawer.selected_app().unwrap().launch_uri(), apps[0].launch_uri());
-        drawer.search("xyz".into(), &apps);
+        drawer.search("xyz".into());
         assert!(drawer.selected_app().is_none());
-        assert!(Drawer::set_open(&mut current, false, &apps));
+        assert!(Drawer::set_open(&mut current, false, || unreachable!()));
         assert!(current.is_none());
-        assert!(Drawer::set_open(&mut current, true, &apps));
+        assert!(Drawer::set_open(&mut current, true, || apps.as_slice().into()));
         let reopened = current.unwrap();
         assert!(reopened.query.is_empty());
         assert_eq!(reopened.selected_app(), Some(&apps[0]));
@@ -796,7 +933,7 @@ mod tests {
                 let content = width.min(DRAWER_WIDTH) - 2. * (DRAWER_PADDING + DRAWER_BORDER);
                 let stride = t.metrics.tile_width + TILE_GAP;
                 assert_eq!(((content + TILE_GAP) / stride).floor() as usize, columns);
-                assert!(t.metrics.tile_height >= t.metrics.icon_plate + 2.6 * t.type_scale.tile_label + 32.);
+                assert!(t.metrics.tile_height >= t.metrics.icon_plate + 3.9 * t.type_scale.tile_label + 32.);
             }
         }
     }

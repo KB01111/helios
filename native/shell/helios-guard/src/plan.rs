@@ -274,7 +274,11 @@ pub fn check_active(observed: &Observed, reserve: Reserve) -> Result<(), Unmet> 
     if work[2] <= work[0] || work[3] <= work[1] {
         return Err("the work area is empty");
     }
-    if work[1] < monitor[1] + reserve.top.max(0) || work[3] > monitor[3] - reserve.bottom.max(0) {
+    if work[0] < monitor[0] + reserve.left.max(0)
+        || work[2] > monitor[2] - reserve.right.max(0)
+        || work[1] < monitor[1] + reserve.top.max(0)
+        || work[3] > monitor[3] - reserve.bottom.max(0)
+    {
         return Err("the work area overlaps the Helios bar or dock");
     }
     Ok(())
@@ -295,16 +299,20 @@ pub fn check_restored(observed: &Observed, wrote: Option<u32>) -> Result<(), Unm
     Ok(())
 }
 
-/// Physical pixels kept free of maximized windows at the top and bottom of the primary monitor, for the Helios bar
+/// Physical pixels kept free of maximized windows along the edges of the primary monitor, for the Helios bar
 /// and dock. Zero when Helios's desktop does not draw them (the hub covers the screen itself).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Reserve {
     pub top: i32,
     pub bottom: i32,
+    pub left: i32,
+    pub right: i32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Edge {
+    Left,
+    Right,
     Top,
     Bottom,
 }
@@ -314,7 +322,8 @@ pub enum Edge {
 pub fn app_bars(monitor: Rect, reserve: Reserve) -> Vec<(Edge, Rect)> {
     let height = monitor[3] - monitor[1];
     let (top, bottom) = (reserve.top.max(0), reserve.bottom.max(0));
-    if top + bottom > height / 2 {
+    let (left, right) = (reserve.left.max(0), reserve.right.max(0));
+    if top.saturating_add(bottom) > height / 2 || left.saturating_add(right) > (monitor[2] - monitor[0]) / 2 {
         return Vec::new();
     }
     let mut bars = Vec::new();
@@ -324,6 +333,12 @@ pub fn app_bars(monitor: Rect, reserve: Reserve) -> Vec<(Edge, Rect)> {
     if bottom > 0 {
         bars.push((Edge::Bottom, [monitor[0], monitor[3] - bottom, monitor[2], monitor[3]]));
     }
+    if left > 0 {
+        bars.push((Edge::Left, [monitor[0], monitor[1], monitor[0] + left, monitor[3]]));
+    }
+    if right > 0 {
+        bars.push((Edge::Right, [monitor[2] - right, monitor[1], monitor[2], monitor[3]]));
+    }
     bars
 }
 
@@ -331,6 +346,8 @@ pub fn app_bars(monitor: Rect, reserve: Reserve) -> Vec<(Edge, Rect)> {
 /// edge Windows settled on.
 pub fn settle(edge: Edge, proposed: Rect, thickness: i32) -> Rect {
     match edge {
+        Edge::Left => [proposed[0], proposed[1], proposed[0] + thickness, proposed[3]],
+        Edge::Right => [proposed[2] - thickness, proposed[1], proposed[2], proposed[3]],
         Edge::Top => [proposed[0], proposed[1], proposed[2], proposed[1] + thickness],
         Edge::Bottom => [proposed[0], proposed[3] - thickness, proposed[2], proposed[3]],
     }
@@ -371,6 +388,11 @@ impl Exit {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
     Guard(Args),
+    CheckParking,
+    WatchWindows {
+        owner: u32,
+        ack: String,
+    },
     /// `--recover`: put Windows back from the record (or show the taskbar when there is none), turn the takeover off for
     /// every owner, and say so. `only_stale` leaves a live takeover alone (an owner checking at start).
     Recover {
@@ -402,7 +424,7 @@ pub struct Args {
     pub peek: Option<String>,
 }
 
-const USAGE: &str = "usage: helios-guard --owner <pid> --record <file> [--kind desktop|hub] [--reserve <top>,<bottom>] \
+const USAGE: &str = "usage: helios-guard --owner <pid> --record <file> [--kind desktop|hub] [--reserve <top>,<bottom>[,<left>,<right>]] \
                      [--release <event>] [--ack <event>] [--peek <event>]\n       helios-guard [--recover [--record \
                      <file>] [--quiet] [--only-stale] [--no-marker] [--kind desktop|hub] [--guard <pid>]]";
 
@@ -421,6 +443,16 @@ fn event_arg(name: Option<String>, kind: &str) -> Result<String, String> {
 /// the `helios-recover` alias run.
 pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
     let args: Vec<String> = args.into_iter().collect();
+    if args == ["--check-parking"] {
+        return Ok(Command::CheckParking);
+    }
+    if let [flag, owner, key, ack] = args.as_slice()
+        && flag == "--watch-windows"
+        && key == "--ack"
+    {
+        let owner = owner.parse::<u32>().ok().filter(|pid| *pid != 0).ok_or(USAGE)?;
+        return Ok(Command::WatchWindows { owner, ack: event_arg(Some(ack.clone()), "Ack")? });
+    }
     if args.is_empty() {
         return Ok(Command::Recover {
             record: None,
@@ -453,9 +485,16 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Command, Str
             },
             "--reserve" => {
                 let value = args.next().unwrap_or_default();
-                let parts: Vec<i32> = value.split(',').filter_map(|p| p.trim().parse().ok()).collect();
-                let [top, bottom] = parts[..] else { return Err(format!("--reserve wants top,bottom, not {value}")) };
-                reserve = Reserve { top, bottom };
+                let parts = value
+                    .split(',')
+                    .map(|p| p.trim().parse::<i32>())
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| "Invalid reserve")?;
+                reserve = match parts[..] {
+                    [top, bottom] => Reserve { top, bottom, ..Default::default() },
+                    [top, bottom, left, right] => Reserve { top, bottom, left, right },
+                    _ => return Err(format!("--reserve wants top,bottom[,left,right], got {value}")),
+                };
             }
             "--kind" => {
                 let value = args.next().unwrap_or_default();
@@ -588,7 +627,7 @@ mod tests {
 
     #[test]
     fn a_takeover_is_verified_against_what_windows_reports() {
-        let reserve = Reserve { top: 84, bottom: 114 };
+        let reserve = Reserve { top: 84, bottom: 114, ..Default::default() };
         let good = Observed {
             explorer: true,
             primary_taskbar_visible: false,
@@ -645,11 +684,14 @@ mod tests {
 
     #[test]
     fn the_bar_and_dock_become_app_bars_on_their_edges() {
-        let bars = app_bars(PRIMARY, Reserve { top: 84, bottom: 114 });
+        let bars = app_bars(PRIMARY, Reserve { top: 84, bottom: 114, ..Default::default() });
         assert_eq!(bars, vec![(Edge::Top, [0, 0, 2560, 84]), (Edge::Bottom, [0, 1486, 2560, 1600])]);
-        assert_eq!(app_bars(PRIMARY, Reserve { top: 84, bottom: 0 }).len(), 1);
+        assert_eq!(app_bars(PRIMARY, Reserve { top: 84, bottom: 0, ..Default::default() }).len(), 1);
         assert!(app_bars(PRIMARY, Reserve::default()).is_empty(), "the hub's takeover reserves nothing");
-        assert!(app_bars(PRIMARY, Reserve { top: 900, bottom: 0 }).is_empty(), "an absurd reserve is ignored");
+        assert!(
+            app_bars(PRIMARY, Reserve { top: 900, bottom: 0, ..Default::default() }).is_empty(),
+            "an absurd reserve is ignored"
+        );
     }
 
     #[test]
@@ -700,6 +742,10 @@ mod tests {
     #[test]
     fn arguments() {
         let args = |list: &[&str]| parse_args(list.iter().map(|s| s.to_string()));
+        let watch = ["--watch-windows", "12", "--ack", r"Local\HeliosTaskbarGuard.Ack.12.1"];
+        assert!(matches!(args(&watch), Ok(Command::WatchWindows { owner: 12, .. })));
+        assert!(args(&["--watch-windows", "0", "--ack", watch[3]]).is_err());
+        assert!(args(&["--watch-windows", "12", "--ack", "unrelated"]).is_err());
         let guard = |list: &[&str]| match args(list) {
             Ok(Command::Guard(args)) => args,
             other => panic!("{other:?}"),
@@ -739,7 +785,14 @@ mod tests {
         assert!(args(&["--owner", "1", "--record", "r", "--ack", "Local\\HeliosTaskbarGuard.Ack."]).is_err());
         assert!(args(&["--owner", "1", "--record", "r", "--kind", "xbox"]).is_err());
         let reserved = guard(&["--owner", "1", "--record", "r", "--reserve", "56,92"]);
-        assert_eq!(reserved.reserve, Reserve { top: 56, bottom: 92 });
+        let sides = guard(&["--owner", "1", "--record", "r", "--reserve", "0,0,70,56"]).reserve;
+        assert_eq!(
+            app_bars(PRIMARY, sides),
+            vec![(Edge::Left, [0, 0, 70, 1600]), (Edge::Right, [2504, 0, 2560, 1600])]
+        );
+        assert_eq!(settle(Edge::Left, [4, 0, 70, 1600], 70), [4, 0, 74, 1600]);
+        assert_eq!(settle(Edge::Right, [2504, 0, 2556, 1600], 56), [2500, 0, 2556, 1600]);
+        assert_eq!(reserved.reserve, Reserve { top: 56, bottom: 92, ..Default::default() });
         assert!(args(&["--owner", "1", "--record", "r", "--reserve", "56"]).is_err());
         assert!(args(&["--owner", "0", "--record", "x"]).is_err());
         assert!(args(&["--owner", "12"]).is_err());

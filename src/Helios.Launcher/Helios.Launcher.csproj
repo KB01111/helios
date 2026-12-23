@@ -64,6 +64,8 @@
   <ItemGroup>
     <Content Include="$(HeliosNativeOut)helios-core.exe" Link="HeliosCore\helios-core.exe" CopyToOutputDirectory="PreserveNewest"
              Condition="Exists('$(HeliosNativeOut)helios-core.exe')" />
+    <Content Include="$(HeliosNativeOut)helios.exe" Link="HeliosDesktop\helios.exe" CopyToOutputDirectory="PreserveNewest"
+             Condition="Exists('$(HeliosNativeOut)helios.exe')" />
     <Content Include="$(HeliosDesktopExe)" Link="HeliosDesktop\helios-gpui-shell.exe" CopyToOutputDirectory="PreserveNewest"
              Condition="Exists('$(HeliosDesktopExe)')" />
     <Content Include="$(HeliosGuardExe)" Link="HeliosDesktop\helios-guard.exe" CopyToOutputDirectory="PreserveNewest"
@@ -79,6 +81,7 @@
   </ItemGroup>
   <Target Name="RequireHeliosDesktopForPackage" BeforeTargets="PrepareForBuild"
           Condition="'$(GenerateAppxPackageOnBuild)' == 'true' And '$(WindowsPackageType)' != 'None'">
+    <Error Condition="!Exists('$(HeliosNativeOut)helios.exe')" Text="Build the Helios CLI first with scripts/Build-Native.ps1." />
     <Error Condition="!Exists('$(HeliosDesktopExe)')" Text="Build the Helios desktop first with scripts/Build-Native.ps1 -Desktop." />
     <Error Condition="!Exists('$(HeliosGuardExe)')" Text="Build the taskbar guard first with scripts/Build-Native.ps1 -Desktop." />
   </Target>

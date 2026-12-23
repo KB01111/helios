@@ -9,7 +9,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, HWND, LPARAM, LocalFree, MAX_PATH, SIZE, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, HWND, LPARAM, LocalFree, MAX_PATH, RECT, SIZE, WPARAM};
 use windows::Win32::Globalization::{GetDateFormatEx, GetLocaleInfoEx, LOCALE_STIMEFORMAT};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_CLOAKED, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
@@ -735,6 +735,36 @@ pub fn start_hotkey(
     Ok(HotkeyThread { thread_id })
 }
 
+/// Sample only on a status request, in the shell's per-monitor DPI context.
+pub fn primary_work_area_matches(reserve: [i32; 4]) -> Option<bool> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint};
+    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // SAFETY: monitor queries only, with an initialized MONITORINFO.
+    unsafe {
+        let primary = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+        GetMonitorInfoW(primary, &mut info).as_bool().then(|| work_area_matches(info.rcMonitor, info.rcWork, reserve))
+    }
+}
+
+fn work_area_matches(m: RECT, w: RECT, [top, bottom, left, right]: [i32; 4]) -> bool {
+    w.left < w.right
+        && w.top < w.bottom
+        && w.top - m.top >= top
+        && m.bottom - w.bottom >= bottom
+        && w.left - m.left >= left
+        && m.right - w.right >= right
+}
+
+#[test]
+fn active_work_area_requires_the_reserved_edge_and_allows_other_app_bars() {
+    let m = RECT { left: -1920, top: 0, right: 0, bottom: 1080 };
+    let w = RECT { top: 60, bottom: 1040, ..m };
+    assert!(work_area_matches(m, w, [60, 0, 0, 0]));
+    assert!(!work_area_matches(m, w, [0, 60, 0, 0]));
+    assert!(!work_area_matches(m, RECT { top: 1040, ..w }, [0; 4]));
+}
+
 /// Moves the full-screen shell onto the primary display when Windows made another display primary. True when it moved.
 pub fn move_to_primary(shell: HWND) -> bool {
     use windows::Win32::Foundation::POINT;
@@ -771,11 +801,13 @@ pub fn desktop_occluded(shell: HWND) -> bool {
     let rect = |r: RECT| (r.left, r.top, r.right, r.bottom);
     // SAFETY: plain window queries; a stale or null handle only makes them fail.
     unsafe {
-        let minimized = IsIconic(shell).as_bool();
+        if IsIconic(shell).as_bool() {
+            return true;
+        }
         let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         let monitor = MonitorFromWindow(shell, MONITOR_DEFAULTTONEAREST);
         if !GetMonitorInfoW(monitor, &mut info).as_bool() {
-            return minimized;
+            return false;
         }
         let foreground = GetForegroundWindow();
         let mut window = RECT::default();
@@ -793,7 +825,7 @@ pub fn desktop_occluded(shell: HWND) -> bool {
             other && IsZoomed(foreground).as_bool(),
             rect(info.rcMonitor),
             rect(info.rcWork),
-            minimized,
+            false,
         )
     }
 }
@@ -1072,6 +1104,28 @@ pub fn with_sta<T>(work: impl FnOnce() -> T) -> T {
 }
 
 /// Lists the apps folder. Call inside [`with_sta`] on a worker thread: it can take a few hundred milliseconds.
+pub fn app_label(name: &str) -> String {
+    name.split_whitespace()
+        .map(|word| {
+            if word.eq_ignore_ascii_case("xbox") {
+                "Xbox"
+            } else if word.eq_ignore_ascii_case("xbox®") {
+                "Xbox®"
+            } else {
+                word
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[test]
+fn app_names_preserve_acronyms_and_brand_spelling() {
+    assert_eq!(app_label(" XBOX   Game Bar "), "Xbox Game Bar");
+    assert_eq!(app_label("XBOX® PC"), "Xbox® PC");
+    assert_eq!(app_label("OBS Studio • VS Code"), "OBS Studio • VS Code");
+}
+
 pub fn list_apps() -> Vec<AppEntry> {
     let mut apps = Vec::new();
     // SAFETY: COM calls with owned interface pointers; strings are freed with CoTaskMemFree.
@@ -1103,11 +1157,7 @@ pub fn list_apps() -> Vec<AppEntry> {
                     CoTaskMemFree(Some(text.0 as *const c_void));
                     (!value.is_empty()).then_some(value)
                 });
-                let name = name
-                    .split_whitespace()
-                    .map(|word| if word.eq_ignore_ascii_case("xbox") { "Xbox" } else { word })
-                    .collect::<Vec<_>>()
-                    .join(" ");
+                let name = app_label(&name);
                 apps.push(AppEntry { id, name, target, launch: None });
             }
         }

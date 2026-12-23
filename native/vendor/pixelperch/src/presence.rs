@@ -26,13 +26,21 @@ pub fn presence(fullscreen: bool, maximized: bool, cfg: &IslandCfg) -> Presence 
 
 /// The size the island takes while closed; `live` is whether something
 /// (music) is going on, and `music_line` keeps the thin line through it.
-pub fn rest_size(presence: Presence, live: bool, idle: Idle, music_line: bool) -> SizeClass {
+pub fn rest_size(presence: Presence, live: bool, idle: Idle, music_line: bool, music_title: bool) -> SizeClass {
     match (presence, live, idle) {
-        (Presence::Slim, _, _) | (_, false, Idle::Line) => SizeClass::Slim,
+        (Presence::Slim, _, _) | (_, false, Idle::Line | Idle::Hidden) => SizeClass::Slim,
         (_, true, _) if music_line => SizeClass::Slim,
+        (_, true, _) if music_title => SizeClass::Music,
         (_, false, Idle::Clock) => SizeClass::Idle,
         _ => SizeClass::Collapsed,
     }
+}
+
+/// Whether the island in `size` is not drawn at all: nothing is going on
+/// (`live`) and that should show nothing. Its window stays where the thin
+/// line is, so pointing there opens it.
+pub fn unseen(size: SizeClass, live: bool, idle: Idle) -> bool {
+    size == SizeClass::Slim && !live && idle == Idle::Hidden
 }
 
 /// Tracks how long the pointer has rested on the closed island.
@@ -77,9 +85,33 @@ pub fn hover_zone(window: RectI, monitor_top: i32) -> RectI {
     RectI { top: monitor_top.min(window.top), ..window }
 }
 
+/// The area that counts as "on" the closed island. At the screen's top edge
+/// that is the island: the edge stops the pointer on it. Below a bar
+/// (`area_top` lower than `monitor_top`) nothing stops it there, and the slim
+/// line is a few px tall, so the strip runs from the bar's edge (`clear` px
+/// up) to at least `catch` px below the island's top.
+pub fn catch_zone(island: RectI, area_top: i32, monitor_top: i32, clear: i32, catch: i32) -> RectI {
+    if area_top <= monitor_top {
+        return island;
+    }
+    RectI { top: area_top - clear, bottom: island.bottom.max(area_top + catch), ..island }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn below_a_bar_the_closed_island_catches_the_pointer_in_a_taller_strip() {
+        let line = RectI { left: 900, top: 53, right: 1020, bottom: 57 };
+        // At the screen's top edge the edge stops the pointer: the island as it is.
+        assert_eq!(catch_zone(line, 0, 0, 5, 35), line);
+        // Below a bar: from the bar's edge down to `catch` below it.
+        assert_eq!(catch_zone(line, 53, 0, 5, 35), RectI { top: 48, bottom: 88, ..line });
+        // An island taller than that keeps its own height.
+        let tall = RectI { bottom: 120, ..line };
+        assert_eq!(catch_zone(tall, 53, 0, 5, 35), RectI { top: 48, ..tall });
+    }
 
     fn cfg(hide: bool, dodge: Dodge) -> IslandCfg {
         IslandCfg { hide_in_fullscreen: hide, dodge, ..IslandCfg::default() }
@@ -98,20 +130,44 @@ mod tests {
 
     #[test]
     fn with_nothing_going_on_the_empty_pill_goes() {
-        assert_eq!(rest_size(Presence::Normal, false, Idle::Clock, false), SizeClass::Idle);
-        assert_eq!(rest_size(Presence::Normal, false, Idle::Line, false), SizeClass::Slim);
-        assert_eq!(rest_size(Presence::Normal, false, Idle::Pill, false), SizeClass::Collapsed);
-        assert_eq!(rest_size(Presence::Normal, true, Idle::Line, false), SizeClass::Collapsed);
-        assert_eq!(rest_size(Presence::Slim, true, Idle::Clock, false), SizeClass::Slim);
+        assert_eq!(rest_size(Presence::Normal, false, Idle::Clock, false, false), SizeClass::Idle);
+        assert_eq!(rest_size(Presence::Normal, false, Idle::Line, false, false), SizeClass::Slim);
+        assert_eq!(rest_size(Presence::Normal, false, Idle::Pill, false, false), SizeClass::Collapsed);
+        assert_eq!(rest_size(Presence::Normal, true, Idle::Line, false, false), SizeClass::Collapsed);
+        assert_eq!(rest_size(Presence::Slim, true, Idle::Clock, false, false), SizeClass::Slim);
+    }
+
+    #[test]
+    fn hidden_leaves_nothing_on_the_screen_while_nothing_plays() {
+        let seen = |presence, live, music_line| !unseen(rest_size(presence, live, Idle::Hidden, music_line, false), live, Idle::Hidden);
+        assert!(!seen(Presence::Normal, false, false));
+        assert!(!seen(Presence::Slim, false, false), "over a maximised window too");
+        // With music on it shows as its other settings say: the pill, or the line.
+        assert!(seen(Presence::Normal, true, false));
+        assert!(seen(Presence::Slim, true, false), "the thin line over a maximised window");
+        assert!(seen(Presence::Normal, true, true), "the thin line while music plays");
+        // Open and popups are always drawn, and the plain thin line too.
+        assert!(!unseen(SizeClass::Expanded, false, Idle::Hidden) && !unseen(SizeClass::Popup, false, Idle::Hidden));
+        assert!(!unseen(SizeClass::Slim, false, Idle::Line));
     }
 
     #[test]
     fn music_can_keep_the_thin_line() {
-        assert_eq!(rest_size(Presence::Normal, true, Idle::Line, true), SizeClass::Slim);
-        assert_eq!(rest_size(Presence::Normal, true, Idle::Clock, true), SizeClass::Slim);
+        assert_eq!(rest_size(Presence::Normal, true, Idle::Line, true, false), SizeClass::Slim);
+        assert_eq!(rest_size(Presence::Normal, true, Idle::Clock, true, false), SizeClass::Slim);
         // Without music the idle choice still decides.
-        assert_eq!(rest_size(Presence::Normal, false, Idle::Clock, true), SizeClass::Idle);
-        assert_eq!(rest_size(Presence::Normal, true, Idle::Line, false), SizeClass::Collapsed);
+        assert_eq!(rest_size(Presence::Normal, false, Idle::Clock, true, false), SizeClass::Idle);
+        assert_eq!(rest_size(Presence::Normal, true, Idle::Line, false, false), SizeClass::Collapsed);
+    }
+
+    #[test]
+    fn music_can_show_its_title_on_a_wider_closed_island() {
+        assert_eq!(rest_size(Presence::Normal, true, Idle::Clock, false, true), SizeClass::Music);
+        assert_eq!(rest_size(Presence::Normal, true, Idle::Pill, false, true), SizeClass::Music);
+        // The thin line, asked for, still wins; and without music nothing changes.
+        assert_eq!(rest_size(Presence::Normal, true, Idle::Clock, true, true), SizeClass::Slim);
+        assert_eq!(rest_size(Presence::Normal, false, Idle::Pill, false, true), SizeClass::Collapsed);
+        assert_eq!(rest_size(Presence::Slim, true, Idle::Clock, false, true), SizeClass::Slim);
     }
 
     #[test]

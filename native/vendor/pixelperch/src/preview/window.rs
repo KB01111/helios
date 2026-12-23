@@ -4,7 +4,7 @@
 use std::sync::Once;
 
 use windows::Foundation::Numerics::Vector2;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_HOSTBACKDROPBRUSH, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
@@ -18,6 +18,7 @@ use windows::core::{BOOL, PCWSTR, Result, w};
 
 use super::Signal;
 use super::content::{Body, Loaded};
+use super::handler::Shown;
 use crate::config::{Rgba, Theme};
 use crate::events::WM_APP_PREVIEW;
 use crate::layout::RectF;
@@ -40,6 +41,8 @@ const SHARE: f32 = 0.78;
 const LEAST: (f32, f32) = (400.0, 180.0);
 const TEXT_PAGE: (f32, f32) = (780.0, 620.0);
 const ICON_PAGE: (f32, f32) = (400.0, 190.0);
+/// Room for a page or a video shown by its handler.
+const DOC_PAGE: (f32, f32) = (960.0, 720.0);
 const ICON: f32 = 128.0;
 const LINE_H: f32 = 18.0;
 const TEXT: f32 = 13.0;
@@ -62,6 +65,7 @@ fn body_size(body: &Body, screen: (f32, f32), scale: f32) -> (f32, f32) {
         }
         Body::Text(_) => (TEXT_PAGE.0.min(most.0), TEXT_PAGE.1.min(most.1)),
         Body::Icon(_) => ICON_PAGE,
+        Body::Handler(..) => (DOC_PAGE.0.min(most.0), DOC_PAGE.1.min(most.1)),
     }
 }
 
@@ -151,6 +155,8 @@ pub struct PreviewWindow {
     top: usize,
     size: (f32, f32),
     scale: f32,
+    /// The file as its preview handler shows it, while one does.
+    shown: Option<Shown>,
 }
 
 impl PreviewWindow {
@@ -168,7 +174,7 @@ impl PreviewWindow {
             let _ = DestroyWindow(hwnd);
         })?;
         // From here on dropping it destroys the window.
-        let mut w = PreviewWindow { hwnd, visual, file, picture: None, lines: Vec::new(), top: 0, size: LEAST, scale: 1.0 };
+        let mut w = PreviewWindow { hwnd, visual, file, picture: None, lines: Vec::new(), top: 0, size: LEAST, scale: 1.0, shown: None };
         w.visual.set_theme(&dense(theme))?;
         w.refresh(explorer, dev, text, theme)?;
         let middle = Vector2 { x: w.size.0 * w.scale / 2.0, y: w.size.1 * w.scale / 2.0 };
@@ -188,13 +194,15 @@ impl PreviewWindow {
 
     fn refresh(&mut self, explorer: HWND, dev: &RenderDevice, text: &TextCache, theme: &Theme) -> Result<()> {
         let mon: MonitorInfo = monitors::info_for(unsafe { MonitorFromWindow(explorer, MONITOR_DEFAULTTONEAREST) }).ok_or_else(windows::core::Error::empty)?;
+        // The last file's handler goes before anything else is drawn.
+        self.shown = None;
         let s = mon.scale;
         self.scale = s;
         let (bw, bh) = body_size(&self.file.body, (mon.rect.width() as f32 / s, mon.rect.height() as f32 / s), s);
         self.size = (bw.max(LEAST.0) + 2.0 * PAD, bh.max(LEAST.1) + HEAD + PAD);
         self.picture = match &self.file.body {
-            Body::Picture(p) | Body::Icon(Some(p)) => Some(upload_pbgra(dev, p.size.0, p.size.1, &p.data)?),
-            Body::Text(_) | Body::Icon(None) => None,
+            Body::Picture(p) | Body::Icon(Some(p)) | Body::Handler(_, Some(p)) => Some(upload_pbgra(dev, p.size.0, p.size.1, &p.data)?),
+            Body::Text(_) | Body::Icon(None) | Body::Handler(_, None) => None,
         };
         self.top = 0;
         self.lines = Vec::new();
@@ -203,7 +211,15 @@ impl PreviewWindow {
         self.visual.set_shape(Vector2 { x: w, y: h }, Vector2 { x: 0.0, y: 0.0 }, RADIUS * s, None, 0.0, false)?;
         self.draw(dev, text, theme)?;
         let (x, y) = (mon.rect.left + (mon.rect.width() - w as i32) / 2, mon.rect.top + (mon.rect.height() - h as i32) / 2);
-        unsafe { SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w as i32, h as i32, SWP_NOACTIVATE | SWP_SHOWWINDOW) }
+        unsafe { SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w as i32, h as i32, SWP_NOACTIVATE | SWP_SHOWWINDOW)? };
+        if let Body::Handler(clsid, _) = &self.file.body {
+            let b = self.body_rect();
+            let at = |v: f32| (v * s).round() as i32;
+            let r = RECT { left: x + at(b.x), top: y + at(b.y), right: x + at(b.x + b.w), bottom: y + at(b.y + b.h) };
+            // Failing, its thumbnail stays and the open button still works.
+            self.shown = Some(Shown::open(*clsid, self.file.path.clone(), r));
+        }
+        Ok(())
     }
 
     fn body_rect(&self) -> RectF {
@@ -236,7 +252,7 @@ impl PreviewWindow {
         draw_on(visual.content_surface(), &dev.dwrite, text, theme, *scale, |p| {
             draw_head(p, size.0, file, theme);
             match (&file.body, &*picture) {
-                (Body::Picture(px), Some(bmp)) => p.image(bmp, fitted(px.size, body, *scale), 10.0),
+                (Body::Picture(px) | Body::Handler(_, Some(px)), Some(bmp)) => p.image(bmp, fitted(px.size, body, *scale), 10.0),
                 (Body::Icon(_), Some(bmp)) => p.scaled_image(bmp, RectF { x: body.x + (body.w - ICON) / 2.0, y: body.y + (body.h - ICON) / 2.0, w: ICON, h: ICON }),
                 (Body::Text(t), _) => {
                     p.round_rect(body, 10.0, Rgba(theme.text.0, theme.text.1, theme.text.2, 0x0E));
@@ -275,6 +291,8 @@ fn draw_head(p: &mut Painter, w: f32, file: &Loaded, theme: &Theme) {
 
 impl Drop for PreviewWindow {
     fn drop(&mut self) {
+        // The handler is unloaded before its window's owner goes.
+        self.shown = None;
         unsafe {
             let _ = DestroyWindow(self.hwnd);
         }

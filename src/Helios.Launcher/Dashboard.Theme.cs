@@ -302,13 +302,13 @@ public sealed partial class Dashboard
             (theme, name) => ConsoleTheme.Presets.First(preset => preset.Name == name)
                 with { ShowHints = theme.ShowHints, ShowClock = theme.ShowClock });
         AddOptionRow("Home layout",
-            [(HomeLayout.Shelves, "Shelves"), (HomeLayout.Spotlight, "Spotlight"), (HomeLayout.Cinema, "Cinema"), (HomeLayout.Grid, "Grid")],
+            ((HomeLayout, string)[])[(HomeLayout.Shelves, "Shelves"), (HomeLayout.Spotlight, "Spotlight"), (HomeLayout.Cinema, "Cinema"), (HomeLayout.Grid, "Grid")],
             theme => theme.Layout, (theme, value) => theme with { Layout = value, Name = "Custom" });
         AddOptionRow("Tiles",
-            [(TileShape.Landscape, "Landscape"), (TileShape.Portrait, "Covers"), (TileShape.Square, "Square")],
+            ((TileShape, string)[])[(TileShape.Landscape, "Landscape"), (TileShape.Portrait, "Covers"), (TileShape.Square, "Square")],
             theme => theme.Shape, (theme, value) => theme with { Shape = value, Name = "Custom" });
         AddOptionRow("Corners",
-            [(CornerStyle.Square, "Sharp"), (CornerStyle.Soft, "Soft"), (CornerStyle.Round, "Round")],
+            ((CornerStyle, string)[])[(CornerStyle.Square, "Sharp"), (CornerStyle.Soft, "Soft"), (CornerStyle.Round, "Round")],
             theme => theme.Corners, (theme, value) => theme with { Corners = value, Name = "Custom" });
         AddAccentRow();
         AddBackgroundRow();

@@ -108,7 +108,8 @@ pub struct ShellState {
     /// The desktop widgets: which show, where, and at what footprint.
     #[serde(default)]
     pub widgets: WidgetLayout,
-    /// Missing in existing profiles, which keep showing their desktop pins.
+    pub stage: crate::stage::Stage,
+    /// New profiles hide desktop shortcuts. Older profiles without these fields keep them visible.
     #[serde(default)]
     pub hide_work_shortcuts: bool,
     #[serde(default)]
@@ -118,11 +119,15 @@ pub struct ShellState {
     /// The system-wide Quick Access shortcut in GPUI's form (`alt-space`, `ctrl-shift-k`); empty disables the
     /// global shortcut and keeps the in-window fallback (`ctrl-shift-p`). Read at start.
     pub quick_access_shortcut: String,
+    /// Listen directly to Precision Touchpad reports when Windows swipe up is disabled.
+    #[serde(default)]
+    pub overview_swipe: bool,
     /// What a lone tap of the Windows key does (see `winkey.rs`). Read at start.
+    #[serde(skip_serializing_if = "crate::winkey::WinKeyMode::is_desktop")]
     pub win_key: crate::winkey::WinKeyMode,
     /// When the Helios tray shows the apps' notification-area icons in the bar (see `tray.rs`). Read at start.
     pub tray_icons: crate::tray::TrayMode,
-    /// Hide Explorer's taskbar and keep maximized apps between the Helios bar and dock while the shell is the
+    /// Hide Explorer's taskbar and reserve only the Helios bar for maximized apps while the shell is the
     /// full-screen desktop (see `takeover.rs`).
     pub replace_taskbar: bool,
     /// PixelPerch's dynamic island in the middle of the top bar (`pixelperch.rs`). On by default.
@@ -175,10 +180,12 @@ impl Default for ShellState {
             dock: DockPreferences::default(),
             wake: "07:00".into(),
             widgets: WidgetLayout::calm(),
+            stage: Default::default(),
             hide_work_shortcuts: true,
-            hide_places: false,
+            hide_places: true,
             wallpaper: WallpaperSource::Aurora,
             quick_access_shortcut: crate::hotkey::DEFAULT.into(),
+            overview_swipe: false,
             win_key: crate::winkey::WinKeyMode::default(),
             tray_icons: crate::tray::TrayMode::default(),
             replace_taskbar: false,
@@ -195,7 +202,37 @@ impl Default for ShellState {
     }
 }
 
+/// Only the layout participates in a Stage edit. Other preferences remain live.
+#[derive(Clone)]
+pub struct SavedLayout {
+    stage: crate::stage::Stage,
+    widgets: WidgetLayout,
+}
+
+impl SavedLayout {
+    pub fn capture(state: &ShellState) -> Self {
+        Self { stage: state.stage.clone(), widgets: state.widgets.clone() }
+    }
+
+    pub fn restore(self, state: &mut ShellState) {
+        state.stage = self.stage;
+        state.widgets = self.widgets;
+    }
+}
+
 impl ShellState {
+    /// Recovery markers have already disabled takeover in Store::new.
+    pub fn sign_in_windowed(&self) -> bool {
+        self.windowed || !self.replace_taskbar || self.takeover_failures >= crate::takeover::MAX_FAILED_STARTS
+    }
+
+    pub fn save_committed(&self, path: &Path, baseline: Option<&SavedLayout>) -> std::io::Result<()> {
+        let Some(layout) = baseline else { return self.save(path) };
+        let mut committed = self.clone();
+        layout.clone().restore(&mut committed);
+        committed.save(path)
+    }
+
     pub fn move_dock_pin(&mut self, dragged: &str, target: &str) -> bool {
         let Some(from) = self.dock_apps.iter().position(|pin| pin == dragged) else { return false };
         let Some(to) = self.dock_apps.iter().position(|pin| pin == target) else { return false };
@@ -215,8 +252,8 @@ impl ShellState {
         workspaces.iter().find(|workspace| workspace.id == id)
     }
 
-    pub fn show_grid(&self, workspaces: &[SharedWorkspace]) -> bool {
-        !self.hide_work_shortcuts || self.active_workspace(workspaces).is_some()
+    pub fn show_grid(&self) -> bool {
+        self.mode == ShellMode::Work && !self.hide_work_shortcuts
     }
 
     #[cfg(test)]
@@ -245,6 +282,10 @@ impl ShellState {
                 (Self::default(), moved.then_some(aside))
             }
         };
+        // Preserve the first pin and its order, including distinct shortcuts to the same executable.
+        let mut seen = std::collections::HashSet::new();
+        state.dock_apps.retain(|id| seen.insert(id.clone()));
+        state.stage.sanitize();
         state.widgets = std::mem::take(&mut state.widgets).sanitized();
         (state, quarantined)
     }
@@ -259,6 +300,7 @@ impl ShellState {
     pub fn safe_start(&mut self, path: &Path) -> SafeStart {
         let aside = path.with_extension("before-restart.json");
         if self.wallpaper == WallpaperSource::default()
+            && self.stage == crate::stage::Stage::default()
             && (self.widgets == WidgetLayout::default() || self.widgets == WidgetLayout::calm())
         {
             return if aside.exists() { SafeStart::Kept(aside) } else { SafeStart::Reset };
@@ -270,6 +312,7 @@ impl ShellState {
             Err(error) => return SafeStart::NotKept(error),
         }
         self.wallpaper = WallpaperSource::default();
+        self.stage = Default::default();
         if self.widgets != WidgetLayout::calm() {
             self.widgets = WidgetLayout::default();
         }
@@ -405,6 +448,21 @@ pub fn git_branch(folder: &Path) -> Option<String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn desktop_key_default_is_omitted_for_older_readers() {
+        use crate::winkey::WinKeyMode;
+        let mut profile: ShellState = serde_json::from_str("{}").unwrap();
+        assert_eq!(profile.win_key, WinKeyMode::Desktop);
+        let saved = serde_json::to_value(&profile).unwrap();
+        assert!(saved.get("winKey").is_none());
+        for mode in [WinKeyMode::Windows, WinKeyMode::Always, WinKeyMode::WhenTaskbarHidden] {
+            profile.win_key = mode;
+            let saved = serde_json::to_value(&profile).unwrap();
+            assert!(saved.get("winKey").is_some());
+            assert_eq!(serde_json::from_value::<ShellState>(saved).unwrap().win_key, mode);
+        }
+    }
+
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("helios-shell-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -496,13 +554,27 @@ mod tests {
     }
 
     #[test]
-    fn new_work_desktop_keeps_pins_available_and_workspaces_visible() {
+    fn profiles_missing_shortcut_visibility_keep_shortcuts_visible() {
+        let old: ShellState = serde_json::from_str(r#"{"hidePlaces":true}"#).unwrap();
+        assert!(old.hide_places);
+        assert!(!old.hide_work_shortcuts);
+
+        let old: ShellState = serde_json::from_str(r#"{"hideWorkShortcuts":true}"#).unwrap();
+        assert!(!old.hide_places);
+        assert!(old.hide_work_shortcuts);
+
+        let new = ShellState::default();
+        assert!(new.hide_places && new.hide_work_shortcuts);
+    }
+
+    #[test]
+    fn new_work_desktop_keeps_pins_without_forcing_a_grid() {
         use crate::widget_grid::{Footprint, WidgetKind};
         let dir = scratch("calm");
         let path = dir.join(FILE_NAME);
         let mut state = ShellState::load(&path);
-        assert!(!state.show_grid(&[]));
-        assert!(!state.hide_places);
+        assert!(!state.show_grid());
+        assert!(state.hide_places);
         state.hide_places = true;
         assert!(state.widgets.automatic());
         let slots = state.widgets.arrange(4, 3);
@@ -515,23 +587,16 @@ mod tests {
         assert_eq!(ShellState::load(&path), state);
         for mode in [ShellMode::Play, ShellMode::Games] {
             state.mode = mode;
-            assert!(!state.show_grid(&[]));
+            assert!(!state.show_grid());
         }
         state.mode = ShellMode::Work;
         state.workspace = Some("code".into());
-        let mut snapshot: SharedProjects = serde_json::from_str(
-            r#"{"projects":[],"workspaces":[{"id":"other","name":"Other"},{"id":"code","name":"Code"}]}"#,
-        )
-        .unwrap();
-        assert!(!state.show_grid(&[]));
-        assert!(state.show_grid(&snapshot.workspaces));
-        snapshot.workspaces.retain(|workspace| workspace.id != "code");
-        assert!(!state.show_grid(&snapshot.workspaces));
+        assert!(!state.show_grid(), "workspace switches must not bring the grid back");
         state.workspace = None;
         state.hide_work_shortcuts = false;
         state.save(&path).unwrap();
         let restored = ShellState::load(&path);
-        assert!(restored.show_grid(&[]));
+        assert!(restored.show_grid());
         assert_eq!(restored.pinned_apps.unwrap(), ["editor"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -576,7 +641,7 @@ mod tests {
         let path = dir.join(FILE_NAME);
         std::fs::write(&path, "{}").unwrap();
         let legacy = ShellState::load(&path);
-        assert!(legacy.show_grid(&[]));
+        assert!(legacy.show_grid() && !legacy.hide_places);
         assert_eq!(legacy.widgets, WidgetLayout::default());
         for automatic in [false, true] {
             let mut json = serde_json::to_value(&legacy).unwrap();
@@ -590,12 +655,55 @@ mod tests {
             let original = serde_json::to_string(&json).unwrap();
             std::fs::write(&path, &original).unwrap();
             let loaded = ShellState::load(&path);
-            assert!(loaded.show_grid(&[]));
+            assert!(loaded.show_grid() && !loaded.hide_places);
             assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
             assert_eq!(serde_json::to_value(&loaded.widgets).unwrap(), json["widgets"]);
             loaded.save(&path).unwrap();
             assert_eq!(ShellState::load(&path), loaded);
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn stage_preview_does_not_leak_into_other_saves_or_undo_other_preferences() {
+        let dir = scratch("stage-preview");
+        let path = dir.join(FILE_NAME);
+        std::fs::write(&path, r#"{"wake":"08:30"}"#).unwrap();
+        let mut state = ShellState::load(&path);
+        let baseline = SavedLayout::capture(&state);
+        state.stage.shared.margin = 32;
+        state.stage.apply("display", crate::stage::Change::Override, &state.widgets);
+        state.wake = "09:00".into();
+        state.save_committed(&path, Some(&baseline)).unwrap();
+        let saved = ShellState::load(&path);
+        assert_eq!(saved.stage, baseline.stage);
+        assert_eq!(saved.wake, "09:00");
+        state.save(&path).unwrap();
+        assert_eq!(ShellState::load(&path).stage, state.stage);
+        baseline.restore(&mut state);
+        assert_eq!(state, saved);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn sign_in_requires_explicit_desktop_takeover_and_a_remaining_retry_budget() {
+        let mut state = ShellState::default();
+        assert!(state.sign_in_windowed());
+        state.replace_taskbar = true;
+        assert!(!state.sign_in_windowed());
+        state.windowed = true;
+        assert!(state.sign_in_windowed());
+        state.windowed = false;
+        state.takeover_failures = crate::takeover::MAX_FAILED_STARTS;
+        assert!(state.sign_in_windowed());
+    }
+
+    #[test]
+    fn repeated_dock_pins_are_removed_before_the_first_unpin() {
+        let dir = scratch("duplicate-pins");
+        let path = dir.join(FILE_NAME);
+        std::fs::write(&path, r#"{"dockApps":["Chrome","Code","Chrome","Example_abc!App","Code"]}"#).unwrap();
+        assert_eq!(ShellState::load(&path).dock_apps, ["Chrome", "Code", "Example_abc!App"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

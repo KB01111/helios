@@ -34,8 +34,8 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::Shell::{
-    ABE_BOTTOM, ABE_TOP, ABM_GETSTATE, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, ABM_SETSTATE, ABN_POSCHANGED,
-    APPBARDATA, SHAppBarMessage,
+    ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETSTATE, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS,
+    ABM_SETSTATE, ABN_POSCHANGED, APPBARDATA, SHAppBarMessage,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EVENT_OBJECT_SHOW, FindWindowExW,
@@ -43,8 +43,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MSG, MessageBoxW, MsgWaitForMultipleObjects, OBJID_WINDOW,
     PBT_APMRESUMEAUTOMATIC, PM_REMOVE, PeekMessageW, PostMessageW, QS_ALLINPUT, RegisterClassW, RegisterWindowMessageW,
     SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, SetTimer, SetWindowPos, ShowWindowAsync,
-    TranslateMessage, WINEVENT_OUTOFCONTEXT, WM_APP, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_POWERBROADCAST, WM_TIMER,
-    WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    TranslateMessage, WINEVENT_OUTOFCONTEXT, WM_APP, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_POWERBROADCAST,
+    WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
@@ -212,9 +212,20 @@ pub fn run(args: Args) -> i32 {
         && previous.owner_pid != 0
         && previous.owner_pid != args.owner
         && !parking_owners.contains(&previous.owner_pid)
-        && !restore_parked(previous.owner_pid)
     {
         parking_owners.push(previous.owner_pid);
+    }
+    // Give queued return moves time to land during adoption. Wait between
+    // enumeration rounds, and keep any unresolved owners in the new journal.
+    parking_owners.retain(|pid| *pid != args.owner);
+    let parking_deadline = Instant::now() + Duration::from_millis(500);
+    loop {
+        parking_owners.retain(|pid| !restore_parked(*pid));
+        let remaining = parking_deadline.saturating_duration_since(Instant::now());
+        if parking_owners.is_empty() || remaining.is_zero() {
+            break;
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(50)));
     }
     let record = Record {
         version: plan::RECORD_VERSION,
@@ -599,7 +610,11 @@ impl Guard {
                 },
             };
             let bar = &mut self.bars[index];
-            let thickness = proposed[3] - proposed[1];
+            let thickness = if matches!(edge, Edge::Left | Edge::Right) {
+                proposed[2] - proposed[0]
+            } else {
+                proposed[3] - proposed[1]
+            };
             let mut data = appbar_data(bar.window, edge, proposed);
             // SAFETY: a registered app bar's data, read and written by the shell.
             unsafe {
@@ -718,12 +733,67 @@ impl RestoreLimits {
     }
 }
 
-/// Retry incomplete moves until the owning applications have processed them.
+/// A desktop can use workspaces while Explorer still owns its taskbar.
+/// Pin the owner process before acknowledging. Never touch Explorer or its journal.
+pub fn watch_windows(pid: u32, ack: &str) -> i32 {
+    become_dpi_aware(&|_| {});
+    let Ok(owner) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }) else {
+        return Exit::OwnerGone.code();
+    };
+    let name = HSTRING::from(ack);
+    let Ok(ready) = (unsafe { OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(name.as_ptr())) }) else {
+        close(owner);
+        return Exit::SetupFailed.code();
+    };
+    let signalled = unsafe { SetEvent(ready) }.is_ok();
+    close(ready);
+    let exited = signalled && unsafe { WaitForSingleObject(owner, INFINITE) } == WAIT_OBJECT_0;
+    close(owner);
+    if !exited {
+        return Exit::SetupFailed.code();
+    }
+    let deadline = Instant::now() + Duration::from_millis(plan::RESTORE_DEADLINE_MS);
+    while !restore_parked(pid) {
+        if Instant::now() >= deadline {
+            return Exit::RestoreIncomplete.code();
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Exit::Restored.code()
+}
+
+fn orphan_owners() -> windows::core::Result<std::collections::BTreeSet<u32>> {
+    unsafe extern "system" fn inspect(h: HWND, data: LPARAM) -> windows::core::BOOL {
+        if let Some(pid) = crate::parking::orphaned(h) {
+            // SAFETY: EnumWindows runs synchronously with a pointer to the local set.
+            unsafe { &mut *(data.0 as *mut std::collections::BTreeSet<u32>) }.insert(pid);
+        }
+        windows::core::BOOL(1)
+    }
+    let mut owners = std::collections::BTreeSet::new();
+    // SAFETY: no callback outlives owners.
+    unsafe {
+        windows::Win32::UI::WindowsAndMessaging::EnumWindows(
+            Some(inspect),
+            LPARAM(std::ptr::from_mut(&mut owners) as isize),
+        )?;
+    }
+    Ok(owners)
+}
+
+pub fn check_parking() -> i32 {
+    match orphan_owners() {
+        Ok(owners) if owners.is_empty() => 0,
+        Ok(_) => 20,
+        Err(_) => Exit::SetupFailed.code(),
+    }
+}
+
 fn restore_parked(pid: u32) -> bool {
     unsafe extern "system" fn recover_window(h: HWND, owner: LPARAM) -> windows::core::BOOL {
         // SAFETY: synchronous enumeration receives a live stack tuple.
         let (pid, ok) = unsafe { &mut *(owner.0 as *mut (u32, bool)) };
-        *ok &= crate::parking::restore(h, *pid);
+        *ok &= crate::parking::restore_round(h, *pid);
         windows::core::BOOL(1)
     }
     let mut state = (pid, true);
@@ -797,7 +867,12 @@ fn recover_after_parking_process_exits() {
         assert_eq!(child.wait().unwrap().code(), Some(42));
         pump_for(Duration::from_millis(50));
         assert!(bounds().right < GetSystemMetrics(SM_XVIRTUALSCREEN));
-        assert!(restore_parked(child.id()));
+        let started = Instant::now();
+        while !restore_parked(child.id()) {
+            assert!(started.elapsed() < Duration::from_secs(1), "guard did not recover the fixture");
+            pump_for(Duration::from_millis(10));
+        }
+        assert!(started.elapsed() < Duration::from_secs(1));
         assert_eq!(bounds(), before);
         assert!(restore_parked(child.id()));
         DestroyWindow(h).unwrap();
@@ -917,12 +992,16 @@ pub fn recover(
         become_dpi_aware(&|m| write_log(path, m));
     }
     let started = Instant::now();
+    let mut marker_failed = false;
     if !only_stale && !no_marker {
         // Owners read this when their guard ends or before they take over again.
         let marker = format!("{{\"atMs\":{},\"by\":\"recovery\"}}", now_ms());
         for path in &records {
-            if path.parent().is_some_and(Path::is_dir) {
-                let _ = std::fs::write(path.with_file_name(plan::RECOVERED_FILE_NAME), &marker);
+            if path.parent().is_some_and(Path::is_dir)
+                && let Err(error) = std::fs::write(path.with_file_name(plan::RECOVERED_FILE_NAME), &marker)
+            {
+                marker_failed = true;
+                log_to(path, &format!("could not persist the recovery marker: {error}"));
             }
         }
     }
@@ -965,12 +1044,42 @@ pub fn recover(
             outcome = if show_taskbars() { Recovery::Restored } else { Recovery::Incomplete };
         }
     }
+    // Window-only guards have no taskbar record. A manual recovery must
+    // also find their dead owners without interfering with any live shell.
+    if only_guard.is_none() && only_kind.is_none() {
+        let deadline = Instant::now() + Duration::from_millis(plan::RESTORE_DEADLINE_MS);
+        match orphan_owners() {
+            Ok(mut owners) => {
+                while !owners.is_empty() {
+                    owners.retain(|pid| !restore_parked(*pid));
+                    if owners.is_empty() {
+                        break;
+                    }
+                    if Instant::now() >= deadline {
+                        outcome = Recovery::Incomplete;
+                        break;
+                    }
+                    pump_for(Duration::from_millis(25));
+                }
+            }
+            Err(_) => outcome = Recovery::Incomplete,
+        }
+    }
+    // Always try to restore first, including the no-journal fallback. Never promise
+    // the next sign-in is safe if a recovery marker could not be written.
+    if marker_failed || (outcome == Recovery::LeftLive && !only_stale && only_guard.is_none() && only_kind.is_none()) {
+        outcome = Recovery::Incomplete;
+    }
     let elapsed = started.elapsed().as_millis();
     if let Some(path) = &first_log {
         write_log(path, &format!("recovery finished: {outcome:?} in {elapsed} ms"));
     }
     if !quiet {
         let (text, icon) = match outcome {
+            Recovery::Incomplete if marker_failed => (
+                "Helios could not save the recovery setting. Disable Helios Desktop in Windows startup settings before signing out, then retry Helios Recovery.".to_string(),
+                MB_ICONWARNING,
+            ),
             Recovery::Incomplete => (
                 "Helios could not fully restore the Windows taskbar. Sign out and \
                  back in, or run Helios Recovery again in a moment."
@@ -1332,6 +1441,8 @@ fn appbar_data(window: HWND, edge: Edge, area: Rect) -> APPBARDATA {
         hWnd: window,
         uEdge: match edge {
             Edge::Top => ABE_TOP,
+            Edge::Left => ABE_LEFT,
+            Edge::Right => ABE_RIGHT,
             Edge::Bottom => ABE_BOTTOM,
         },
         rc: win_rect(area),
@@ -1389,7 +1500,7 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         }),
         WM_APPBAR if wparam.0 as u32 == ABN_POSCHANGED => schedule(TIMER_REAPPLY, REAPPLY_AFTER_APPBAR_MS),
         WM_APPBAR => {}
-        WM_DISPLAYCHANGE if main => schedule(TIMER_REAPPLY, REAPPLY_AFTER_DISPLAY_MS),
+        WM_DISPLAYCHANGE | WM_DPICHANGED if main => schedule(TIMER_REAPPLY, REAPPLY_AFTER_DISPLAY_MS),
         // Back from sleep or hibernation: Explorer may have re-laid out its bars, and the primary monitor may differ.
         WM_POWERBROADCAST if main && wparam.0 as u32 == PBT_APMRESUMEAUTOMATIC => {
             schedule(TIMER_REAPPLY, REAPPLY_AFTER_DISPLAY_MS);

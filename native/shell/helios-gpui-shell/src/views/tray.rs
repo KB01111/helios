@@ -10,13 +10,13 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Animation, AnimationExt, AppContext, Bounds, Context, ElementId, Entity, FocusHandle, ImageSource,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point, Render, RenderImage, Role,
-    StatefulInteractiveElement, Styled, Subscription, Window, WindowBackgroundAppearance, WindowBounds, WindowKind,
-    WindowOptions, div, ease_out_quint, img, px, size,
+    AppContext, Bounds, Context, ElementId, Entity, FocusHandle, ImageSource, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Pixels, Point, Render, RenderImage, Role, StatefulInteractiveElement, Styled,
+    Subscription, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, img, px, size,
 };
 
 use super::widgets::tooltip;
+use crate::stage::Surface;
 use crate::store::{Store, StoreEvent};
 use crate::theme::{ThemeGlobal, floating_theme, glyph, hsla, icon, popover_surface};
 use crate::tray::{self, Click, TrayItem};
@@ -40,7 +40,6 @@ pub struct TrayIsland {
     /// The chevron, which Escape returns focus to.
     chevron: FocusHandle,
     capacity: usize,
-    viewport: gpui::Size<Pixels>,
     count: usize,
     _subscriptions: Vec<Subscription>,
 }
@@ -56,7 +55,9 @@ impl TrayIsland {
                     }
                     cx.notify();
                 }
-                StoreEvent::ResetView | StoreEvent::Drawer if this.overflow.take().is_some() => cx.notify(),
+                StoreEvent::ResetView | StoreEvent::Drawer | StoreEvent::Palette if this.overflow.take().is_some() => {
+                    cx.notify()
+                }
                 _ => {}
             }),
         ];
@@ -67,7 +68,6 @@ impl TrayIsland {
             opened: 0,
             chevron: cx.focus_handle(),
             capacity: 0,
-            viewport: Default::default(),
             count: 0,
             _subscriptions: subscriptions,
         }
@@ -125,17 +125,42 @@ impl TrayIsland {
 /// One icon as a button: click, double click and right click go to the app; hovering lets it refresh its tip.
 fn icon_button(
     t: &helios_theme::Theme,
+    store: Entity<Store>,
     item: &TrayItem,
     image: Option<Arc<RenderImage>>,
     after: impl Fn(Click, &mut Window, &mut gpui::App) + Clone + 'static,
 ) -> impl IntoElement {
     let label = item.label();
     let tip = if item.tip.trim().is_empty() { label.clone() } else { item.tip.trim().to_string() };
-    let (left, right, hover) = (item.clone(), item.clone(), item.clone());
-    let after_right = after.clone();
-    let after_menu_key = after.clone();
+    let hover = item.clone();
+    let snapshot = item.clone();
+    let send = move |click, at, window: &mut Window, cx: &mut gpui::App| {
+        // Resolve against the live model. A stale hit must never go to a recycled HWND.
+        let current =
+            store.read(cx).tray.iter().find(|i| {
+                i.key == snapshot.key && i.hwnd == snapshot.hwnd && i.process == snapshot.process && !i.hidden
+            });
+        if current.is_some_and(|item| tray::activate(item, click, at)) {
+            after(click, window, cx);
+        } else {
+            store.update(cx, |s, cx| {
+                s.notice = Some(format!(
+                    "{} is no longer responding to tray clicks. Reopen the app and try again.",
+                    snapshot.label()
+                ));
+                cx.emit(StoreEvent::Hub);
+            });
+        }
+    };
+    let right = send.clone();
+    let menu = send.clone();
+    let anchor = std::rc::Rc::new(std::cell::Cell::new(None));
+    let painted = anchor.clone();
     let ring = hsla(t.color.accent_bright);
     div()
+        .on_children_prepainted(move |children, _, _| {
+            painted.set(children.first().map(|bounds| bounds.center()));
+        })
         .id(ElementId::Name(format!("tray-{:?}", item.key).into()))
         .role(Role::Button)
         .aria_label(label)
@@ -159,36 +184,30 @@ fn icon_button(
             }
         })
         .on_click(move |event, window, cx| {
-            let (click, at) = match event {
+            let click = match event {
                 gpui::ClickEvent::Mouse(_) if !event.standard_click() => return,
-                gpui::ClickEvent::Mouse(_) if event.click_count() >= 2 => (Click::Double, None),
-                gpui::ClickEvent::Mouse(_) | gpui::ClickEvent::Touch(_) => (Click::Left, None),
-                // Enter or Space: the app hears the keyboard, anchored at the icon (not wherever the pointer is).
-                gpui::ClickEvent::Keyboard(key) => (Click::Key, crate::win32::to_screen(window, key.bounds.origin)),
+                gpui::ClickEvent::Mouse(_) if event.click_count() >= 2 => Click::Double,
+                gpui::ClickEvent::Keyboard(_) => Click::Key,
+                _ => Click::Left,
             };
             cx.stop_propagation();
-            tray::activate(&left, click, at);
-            after(click, window, cx);
+            send(click, crate::win32::to_screen(window, event.position()), window, cx);
         })
         .on_mouse_down(MouseButton::Right, |_, window, cx| {
             window.prevent_default();
             cx.stop_propagation();
         })
-        .on_mouse_up(MouseButton::Right, move |_, window, cx| {
+        .on_mouse_up(MouseButton::Right, move |event, window, cx| {
             cx.stop_propagation();
-            tray::activate(&right, Click::Right, None);
-            after_right(Click::Right, window, cx);
+            right(Click::Right, crate::win32::to_screen(window, event.position), window, cx);
         })
-        .on_key_down({
-            let item = item.clone();
-            move |event, window, cx| {
-                let keys = &event.keystroke;
-                if keys.key == "f10" && keys.modifiers.shift || keys.key == "menu" {
-                    tray::activate(&item, Click::Right, None);
-                    // As a right click does: the overflow panel steps aside for the app's menu.
-                    after_menu_key(Click::Right, window, cx);
-                    cx.stop_propagation();
-                }
+        .on_key_down(move |event, window, cx| {
+            let keys = &event.keystroke;
+            if keys.key == "f10" && keys.modifiers.shift || keys.key == "menu" {
+                let at = anchor.get().and_then(|at| crate::win32::to_screen(window, at));
+                menu(Click::Right, at, window, cx);
+                window.prevent_default();
+                cx.stop_propagation();
             }
         })
         .child(match image {
@@ -216,8 +235,8 @@ impl Render for TrayIsland {
         let image = |item: &TrayItem| store.tray_image(&item.key);
         let entity = cx.entity();
         let none = |_: Click, _: &mut Window, _: &mut gpui::App| {};
-        let bar_icons: Vec<_> = bar.iter().map(|item| icon_button(&t, item, image(item), none)).collect();
-        self.viewport = window.viewport_size();
+        let bar_icons: Vec<_> =
+            bar.iter().map(|item| icon_button(&t, self.store.clone(), item, image(item), none)).collect();
         self.count = overflow.len();
         if overflow.is_empty() {
             self.overflow = None;
@@ -227,6 +246,7 @@ impl Render for TrayIsland {
         let chevron = (!overflow.is_empty()).then(|| {
             let toggle = entity.clone();
             let keyboard = entity.clone();
+            let context = entity.clone();
             let outside = entity.clone();
             div()
                 .id("tray-overflow")
@@ -253,7 +273,13 @@ impl Render for TrayIsland {
                         outside.update(cx, |this, cx| this.close_overflow(cx));
                     })
                 })
+                .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    context.update(cx, |this, cx| this.toggle_overflow(event.position, window, cx));
+                })
                 .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                    cx.stop_propagation();
                     window.prevent_default();
                     toggle.update(cx, |this, cx| this.toggle_overflow(event.position, window, cx));
                 })
@@ -291,6 +317,7 @@ impl Render for TrayIsland {
 
 // The desktop stays pinned below apps. Only this small window enters the topmost band.
 struct TrayPanel {
+    motion: crate::glide::Glide,
     owner: Entity<TrayIsland>,
     opened: u64,
     focus: FocusHandle,
@@ -298,11 +325,12 @@ struct TrayPanel {
 }
 
 const PANEL_WIDTH: f32 = COLUMNS as f32 * (BUTTON + 4.) + 20.;
-fn panel_bounds(x: Pixels, bar: f32, viewport: gpui::Size<Pixels>, count: usize) -> Bounds<Pixels> {
+fn panel_bounds(x: Pixels, bar: f32, bottom: bool, viewport: gpui::Size<Pixels>, count: usize) -> Bounds<Pixels> {
     let left = (x + px(BUTTON) - px(PANEL_WIDTH)).min(viewport.width - px(PANEL_WIDTH + 8.)).max(px(8.));
-    let top = px(bar + 6.);
+    let clearance = px(bar + 6.);
     let height =
-        px(56. + count.div_ceil(COLUMNS) as f32 * (BUTTON + 4.)).min(viewport.height - top - px(8.)).max(px(1.));
+        px(56. + count.div_ceil(COLUMNS) as f32 * (BUTTON + 4.)).min(viewport.height - clearance - px(8.)).max(px(1.));
+    let top = if bottom { (viewport.height - clearance - height).max(px(8.)) } else { clearance };
     Bounds::new(gpui::point(left, top), size(px(PANEL_WIDTH), height))
 }
 
@@ -315,11 +343,20 @@ fn open_panel(
     let island = owner.read(cx);
     let Some(at) = island.overflow else { return Ok(()) };
     let t = floating_theme(cx);
-    let mut bounds = panel_bounds(at.x, t.metrics.top_bar_height, island.viewport, island.count);
-    let (origin, display_id) = desktop.update(cx, |_, window, cx| {
+    let store = island.store.clone();
+    let count = island.count;
+    let (mut bounds, origin, display_id) = desktop.update(cx, |_, window, cx| {
+        let layout = super::stage::layout(&store, window, cx);
+        let bar = layout.bar.thickness(&t.metrics, layout.bar_edge);
+        let bounds =
+            panel_bounds(at.x, bar, layout.bar_edge == crate::stage::Edge::Bottom, window.viewport_size(), count);
         let (x, y) = crate::win32::to_screen(window, gpui::point(px(0.), px(0.))).unwrap_or_default();
         let scale = window.scale_factor();
-        (gpui::point(px(x as f32 / scale), px(y as f32 / scale)), window.display(cx).map(|display| display.id()))
+        (
+            bounds,
+            gpui::point(px(x as f32 / scale), px(y as f32 / scale)),
+            window.display(cx).map(|display| display.id()),
+        )
     })?;
     bounds.origin += origin;
     let options = WindowOptions {
@@ -357,7 +394,13 @@ fn open_panel(
                     }
                 }),
             ];
-            TrayPanel { owner, opened, focus, _subscriptions: subscriptions }
+            TrayPanel {
+                motion: crate::glide::Glide::at(0., Instant::now()),
+                owner,
+                opened,
+                focus,
+                _subscriptions: subscriptions,
+            }
         })
     })?;
     Ok(())
@@ -371,6 +414,12 @@ impl Render for TrayPanel {
             window.remove_window();
             return div().into_any_element();
         }
+        let now = Instant::now();
+        self.motion.retarget(1., Duration::from_millis(115), crate::win32::animations_enabled(), now);
+        let (p, moving) = self.motion.sample(now);
+        if moving {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
         let store = island.store.read(cx);
         let (bar, mut overflow) = tray::split(&store.tray);
         overflow.splice(0..0, bar.into_iter().skip(island.capacity));
@@ -383,7 +432,7 @@ impl Render for TrayPanel {
         };
         let cells: Vec<_> = overflow
             .into_iter()
-            .map(|item| icon_button(&t, item, store.tray_image(&item.key), after.clone()))
+            .map(|item| icon_button(&t, island.store.clone(), item, store.tray_image(&item.key), after.clone()))
             .collect();
         popover_surface(&t)
             .id("tray-overflow-panel")
@@ -437,12 +486,8 @@ impl Render for TrayPanel {
                     })
                     .child("Choose which icons show on the bar…"),
             )
-            .with_animation(
-                ElementId::NamedInteger("tray-overflow-enter".into(), self.opened),
-                Animation::new(Duration::from_millis(if crate::win32::animations_enabled() { 160 } else { 1 }))
-                    .with_easing(ease_out_quint()),
-                |panel, delta| panel.opacity(delta).mt(px(-6. * (1. - delta))),
-            )
+            .opacity(if t.color.glass_elevated.alpha() < 1. { p } else { 1. })
+            .mt(px(-8. * (1. - p)))
             .into_any_element()
     }
 }
@@ -454,12 +499,16 @@ mod tests {
     #[test]
     fn overflow_stays_below_bar_and_scrolls_within_the_screen() {
         let viewport = size(px(1280.), px(720.));
-        let first = panel_bounds(px(1279.), 42., viewport, COLUMNS);
+        let first = panel_bounds(px(1279.), 42., false, viewport, COLUMNS);
         assert_eq!(first.right(), px(1272.));
         assert_eq!(first.top(), px(48.));
-        let second = panel_bounds(px(900.), 42., viewport, COLUMNS + 1);
+        let second = panel_bounds(px(900.), 42., false, viewport, COLUMNS + 1);
         assert_eq!(second.size.height - first.size.height, px(BUTTON + 4.));
-        assert_eq!(panel_bounds(px(900.), 42., viewport, 200).bottom(), px(712.));
+        assert_eq!(panel_bounds(px(900.), 42., false, viewport, 200).bottom(), px(712.));
+        let lower = panel_bounds(px(0.), 42., true, viewport, 200);
+        assert_eq!(lower.top(), px(8.));
+        assert_eq!(lower.left(), px(8.));
+        assert_eq!(lower.bottom(), px(672.));
     }
 
     #[test]

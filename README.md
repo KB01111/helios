@@ -197,6 +197,29 @@ Both processes read the same `theme.json` in the installed hub's data folder. Th
 
 Right-click an app for **Run as administrator**, **Open file location** and pinning to the desktop or the dock. Drop folders on **Projects** to pin them. Each project row opens the folder in File Explorer, in Windows Terminal (`wt`), or in your coding app.
 
+### Desktop operator
+
+The packaged `helios.exe` alias and the local copy beside `helios-guard.exe` accept `--json`.
+Run `scripts/Build-Native.ps1 -Desktop` to stage the local tools in `native/shell/target/release`.
+Use `--data-dir <folder>` or `HELIOS_DATA_DIR` for offline file operations. Live commands always address
+the signed-in user's shell and Core pipes. A null service in `status` means no reply. Core starts on demand.
+
+| Command | Scope |
+| --- | --- |
+| `helios status`, `helios doctor` | Read live state, configuration and available guard checks. A successful diagnostic command can report unavailable services. |
+| `helios doctor --fix` | Create a missing default theme and ask the guard to repair stale recovery state. |
+| `helios recover` | Run emergency guard recovery. This changes Windows taskbar state. The independent `helios-recover` alias also remains available. |
+| `helios workspace list`, `switch <id>` | Use a listed ID, or `desktop` for Work. |
+| `helios workspace create <name>`, `rename <id> <name>`, `delete <id>` | Requires a connected Launcher. Check the list before retrying a timed-out change. |
+| `helios wm layout mosaic`, `layout code`, `retile`, `toggle` | Send a request to the desktop tiler. Check the resulting state with `status`. Code may launch configured apps. |
+| `helios theme list`, `set "Blue Space"`, `import <file>`, `export <file>` | Theme import replaces the selected theme. Export requires a new file. |
+| `helios plugin list`, `inspect <id>`, `enable <id>`, `disable <id>` | Requires Core. Review new permissions in the Hub. |
+| `helios diag export [path.zip]` | Create a new ZIP containing diagnostic checks, panic counts and basic system information. Raw logs and memory dumps are excluded. |
+
+In Overview, select a workspace and reopen Overview to rename it, change its order or delete it.
+Use **F6** to reach the controls. **Ctrl+W** requests a close for the selected window while the grid has focus.
+In Stage Editor (**Ctrl+Shift+E**), **Ctrl+S** saves and **Escape** cancels the preview.
+
 ## Console themes
 
 **Settings → Appearance** restyles Helios live, and the theme is saved on this PC.

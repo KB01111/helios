@@ -42,8 +42,41 @@ pub struct RunningApp {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "command", rename_all = "snake_case")]
+pub enum OperatorAction {
+    Status,
+    Workspaces,
+    Switch { id: Option<String> },
+    Create { name: String },
+    Rename { id: String, name: String },
+    Delete { id: String },
+    Toggle,
+    Retile,
+    Layout { name: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ShellMessage {
+    /// Optional v1 extension. One request per CLI session. Replies are never broadcast.
+    Operator {
+        action: OperatorAction,
+    },
+    OperatorResult {
+        result: serde_json::Value,
+        error: Option<String>,
+    },
+    WorkspaceEdit {
+        request_id: u64,
+        operation: String,
+        id: Option<String>,
+        name: Option<String>,
+    },
+    WorkspaceEditResult {
+        request_id: u64,
+        id: Option<String>,
+        error: Option<String>,
+    },
     /// First message from each side. A peer with another protocol version is disconnected.
     Hello {
         protocol: u32,

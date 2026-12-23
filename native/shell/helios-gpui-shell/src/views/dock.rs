@@ -31,7 +31,6 @@ use crate::win32;
 const SLOT: f32 = 52.;
 const ICON: f32 = 34.;
 
-const PREVIEW_DELAY: Duration = Duration::from_millis(90);
 const WAVE_DURATION: Duration = Duration::from_millis(160);
 const TRACK_DURATION: Duration = Duration::from_millis(78);
 const PREVIEW_ENTER: Duration = Duration::from_millis(180);
@@ -48,6 +47,10 @@ const MARKER: f32 = 18.;
 const DESKTOP_NAME: f32 = 96.;
 
 /// Where the capsule sits for the desktop at `index`.
+fn marker_width(x: f32, active: usize) -> f32 {
+    MARKER - (x - marker_x(active)).abs().min(MARKER - 6.)
+}
+
 fn marker_x(index: usize) -> f32 {
     index as f32 * DESKTOP_SLOT + (DESKTOP_SLOT - MARKER) / 2.
 }
@@ -93,8 +96,8 @@ impl Motion {
         let (current, _) = self.sample(now);
         // Never sweep over unrelated icons on a jump between distant slots.
         let track = self.enabled && current.strength > 0. && x.is_some_and(|x| (current.x - x).abs() <= 2. * SLOT);
-        self.position.retarget(x.unwrap_or(current.x), TRACK_DURATION, track, now);
-        self.lift.retarget(if x.is_some() && self.enabled { 1. } else { 0. }, WAVE_DURATION, self.enabled, now);
+        self.position.spring_to(x.unwrap_or(current.x), TRACK_DURATION, track, now);
+        self.lift.spring_to(if x.is_some() && self.enabled { 1. } else { 0. }, WAVE_DURATION, self.enabled, now);
         self.target = x;
     }
 }
@@ -127,7 +130,7 @@ fn preview_task(windows: &[win32::TaskWindow], hwnd: isize, pid: u32) -> Option<
 
 /// Only target the windows shown by the selected dock group. Never close by
 /// process name: Explorer also hosts the Windows desktop and other surfaces.
-fn close_tasks(store: &mut Store, targets: &[(isize, u32)], cx: &mut Context<Store>) {
+pub(super) fn close_tasks(store: &mut Store, targets: &[(isize, u32)], cx: &mut Context<Store>) {
     let mut failed = false;
     for &(hwnd, pid) in targets {
         if let Some(task) = preview_task(store.windows(), hwnd, pid) {
@@ -148,40 +151,25 @@ fn close_tasks(store: &mut Store, targets: &[(isize, u32)], cx: &mut Context<Sto
 }
 
 struct PreviewMotion {
-    from: f32,
+    opacity: Glide,
     visible: bool,
-    started: Instant,
 }
 
 impl PreviewMotion {
     fn new(animate: bool, now: Instant) -> Self {
-        Self { from: if animate { 0. } else { 1. }, visible: true, started: now }
+        let mut motion = Self { opacity: Glide::at(0., now), visible: false };
+        motion.retarget(true, animate, now);
+        motion
     }
 
     fn sample(&self, now: Instant) -> (f32, bool) {
-        let target = if self.visible { 1. } else { 0. };
-        let duration = if self.visible { PREVIEW_ENTER } else { PREVIEW_EXIT };
-        let elapsed = now.duration_since(self.started);
-        if self.from == target || elapsed >= duration {
-            return (target, false);
-        }
-        let progress = elapsed.as_secs_f32() / duration.as_secs_f32();
-        let eased = if self.visible { 1. - (1. - progress).powi(3) } else { progress * progress };
-        (self.from + (target - self.from) * eased, true)
+        self.opacity.sample(now)
     }
 
     fn retarget(&mut self, visible: bool, animate: bool, now: Instant) {
-        if self.visible != visible {
-            self.from = if animate {
-                self.sample(now).0
-            } else if visible {
-                1.
-            } else {
-                0.
-            };
-            self.visible = visible;
-            self.started = now;
-        }
+        self.visible = visible;
+        let (target, duration) = if visible { (1., PREVIEW_ENTER) } else { (0., PREVIEW_EXIT) };
+        self.opacity.retarget(target, duration, animate, now);
     }
 }
 
@@ -192,6 +180,7 @@ struct Preview {
     icon: Option<Arc<RenderImage>>,
     more: usize,
     motion: PreviewMotion,
+    bounds: Option<glide::RectSpring>,
 }
 
 impl Card {
@@ -248,11 +237,14 @@ pub struct Dock {
     slab_bounds: ScrollHandle,
     preview_bounds: ScrollHandle,
     rail: ScrollHandle,
+    workspace_scroll: ScrollHandle,
+    workspace_label: Option<ScrollHandle>,
     app_focus: HashMap<String, FocusHandle>,
     hover: Option<Hover>,
     preview: Option<Preview>,
     show_card: Option<Task<()>>,
     motion: Motion,
+    hop: Option<(String, Glide)>,
     /// The selected desktop's capsule, and the desktop it was last placed for.
     marker: Glide,
     marker_at: Option<usize>,
@@ -297,11 +289,15 @@ impl Dock {
         if self.preview.is_some() {
             bounds.push(self.preview_bounds.bounds());
         }
+        if let Some(label) = &self.workspace_label {
+            bounds.push(label.bounds());
+        }
         bounds
     }
 
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![
+            cx.observe_global::<crate::pixelperch::PerchGlobal>(|_, cx| cx.notify()),
             cx.observe_global::<ThemeGlobal>(|this, cx| {
                 this.dismiss(cx);
                 cx.notify();
@@ -320,8 +316,14 @@ impl Dock {
                 }
             }),
             cx.subscribe(&store, |this, store, event, cx| {
-                if matches!(event, StoreEvent::Drawer | StoreEvent::Windowed | StoreEvent::Mode | StoreEvent::ResetView)
-                {
+                if matches!(
+                    event,
+                    StoreEvent::Widgets
+                        | StoreEvent::Drawer
+                        | StoreEvent::Windowed
+                        | StoreEvent::Mode
+                        | StoreEvent::ResetView
+                ) {
                     this.dismiss(cx);
                 }
                 if *event == StoreEvent::Running {
@@ -338,6 +340,7 @@ impl Dock {
                 if matches!(
                     event,
                     StoreEvent::Running
+                        | StoreEvent::Widgets
                         | StoreEvent::Icons
                         | StoreEvent::Drawer
                         | StoreEvent::Apps
@@ -353,11 +356,14 @@ impl Dock {
             slab_bounds: ScrollHandle::new(),
             preview_bounds: ScrollHandle::new(),
             rail: ScrollHandle::new(),
+            workspace_scroll: ScrollHandle::new(),
+            workspace_label: None,
             app_focus: HashMap::new(),
             hover: None,
             preview: None,
             show_card: None,
             motion: Motion::new(Instant::now()),
+            hop: None,
             marker: Glide::at(0., Instant::now()),
             marker_at: None,
             peek: None,
@@ -397,9 +403,7 @@ impl Dock {
         self.dismiss(cx);
         self.store.update(cx, |store, cx| {
             let selected = preview_task(store.windows(), hwnd, pid).cloned();
-            if !selected.is_some_and(|task| store.focus_window(&task)) {
-                store.refresh_windows_now(cx);
-            }
+            store.focus_dock_window(selected.as_ref(), cx);
         });
     }
 
@@ -418,7 +422,7 @@ impl Dock {
     // for pointer hit testing, thumbnail placement and keyboard menus.
     fn slot(&self, index: usize) -> Option<Bounds<Pixels>> {
         let mut bounds = self.rail.bounds_for_item(index)?;
-        bounds.origin.x += self.rail.offset().x;
+        bounds.origin += self.rail.offset();
         Some(bounds)
     }
 
@@ -427,13 +431,16 @@ impl Dock {
             return;
         }
         let hit = self.slot(0).and_then(|first| {
-            let index = slot_index(f32::from(position.x - first.left()), self.store.read(cx).dock.len())?;
+            let vertical = super::stage::layout(&self.store, window, cx).dock_edge.vertical();
+            let offset = if vertical { position.y - first.top() } else { position.x - first.left() };
+            let index = slot_index(f32::from(offset), self.store.read(cx).dock.len())?;
             let slot = self.slot(index)?;
             if !slot.contains(&position) {
                 return None;
             }
             let app = self.store.read(cx).dock.get(index)?;
-            Some((index, app.id(), f32::from(position.x - first.center().x)))
+            let delta = if vertical { position.y - first.center().y } else { position.x - first.center().x };
+            Some((index, app.id(), f32::from(delta)))
         });
         let Some((index, id, x)) = hit else {
             self.leave_unless_picking(window, cx);
@@ -443,15 +450,24 @@ impl Dock {
             if self.hover.is_none() {
                 self.motion.enabled = win32::animations_enabled();
             }
+            let morph = self.hover.is_some()
+                && self
+                    .preview
+                    .as_ref()
+                    .is_some_and(|p| p.motion.visible && p.cards.iter().any(|c| c.source.is_some()))
+                && self.store.read(cx).dock.get(index).is_some_and(|app| !app.windows.is_empty());
             let returning = self.preview.as_mut().is_some_and(|preview| {
                 let same_icon = preview.id == id;
-                preview.motion.retarget(same_icon, self.motion.enabled, Instant::now());
+                preview.motion.retarget(same_icon || morph, self.motion.enabled, Instant::now());
                 same_icon
             });
             self.hover = Some(Hover { id: id.to_owned(), index });
-            self.show_card = (!returning).then(|| {
+            if morph && !returning {
+                self.open_card(window, cx);
+            }
+            self.show_card = (!returning && !morph).then(|| {
                 cx.spawn_in(window, async move |dock, cx| {
-                    cx.background_executor().timer(PREVIEW_DELAY).await;
+                    cx.background_executor().timer(super::dock_preview::SETTLE).await;
                     let _ = dock.update_in(cx, |this, window, cx| this.open_card(window, cx));
                 })
             });
@@ -479,13 +495,15 @@ impl Dock {
         let Some(hover) = self.hover.as_ref() else { return };
         let store = self.store.read(cx);
         let Some(app) = store.dock.get(hover.index).filter(|app| app.id() == hover.id) else { return };
+        let previous = self.preview.take().filter(|p| p.motion.visible);
         let mut preview = Preview {
+            bounds: previous.as_ref().and_then(|p| p.bounds),
             id: hover.id.clone(),
             anchor: slot,
             cards: Vec::new(),
             icon: None,
             more: 0,
-            motion: PreviewMotion::new(self.motion.enabled, Instant::now()),
+            motion: previous.map_or_else(|| PreviewMotion::new(self.motion.enabled, Instant::now()), |p| p.motion),
         };
         preview.sync_cards(app, store, window);
         self.preview = Some(preview);
@@ -520,7 +538,14 @@ impl Dock {
         let total = width * count as f32 + gap * (count - 1) as f32;
         let left = (slot.center().x - total / 2.).clamp(px(8.), (viewport.width - total - px(8.)).max(px(8.)));
         let bottom = slot.top() - px(23. - 8. * (1. - reveal));
-        let media_height = px(if count == 1 { 150. } else { 104. });
+        let now = Instant::now();
+        let target = [f32::from(left), f32::from(slot.top()), f32::from(total), if count == 1 { 150. } else { 104. }];
+        let bounds = preview.bounds.get_or_insert_with(|| glide::RectSpring::at(target, now));
+        bounds.retarget(target, glide::SNAPPY_SPRING, self.motion.enabled, now);
+        let ([x, _, span, height], morphing) = bounds.sample(now);
+        let left = px(x);
+        let width = ((px(span) - gap * (count - 1) as f32) / count as f32).max(px(14.));
+        let media_height = px(height);
         let mut retry = false;
         let cards = preview
             .cards
@@ -671,7 +696,7 @@ impl Dock {
                 )
             })
             .child(div().flex().gap(gap).children(cards));
-        if retry {
+        if retry || morphing {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
         }
         Some(
@@ -688,41 +713,32 @@ fn slot_index(x: f32, count: usize) -> Option<usize> {
 /// A quiet tint at the launcher end fades into the island's glass. The
 /// contrast palette disables the tint and preserves the system surface.
 fn dock_fill(t: &helios_theme::Theme) -> gpui::Background {
-    let base = crate::theme::plane(t, hsla(t.color.glass_base), 0.64);
+    let base = crate::theme::plane(t, hsla(t.color.glass_base), crate::theme::CHROME_ALPHA);
     let tint = (t.color.catchlight.alpha() * 0.65).min(0.13);
     linear_gradient(115., linear_color_stop(mix(base, hsla(t.color.accent), tint), 0.), linear_color_stop(base, 0.85))
 }
 
 // Shape encodes window count independently of focus colour.
-fn mark_widths(count: usize, focused: bool, light: f32) -> (usize, f32) {
-    (
-        count.min(1),
-        if count < 2 {
-            4.
-        } else if focused {
-            12.
-        } else {
-            10. + light
-        },
-    )
+fn mark_width(count: usize, focused: bool, light: f32) -> Option<f32> {
+    match count {
+        0 => None,
+        1 => Some(4.),
+        _ if focused => Some(12.),
+        _ => Some(10. + light.clamp(0., 1.)),
+    }
 }
 
 fn running_mark(t: &helios_theme::Theme, count: usize, focused: bool, light: f32) -> Option<gpui::Div> {
-    let (marks, first) = mark_widths(count, focused, light);
-    if marks == 0 {
-        return None;
-    }
-    let width = first + (marks - 1) as f32 * 7.;
+    let width = mark_width(count, focused, light)?;
     let color = hsla(if focused { t.color.accent_bright } else { t.color.text_body });
-    Some(
-        div().absolute().bottom(px(2.)).left(px((SLOT - width) / 2.)).flex().gap(px(3.)).children(
-            (0..marks).map(|i| div().w(px(if i == 0 { first } else { 4. })).h(px(4.)).rounded_full().bg(color)),
-        ),
-    )
+    Some(div().absolute().bottom(px(2.)).left(px((SLOT - width) / 2.)).w(px(width)).h(px(4.)).rounded_full().bg(color))
 }
 
-fn divider(t: &helios_theme::Theme) -> impl IntoElement {
-    div().flex_none().mx(px(6.)).w(px(1.)).h(px(20.)).bg(hsla(t.color.divider))
+fn divider(t: &helios_theme::Theme, vertical: bool) -> impl IntoElement {
+    div()
+        .flex_none()
+        .map(|d| if vertical { d.my(px(6.)).h(px(1.)).w(px(20.)) } else { d.mx(px(6.)).w(px(1.)).h(px(20.)) })
+        .bg(hsla(t.color.divider))
 }
 
 /// PixelPerch's dock radius (`DOCK_RADIUS` in its `taskbar/bar.rs`).
@@ -741,21 +757,20 @@ impl Dock {
     /// still moving; `None` without workspaces.
     fn desktops(
         &mut self,
+        edge: crate::stage::Edge,
         t: &helios_theme::Theme,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<(gpui::Stateful<gpui::Div>, bool)> {
+        let vertical = edge.vertical();
+        self.workspace_label = None;
         let (choices, active) = {
             let store = self.store.read(cx);
             if store.workspaces.is_empty() {
                 self.marker_at = None;
                 return None;
             }
-            let mut choices: Vec<(Option<String>, String)> = vec![(
-                None,
-                if store.workspaces.first().is_some_and(|w| w.id == "desktop:Research") { "Work" } else { "Desktop" }
-                    .to_string(),
-            )];
+            let mut choices: Vec<(Option<String>, String)> = vec![(None, "Work".to_string())];
             choices.extend(store.workspaces.iter().map(|w| (Some(w.id.clone()), w.name.clone())));
             (choices, store.workspace_index(store.active_workspace().map(|w| w.id.as_str())))
         };
@@ -769,12 +784,15 @@ impl Dock {
         let now = Instant::now();
         match self.marker_at {
             Some(at) if at == active => {}
-            Some(_) => self.marker.retarget(marker_x(active), glide::WORKSPACE, win32::animations_enabled(), now),
+            Some(_) => self.marker.spring_to(marker_x(active), glide::WORKSPACE, win32::animations_enabled(), now),
             None => self.marker = Glide::at(marker_x(active), now),
+        }
+        if vertical && self.marker_at != Some(active) {
+            self.workspace_scroll.scroll_to_item(active);
         }
         self.marker_at = Some(active);
         let (x, moving) = self.marker.sample(now);
-        let width = MARKER - (x - marker_x(active)).abs().min(MARKER - 6.);
+        let width = marker_width(x, active);
 
         let focused = self.desktop_focus.iter().position(|focus| focus.is_focused(window));
         let named = self.peek.or(focused).filter(|&index| index < count).unwrap_or(active);
@@ -799,8 +817,9 @@ impl Dock {
                 .aria_size_of_set(count)
                 .track_focus(&self.desktop_focus[index])
                 // A 24 × 32 target around a 6 px mark: easy to hit, quiet to look at.
-                .h(px(32.))
-                .w(px(DESKTOP_SLOT))
+                .h(px(if vertical { DESKTOP_SLOT } else { 32. }))
+                .w(px(if vertical { 32. } else { DESKTOP_SLOT }))
+                .flex_none()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -827,6 +846,7 @@ impl Dock {
         });
         let row = div()
             .id("desktops")
+            .flex_none()
             .role(Role::RadioGroup)
             .aria_label("Desktops")
             .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
@@ -848,30 +868,68 @@ impl Dock {
                     .relative()
                     .flex()
                     .items_center()
+                    .id("desktop-targets")
+                    .when(vertical, |d| {
+                        d.flex_col()
+                            .max_h(window.viewport_size().height * 0.25)
+                            .overflow_y_scroll()
+                            .track_scroll(&self.workspace_scroll)
+                    })
                     .children(dots)
                     // The capsule over the selected dot: shape and width mark it, not only the accent.
                     .child(
                         div()
                             .absolute()
-                            .top(px(13.))
-                            .left(px(x + (MARKER - width) / 2.))
-                            .w(px(width))
-                            .h(px(6.))
+                            .map(|d| {
+                                let offset = px(x + (MARKER - width) / 2.);
+                                if vertical {
+                                    d.left(px(13.)).top(offset).h(px(width)).w(px(6.))
+                                } else {
+                                    d.top(px(13.)).left(offset).w(px(width)).h(px(6.))
+                                }
+                            })
                             .rounded_full()
                             .bg(accent_bright),
                     ),
             )
-            .child(
-                div()
-                    .w(px(DESKTOP_NAME))
-                    .flex_none()
-                    .pl(px(6.))
-                    .truncate()
-                    .text_size(px(t.type_scale.label))
-                    .font_weight(if named == active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                    .text_color(if named == active { hsla(t.color.text_body) } else { idle })
-                    .child(label),
-            );
+            .when(vertical && (focused.is_some() || self.peek.is_some()), |d| {
+                let Some(mut slot) = self.workspace_scroll.bounds_for_item(named) else { return d };
+                slot.origin += self.workspace_scroll.offset();
+                let label_bounds = self.workspace_label.insert(ScrollHandle::new());
+                let right = edge == crate::stage::Edge::Right;
+                let (anchor, left) = if right {
+                    (gpui::Anchor::TopRight, slot.left() - px(14.))
+                } else {
+                    (gpui::Anchor::TopLeft, slot.right() + px(14.))
+                };
+                d.child(deferred(
+                    anchored().anchor(anchor).position(point(left, slot.top())).child(
+                        div()
+                            .id("workspace-label")
+                            .track_scroll(label_bounds)
+                            .px(px(8.))
+                            .py(px(4.))
+                            .rounded(px(t.metrics.control_radius))
+                            .bg(hsla(t.color.surface_matte).alpha(1.))
+                            .text_color(hsla(t.color.text_primary))
+                            .text_size(px(t.type_scale.label))
+                            .child(label.clone()),
+                    ),
+                ))
+            })
+            .when(!vertical, |d| {
+                d.child(
+                    div()
+                        .w(px(DESKTOP_NAME))
+                        .flex_none()
+                        .pl(px(6.))
+                        .truncate()
+                        .text_size(px(t.type_scale.label))
+                        .font_weight(if named == active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                        .text_color(if named == active { hsla(t.color.text_body) } else { idle })
+                        .child(label),
+                )
+            });
         Some((row, moving))
     }
 }
@@ -881,7 +939,27 @@ impl Render for Dock {
         if self.hover.is_some() && !window.is_window_hovered() {
             self.leave_hover(cx);
         }
+        let layout = super::stage::layout(&self.store, window, cx);
+        let edge = layout.dock_edge;
+        let vertical = edge.vertical();
+        let bottom = edge == crate::stage::Edge::Bottom;
+        let flush = layout.dock == crate::stage::Dock::Flush;
+        let plank = layout.dock != crate::stage::Dock::Islands;
         let now = Instant::now();
+        if !win32::animations_enabled() {
+            self.motion.enabled = false;
+            self.motion.position.settle(now);
+            self.motion.lift = Glide::at(0., now);
+            self.hop = None;
+            self.marker.settle(now);
+            if let Some(p) = &mut self.preview {
+                p.motion.opacity.settle(now);
+            }
+        }
+        let (hop, hopping) = self.hop.as_ref().map_or((0., false), |(_, g)| g.sample(now));
+        if !hopping {
+            self.hop = None;
+        }
         let (wave, animating) = self.motion.sample(now);
         let zoom = self.motion.enabled && cx.global::<ThemeGlobal>().dock.zoom;
         let (reveal, preview_animating) =
@@ -935,7 +1013,7 @@ impl Render for Dock {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(13.))
+            .rounded_full()
             .border_1()
             .border_color(if drawer_open { accent_bright } else { hsla(t.color.hairline_hover) })
             .bg(linear_gradient(
@@ -953,9 +1031,9 @@ impl Render for Dock {
             .child(icon(glyph::LOGO, 23., if drawer_open { accent_bright } else { rest_mark }));
 
         let (desktops, marker_moving) =
-            self.desktops(&t, window, cx).map_or((None, false), |(row, moving)| (Some(row), moving));
+            self.desktops(edge, &t, window, cx).map_or((None, false), |(row, moving)| (Some(row), moving));
         // Frames only while something moves: the magnification, the preview card or the desktop capsule.
-        if animating || preview_animating || marker_moving {
+        if hopping || animating || preview_animating || marker_moving {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
         }
 
@@ -981,7 +1059,8 @@ impl Render for Dock {
                 let light = if !zoom { if hovered { 1. } else { 0. } } else { amount };
                 // The light follows the pointer more tightly than the artwork.
                 let intensity = light * light;
-                let lift = 5. * amount;
+                let lift =
+                    5. * amount + if self.hop.as_ref().is_some_and(|(key, _)| key == &target) { hop } else { 0. };
                 let well = (entry.focused || intensity > 0.01).then(|| {
                     let strength = if entry.focused { 0.14 } else { 0. };
                     let fill = tint.opacity(strength + intensity * 0.16);
@@ -1055,7 +1134,7 @@ impl Render for Dock {
                     .active(move |s| s.bg(tint.opacity(0.21)))
                     .relative()
                     .w(px(SLOT))
-                    .h(px(48.))
+                    .h(px(if vertical { SLOT } else { 48. }))
                     .flex_none()
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
@@ -1067,7 +1146,7 @@ impl Render for Dock {
                                 .get(index)
                                 .is_some_and(|app| app.id() == activate.as_ref() && app.windows.len() > 1)
                         {
-                            if event.is_keyboard() {
+                            if !bottom || event.is_keyboard() {
                                 this.open_menu(activate.clone(), slot.origin, window, cx);
                                 return;
                             }
@@ -1078,6 +1157,17 @@ impl Render for Dock {
                         }
                         this.dismiss(cx);
                         this.store.update(cx, |s, cx| s.activate_dock(activate.as_ref(), cx));
+                        if win32::animations_enabled() {
+                            let now = Instant::now();
+                            let mut hop = this
+                                .hop
+                                .take()
+                                .filter(|(k, _)| k == activate.as_ref())
+                                .map_or_else(|| Glide::at(0., now), |(_, g)| g);
+                            hop.retarget_with_velocity(0., hop.velocity(now) + 960., glide::TACTILE_PRESS, true, now);
+                            this.hop = Some((activate.to_string(), hop));
+                            cx.notify();
+                        }
                     }))
                     .on_mouse_down(
                         MouseButton::Right,
@@ -1168,19 +1258,15 @@ impl Render for Dock {
                 items.extend(entry.windows.iter().map(|task| {
                     let window = task.clone();
                     let title = if task.minimized { format!("{} (minimized)", task.title) } else { task.title.clone() };
-                    MenuItem::new(title, move |_, _| {
-                        win32::focus_task_window(&window);
+                    let store = self.store.clone();
+                    MenuItem::new(title, move |_, cx| {
+                        store.update(cx, |s, cx| s.focus_dock_window(Some(&window), cx));
                     })
                 }));
-            } else if !entry.windows.is_empty() {
-                let id = entry.id().to_owned();
+            } else if let Some(window) = entry.windows.first().cloned() {
                 let store = self.store.clone();
                 items.push(MenuItem::new("Bring to front", move |_, cx| {
-                    if let Some(window) =
-                        store.read(cx).dock.iter().find(|app| app.id() == id).and_then(|app| app.windows.first())
-                    {
-                        win32::focus_task_window(window);
-                    }
+                    store.update(cx, |s, cx| s.focus_dock_window(Some(&window), cx));
                 }));
             }
             if !entry.windows.is_empty() {
@@ -1214,12 +1300,17 @@ impl Render for Dock {
             .role(Role::Toolbar)
             .aria_label("Dock")
             // The scroll surface has room for the lifted artwork above the shelf.
-            .h(px(t.metrics.dock_height + 24.))
-            .mt(px(-24.))
-            .pt(px(24.))
-            .min_w_0()
-            .overflow_x_scroll()
-            .overflow_y_hidden()
+            .map(|d| {
+                if vertical {
+                    d.flex_col().min_h_0().w(px(t.metrics.dock_height)).overflow_y_scroll().overflow_x_hidden()
+                } else {
+                    d.h(px(t.metrics.dock_height + if bottom { 24. } else { 0. }))
+                        .when(bottom, |d| d.mt(px(-24.)).pt(px(24.)))
+                        .min_w_0()
+                        .overflow_x_scroll()
+                        .overflow_y_hidden()
+                }
+            })
             .flex()
             .items_center()
             .on_hover(cx.listener(|this, hovered, window, cx| {
@@ -1227,8 +1318,8 @@ impl Render for Dock {
                     this.leave_unless_picking(window, cx);
                 }
             }))
-            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, window, cx| {
-                if event.pressed_button.is_none() {
+            .on_mouse_move(cx.listener(move |this, event: &gpui::MouseMoveEvent, window, cx| {
+                if bottom && event.pressed_button.is_none() {
                     this.pointer_moved(event.position, window, cx);
                 } else {
                     this.leave_hover(cx);
@@ -1239,18 +1330,35 @@ impl Render for Dock {
             .children(apps);
         let card = self.render_card(window, &t, reveal, cx);
         // The anchored shape touches the bottom edge and rounds only the top corners.
-        let anchored = cx.global::<ThemeGlobal>().dock.anchored;
-        let radius = if anchored { PERCH_DOCK_RADIUS } else { dock_radius(&t) };
-        div()
+        let anchored = bottom && (plank || cx.global::<ThemeGlobal>().dock.anchored);
+        let radius = if flush {
+            0.
+        } else if anchored {
+            PERCH_DOCK_RADIUS
+        } else {
+            dock_radius(&t)
+        };
+        let slab = div()
             .id("dock-slab")
             .track_scroll(&self.slab_bounds)
             .relative()
             .flex()
             .items_center()
-            .max_w((window.viewport_size().width - px(24.)).max(px(0.)))
-            .h(px(t.metrics.dock_height))
-            .pl(px(8.))
-            .pr(px(10.))
+            .map(|d| {
+                if vertical {
+                    d.flex_col()
+                        .max_h_full()
+                        .w(px(t.metrics.dock_height))
+                        .py(px(8.))
+                        .when(flush, |d| d.h_full().justify_center())
+                } else {
+                    d.max_w_full()
+                        .h(px(t.metrics.dock_height))
+                        .pl(px(8.))
+                        .pr(px(10.))
+                        .when(flush, |d| d.w_full().justify_center())
+                }
+            })
             .gap(px(2.))
             // A single glass surface for the launcher, apps and desktops.
             .bg(dock_fill(&t))
@@ -1267,10 +1375,10 @@ impl Render for Dock {
             .child(crate::theme::left_reflex(&t, radius))
             .child(launcher)
             .children(desktops)
-            .child(divider(&t))
+            .child(divider(&t, vertical))
             .when(!entries.is_empty(), |this| this.child(rail))
-            .children(empty)
-            .child(divider(&t))
+            .when(!vertical, |d| d.children(empty))
+            .child(divider(&t, vertical))
             .child(super::widgets::icon_button(&t, "dock-controls", glyph::CONTROLS, "Controls", {
                 let store = self.store.clone();
                 move |_, cx| {
@@ -1287,7 +1395,10 @@ impl Render for Dock {
                 move |_, cx| store.update(cx, |s, cx| s.open_settings(None, cx))
             }))
             .children(menu)
-            .children(card)
+            .children(card);
+        // Keep the cached strip at a definite size. The slab still measures
+        // its icons and owns the original hit bounds inside that strip.
+        div().size_full().flex().justify_center().when(vertical, |d| d.flex_col()).child(slab)
     }
 }
 
@@ -1367,12 +1478,22 @@ mod tests {
     }
 
     #[test]
+    fn marker_expands_inside_fixed_workspace_slots() {
+        for i in 1..9 {
+            assert_eq!(marker_x(i) - marker_x(i - 1), DESKTOP_SLOT);
+            assert_eq!(marker_width(marker_x(i - 1), i), 6.);
+            assert_eq!(marker_width(marker_x(i), i), MARKER);
+        }
+    }
+
+    #[test]
     fn marks_remain_distinct_and_fit_inside_the_icon() {
-        for count in [0, 1, 2, 3, 10] {
-            let (marks, width) = mark_widths(count, true, 1.);
-            assert_eq!(marks, count.min(1));
-            assert!(width + 7. * marks.saturating_sub(1) as f32 <= ICON);
-            assert_eq!(width, if count < 2 { 4. } else { 12. });
+        assert_eq!(mark_width(0, true, 1.), None);
+        assert_eq!(mark_width(1, true, 1.), Some(4.));
+        for count in [2, 3, 10] {
+            assert_eq!(mark_width(count, false, 0.), Some(10.));
+            assert_eq!(mark_width(count, false, 1.), Some(11.));
+            assert_eq!(mark_width(count, true, 1.), Some(12.));
         }
     }
 

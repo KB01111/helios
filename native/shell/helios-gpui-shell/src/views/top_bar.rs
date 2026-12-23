@@ -19,7 +19,7 @@ use super::tray::TrayIsland;
 use super::widgets::{MenuItem, MenuState, render_menu, tab_key, tooltip};
 use super::{now_minute, until_next_minute};
 use crate::clock::{self, Minute};
-use crate::glide::Glide;
+use crate::glide::{RectSpring, SNAPPY_SPRING};
 use crate::pixelperch;
 use crate::quick::{self, Battery};
 use crate::store::{Store, StoreEvent};
@@ -29,7 +29,10 @@ use crate::win32;
 
 const SEGMENT_WIDTH: f32 = 68.;
 /// The mode indicator's slide, inside the 120–220 ms desktop range.
-const SLIDE: Duration = Duration::from_millis(180);
+fn pill(index: usize) -> [f32; 4] {
+    let width = [44., 38., 52.][index];
+    [(index as f32 + 0.5) * SEGMENT_WIDTH - width / 2., 0., width, 3.]
+}
 const MODES: [(ShellMode, &str); 3] =
     [(ShellMode::Work, "Work"), (ShellMode::Play, "Play"), (ShellMode::Games, "Games")];
 
@@ -69,7 +72,7 @@ fn volume_status(change: quick::VolumeChange) -> (u8, bool) {
     ((change.volume.clamp(0., 1.) * 100.).round() as u8, change.muted)
 }
 
-fn index_of(mode: ShellMode) -> usize {
+pub(super) fn index_of(mode: ShellMode) -> usize {
     MODES.iter().position(|(m, _)| *m == mode).unwrap_or(0)
 }
 
@@ -81,7 +84,7 @@ enum BarMenu {
 }
 
 pub struct TopBar {
-    desktop: gpui::AnyWindowHandle,
+    main_window: gpui::AnyWindowHandle,
     store: Entity<Store>,
     telemetry: Entity<Telemetry>,
     control_center: Entity<ControlCenter>,
@@ -91,8 +94,7 @@ pub struct TopBar {
     control_center_trigger: FocusHandle,
     /// One per mode tab. Only the selected tab is a Tab stop; the arrow keys move between them.
     mode_focus: [FocusHandle; 3],
-    /// Position in segments so a reversal starts at the currently painted position.
-    indicator: Glide,
+    indicator: Entity<ModeMarker>,
     now: Minute,
     date: SharedString,
     twenty_four_hour: bool,
@@ -105,6 +107,7 @@ pub struct TopBar {
     menu_origin: isize,
     /// When a bar menu last closed: a click on its trigger that closed it as an outside click must not reopen it.
     menu_closed: Option<(Instant, BarMenu)>,
+    island_clock: bool,
     _tick: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -113,13 +116,67 @@ fn foreground() -> isize {
     crate::switcher::last_external_window().unwrap_or_default()
 }
 
+/// Moving the underline should not rebuild the clock, tray, plugins or tab targets.
+struct ModeMarker {
+    store: Entity<Store>,
+    indicator: RectSpring,
+    _subscriptions: Vec<Subscription>,
+}
+impl ModeMarker {
+    fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
+        let index = index_of(store.read(cx).state.mode);
+        let subscriptions = vec![
+            cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
+            cx.observe_global::<pixelperch::PerchGlobal>(|_, cx| cx.notify()),
+            cx.subscribe(&store, |this, store, event, cx| {
+                if matches!(event, StoreEvent::Mode | StoreEvent::Widgets) {
+                    let target = pill(index_of(store.read(cx).state.mode));
+                    this.indicator.retarget(target, SNAPPY_SPRING, win32::animations_enabled(), Instant::now());
+                    cx.notify();
+                }
+            }),
+        ];
+        Self { store, indicator: RectSpring::at(pill(index), Instant::now()), _subscriptions: subscriptions }
+    }
+}
+impl Render for ModeMarker {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = floating_theme(cx);
+        let to = index_of(self.store.read(cx).state.mode);
+        let now = Instant::now();
+        let animate = win32::animations_enabled();
+        self.indicator.retarget(pill(to), SNAPPY_SPRING, animate, now);
+        let ([x, _, width, height], moving) = self.indicator.sample(now);
+        if moving {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
+        let monochrome = super::stage::layout(&self.store, window, cx).bar == crate::stage::Bar::Sumi;
+        let indicator = div()
+            .bg(hsla(if monochrome { t.color.text_primary } else { t.color.accent_bright }))
+            .rounded_full()
+            .absolute()
+            .bottom_0()
+            .h(px(height))
+            .w(px(width))
+            .left(px(x));
+        div().relative().size_full().child(indicator)
+    }
+}
+
 impl TopBar {
-    pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let from_index = index_of(store.read(cx).state.mode);
+    pub fn new(
+        store: Entity<Store>,
+        main_window: gpui::AnyWindowHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let indicator = cx.new(|cx| ModeMarker::new(store.clone(), cx));
         let control_center_trigger = cx.focus_handle().tab_stop(true);
-        let control_center = cx.new(|cx| ControlCenter::new(store.clone(), control_center_trigger.clone(), window, cx));
         let desktop = window.window_handle();
-        let bell = cx.new(|cx| NotificationBell::new(store.clone(), cx));
+        let is_main_host = desktop.window_id() == main_window.window_id();
+        let control_center =
+            cx.new(|cx| ControlCenter::new(store.clone(), control_center_trigger.clone(), main_window, window, cx));
+        let bell = cx.new(|cx| NotificationBell::new(store.clone(), is_main_host, cx));
         let plugins = cx.new(|cx| PluginSurface::bar(store.clone(), cx));
         let subscriptions = vec![
             super::bar_popup::watch(desktop, cx),
@@ -127,11 +184,10 @@ impl TopBar {
             plugins.update(cx, |_, cx| super::bar_popup::watch(desktop, cx)),
             control_center.update(cx, |_, cx| super::bar_popup::watch(desktop, cx)),
             cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
+            cx.observe_global::<pixelperch::PerchGlobal>(|_, cx| cx.notify()),
             cx.observe(&control_center, |_, _, cx| cx.notify()),
             cx.subscribe(&store, |this, store, event, cx| match event {
                 StoreEvent::Mode => {
-                    let target = index_of(store.read(cx).state.mode) as f32;
-                    this.indicator.retarget(target, SLIDE, win32::animations_enabled(), Instant::now());
                     cx.notify();
                 }
                 StoreEvent::Drawer | StoreEvent::Palette | StoreEvent::ResetView if this.menu.take().is_some() => {
@@ -152,11 +208,10 @@ impl TopBar {
                         cx.notify();
                     }
                 }
-                StoreEvent::Windowed | StoreEvent::Telemetry | StoreEvent::Hub => cx.notify(),
+                StoreEvent::Widgets | StoreEvent::Windowed | StoreEvent::Telemetry | StoreEvent::Hub => cx.notify(),
                 StoreEvent::Takeover
                 | StoreEvent::Workspace
                 | StoreEvent::WorkspaceAvailability
-                | StoreEvent::Widgets
                 | StoreEvent::WidgetVisibility
                 | StoreEvent::ShortcutVisibility
                     if this.menu.is_some() =>
@@ -185,9 +240,12 @@ impl TopBar {
                         || battery != this.battery
                         || twenty_four_hour != this.twenty_four_hour
                     {
+                        let visible = !this.island_clock || this.battery != battery;
                         (this.now, this.date, this.battery, this.twenty_four_hour) =
                             (now, date, battery, twenty_four_hour);
-                        cx.notify();
+                        if visible {
+                            cx.notify();
+                        }
                     }
                 });
                 if updated.is_err() {
@@ -196,7 +254,7 @@ impl TopBar {
             }
         });
         Self {
-            desktop,
+            main_window,
             telemetry: cx.new(|cx| Telemetry::new(store.clone(), window, cx)),
             control_center,
             tray: cx.new(|cx| TrayIsland::new(store.clone(), cx)),
@@ -208,7 +266,7 @@ impl TopBar {
             window_snapshot: Vec::new(),
             mode_focus: std::array::from_fn(|_| cx.focus_handle()),
             store,
-            indicator: Glide::at(from_index as f32, Instant::now()),
+            indicator,
             now: now_minute(),
             date: win32::localized_date().into(),
             twenty_four_hour: win32::uses_24_hour_clock(),
@@ -216,12 +274,19 @@ impl TopBar {
             menu: None,
             menu_origin: 0,
             menu_closed: None,
+            island_clock: false,
             _tick: tick,
             _subscriptions: subscriptions,
         }
     }
 
-    fn toggle_menu(&mut self, kind: BarMenu, from_mouse: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_menu(
+        &mut self,
+        kind: BarMenu,
+        keyboard_bounds: Option<gpui::Bounds<gpui::Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let now = Instant::now();
         if let Some((_, open_kind)) = self.menu.take() {
             self.window_snapshot.clear();
@@ -231,7 +296,7 @@ impl TopBar {
                 cx.notify();
                 return;
             }
-        } else if !should_open_bar_menu(self.menu_closed, kind, now, from_mouse) {
+        } else if !should_open_bar_menu(self.menu_closed, kind, now, keyboard_bounds.is_none()) {
             return;
         }
         let t = floating_theme(cx);
@@ -239,30 +304,35 @@ impl TopBar {
             self.store.update(cx, |store, cx| store.refresh_windows_now(cx));
             self.window_snapshot = self.store.read(cx).windows().to_vec();
         }
-        let at = bar_menu_anchor(kind, &t.metrics, window.viewport_size().width);
+        use crate::stage::Edge;
+        let edge = super::stage::layout(&self.store, window, cx).bar_edge;
+        let viewport = window.viewport_size();
         // Remember the app before the popup itself becomes foreground.
         self.menu_origin = foreground();
-        self.menu = Some((MenuState::popup(at, cx), kind));
+        let menu = match (edge, keyboard_bounds) {
+            (Edge::Left, Some(bounds)) => MenuState::popup(bounds.top_right(), cx),
+            (Edge::Right, Some(bounds)) => MenuState::popup(bounds.origin, cx).left_of_anchor(),
+            (Edge::Left | Edge::Right, None) => MenuState::popup(window.mouse_position(), cx),
+            (Edge::Top | Edge::Bottom, _) => {
+                let mut at = bar_menu_anchor(kind, &t.metrics, viewport.width);
+                if edge == Edge::Bottom {
+                    at.y = viewport.height - at.y;
+                    MenuState::popup(at, cx).above()
+                } else {
+                    MenuState::popup(at, cx)
+                }
+            }
+        };
+        self.menu = Some((menu, kind));
         cx.notify();
     }
 
-    fn modes(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn modes(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = floating_theme(cx);
         let mode = self.store.read(cx).state.mode;
         let to = index_of(mode);
-        let (position, moving) = self.indicator.sample(Instant::now());
-        if moving {
-            cx.on_next_frame(window, |_, _, cx| cx.notify());
-        }
-        let indicator = div()
-            .bg(hsla(t.color.accent_bright))
-            .rounded(px(1.))
-            .ml(px((SEGMENT_WIDTH - 22.) / 2.))
-            .absolute()
-            .bottom_0()
-            .h(px(2.))
-            .w(px(22.))
-            .left(px(position * SEGMENT_WIDTH));
+        let animate = win32::animations_enabled();
+        let indicator = div().absolute().inset_0().child(AnyView::from(self.indicator.clone()).cached(super::full()));
         let focus_ring = hsla(t.color.accent_bright);
         let segments = MODES.iter().enumerate().map(|(index, (segment_mode, label))| {
             let active = index == to;
@@ -272,6 +342,7 @@ impl TopBar {
                 .role(Role::Tab)
                 .aria_label(format!("{label} mode"))
                 .aria_selected(active)
+                .when(animate, |s| s.active(|s| s.text_size(px(t.type_scale.body * 0.96))))
                 .track_focus(&self.mode_focus[index])
                 .tab_index(0)
                 .tab_stop(active)
@@ -318,6 +389,7 @@ impl TopBar {
         let t = floating_theme(cx);
         div()
             .id("bar-clock")
+            .font_features(crate::theme::tabular())
             .role(Role::Button)
             .aria_label(format!("{}, {}", clock::format_clock(self.now, self.twenty_four_hour), self.date))
             .aria_description("Date and time settings")
@@ -453,12 +525,12 @@ impl TopBar {
                 MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
                     window.prevent_default();
-                    this.toggle_menu(kind, true, window, cx);
+                    this.toggle_menu(kind, None, window, cx);
                 }),
             )
             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                if matches!(event, gpui::ClickEvent::Keyboard(_)) {
-                    this.toggle_menu(kind, false, window, cx);
+                if let gpui::ClickEvent::Keyboard(event) = event {
+                    this.toggle_menu(kind, Some(event.bounds), window, cx);
                 }
             }))
     }
@@ -477,10 +549,11 @@ impl TopBar {
                 let dock_zoom = store.clone();
                 let dock = cx.global::<ThemeGlobal>().dock;
                 let settings = store.clone();
-                let desktop = self.desktop;
+                let main_window = self.main_window;
                 let window_mode = store.clone();
                 let readout = store.clone();
                 let home = store.clone();
+                let overview = store.clone();
                 let quick = store.clone();
                 let back = store.clone();
                 let quick_shortcut = {
@@ -493,6 +566,9 @@ impl TopBar {
                     None => "Quick Access".to_string(),
                 };
                 let mut items = vec![
+                    MenuItem::new("Window overview", move |_, cx| {
+                        overview.update(cx, |store, cx| store.summon_overview(origin, cx))
+                    }),
                     MenuItem::new(quick_label, move |_, cx| quick.update(cx, |store, cx| store.summon(origin, cx))),
                     MenuItem::new("Helios Settings…", move |_, cx| {
                         settings.update(cx, |store, cx| store.open_settings(None, cx));
@@ -500,7 +576,7 @@ impl TopBar {
                     MenuItem::new("Home", move |_, cx| home.update(cx, |store, cx| store.reset_view(cx))),
                 ];
                 let state = &store.read(cx).state;
-                if state.mode == ShellMode::Work && store.read(cx).active_workspace().is_none() {
+                if state.mode == ShellMode::Work {
                     let shortcuts = store.clone();
                     items.push(MenuItem::new(
                         if state.hide_work_shortcuts { "Show desktop shortcuts" } else { "Hide desktop shortcuts" },
@@ -543,7 +619,7 @@ impl TopBar {
                     MenuItem::new(if collapsed { "Show widgets" } else { "Hide widgets" }, move |_, cx| {
                         widgets.update(cx, |store, cx| store.collapse_widgets(!collapsed, cx));
                     }),
-                    MenuItem::new(if editing { "Done editing widgets" } else { "Edit widgets" }, move |_, cx| {
+                    MenuItem::new(if editing { "Cancel editing" } else { "Edit Desktop" }, move |_, cx| {
                         edit.update(cx, |store, cx| {
                             if !editing && let Some(hwnd) = store.hwnd {
                                 win32::bring_forward(hwnd);
@@ -589,7 +665,7 @@ impl TopBar {
                     MenuItem::new(
                         if windowed { "Fill the screen (F11)" } else { "Show in a window (F11)" },
                         move |_, cx| {
-                            let _ = desktop.update(cx, |_, window, cx| {
+                            let _ = main_window.update(cx, |_, window, cx| {
                                 window_mode.update(cx, |store, cx| store.toggle_windowed(window, cx))
                             });
                         },
@@ -675,19 +751,102 @@ impl TopBar {
 impl Render for TopBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = floating_theme(cx);
+        use crate::stage::{Bar, Edge};
+        let layout = super::stage::layout(&self.store, window, cx);
+        let style = layout.bar;
+        let glass = crate::theme::plane(&t, hsla(t.color.glass_base), crate::theme::CHROME_ALPHA);
+        let rail = if style == Bar::Sumi { hsla(t.color.surface_matte).alpha(1.) } else { glass };
+        let pill = || {
+            div()
+                .flex()
+                .items_center()
+                .rounded(px(18.))
+                .px(px(8.))
+                .bg(glass)
+                .shadow(crate::theme::glass_shadow(&t))
+                .border_1()
+                .border_color(hsla(t.color.catchlight))
+        };
+        self.island_clock = window.display(cx).map(|d| d.id()) == cx.primary_display().map(|d| d.id())
+            && pixelperch::active(cx).is_some();
+        let perch = layout.bar_edge == Edge::Top && self.island_clock;
+        if layout.bar_edge.vertical() {
+            let time = clock::format_clock(self.now, self.twenty_four_hour);
+            let clock = div()
+                .font_features(crate::theme::tabular())
+                .flex()
+                .flex_col()
+                .items_center()
+                .text_color(hsla(t.color.text_primary))
+                .children(time.split(':').map(|s| div().child(s.to_owned())));
+            let stack = div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(8.))
+                .py(px(8.))
+                .when(style != Bar::Sumi, |d| {
+                    d.bg(glass)
+                        .rounded(px(20.))
+                        .border_1()
+                        .border_color(hsla(t.color.catchlight))
+                        .shadow(crate::theme::glass_shadow(&t))
+                })
+                .when(style != Bar::Kairos, |d| {
+                    d.child(self.bar_button(&t, "helios-menu", "Helios", BarMenu::Helios, cx).child(icon(
+                        glyph::LOGO,
+                        19.,
+                        hsla(t.color.text_primary),
+                    )))
+                    .child(
+                        self.bar_button(&t, "bar-windows", "Open windows", BarMenu::Windows, cx).child(icon(
+                            glyph::TILING,
+                            16.,
+                            hsla(t.color.text_primary),
+                        )),
+                    )
+                })
+                .when(!self.island_clock, |d| d.child(clock))
+                .when(style != Bar::Kairos, |d| {
+                    d.child(self.bar_button(&t, "power", "Power", BarMenu::Power, cx).child(icon(
+                        glyph::POWER,
+                        17.,
+                        hsla(t.color.text_primary),
+                    )))
+                });
+            return div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(style == Bar::Sumi, |d| {
+                    d.bg(rail).border_1().border_color(hsla(t.color.catchlight)).shadow(crate::theme::glass_shadow(&t))
+                })
+                .child(stack)
+                .into_any_element();
+        }
+        if style == Bar::Kairos {
+            return div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(!self.island_clock, |d| d.child(pill().child(self.clock(cx).into_any_element())))
+                .into_any_element();
+        }
         let telemetry_visible = self.store.read(cx).state.telemetry_visible;
         let notice = self.store.read(cx).notice.clone();
         let helios = self.bar_button(&t, "helios-menu", "Helios", BarMenu::Helios, cx).child(icon(
             glyph::LOGO,
             19.,
-            hsla(t.color.accent_bright),
+            hsla(if style == Bar::Sumi { t.color.text_primary } else { t.color.accent_bright }),
         ));
         let power = self.bar_button(&t, "power", "Power", BarMenu::Power, cx).child(icon(
             glyph::POWER,
             17.,
             hsla(t.color.text_body),
         ));
-        let modes = self.modes(window, cx).into_any_element();
+        let modes = self.modes(cx).into_any_element();
         let status = self.status(cx).into_any_element();
         let divider = || div().flex_none().w(px(1.)).h(px(14.)).bg(hsla(t.color.hairline));
         let right = div()
@@ -738,7 +897,7 @@ impl Render for TopBar {
             .child(status)
             .child(divider())
             .child(power);
-        let look = pixelperch::active(cx);
+        let look = if perch { pixelperch::active(cx) } else { None };
         let center_width = look.as_ref().map_or(300., |look| pixelperch::island_room(&look.island));
         let wing = (f32::from(window.viewport_size().width) - center_width) / 2. - t.metrics.margin_x;
         let tools = bar_tools(wing, t.type_scale.label);
@@ -785,10 +944,10 @@ impl Render for TopBar {
             .when(tools.search, |s| s.child(search));
         // A live island owns the center. Otherwise group the clock with the
         // system controls on wide screens and give it its own slot on compact ones.
-        let clock_right = look.is_none() && wing >= 600. && !telemetry_visible;
+        let clock_right = style != Bar::Islands && !self.island_clock && wing >= 600. && !telemetry_visible;
         let center = match look {
             Some(look) => div().flex_none().w(px(pixelperch::island_room(&look.island))),
-            None if clock_right => div(),
+            None if clock_right || self.island_clock => div(),
             None => div().flex_none().child(self.clock(cx).into_any_element()),
         };
         let right = right.when(clock_right, |row| row.child(self.clock(cx).into_any_element()));
@@ -799,16 +958,20 @@ impl Render for TopBar {
             .size_full()
             .px(px(t.metrics.margin_x))
             .flex()
-            .bg(crate::theme::plane(&t, hsla(t.color.glass_base), 0.84))
-            .border_b_1()
-            .border_color(hsla(t.color.hairline))
+            .when(style != Bar::Islands, |d| d.bg(rail).border_b_1().shadow(crate::theme::glass_shadow(&t)))
+            .border_color(hsla(t.color.catchlight))
             .items_center()
-            .child(div().flex_1().min_w_0().flex().child(left))
-            .child(center)
+            .child(div().flex_1().min_w_0().flex().child(if style == Bar::Islands { pill().child(left) } else { left }))
+            .child(if style == Bar::Islands && !self.island_clock { pill().child(center) } else { center })
             // Both wings share the space beside the centre equally and may shrink, so the island stays centred; a
             // right wing that is too wide for its half clips (its far edge stays put) instead of pushing the centre
             // aside or running into it.
-            .child(div().flex_1().min_w_0().overflow_hidden().flex().justify_end().child(right))
+            .child(div().flex_1().min_w_0().overflow_hidden().flex().justify_end().child(if style == Bar::Islands {
+                pill().child(right)
+            } else {
+                right
+            }))
+            .into_any_element()
     }
 }
 
@@ -845,8 +1008,11 @@ impl super::bar_popup::Panel for TopBar {
             cx.notify();
         }
     }
-    fn body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn body(&mut self, progress: f32, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = floating_theme(cx);
+        if let Some((menu, _)) = &mut self.menu {
+            menu.progress = progress;
+        }
         let menu = self.menu.as_ref().map(|(menu, kind)| {
             let items = self.menu_items(*kind, cx);
             let entity = cx.entity().downgrade();

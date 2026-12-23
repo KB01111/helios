@@ -61,12 +61,13 @@ struct Sprite {
 struct Baked {
     key: Key,
     layers: [Arc<RenderImage>; 2],
+    blurred: Arc<RenderImage>,
     meteor: Option<Sprite>,
 }
 
 impl Baked {
     fn images(self) -> impl Iterator<Item = Arc<RenderImage>> {
-        self.layers.into_iter().chain(self.meteor.map(|sprite| sprite.image))
+        self.layers.into_iter().chain([self.blurred]).chain(self.meteor.map(|sprite| sprite.image))
     }
 }
 
@@ -86,7 +87,14 @@ fn bake(key: Key) -> Baked {
             (space::layers(w, h, key.density), Some(sprite))
         }
     };
-    Baked { key, layers: layers.map(|pixels| image(w, h, pixels)), meteor }
+    let layers = layers.map(|pixels| image::RgbaImage::from_raw(w, h, pixels).expect("BGRA layer"));
+    let blurred = crate::wallpaper::backdrop(&layers[0], Some(&layers[1]));
+    Baked {
+        key,
+        blurred,
+        layers: layers.map(|layer| Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(layer)]))),
+        meteor,
+    }
 }
 
 /// The texture size for a display of `w` × `h` physical pixels, bounded on large, portrait and
@@ -116,6 +124,22 @@ pub(super) struct Live {
 }
 
 impl Live {
+    pub(super) fn drift(&mut self, step: i8) -> bool {
+        if self.baked.is_none() || !crate::win32::animations_enabled() {
+            return false;
+        }
+        let now = Instant::now();
+        let x = &mut self.motion.get_or_insert([Glide::at(0., now); 2])[0];
+        x.retarget_with_velocity(
+            self.target[0],
+            x.velocity(now) + f32::from(step) * 22.,
+            crate::glide::SPATIAL_SPRING,
+            true,
+            now,
+        );
+        true
+    }
+
     fn schedule(&mut self, window: &mut Window, cx: &mut Context<Wallpaper>) {
         if !self.scheduled {
             self.scheduled = true;
@@ -197,7 +221,13 @@ impl Live {
         }));
     }
 
-    pub(super) fn render(&mut self, scene: Scene, window: &mut Window, cx: &mut Context<Wallpaper>) -> Div {
+    pub(super) fn render(
+        &mut self,
+        scene: Scene,
+        overlay: bool,
+        window: &mut Window,
+        cx: &mut Context<Wallpaper>,
+    ) -> Div {
         let surface = div().relative().size_full().overflow_hidden().bg(gpui::black());
         for image in self.stale.drain(..) {
             let _ = window.drop_image(image);
@@ -231,7 +261,25 @@ impl Live {
             self.start_sky_clock(cx);
         }
 
+        if overlay && let Some(baked) = &self.baked {
+            self.meteor = None;
+            let margin = (OVERSCAN - 1.) / 2.;
+            return surface.child(
+                img(ImageSource::Render(baked.blurred.clone()))
+                    .absolute()
+                    .left(px(-w * margin))
+                    .top(px(-h * margin))
+                    .w(px(w * OVERSCAN))
+                    .h(px(h * OVERSCAN))
+                    .object_fit(ObjectFit::Cover),
+            );
+        }
         let now = Instant::now();
+        if (self.motion.is_some() || self.meteor.is_some()) && !crate::win32::animations_enabled() {
+            self.motion = None;
+            self.meteor = None;
+            self.target = [0.; 2];
+        }
         let [(x, mx), (y, my)] = self.motion.map(|axes| axes.map(|axis| axis.sample(now))).unwrap_or([(0., false); 2]);
         let meteor_t = self
             .meteor
@@ -255,7 +303,7 @@ impl Live {
         let layers = baked.layers.iter().zip(scene.depths()).map(|(layer, depth)| {
             img(ImageSource::Render(layer.clone()))
                 .absolute()
-                .left(snap(w * x * depth - (ew - w) / 2.))
+                .left(snap(w * x.clamp(-1., 1.) * depth - (ew - w) / 2.))
                 .top(snap(h * y * depth - (eh - h) / 2.))
                 .w(px(ew))
                 .h(px(eh))

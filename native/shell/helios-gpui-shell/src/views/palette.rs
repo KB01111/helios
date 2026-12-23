@@ -5,13 +5,13 @@
 //! Only "Helios settings" starts the WinUI hub; everything else happens here. Ranking lives in `crate::palette`.
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::Instant;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Animation, AnimationExt, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, FontWeight,
-    ImageSource, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, Role, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, ease_out_quint, img, point, px,
+    App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, FontWeight, ImageSource,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, Role, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, img, point, px,
 };
 use helios_ipc::shell::ShellMode;
 use helios_theme::Theme;
@@ -43,6 +43,7 @@ enum Command {
     Mode(ShellMode),
     Home,
     EditWidgets,
+    Theme(&'static str),
     Telemetry,
     Windowed,
     ReplaceTaskbar,
@@ -151,11 +152,32 @@ fn commands(store: &Store) -> Vec<Entry<Row>> {
         mode(ShellMode::Work, "Work", glyph::CODE),
         mode(ShellMode::Play, "Play", glyph::MUSIC),
         mode(ShellMode::Games, "Games", glyph::PLAY),
+        command(
+            "PixelPerch theme",
+            "Apply desktop theme",
+            "appearance colors",
+            glyph::SETTINGS,
+            Command::Theme(helios_theme::PIXELPERCH),
+        ),
+        command(
+            "Ink theme",
+            "Apply desktop theme",
+            "appearance colors",
+            glyph::SETTINGS,
+            Command::Theme(helios_theme::INK),
+        ),
+        command(
+            "Blue Space theme",
+            "Apply desktop theme",
+            "appearance colors",
+            glyph::SETTINGS,
+            Command::Theme(helios_theme::BLUE_SPACE),
+        ),
         command("Home", "Close overlays and scroll to the top", "desktop reset top", glyph::HOME, Command::Home),
         command(
-            "Edit widgets",
-            "Move, add and hide desktop widgets",
-            "layout customize desktop",
+            "Edit Desktop",
+            "Arrange widgets, bar and dock in the Stage Editor",
+            "layout customize desktop widgets stage editor",
             glyph::ADD,
             Command::EditWidgets,
         ),
@@ -483,6 +505,8 @@ fn kind_label(entry: &Entry<Row>) -> &'static str {
 }
 
 pub struct Palette {
+    motion: super::OverlayMotion,
+    highlight: crate::glide::Glide,
     store: Entity<Store>,
     focus: FocusHandle,
     scroll: ScrollHandle,
@@ -512,10 +536,14 @@ impl Palette {
             cx.subscribe(&store, |this, store, event, cx| {
                 let open = store.read(cx).palette_open;
                 match event {
-                    StoreEvent::Palette if !open => {this.code = None;this.overview=Default::default();},
+                    StoreEvent::Palette if !open => {this.code = None;
+                        this.overview=Default::default();
+                        cx.notify();},
                     StoreEvent::Palette if open => {
                         this.code = None;
                         this.opened += 1;
+                        this.highlight=crate::glide::Glide::at(0.,Instant::now());
+                        cx.notify();
                         this.query.clear();
                         this.results.clear();
                         this.selected = 0;
@@ -553,6 +581,8 @@ impl Palette {
             }),
         ];
         Self {
+            motion: super::OverlayMotion::new(false),
+            highlight: crate::glide::Glide::at(0., Instant::now()),
             store,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
@@ -809,6 +839,7 @@ impl Palette {
                 }
                 Command::Home => store.reset_view(cx),
                 Command::EditWidgets => store.set_editing_widgets(true, cx),
+                Command::Theme(name) => store.set_theme_preset(name, cx),
                 Command::Telemetry => store.toggle_telemetry(cx),
                 Command::Windowed => store.toggle_windowed(window, cx),
                 Command::ReplaceTaskbar => store.toggle_replace_taskbar(window.scale_factor(), cx),
@@ -1081,13 +1112,21 @@ pub(super) fn hint(t: &Theme, keys: &'static str, label: &'static str) -> gpui::
 impl Render for Palette {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
+        let open = self.store.read(cx).palette_open;
+        let progress = self.motion.sample(open, window, cx);
+        if !open {
+            return self.motion.scrim(progress);
+        }
+        let translucent = t.color.glass_elevated.alpha() < 1.;
+        self.motion.dim = if translucent { 0.35 } else { 0. };
         let focused = self.focus.is_focused(window);
         if self.store.read(cx).overview
             && self.code.is_none()
             && !self.overview.list
             && (self.query.is_empty() || matches!(self.results.first().map(|r| r.kind), Some(Kind::Window)))
         {
-            return self.grid(window, cx).into_any_element();
+            self.motion.dim = if translucent { 0.78 } else { 0. };
+            return self.grid(progress, window, cx).into_any_element();
         }
         self.overview.images.clear();
         let shortcut_hint = {
@@ -1098,6 +1137,12 @@ impl Render for Palette {
                 store.quick_access_local_shortcut.as_ref().map(|local| format!("{local} in Helios"))
             }
         };
+        let now = Instant::now();
+        self.highlight.spring_to(self.selected as f32, crate::glide::SNAPPY_SPRING, win32::animations_enabled(), now);
+        let (marker, moving) = self.highlight.sample(now);
+        if moving {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
         let selected_kind = self.results.get(self.selected).map(|e| e.kind);
         let accent = hsla(t.color.accent);
         let count = self.results.len();
@@ -1126,8 +1171,8 @@ impl Render for Palette {
                     .gap(px(12.))
                     .rounded(px(t.metrics.control_radius + 2.))
                     .cursor_pointer()
-                    .when(selected, |row| row.bg(accent.opacity(0.20)).border_1().border_color(accent.opacity(0.55)))
-                    .when(!selected, |row| row.border_1().border_color(gpui::transparent_black()))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
                     .hover(|s| s.bg(gpui::white().opacity(0.05)))
                     .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                         this.selected = index;
@@ -1186,7 +1231,7 @@ impl Render for Palette {
             .flex_col()
             .items_center()
             .pt(gpui::relative(0.14))
-            .bg(gpui::black().opacity(0.35))
+            .bg(gpui::black().opacity(if translucent { 0.35 * progress } else { 1. }))
             .on_mouse_down(MouseButton::Left, move |_, _, cx| close_store.update(cx, |s, cx| s.set_palette(false, cx)))
             .child(
                 div()
@@ -1218,7 +1263,9 @@ impl Render for Palette {
                         });
                     })
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .w(px(WIDTH))
+                    .w(px(WIDTH * (0.96 + 0.04 * progress)))
+                    .mt(px(-6. * (1. - progress)))
+                    .when(translucent, |s| s.opacity(progress))
                     .max_w_full()
                     .flex()
                     .flex_col()
@@ -1285,6 +1332,7 @@ impl Render for Palette {
                             .child(
                                 div()
                                     .id("palette-results")
+                                    .relative()
                                     .role(Role::ListBox)
                                     .aria_label(if empty { "No results" } else { "Results" })
                                     .max_h(px(ROW_HEIGHT * VISIBLE_ROWS as f32 + 16.))
@@ -1295,6 +1343,20 @@ impl Render for Palette {
                                     .flex_col()
                                     .gap(px(2.))
                                     .children(rows)
+                                    .when(!empty, |s| {
+                                        s.child(
+                                            div()
+                                                .absolute()
+                                                .left(px(8.))
+                                                .right(px(8.))
+                                                .top(px(8. + marker * (ROW_HEIGHT + 2.)))
+                                                .h(px(ROW_HEIGHT))
+                                                .rounded(px(t.metrics.control_radius + 2.))
+                                                .bg(accent.opacity(0.20))
+                                                .border_1()
+                                                .border_color(accent.opacity(0.75)),
+                                        )
+                                    })
                                     .when(empty, |this| {
                                         this.child(
                                             div()
@@ -1337,14 +1399,7 @@ impl Render for Palette {
                                             .child(hint_text)
                                     })),
                             ),
-                    })
-                    // Drops in with a short fade and lift, once per opening.
-                    .with_animation(
-                        ElementId::NamedInteger("palette-enter".into(), self.opened),
-                        Animation::new(Duration::from_millis(if win32::animations_enabled() { 140 } else { 1 }))
-                            .with_easing(ease_out_quint()),
-                        |panel, delta| panel.opacity(delta).mt(px(-6. * (1. - delta))),
-                    ),
+                    }), // Drops in with a short fade and lift, once per opening.
             )
             .into_any_element()
     }

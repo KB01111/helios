@@ -1,7 +1,8 @@
 # Releasing Helios
 
 Helios has two packages built from one source and three separate steps: CI, previews and stable promotion. No
-step publishes a stable release by itself.
+step publishes a stable release by itself. The [local daily-driver assessment](daily-driver-sign-off.md) records
+the outstanding checks for the working tree. Always generate a new acceptance matrix for the candidate SHA.
 
 ## Channels
 
@@ -16,6 +17,9 @@ carry the WinUI hub, Helios Desktop (GPUI), the taskbar guard and **Helios Recov
 `scripts/Set-PackageChannel.ps1`: the `Microsoft.appCategory.gamingHome` custom capability and the
 `windows.gamingApp` extension. `CustomCapability.SCCD` is also left out. `scripts/Build-Package.ps1 -Channel
 Desktop|Xbox` builds either one, and `scripts/Test-PackageContents.ps1` checks the result. CI builds and checks both.
+Finish native builds before packaging. The build compares SHA-256 hashes of the packaged binaries, license,
+Focus manifest and WASM with the local inputs before copying the MSIX to the requested output. Use
+`-VerifyBuild` on the contents checker to repeat that comparison from the same checkout.
 
 ## 1. CI (`windows.yml`)
 

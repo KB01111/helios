@@ -10,16 +10,15 @@ use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Anchor as Corner, Animation, AnimationExt, Context, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Pixels, Point, Render, Role, StatefulInteractiveElement, Styled,
-    Subscription, Window, anchored, deferred, div, ease_out_quint, px,
+    Anchor as Corner, Context, ElementId, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Pixels, Point, Render, Role, StatefulInteractiveElement, Styled, Subscription, Window,
+    anchored, deferred, div, px,
 };
 
 use super::widgets::tooltip;
 use crate::notifications::{self, Access, Toast};
 use crate::store::{Store, StoreEvent};
 use crate::theme::{ThemeGlobal, floating_theme, glyph, hsla, icon, popover_surface};
-use crate::win32;
 
 const BUTTON: f32 = 26.;
 const WIDTH: f32 = 340.;
@@ -27,6 +26,7 @@ const WIDTH: f32 = 340.;
 const POLL: Duration = Duration::from_secs(60);
 
 pub struct NotificationBell {
+    store: Entity<Store>,
     panel_bounds: gpui::ScrollHandle,
     focus: FocusHandle,
     previous_focus: Option<FocusHandle>,
@@ -35,7 +35,6 @@ pub struct NotificationBell {
     /// Where the center opens (under the bell), while it is open.
     open: Option<Point<Pixels>>,
     closed_at: Option<Instant>,
-    opened: u64,
     reading: bool,
     /// A change arrived while reading: read again after.
     again: bool,
@@ -59,14 +58,13 @@ fn now() -> i64 {
 }
 
 impl NotificationBell {
-    pub fn new(store: Entity<Store>, cx: &mut Context<Self>) -> Self {
+    pub fn new(store: Entity<Store>, is_main_host: bool, cx: &mut Context<Self>) -> Self {
         let subscriptions = vec![
             cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
-            cx.subscribe(&store, |this, _, event, cx| match event {
-                StoreEvent::OpenNotifications => {
+            cx.subscribe(&store, move |this, _, event, cx| match event {
+                StoreEvent::OpenNotifications if is_main_host => {
                     if this.open.is_none() {
                         this.open = Some(gpui::point(px(f32::MAX), px(0.)));
-                        this.opened += 1;
                         this.refresh(cx);
                     }
                     this.focus_on_open = true;
@@ -108,6 +106,7 @@ impl NotificationBell {
         })
         .detach();
         let mut bell = Self {
+            store,
             panel_bounds: gpui::ScrollHandle::new(),
             focus: cx.focus_handle(),
             previous_focus: None,
@@ -115,7 +114,6 @@ impl NotificationBell {
             toasts: Vec::new(),
             open: None,
             closed_at: None,
-            opened: 0,
             reading: false,
             again: false,
             watching: false,
@@ -126,7 +124,7 @@ impl NotificationBell {
             mutations: 0,
             _subscriptions: subscriptions,
         };
-        if std::env::var("HELIOS_SHELL_OPEN").is_ok_and(|v| v == "notifications") {
+        if is_main_host && std::env::var("HELIOS_SHELL_OPEN").is_ok_and(|v| v == "notifications") {
             bell.open = Some(gpui::point(px(f32::MAX), px(0.)));
         }
         bell.refresh(cx);
@@ -245,7 +243,6 @@ impl NotificationBell {
             self.closed_at = Some(Instant::now());
         } else if self.closed_at.is_none_or(|at| at.elapsed() > Duration::from_millis(250)) {
             self.open = Some(at);
-            self.opened += 1;
             self.focus_on_open = true;
             self.refresh(cx);
         }
@@ -308,7 +305,8 @@ impl NotificationBell {
         cx.spawn(async move |this, cx| {
             let access = executor.spawn(async move { answer() }).await;
             if access != Access::Allowed {
-                let _ = win32::shell_open("ms-settings:privacy-notifications", None, None, None);
+                let _ = this
+                    .update(cx, |this, cx| super::open_windows(&this.store, "ms-settings:privacy-notifications", cx));
             }
             let _ = this.update(cx, |this, cx| this.refresh(cx));
         })
@@ -350,8 +348,11 @@ fn card(t: &helios_theme::Theme, toast: &Toast, now: i64, entity: Entity<Notific
         .when(opens, |this| this.cursor_pointer().hover(|s| s.bg(gpui::white().opacity(0.08))))
         .on_click(move |_, _, cx| {
             if !aumid.is_empty() {
-                let _ = win32::shell_open(format!("shell:AppsFolder\\{aumid}"), None, None, None);
-                after.update(cx, |this, cx| this.close(cx));
+                after.update(cx, |this, cx| {
+                    if super::open_windows(&this.store, &format!("shell:AppsFolder\\{aumid}"), cx) {
+                        this.close(cx);
+                    }
+                });
             }
         })
         .on_key_down({
@@ -427,7 +428,7 @@ fn card(t: &helios_theme::Theme, toast: &Toast, now: i64, entity: Entity<Notific
 
 /// Windows Focus (which silences banners): its state, and Windows' Focus settings to change it (Windows lets only
 /// its own apps start or end a session).
-fn dnd_row(t: &helios_theme::Theme, on: bool) -> impl IntoElement {
+fn dnd_row(store: Entity<Store>, t: &helios_theme::Theme, on: bool) -> impl IntoElement {
     let ring = hsla(t.color.accent_bright);
     div()
         .id("notifications-dnd")
@@ -451,8 +452,8 @@ fn dnd_row(t: &helios_theme::Theme, on: bool) -> impl IntoElement {
         .cursor_pointer()
         .hover(|s| s.bg(gpui::white().opacity(0.08)))
         .tooltip(tooltip("Focus settings"))
-        .on_click(|_, _, _| {
-            let _ = win32::shell_open("ms-settings:focus", None, None, None);
+        .on_click(move |_, _, cx| {
+            super::open_windows(&store, "ms-settings:focus", cx);
         })
         .child(icon(if on { glyph::BELL_OFF } else { glyph::BELL }, 13., hsla(t.color.text_body)))
         .child(div().flex_1().text_size(px(12.)).text_color(hsla(t.color.text_body)).child(if on {
@@ -583,7 +584,7 @@ impl super::bar_popup::Panel for NotificationBell {
     fn dismiss(&mut self, cx: &mut Context<Self>) {
         self.close(cx);
     }
-    fn body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn body(&mut self, progress: f32, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let t = floating_theme(cx);
         let entity = cx.entity();
         let count = self.badge();
@@ -687,8 +688,11 @@ impl super::bar_popup::Panel for NotificationBell {
                     )
                     // Without access, Windows' own notification center still has them.
                     .child(link(&t, "notifications-windows", "Open Windows' notifications", move |_, cx| {
-                        let _ = win32::shell_open("ms-actioncenter:", None, None, None);
-                        open.update(cx, |this, cx| this.close(cx));
+                        open.update(cx, |this, cx| {
+                            if super::open_windows(&this.store, "ms-actioncenter:", cx) {
+                                this.close(cx);
+                            }
+                        });
                     }))
                     .into_any_element()
                 }
@@ -700,8 +704,11 @@ impl super::bar_popup::Panel for NotificationBell {
                         "This copy of Helios runs without its package, so Windows keeps notifications to itself.",
                     )
                     .child(link(&t, "notifications-windows", "Open Windows' notifications", move |_, cx| {
-                        let _ = win32::shell_open("ms-actioncenter:", None, None, None);
-                        open.update(cx, |this, cx| this.close(cx));
+                        open.update(cx, |this, cx| {
+                            if super::open_windows(&this.store, "ms-actioncenter:", cx) {
+                                this.close(cx);
+                            }
+                        });
                     }))
                     .into_any_element()
                 }
@@ -714,12 +721,15 @@ impl super::bar_popup::Panel for NotificationBell {
                     .child(
                         popover_surface(&t)
                             .id("notifications-panel")
+                            .relative()
+                            .top(px(-8. * (1. - progress)))
+                            .when(t.color.glass_elevated.alpha() < 1., |s| s.opacity(progress))
                             .track_scroll(&self.panel_bounds)
                             .track_focus(&self.focus)
                             .role(Role::Dialog)
                             .aria_label("Notifications")
                             .occlude()
-                            .w(px(WIDTH))
+                            .w(px(WIDTH * (0.97 + 0.03 * progress)))
                             .p(px(12.))
                             .flex()
                             .flex_col()
@@ -738,26 +748,19 @@ impl super::bar_popup::Panel for NotificationBell {
                                 }
                             })
                             .child(header)
-                            .children(self.dnd.map(|on| dnd_row(&t, on)))
+                            .children(self.dnd.map(|on| dnd_row(self.store.clone(), &t, on)))
                             .child(body)
                             .child(div().flex().justify_end().child(link(
                                 &t,
                                 "notifications-settings",
                                 "Notification settings…",
-                                |_, _| {
-                                    let _ = win32::shell_open("ms-settings:notifications", None, None, None);
+                                {
+                                    let store = self.store.clone();
+                                    move |_, cx| {
+                                        super::open_windows(&store, "ms-settings:notifications", cx);
+                                    }
                                 },
-                            )))
-                            .with_animation(
-                                ElementId::NamedInteger("notifications-enter".into(), self.opened),
-                                Animation::new(Duration::from_millis(if win32::animations_enabled() {
-                                    160
-                                } else {
-                                    1
-                                }))
-                                .with_easing(ease_out_quint()),
-                                |panel, delta| panel.opacity(delta).mt(px(-6. * (1. - delta))),
-                            ),
+                            ))),
                     ),
             )
             .with_priority(2)

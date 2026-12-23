@@ -31,7 +31,9 @@ public sealed partial class Dashboard
 
     private string ShellThemePath => Path.Combine(_window.DataDirectory, ShellThemeFile.FileName);
 
-    private async void OpenDesktopShellClicked(object sender, RoutedEventArgs args)
+    private void OpenDesktopShellClicked(object sender, RoutedEventArgs args) => OpenDesktopWindow();
+
+    private async void OpenDesktopWindow()
     {
         if (_shellLink is { IsConnected: true } link)
         {
@@ -187,6 +189,9 @@ public sealed partial class Dashboard
             case "theme_changed":
                 RestartShellThemeDelay(); // The watcher normally catches it first; this covers a missed event.
                 break;
+            case "workspace_edit":
+                _ = ApplyWorkspaceEditAsync(link, message.Body);
+                break;
             case "pin_folder":
             case "unpin_folder":
                 ulong? requestId = message.Body.TryGetProperty("request_id", out var id)
@@ -213,30 +218,82 @@ public sealed partial class Dashboard
         }
     }
 
+    private async Task ApplyWorkspaceEditAsync(ShellLink link, JsonElement body)
+    {
+        if (!body.TryGetProperty("request_id", out var request) || request.ValueKind != JsonValueKind.Number
+            || !request.TryGetUInt64(out ulong requestId))
+            return;
+        string? Read(string key) => body.TryGetProperty(key, out var item) && item.ValueKind == JsonValueKind.String
+            ? item.GetString() : null;
+        string? id = Read("id");
+        string? name = Read("name")?.Trim();
+        string? operation = Read("operation");
+        string? error = !_shellProjectsLoaded || _closed ? "Helios Launcher is not ready." : null;
+        if (error is null && !await SaveWorkspaces(current =>
+        {
+            var list = current.ToList();
+            int index = list.FindIndex(w => w.Id == id && w.ProjectRoot is null);
+            if (!ReferenceEquals(link, _shellLink))
+                error = "Helios Launcher is not ready.";
+            else if (operation is "create" or "rename" &&
+                (string.IsNullOrEmpty(name) || name.Length > Workspace.MaxNameLength || name.Any(char.IsControl)))
+                error = "Choose a workspace name of 1 to 48 characters.";
+            else if (operation == "create")
+            {
+                id = Workspace.NewId("Workspace", list.Select(w => w.Id));
+                list.Add(new Workspace(id, name!, Workspace.Icons[0], []));
+            }
+            else if (index < 0)
+                error = "Unknown workspace.";
+            else if (operation == "rename")
+                list[index] = list[index] with { Name = name! };
+            else if (operation == "delete")
+                list.RemoveAt(index);
+            else if (operation is "earlier" or "later")
+            {
+                int step = operation == "earlier" ? -1 : 1;
+                int other = index + step;
+                while (other >= 0 && other < list.Count && list[other].ProjectRoot is not null)
+                    other += step;
+                if (other < 0 || other >= list.Count)
+                    error = "Workspace is already at that end.";
+                else
+                    (list[index], list[other]) = (list[other], list[index]);
+            }
+            else
+                error = "Unknown workspace action.";
+
+            return error is null ? list : null;
+        }))
+            error ??= "Could not save workspaces.";
+        await SendToShellAsync(token => link.SendAsync(writer =>
+        {
+            writer.WriteString("type", "workspace_edit_result");
+            writer.WriteNumber("request_id", requestId);
+            writer.WriteString("id", id);
+            writer.WriteString("error", error);
+        }, token));
+    }
+
     private async Task ApplyShellProjectEditAsync(ShellProjectEdit edit)
     {
         // An edit queued during initialization can be replayed by a new connection.
-        if (_store is not { } store || !edit.Link.IsConnected)
+        if (!edit.Link.IsConnected)
             return;
 
         bool matches(Workspace workspace) =>
             string.Equals(workspace.ProjectRoot, edit.Root, StringComparison.OrdinalIgnoreCase);
-        bool saved;
-        if (_workspaces.Any(matches) == edit.Pin)
+        bool saved = await SaveWorkspaces(current =>
         {
-            // In-memory changes are optimistic. A duplicate of an unsaved edit must still reach SQLite.
-            saved = await SaveWorkspaceSnapshotAsync(store, _workspaces,
-                persisted => persisted.Any(matches) == edit.Pin);
-        }
-        else if (edit.Pin)
-        {
-            saved = await SaveWorkspaces([.. _workspaces, ShellProjectFile.CreateProject(_workspaces, edit.Root)]);
-        }
-        else
-        {
-            saved = await SaveWorkspaces(_workspaces.Select(workspace =>
-                matches(workspace) ? workspace with { ProjectRoot = null } : workspace).ToArray());
-        }
+            if (!edit.Link.IsConnected)
+                return null;
+            if (current.Any(matches) == edit.Pin)
+                return current;
+            if (edit.Pin)
+                return (Workspace[])[.. current, ShellProjectFile.CreateProject(current, edit.Root)];
+            return current.Select(workspace =>
+                matches(workspace) ? workspace with { ProjectRoot = null } : workspace).ToArray();
+        });
 
         await ReplyToProjectEditAsync(edit.Link, edit.RequestId,
             saved ? null : "Could not save the project edit in Helios Launcher. Try again.", retryable: !saved);

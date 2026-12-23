@@ -12,7 +12,7 @@ namespace Helios_Launcher.Graphics;
 /// A round gauge for desktop widgets: a faint track, an accent arc from twelve o'clock that glides to each new value,
 /// and the value in the middle. Lighter than a chart: two paths and a text block, redrawn only when the value moves.
 /// </summary>
-internal sealed class RingGauge : Grid
+internal sealed partial class RingGauge : Grid
 {
     private const double SweepMs = 520;
 

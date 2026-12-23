@@ -37,12 +37,13 @@ if ($Check) {
     Invoke-Cargo @('fmt', '--all', '--check') $native
     Invoke-Cargo @('clippy', '--workspace', '--all-targets', '--', '-D', 'warnings') $native
 }
-Invoke-Cargo @('build', '--release', '-p', 'helios-core', '-p', 'helios-cli') $native
+Invoke-Cargo @('build', '--release', '--locked', '-p', 'helios-core', '-p', 'helios-cli') $native
 
 foreach ($plugin in Get-ChildItem (Join-Path $root 'plugins') -Directory) {
     $cargo = Join-Path $plugin.FullName 'Cargo.toml'
     if (-not (Test-Path $cargo)) { continue }
-    Invoke-Cargo @('build', '--release', '--target', 'wasm32-wasip2') $plugin.FullName
+    # Use native/rust-toolchain.toml, which installs wasm32-wasip2 even when the user's default toolchain lacks it.
+    Invoke-Cargo @('build', '--release', '--locked', '--target', 'wasm32-wasip2', '--manifest-path', $cargo) $native
     $crate = ((Select-String -Path $cargo -Pattern '^name\s*=\s*"(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value) -replace '-', '_'
     $module = Join-Path $plugin.FullName "target\wasm32-wasip2\release\$crate.wasm"
     Copy-Item $module (Join-Path $plugin.FullName 'plugin.wasm') -Force
@@ -63,6 +64,9 @@ if ($Desktop) {
         Invoke-Cargo @('test', '--workspace', '--locked') $shell
     }
     Invoke-Cargo @('build', '--release', '--locked') $shell
+
+    # The operator discovers the guard beside itself, just as in the installed package.
+    Copy-Item (Join-Path $native 'target\release\helios.exe') (Join-Path $shell 'target\release\helios.exe') -Force
 
     $perch = Join-Path $native 'vendor\pixelperch'
     if ($Check) {

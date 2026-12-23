@@ -10,8 +10,9 @@ mod cards;
 mod code_setup;
 mod control_center;
 mod desktop;
-mod dock;
+pub(crate) mod dock;
 mod edge_dock;
+pub(crate) mod stage;
 pub use edge_dock::watch_edge;
 mod dock_preview;
 mod files;
@@ -25,9 +26,9 @@ mod plugin_surface;
 mod space;
 pub(crate) mod switcher;
 mod telemetry;
-mod top_bar;
+pub(crate) mod top_bar;
 mod tray;
-mod widgets;
+pub(crate) mod widgets;
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -63,6 +64,11 @@ pub fn until_next_minute() -> std::time::Duration {
 
 pub fn apply_hub_message(store: &mut Store, session: u64, message: ShellMessage, cx: &mut Context<Store>) {
     match message {
+        ShellMessage::Operator { action } => store.operator(session, action, cx),
+        ShellMessage::WorkspaceEditResult { request_id, id, error } => {
+            store.workspace_result(session, request_id, id, error, cx)
+        }
+        ShellMessage::OperatorResult { .. } | ShellMessage::WorkspaceEdit { .. } => {}
         ShellMessage::Mode { mode } => store.set_mode(mode, cx),
         ShellMessage::ThemeChanged => cx.defer(reload_theme),
         ShellMessage::PinFolder { path, .. } => store.edit_legacy_project(&path, true, cx),
@@ -143,7 +149,7 @@ pub fn recompose_theme(cx: &mut App) {
 /// Wallpaper owns its own cached layers and animation frames, independently of HomeView.
 pub struct Wallpaper {
     live: live::Live,
-    horizon: Option<Arc<gpui::RenderImage>>,
+    horizon: Option<crate::wallpaper::Picture>,
     horizon_task: Option<gpui::Task<()>>,
     store: Entity<Store>,
     _subscriptions: Vec<Subscription>,
@@ -159,10 +165,18 @@ impl Wallpaper {
         let image = cx.background_spawn(async move {
             let (w, h) = crate::win32::primary_screen_pixels();
             let scale = (w as f32 / 1920.).max(h as f32 / 1152.).clamp(1., 2.);
-            renderer.render_single_frame(include_bytes!("../../assets/horizon.svg"), scale)
+            let image = renderer.render_single_frame(include_bytes!("../../assets/horizon.svg"), scale).ok()?;
+            let size = image.size(0);
+            let pixels = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(
+                size.width.into(),
+                size.height.into(),
+                image.as_bytes(0)?,
+            )?;
+            let blurred = crate::wallpaper::backdrop(&pixels, None);
+            Some(crate::wallpaper::Picture { image, blurred, scrim: 0. })
         });
         self.horizon_task = Some(cx.spawn(async move |this, cx| {
-            if let Ok(image) = image.await {
+            if let Some(image) = image.await {
                 let _ = this.update(cx, |this, cx| {
                     this.horizon = Some(image);
                     cx.notify();
@@ -178,7 +192,10 @@ impl Wallpaper {
             horizon_task: None,
             _subscriptions: vec![
                 cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
-                cx.subscribe(&store, |_, _, event, cx| {
+                cx.subscribe(&store, |this, store, event, cx| {
+                    if *event == StoreEvent::Workspace && this.live.drift(store.read(cx).workspace_step) {
+                        cx.notify();
+                    }
                     if matches!(event, StoreEvent::Wallpaper | StoreEvent::Drawer | StoreEvent::Palette) {
                         cx.notify();
                     }
@@ -243,18 +260,14 @@ fn stars() -> impl Iterator<Item = (f32, f32, f32)> {
 impl Render for Wallpaper {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
+        let overlay = self.store.read(cx).drawer.is_some() || self.store.read(cx).palette_open;
         let scene = live::Scene::of(self.store.read(cx).state.wallpaper);
         if let Some(scene) = scene.filter(|_| t.color.catchlight.alpha() > 0.) {
-            return self.live.render(scene, window, cx).into_any_element();
+            return self.live.render(scene, overlay, window, cx).into_any_element();
         }
         self.live.release(window);
         if let Some(picture) = self.store.read(cx).wallpaper.as_ref() {
-            return Self::picture(
-                &t,
-                picture,
-                self.store.read(cx).drawer.is_some() || self.store.read(cx).palette_open,
-            )
-            .into_any_element();
+            return Self::picture(&t, picture, overlay).into_any_element();
         }
         use gpui::StyledImage as _;
         let star = hsla(t.color.star);
@@ -274,7 +287,7 @@ impl Render for Wallpaper {
             // The original glass horizon belongs only to the PixelPerch preset. System contrast,
             // custom palettes and the user's own wallpaper keep their existing backgrounds.
             .children(self.horizon.as_ref().filter(|_| horizon).map(|image| {
-                gpui::img(gpui::ImageSource::Render(image.clone()))
+                gpui::img(gpui::ImageSource::Render(if overlay { image.blurred.clone() } else { image.image.clone() }))
                     .absolute()
                     .inset_0()
                     .size_full()
@@ -291,7 +304,9 @@ impl Render for Wallpaper {
                             linear_color_stop(nebula, 0.),
                             linear_color_stop(nebula.opacity(0.), 1.),
                         )));
-                        for (x, y, brightness) in stars().take(if star.a > 0. { STAR_COUNT as usize } else { 0 }) {
+                        for (x, y, brightness) in
+                            stars().take(if !overlay && star.a > 0. { STAR_COUNT as usize } else { 0 })
+                        {
                             let side = if brightness > 0.66 { 1.6 } else { 1.0 };
                             let origin = point(
                                 bounds.origin.x + bounds.size.width * x,
@@ -308,10 +323,104 @@ impl Render for Wallpaper {
     }
 }
 
+/// Only the cached region that owns the incoming content requests frames.
+/// Keep text at native resolution and inset its surface instead of raster scaling.
+struct PageMotion {
+    index: usize,
+    offset: crate::glide::Glide,
+    fade: crate::glide::Glide,
+}
+impl PageMotion {
+    fn new(index: usize) -> Self {
+        let now = std::time::Instant::now();
+        Self { index, offset: crate::glide::Glide::at(0., now), fade: crate::glide::Glide::at(1., now) }
+    }
+    fn mode(&mut self, store: &Store) {
+        let next = top_bar::index_of(store.state.mode);
+        if self.index != next {
+            self.enter(if next > self.index { 20. } else { -20. });
+            self.index = next;
+        }
+    }
+    fn enter(&mut self, distance: f32) {
+        use crate::glide::{Glide, SNAPPY_SPRING};
+        let now = std::time::Instant::now();
+        let animate = crate::win32::animations_enabled();
+        if self.offset.is_active(now) && animate {
+            // Redirect an in-flight transition without restarting its fade.
+            let v = self.offset.velocity(now);
+            self.offset.retarget_with_velocity(0., v + distance * 12., SNAPPY_SPRING, true, now);
+        } else {
+            self.offset.kick(distance, 20., 0., SNAPPY_SPRING, animate, now);
+            self.fade = Glide::at(0.55, now);
+            self.fade.retarget(1., SNAPPY_SPRING, animate, now);
+        }
+    }
+    fn sample<T: 'static>(&mut self, window: &mut Window, cx: &mut Context<T>) -> (f32, f32) {
+        let now = std::time::Instant::now();
+        if (self.fade.is_active(now) || self.offset.is_active(now)) && !crate::win32::animations_enabled() {
+            *self = Self::new(self.index);
+        }
+        let (shift, moving) = self.offset.sample(now);
+        let (opacity, fading) = self.fade.sample(now);
+        if moving || fading {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
+        (shift, if theme(cx).color.glass_elevated.alpha() < 1. { opacity } else { 1. })
+    }
+}
+
+/// Keep only a non-interactive scrim alive after logical dismissal.
+/// The overlay owns each frame, never HomeView or the wallpaper.
+struct OverlayMotion {
+    fade: crate::glide::EaseChannel,
+    dim: f32,
+}
+impl OverlayMotion {
+    fn new(open: bool) -> Self {
+        Self { fade: crate::glide::Glide::at(f32::from(open), std::time::Instant::now()), dim: 0. }
+    }
+    fn sample<T: 'static>(&mut self, open: bool, window: &mut Window, cx: &mut Context<T>) -> f32 {
+        let now = std::time::Instant::now();
+        if !open && self.dim == 0. {
+            self.fade = crate::glide::Glide::at(0., now);
+            return 0.;
+        }
+        let duration = std::time::Duration::from_millis(if open { 120 } else { 90 });
+        self.fade.retarget(f32::from(open), duration, crate::win32::animations_enabled(), now);
+        let (p, moving) = self.fade.sample(now);
+        if moving {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
+        p
+    }
+    fn scrim(&self, progress: f32) -> gpui::AnyElement {
+        div()
+            .when(progress > 0. && self.dim > 0., |s| s.size_full().bg(gpui::black().opacity(progress * self.dim)))
+            .into_any_element()
+    }
+}
+
+fn open_windows(store: &Entity<Store>, target: &str, cx: &mut gpui::App) -> bool {
+    if let Err(error) = crate::win32::shell_open(target, None, None, None) {
+        store.update(cx, |store, cx| {
+            store.notice = Some(format!("Windows could not open this item: {error}"));
+            cx.emit(StoreEvent::Hub);
+        });
+        return false;
+    }
+    true
+}
+
 pub struct HomeView {
     store: Entity<Store>,
     focus: FocusHandle,
     wallpaper: Entity<Wallpaper>,
+    stage_open: bool,
+    before_stage: Option<FocusHandle>,
+    before_files: Option<FocusHandle>,
+    editor: Entity<stage::Editor>,
+    places: Entity<places::Strip>,
     top_bar: Entity<top_bar::TopBar>,
     grid: Entity<apps::AppGrid>,
     files: Option<Entity<files::Files>>,
@@ -330,6 +439,10 @@ pub struct HomeView {
 }
 
 impl HomeView {
+    fn reveal_desktop(&self, cx: &mut Context<Self>) {
+        self.places.update(cx, places::Strip::enter);
+        self.grid.update(cx, apps::AppGrid::reveal_desktop);
+    }
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
         let plate = theme(cx).metrics.icon_plate;
@@ -367,9 +480,11 @@ impl HomeView {
                             || drawer.contains_focused(window, cx)
                             || window.focused(cx).is_none()
                         {
-                            let target = previous
-                                .filter(|h| h.is_rendered(window))
-                                .unwrap_or_else(|| this.dock.read(cx).launcher_focus.clone());
+                            let target = crate::focus::return_target(
+                                previous,
+                                |h| h.is_rendered(window),
+                                || this.dock.read(cx).launcher_focus.clone(),
+                            );
                             window.focus(&target, cx);
                         }
                     }
@@ -379,6 +494,9 @@ impl HomeView {
                 | StoreEvent::ShortcutVisibility
                 | StoreEvent::Workspace
                 | StoreEvent::WorkspaceAvailability => {
+                    if *event == StoreEvent::Mode {
+                        this.places.update(cx, places::Strip::switch_mode);
+                    }
                     if this.files.is_some() {
                         this.close_files(window, cx);
                     }
@@ -415,10 +533,31 @@ impl HomeView {
                     }
                     cx.notify();
                 }
+                StoreEvent::Widgets => {
+                    let editing = this.store.read(cx).editing_widgets;
+                    if editing != this.stage_open {
+                        this.stage_open = editing;
+                        if editing {
+                            this.before_stage = window.focused(cx);
+                            this.editor.update(cx, stage::Editor::enter);
+                            window.focus(&this.focus, cx);
+                        } else if !this.store.read(cx).palette_open && this.store.read(cx).drawer.is_none() {
+                            this.reveal_desktop(cx);
+                            let target = crate::focus::return_target(
+                                this.before_stage.take(),
+                                |h| h.is_rendered(window),
+                                || this.dock.read(cx).launcher_focus.clone(),
+                            );
+                            window.focus(&target, cx);
+                        }
+                    }
+                    cx.notify()
+                }
                 StoreEvent::WidgetVisibility => cx.notify(),
                 StoreEvent::Windowed => {
                     // The island sits in the bar only while the desktop fills the screen.
                     let presented = !this.store.read(cx).state.windowed;
+                    crate::winkey::set_presented(presented);
                     crate::pixelperch::set_presented(presented, cx);
                     cx.notify();
                 }
@@ -455,12 +594,20 @@ impl HomeView {
                 }
             }),
         ];
+        let home = cx.entity().downgrade();
+        let widgets = cx.new(|cx| desktop::DesktopCanvas::new(store.clone(), window, cx));
+        let index = top_bar::index_of(store.read(cx).state.mode);
         Self {
+            places: cx.new(|_| places::Strip::new(home, store.clone(), index)),
+            editor: cx.new(|_| stage::Editor::new(store.clone(), widgets.clone())),
             swipe: None,
             wallpaper: cx.new(|cx| Wallpaper::new(store.clone(), cx)),
             osd: cx.new(|cx| osd::VolumeOsd::new(store.clone(), window, cx)),
-            top_bar: cx.new(|cx| top_bar::TopBar::new(store.clone(), window, cx)),
-            widgets: cx.new(|cx| desktop::DesktopCanvas::new(store.clone(), window, cx)),
+            stage_open: false,
+            before_stage: None,
+            before_files: None,
+            top_bar: cx.new(|cx| top_bar::TopBar::new(store.clone(), window.window_handle(), window, cx)),
+            widgets,
             dock,
             before_search: None,
             drawer: cx.new(|cx| apps::Drawer::new(store.clone(), cx)),
@@ -487,17 +634,34 @@ impl Render for HomeView {
         let viewport = window.viewport_size();
         // The widget canvas takes whole cells of the right-hand column and of the height left between the top bar
         // and the dock; the store keeps its size so layout edits are checked against what is on screen.
-        let body_top = m.top_bar_height + m.margin_top;
+        let id = stage::display_key(window, cx);
+        if self.store.read(cx).stage_display != id {
+            self.store.update(cx, |s, cx| {
+                s.stage_display = id;
+                s.apply_takeover(window.scale_factor(), cx);
+                s.stage_target = None;
+                cx.emit(StoreEvent::Widgets);
+            });
+        }
+        let layout = stage::layout(&self.store, window, cx);
+        let editing = self.store.read(cx).editing_widgets;
+        let (_, bounds) = layout.bounds(&m);
+        let pad = f32::from(layout.margin);
+        let inner_width = f32::from(viewport.width) - bounds.left - bounds.right - 2. * pad;
+        let body_top = bounds.top + m.margin_top + 2. * pad;
         let widget_lift = (m.margin_top - desktop::EDGE).max(0.);
-        let body_height = f32::from(viewport.height) - body_top + widget_lift - m.dock_reserve();
-        let cells = desktop::canvas_cells(&t, desktop::canvas_budget(&t, f32::from(viewport.width)), body_height);
+        let body_height = f32::from(viewport.height) - body_top + widget_lift - bounds.bottom;
+        let cells = desktop::canvas_cells(&t, desktop::canvas_budget(&t, inner_width), body_height);
         if self.store.read(cx).widget_canvas != cells {
-            self.store.update(cx, |store, _| store.widget_canvas = cells);
+            self.store.update(cx, |store, cx| {
+                store.widget_canvas = cells;
+                cx.emit(StoreEvent::Widgets)
+            });
         }
         let canvas_width = desktop::canvas_width(&t, cells.0);
         let collapsed = self.store.read(cx).widgets_collapsed;
         let show_grid = self.store.read(cx).show_grid();
-        let available = f32::from(viewport.width)
+        let available = inner_width
             - m.margin_x
             - if collapsed { m.margin_x } else { m.margin_x.min(desktop::EDGE) + canvas_width + 32. };
         let places = places::layout(available, body_height - widget_lift, self.store.read(cx).state.hide_places);
@@ -543,6 +707,32 @@ impl Render for HomeView {
             }))
             .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
                 let key = &event.keystroke;
+                if menu_closed
+                    && editing
+                    && !drawer_open
+                    && !palette_open
+                    && key.modifiers.control
+                    && !key.modifiers.alt
+                    && !key.modifiers.platform
+                    && key.key.eq_ignore_ascii_case("s")
+                {
+                    this.store.update(cx, |s, cx| s.save_stage(cx));
+                    cx.stop_propagation();
+                    return;
+                }
+                if menu_closed
+                    && !drawer_open
+                    && !palette_open
+                    && key.key.eq_ignore_ascii_case("e")
+                    && key.modifiers.control
+                    && key.modifiers.shift
+                    && !key.modifiers.alt
+                    && !key.modifiers.platform
+                {
+                    this.store.update(cx, |s, cx| s.set_editing_widgets(!s.editing_widgets, cx));
+                    cx.stop_propagation();
+                    return;
+                }
                 if menu_closed && !drawer_open && !palette_open && key.key == "f10" && key.modifiers.shift {
                     this.open_desktop_menu(places::Page::Desktop, point(px(width / 2.), px(height / 2.)), window, cx);
                     cx.stop_propagation();
@@ -570,7 +760,7 @@ impl Render for HomeView {
                 this.store.update(cx, |store, cx| store.toggle_windowed(window, cx));
             }))
             .on_action(cx.listener(|this, _: &OpenDrawer, _, cx| {
-                this.store.update(cx, |store, cx| store.set_drawer(true, cx));
+                this.store.update(cx, |store, cx| store.set_drawer(store.drawer.is_none(), cx));
             }))
             .on_action(cx.listener(|this, _: &OpenQuickAccess, _, cx| {
                 this.store.update(cx, |store, cx| {
@@ -607,10 +797,10 @@ impl Render for HomeView {
             .child(
                 div()
                     .absolute()
-                    .top(px(m.top_bar_height))
-                    .bottom(px(m.dock_reserve()))
-                    .left_0()
-                    .right_0()
+                    .top(px(bounds.top + pad))
+                    .bottom(px(bounds.bottom + pad))
+                    .left(px(bounds.left + pad))
+                    .right(px(bounds.right + pad))
                     .flex()
                     .flex_col()
                     .pl(px(m.margin_x))
@@ -637,11 +827,20 @@ impl Render for HomeView {
                                     .min_h_0()
                                     .flex()
                                     .flex_col()
-                                    .when_some(self.files.clone(), |column, files| column.child(files))
-                                    .when(self.files.is_none(), |column| {
+                                    .when(editing, |column| column.child(self.editor.clone()))
+                                    .when_some(self.files.clone().filter(|_| !editing), |column, files| {
+                                        column.child(files)
+                                    })
+                                    .when(!editing && self.files.is_none(), |column| {
                                         column
                                             .when_some(places, |column, labels| {
-                                                column.child(self.places(&t, labels, cx))
+                                                if self.places.read(cx).labels != labels {
+                                                    self.places.update(cx, |strip, cx| {
+                                                        strip.labels = labels;
+                                                        cx.notify();
+                                                    });
+                                                }
+                                                column.child(self.places.clone())
                                             })
                                             // The active workspace's plugin cards, above its apps.
                                             .child(self.plugin_cards.clone())
@@ -667,27 +866,7 @@ impl Render for HomeView {
                             }),
                     ),
             )
-            .child(
-                // Reserve the full strip, including the offset above the island.
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(m.top_bar_height))
-                    .child(AnyView::from(self.top_bar.clone()).cached(StyleRefinement::default().size_full())),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom(px(m.dock_bottom_margin))
-                    .h(px(m.dock_height))
-                    .flex()
-                    .justify_center()
-                    .child(self.dock.clone()),
-            )
+            .children(stage::surfaces(layout, &t, &self.top_bar, &self.dock))
             .child(
                 // The volume OSD floats just above the dock.
                 div()
@@ -699,8 +878,8 @@ impl Render for HomeView {
                     .justify_center()
                     .child(self.osd.clone()),
             )
-            .when(drawer_open, |this| this.child(div().absolute().inset_0().child(self.drawer.clone())))
-            .when(palette_open, |this| this.child(div().absolute().inset_0().child(self.palette.clone())))
+            .child(div().absolute().inset_0().child(self.drawer.clone()))
+            .child(div().absolute().inset_0().child(self.palette.clone()))
             .children(self.desktop_menu.as_ref().map(|menu| {
                 let (title, items) = self.place_menu(menu, cx);
                 let entity = cx.entity().downgrade();

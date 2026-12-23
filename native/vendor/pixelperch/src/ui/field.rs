@@ -8,6 +8,8 @@ use crate::layout::RectF;
 use crate::ui::painter::{Painter, TextStyle};
 
 pub const MAX_TEXT: usize = 64;
+/// What Windows types for Ctrl+A.
+const CTRL_A: char = '\u{1}';
 const CARET_H: f32 = 14.0;
 
 /// The keyboard while something in the island is typed into.
@@ -70,13 +72,15 @@ impl Keyboard {
 pub struct Field {
     pub text: String,
     keys: Keyboard,
+    /// Ctrl+A chose all of it: the next key replaces it (#39).
+    selected: bool,
 }
 
 impl Field {
     /// Being typed into, for a picture: without a window.
     #[cfg(test)]
     pub fn typed(text: &str) -> Field {
-        Field { text: text.into(), keys: Keyboard { active: true, ..Keyboard::default() } }
+        Field { text: text.into(), keys: Keyboard { active: true, ..Keyboard::default() }, selected: false }
     }
 
     pub fn active(&self) -> bool {
@@ -100,7 +104,22 @@ impl Field {
     }
 
     pub fn type_char(&mut self, c: char) {
-        self.text = edited(&self.text, c);
+        if c == CTRL_A {
+            self.selected = !self.text.is_empty();
+            return;
+        }
+        let was = std::mem::take(&mut self.selected);
+        self.text = match c {
+            // Backspace or a typed key takes the chosen text away.
+            '\u{8}' if was => String::new(),
+            c if was && !c.is_control() => edited("", c),
+            c => edited(&self.text, c),
+        };
+    }
+
+    /// Whether Ctrl+A chose all of the text.
+    pub fn all_selected(&self) -> bool {
+        self.selected && !self.text.is_empty()
     }
 
     /// The text (or `hint` while empty and unused) in `r`, with a caret.
@@ -111,6 +130,12 @@ impl Field {
         let tw = p.text_width(text, &st).ceil();
         // Too long while typing: its end shows, where the typing is.
         let over = if self.active() { (tw + 3.0 - r.w).max(0.0) } else { 0.0 };
+        if self.active() && self.all_selected() {
+            // Chosen with Ctrl+A: marked behind, as Windows' fields do.
+            let a = p.theme.accent;
+            let mark = RectF { x: r.x - 2.0, y: r.y + (r.h - CARET_H - 4.0) / 2.0, w: (tw + 4.0).min(r.w + 2.0), h: CARET_H + 4.0 };
+            p.round_rect(mark, 3.0, crate::config::Rgba(a.0, a.1, a.2, 0x70));
+        }
         if over > 0.0 {
             p.push_clip(r);
             p.text(text, RectF { x: r.x - over, w: tw + 2.0, ..r }, &st);
@@ -169,5 +194,21 @@ mod tests {
         assert_eq!(edited("ab", 'é'), "abé");
         let long = "x".repeat(MAX_TEXT);
         assert_eq!(edited(&long, 'y'), long);
+    }
+
+    #[test]
+    fn ctrl_a_selects_everything_and_the_next_key_replaces_it() {
+        let mut f = Field::typed("chrome");
+        f.type_char(CTRL_A);
+        assert!(f.all_selected() && f.text == "chrome");
+        f.type_char('x');
+        assert!(!f.all_selected());
+        assert_eq!(f.text, "x");
+        f.type_char(CTRL_A);
+        f.type_char('\u{8}');
+        assert_eq!(f.text, "", "Backspace clears what is selected");
+        // Nothing to select in an empty field.
+        f.type_char(CTRL_A);
+        assert!(!f.all_selected());
     }
 }

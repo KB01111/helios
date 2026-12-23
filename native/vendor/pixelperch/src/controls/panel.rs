@@ -6,10 +6,11 @@
 use windows::Win32::System::SystemInformation::GetTickCount64;
 
 use super::access::AccessItem;
+use super::bluetooth;
 use super::project::{self, ProjectMode};
 use super::service::{ControlAction, ControlsState, DetailKind, Service};
 use super::system::KEYS_CAST;
-use crate::i18n::tr;
+use crate::i18n::{tr, trf};
 use crate::config::{Rgba, Theme};
 use crate::events::AppEvent;
 use crate::layout::RectF;
@@ -21,6 +22,8 @@ use crate::ui::painter::{Align, Painter, TextStyle};
 pub enum Slider {
     Volume,
     Brightness,
+    /// The level of the app in that row of the apps list.
+    App(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -46,8 +49,12 @@ pub enum CtlAction {
     /// Dragged to a fraction; `true` when released.
     Slide(Slider, f32, bool),
     SpeakerMute,
+    /// The brightness card's screen chip: the next screen.
+    SwitchScreen,
     ShowOutputs,
     PickOutput(usize),
+    /// Opens or closes the list of apps with their own levels.
+    ShowApps,
     /// The tile's switch.
     Toggle(TileId),
     /// The tile's › part, or a tile that opens something.
@@ -118,12 +125,16 @@ fn bt_rows(st: &ControlsState, pending: Option<&str>) -> Vec<DetailRow> {
         .iter()
         .enumerate()
         .map(|(i, d)| {
+            // The connected device's battery, when it says.
+            let battery = st.bt_connected.as_ref().filter(|(name, _)| d.connected && *name == d.name).and_then(|(_, pct)| *pct);
             let sub = if pending == Some(d.address.as_str()) {
-                tr("Working on it…")
+                tr("Working on it…").to_string()
+            } else if let Some(pct) = battery {
+                format!("{} \u{00B7} {pct}%", tr("Connected"))
             } else if d.connected {
-                tr("Connected")
+                tr("Connected").to_string()
             } else {
-                tr("Paired")
+                tr("Paired").to_string()
             };
             let glyph = if d.audio { '\u{E7F6}' } else { '\u{E702}' };
             let (control, action) = if d.audio {
@@ -131,7 +142,7 @@ fn bt_rows(st: &ControlsState, pending: Option<&str>) -> Vec<DetailRow> {
             } else {
                 (RowControl::None, None)
             };
-            row(glyph, &d.name, Some(sub.into()), d.connected, control, action)
+            row(glyph, &d.name, Some(sub), d.connected, control, action)
         })
         .collect()
 }
@@ -273,15 +284,36 @@ pub const TILES_PER_PAGE: usize = 6;
 /// Slider updates go out at most this often while dragging (~30 Hz).
 const SEND_EVERY_MS: u64 = 33;
 const GAP: f32 = 8.0;
+/// The round button or icon at the top of the volume and brightness cards.
+const CARD_ICON: f32 = 26.0;
+const CARD_GLYPH: f32 = 12.0;
+const CARD_PAD: f32 = 8.0;
+/// Between the rows inside those cards.
+const ROW_GAP: f32 = 5.0;
+const BAR_H: f32 = 16.0;
+const CHIP_H: f32 = 24.0;
+/// The volume card's contents: icon and heading, slider, then the output.
+const VOLUME_CARD_H: f32 = CARD_PAD + CARD_ICON + ROW_GAP + BAR_H + ROW_GAP + CHIP_H + CARD_PAD;
+/// The brightness card's: icon and heading over its slider.
+const BRIGHTNESS_BODY_H: f32 = CARD_ICON + ROW_GAP + BAR_H;
 const CARD_RADIUS: f32 = 14.0;
 const TILE_RADIUS: f32 = 10.0;
 const LABEL_H: f32 = 20.0;
+/// A quick tile's button is never taller than this, so a big island keeps
+/// short, wide buttons like Windows' quick settings (#57).
+const TILE_BTN_MAX_H: f32 = 48.0;
+/// Between the two rows of tiles (the label sits under each button).
+const TILE_ROW_GAP: f32 = 6.0;
 const FOOT_H: f32 = 22.0;
 /// The button under an empty page's text.
 const HELP_W: f32 = 120.0;
 const HELP_H: f32 = 28.0;
 const DOTS_W: f32 = 14.0;
 const ROW_H: f32 = 28.0;
+/// An app's row in the apps list: its name over its slider.
+const APP_ROW_H: f32 = 38.0;
+/// The button beside the output chip that opens the apps list.
+const APPS_BTN: f32 = 28.0;
 const DETAIL_ROW_H: f32 = 42.0;
 const HEAD_H: f32 = 30.0;
 const WHEEL_STEP: f32 = 42.0;
@@ -290,9 +322,14 @@ const ON_ICON: Rgba = Rgba(0x10, 0x10, 0x12, 0xFF);
 const GLYPH_MUTE: char = '\u{E74F}';
 const GLYPH_VOLUME: [char; 4] = ['\u{E992}', '\u{E993}', '\u{E994}', '\u{E995}'];
 const GLYPH_SUN: char = '\u{E706}';
+const GLYPH_SWITCH: char = '\u{E8AB}';
+/// The brightness card's screen chip.
+const SCREEN_CHIP_W: f32 = 96.0;
+const SCREEN_CHIP_H: f32 = 22.0;
 const GLYPH_SPEAKERS: char = '\u{E7F5}';
 const GLYPH_CHEVRON: char = '\u{E76C}';
 const GLYPH_BACK: char = '\u{E72B}';
+const GLYPH_APPS: char = '\u{E71D}';
 const GLYPH_CHECK: char = '\u{E73E}';
 const GLYPH_GEAR: char = '\u{E713}';
 const GLYPH_REFRESH: char = '\u{E72C}';
@@ -318,6 +355,11 @@ pub fn merged(mut incoming: ControlsState, dragging: Option<(Slider, f32)>) -> C
     match dragging {
         Some((Slider::Volume, v)) => incoming.volume = incoming.volume.map(|(_, m)| (v, m)),
         Some((Slider::Brightness, v)) => incoming.brightness = incoming.brightness.map(|_| v),
+        Some((Slider::App(i), v)) => {
+            if let Some(a) = incoming.apps.get_mut(i) {
+                a.level = v;
+            }
+        }
         None => {}
     }
     incoming
@@ -341,7 +383,7 @@ pub fn tiles(st: &ControlsState) -> Vec<TileSpec> {
     };
     vec![
         t(TileId::Wifi, '\u{E701}', wifi_label, switch(st.wifi), TileKind::Split),
-        t(TileId::Bluetooth, '\u{E702}', tr("Bluetooth"), switch(st.bluetooth), TileKind::Split),
+        t(TileId::Bluetooth, '\u{E702}', &bluetooth::tile_label(st.bluetooth, st.bt_connected.as_ref(), tr("Bluetooth")), switch(st.bluetooth), TileKind::Split),
         t(TileId::Airplane, '\u{E709}', tr("Airplane mode"), switch(st.airplane), TileKind::Switch),
         t(TileId::Accessibility, '\u{E776}', tr("Accessibility"), TileState::Off, TileKind::Open(true)),
         t(TileId::EnergySaver, '\u{EC0A}', tr("Energy saver"), switch(st.energy_saver), TileKind::Switch),
@@ -438,6 +480,9 @@ pub struct ControlsPanel {
     dragging: Option<(Slider, f32)>,
     last_send: Option<u64>,
     outputs_open: bool,
+    apps_open: bool,
+    app_first: usize,
+    app_limit: usize,
     page: usize,
     detail: Option<DetailKind>,
     detail_scroll: f32,
@@ -453,6 +498,9 @@ impl ControlsPanel {
             dragging: None,
             last_send: None,
             outputs_open: false,
+            apps_open: false,
+            app_first: 0,
+            app_limit: 0,
             page: 0,
             detail: None,
             detail_scroll: 0.0,
@@ -468,21 +516,29 @@ impl ControlsPanel {
 
     fn slide(&mut self, s: Slider, f: f32, done: bool) -> bool {
         let Some(st) = &mut self.state else { return false };
-        match s {
+        let action = match s {
             Slider::Volume => match st.volume {
-                Some((_, muted)) => st.volume = Some((f, muted && f <= 0.0)),
+                Some((_, muted)) => {
+                    st.volume = Some((f, muted && f <= 0.0));
+                    ControlAction::Volume(f)
+                }
                 None => return false,
             },
             Slider::Brightness if st.brightness.is_none() => return false,
-            Slider::Brightness => st.brightness = Some(f),
-        }
+            Slider::Brightness => {
+                st.brightness = Some(f);
+                ControlAction::Brightness(f)
+            }
+            Slider::App(i) => {
+                let Some(a) = st.apps.get_mut(i) else { return false };
+                (a.level, a.muted) = (f, a.muted && f <= 0.0);
+                ControlAction::AppVolume(a.key.clone(), f)
+            }
+        };
         self.dragging = (!done).then_some((s, f));
         let now = tick_ms();
         if should_send(self.last_send, now, done) {
-            self.act(match s {
-                Slider::Volume => ControlAction::Volume(f),
-                Slider::Brightness => ControlAction::Brightness(f),
-            });
+            self.act(action);
             self.last_send = if done { None } else { Some(now) };
         }
         true
@@ -504,20 +560,24 @@ impl ControlsPanel {
         card(p, r);
         let (level, muted) = st.volume.unwrap_or((0.0, false));
         let has = st.volume.is_some();
-        let btn = RectF { x: r.x + 10.0, y: r.y + 10.0, w: 28.0, h: 28.0 };
+        let btn = RectF { x: r.x + CARD_PAD, y: r.y + CARD_PAD, w: CARD_ICON, h: CARD_ICON };
         let (bg, fg) = if muted { (fade(DANGER, 0x38), DANGER) } else { (fade(theme.text, 0x18), theme.text) };
-        p.round_rect(btn, 14.0, bg);
-        p.icon(volume_glyph(level, muted), btn, 13.0, fg);
+        p.round_rect(btn, CARD_ICON / 2.0, bg);
+        p.icon(volume_glyph(level, muted), btn, CARD_GLYPH, fg);
         if has {
             hits.push(HitRegion { rect: btn, action: Action::Ctl(CtlAction::SpeakerMute), drag: false });
         }
         heading(p, r, btn, tr("Volume"), has.then(|| percent(level)).as_deref());
-        let bar = RectF { x: r.x + 14.0, y: btn.y + btn.h + 6.0, w: r.w - 28.0, h: 16.0 };
+        let bar = RectF { x: r.x + 14.0, y: btn.y + btn.h + ROW_GAP, w: r.w - 28.0, h: BAR_H };
         draw_slider(p, bar, level, has && !muted, Slider::Volume, has, hits);
-        let chip = RectF { x: r.x + 10.0, y: bar.y + bar.h + 6.0, w: r.w - 20.0, h: 24.0 };
+        let chip = RectF { x: r.x + CARD_PAD, y: bar.y + bar.h + ROW_GAP, w: r.w - 2.0 * CARD_PAD - APPS_BTN - 6.0, h: CHIP_H };
         if chip.y + chip.h > r.y + r.h {
             return;
         }
+        let apps = RectF { x: chip.x + chip.w + 6.0, w: APPS_BTN, ..chip };
+        p.round_rect(apps, 12.0, fade(theme.text, 0x10));
+        p.icon(GLYPH_APPS, apps, 11.0, theme.subtext);
+        hits.push(HitRegion { rect: apps, action: Action::Ctl(CtlAction::ShowApps), drag: false });
         let name = st.outputs.iter().find(|o| o.default).map_or(tr("No output device"), |o| o.name.as_str());
         p.round_rect(chip, 12.0, fade(theme.text, 0x10));
         p.icon(GLYPH_SPEAKERS, RectF { w: 26.0, ..chip }, 11.0, theme.subtext);
@@ -534,11 +594,26 @@ impl ControlsPanel {
         card(p, r);
         let has = st.brightness.is_some();
         let level = st.brightness.unwrap_or(0.0);
-        let ico = RectF { x: r.x + 10.0, y: r.y + 10.0, w: 28.0, h: 28.0 };
-        p.round_rect(ico, 14.0, fade(theme.text, 0x18));
-        p.icon(GLYPH_SUN, ico, 13.0, if has { theme.text } else { theme.subtext });
-        heading(p, r, ico, tr("Brightness"), has.then(|| percent(level)).as_deref());
-        let bar = RectF { x: r.x + 14.0, y: ico.y + ico.h + 6.0, w: r.w - 28.0, h: 16.0 };
+        // Halfway down the card, never above its padding.
+        let top = r.y + ((r.h - BRIGHTNESS_BODY_H) / 2.0).max(CARD_PAD).floor();
+        let ico = RectF { x: r.x + CARD_PAD, y: top, w: CARD_ICON, h: CARD_ICON };
+        p.round_rect(ico, CARD_ICON / 2.0, fade(theme.text, 0x18));
+        p.icon(GLYPH_SUN, ico, CARD_GLYPH, if has { theme.text } else { theme.subtext });
+        // With more than one screen, a chip in the percentage's place names
+        // the one the slider changes; a click goes on to the next (#36).
+        match st.screen.filter(|_| st.screens > 1) {
+            Some(screen) => {
+                heading(p, r, ico, tr("Brightness"), None);
+                let chip = screen_chip(r, ico);
+                p.round_rect(chip, SCREEN_CHIP_H / 2.0, fade(theme.text, 0x10));
+                let t = TextStyle { size: 11.0, color: theme.subtext, ..TextStyle::default() };
+                p.text(&screen_name(screen), RectF { x: chip.x + 9.0, w: chip.w - 30.0, ..chip }, &t);
+                p.icon(GLYPH_SWITCH, RectF { x: chip.x + chip.w - 22.0, w: 16.0, ..chip }, 10.0, theme.subtext);
+                hits.push(HitRegion { rect: chip, action: Action::Ctl(CtlAction::SwitchScreen), drag: false });
+            }
+            None => heading(p, r, ico, tr("Brightness"), has.then(|| percent(level)).as_deref()),
+        }
+        let bar = RectF { x: r.x + 14.0, y: ico.y + ico.h + ROW_GAP, w: r.w - 28.0, h: BAR_H };
         if has {
             draw_slider(p, bar, level, true, Slider::Brightness, true, hits);
         } else {
@@ -571,6 +646,41 @@ impl ControlsPanel {
             }
             hits.push(HitRegion { rect: row, action: Action::Ctl(CtlAction::PickOutput(i)), drag: false });
             y += ROW_H + 2.0;
+        }
+    }
+
+    /// Each app playing sound, with its own level (in place of the cards).
+    fn draw_apps(&mut self, p: &mut Painter, r: RectF, st: &ControlsState, hits: &mut Vec<HitRegion>) {
+        let theme = p.theme.clone();
+        card(p, r);
+        let head = RectF { x: r.x + 8.0, y: r.y + 6.0, w: r.w - 16.0, h: 26.0 };
+        p.icon(GLYPH_BACK, RectF { w: 24.0, ..head }, 11.0, theme.text);
+        let t = TextStyle { size: 12.5, weight: 700, color: theme.text, ..TextStyle::default() };
+        p.text(tr("Volume per app"), RectF { x: head.x + 28.0, w: head.w - 28.0, ..head }, &t);
+        hits.push(HitRegion { rect: head, action: Action::Ctl(CtlAction::ShowApps), drag: false });
+        let body = RectF { x: r.x + 14.0, y: head.y + head.h + 4.0, w: r.w - 28.0, h: r.h - head.h - 14.0 };
+        let visible = (body.h / APP_ROW_H).floor() as usize;
+        self.app_limit = st.apps.len().saturating_sub(visible);
+        self.app_first = self.app_first.min(self.app_limit);
+        if self.app_limit > 0 {
+            let thumb = body.h * visible as f32 / st.apps.len() as f32;
+            let y = body.y + (body.h - thumb) * self.app_first as f32 / self.app_limit as f32;
+            p.round_rect(RectF { x: body.x + body.w + 5.0, y, w: 3.0, h: thumb }, 1.5, theme.subtext);
+        }
+        if st.apps.is_empty() {
+            let t = TextStyle { size: 11.5, color: theme.subtext, ..TextStyle::default() };
+            return p.text(tr("No app is playing sound"), RectF { h: ROW_H, ..body }, &t);
+        }
+        let name = TextStyle { size: 11.5, color: theme.text, ..TextStyle::default() };
+        let mut y = body.y;
+        for (i, a) in st.apps.iter().enumerate().skip(self.app_first) {
+            if y + APP_ROW_H > body.y + body.h {
+                break;
+            }
+            p.text(&a.name, RectF { x: body.x, y, w: body.w, h: 16.0 }, &name);
+            let bar = RectF { x: body.x, y: y + 17.0, w: body.w, h: 16.0 };
+            draw_slider(p, bar, a.level, !a.muted, Slider::App(i), true, hits);
+            y += APP_ROW_H;
         }
     }
 
@@ -725,11 +835,8 @@ impl ControlsPanel {
         let all = present_first(tiles(st));
         let n_pages = pages(all.len());
         let page = self.page.min(n_pages - 1);
-        let grid = RectF { w: r.w - DOTS_W, ..r };
-        let w = (grid.w - 2.0 * GAP) / 3.0;
-        let h = (grid.h - GAP) / 2.0;
-        for (i, t) in all.iter().skip(page * TILES_PER_PAGE).take(TILES_PER_PAGE).enumerate() {
-            let cell = RectF { x: grid.x + (i % 3) as f32 * (w + GAP), y: grid.y + (i / 3) as f32 * (h + GAP), w, h };
+        let cells = tile_cells(r);
+        for (t, cell) in all.iter().skip(page * TILES_PER_PAGE).take(TILES_PER_PAGE).zip(cells) {
             draw_tile(p, cell, t, hits);
         }
         if n_pages > 1 {
@@ -822,6 +929,41 @@ fn button_w(p: &Painter, label: &str, r: RectF) -> f32 {
     (p.text_width(label, &button_style(p.theme.text)).ceil() + 24.0).clamp(88.0, (r.w * 0.4).max(88.0))
 }
 
+/// Where the brightness card's screen chip goes: at the right of its
+/// heading, level with the icon.
+fn screen_chip(card: RectF, icon: RectF) -> RectF {
+    RectF { x: card.x + card.w - CARD_PAD - SCREEN_CHIP_W, y: icon.y + (icon.h - SCREEN_CHIP_H) / 2.0, w: SCREEN_CHIP_W, h: SCREEN_CHIP_H }
+}
+
+/// "Built-in screen", "Screen 1", "Screen 2"...
+fn screen_name(s: crate::controls::display::Screen) -> String {
+    use crate::controls::display::Screen;
+    match s {
+        Screen::BuiltIn => tr("Built-in screen").into(),
+        Screen::External(i) => trf("Screen {}", &[&(i + 1)]),
+    }
+}
+
+/// The volume card as tall as what is on it, brightness under it with the
+/// rest (#36: its slider ran into its bottom edge).
+/// Where a page's six tiles go in `r`: three across, two down, centred top
+/// to bottom, each a button with its label under it.
+fn tile_cells(r: RectF) -> Vec<RectF> {
+    let gw = r.w - DOTS_W;
+    let w = (gw - 2.0 * GAP) / 3.0;
+    let btn = ((r.h - TILE_ROW_GAP) / 2.0 - LABEL_H).min(TILE_BTN_MAX_H);
+    let h = btn + LABEL_H;
+    let top = r.y + (r.h - 2.0 * h - TILE_ROW_GAP) / 2.0;
+    (0..TILES_PER_PAGE)
+        .map(|i| RectF { x: r.x + (i % 3) as f32 * (w + GAP), y: top + (i / 3) as f32 * (h + TILE_ROW_GAP), w, h })
+        .collect()
+}
+
+fn left_cards(left: RectF) -> (RectF, RectF) {
+    let vol_h = VOLUME_CARD_H.min((left.h * 0.6).floor());
+    (RectF { h: vol_h, ..left }, RectF { y: left.y + vol_h + GAP, h: left.h - vol_h - GAP, ..left })
+}
+
 fn heading(p: &mut Painter, card: RectF, icon: RectF, label: &str, value: Option<&str>) {
     let theme = p.theme.clone();
     let row = RectF { x: icon.x + icon.w + 8.0, w: card.x + card.w - icon.x - icon.w - 22.0, ..icon };
@@ -910,6 +1052,7 @@ impl Panel for ControlsPanel {
         self.dragging = None;
         self.last_send = None;
         self.outputs_open = false;
+        self.apps_open = false;
         self.detail = None;
         self.pending = None;
     }
@@ -925,12 +1068,14 @@ impl Panel for ControlsPanel {
         let left_w = (area.w * 0.42).floor();
         let left = RectF { w: left_w, h: area.h - FOOT_H - GAP, ..area };
         let right = RectF { x: area.x + left_w + GAP + 4.0, w: area.w - left_w - GAP - 4.0, ..area };
-        if self.outputs_open {
+        if self.apps_open {
+            self.draw_apps(p, left, &st, hits);
+        } else if self.outputs_open {
             self.draw_outputs(p, left, &st, hits);
         } else {
-            let vol_h = (left.h * 0.6).floor();
-            self.draw_volume(p, RectF { h: vol_h, ..left }, &st, hits);
-            self.draw_brightness(p, RectF { y: left.y + vol_h + GAP, h: left.h - vol_h - GAP, ..left }, &st, hits);
+            let (volume, brightness) = left_cards(left);
+            self.draw_volume(p, volume, &st, hits);
+            self.draw_brightness(p, brightness, &st, hits);
         }
         self.draw_footer(p, RectF { y: area.y + area.h - FOOT_H, h: FOOT_H, ..RectF { w: left_w, ..area } }, &st, hits);
         self.draw_tiles(p, right, &st, hits);
@@ -945,7 +1090,17 @@ impl Panel for ControlsPanel {
                 self.outputs_open = !self.outputs_open;
                 true
             }
+            CtlAction::ShowApps => {
+                self.app_first = 0;
+                self.apps_open = !self.apps_open;
+                self.outputs_open = false;
+                true
+            }
             CtlAction::PickOutput(i) => self.pick_output(*i),
+            CtlAction::SwitchScreen => {
+                self.act(ControlAction::SwitchScreen);
+                false
+            }
             CtlAction::SpeakerMute => {
                 let Some(st) = &mut self.state else { return false };
                 let Some(v) = st.volume.as_mut() else { return false };
@@ -1003,6 +1158,11 @@ impl Panel for ControlsPanel {
             self.detail_scroll = (self.detail_scroll - delta as f32 / 120.0 * WHEEL_STEP).max(0.0);
             return true;
         }
+        if self.apps_open {
+            let old = self.app_first;
+            self.app_first = old.saturating_add_signed(-(delta.signum() as isize)).min(self.app_limit);
+            return old != self.app_first;
+        }
         let n = self.state.as_ref().map_or(1, |st| pages(tiles(st).len()));
         let page = if delta < 0 { (self.page + 1).min(n - 1) } else { self.page.saturating_sub(1) };
         let changed = page != self.page;
@@ -1046,6 +1206,43 @@ impl Panel for ControlsPanel {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn volume_wheel_stays_in_the_app_list() {
+        use super::{ControlsPanel, Panel};
+        let mut panel = ControlsPanel::new();
+        panel.apps_open = true;
+        panel.app_limit = 1;
+        panel.page = 2;
+        assert!(panel.on_wheel(-120));
+        assert_eq!(panel.app_first, 1);
+        assert!(!panel.on_wheel(-120));
+        assert!(panel.on_wheel(120));
+        assert_eq!((panel.app_first, panel.page), (0, 2));
+    }
+
+    #[test]
+    fn quick_tiles_stay_compact_however_tall_the_island_is() {
+        // #57: short, wide buttons like Windows' quick settings, centred.
+        let tall = super::RectF { x: 300.0, y: 40.0, w: 330.0, h: 260.0 };
+        let cells = super::tile_cells(tall);
+        assert_eq!(cells.len(), super::TILES_PER_PAGE);
+        for c in &cells {
+            assert!(c.h - super::LABEL_H <= super::TILE_BTN_MAX_H, "button {} tall", c.h - super::LABEL_H);
+            assert!(c.x >= tall.x && c.x + c.w <= tall.x + tall.w - super::DOTS_W + 0.01);
+            assert!(c.y >= tall.y && c.y + c.h <= tall.y + tall.h + 0.01);
+        }
+        let (top, bottom) = (cells[0].y - tall.y, tall.y + tall.h - (cells[5].y + cells[5].h));
+        assert!((top - bottom).abs() < 1.0, "centred: {top} above, {bottom} below");
+    }
+
+    #[test]
+    fn quick_tiles_shrink_to_fit_a_short_island() {
+        let short = super::RectF { x: 0.0, y: 0.0, w: 300.0, h: 120.0 };
+        let cells = super::tile_cells(short);
+        assert!(cells.iter().all(|c| c.y >= 0.0 && c.y + c.h <= 120.0 + 0.01));
+        assert!(cells[0].h - super::LABEL_H > 20.0, "still a button");
+    }
+
     use super::*;
 
     #[test]
@@ -1163,6 +1360,19 @@ mod tests {
     }
 
     #[test]
+    fn a_connected_bluetooth_device_shows_its_battery_beside_connected() {
+        use super::super::bluetooth::BtDevice;
+        let dev = |name: &str, connected| BtDevice { address: name.into(), name: name.into(), connected, audio: true };
+        let st = ControlsState { bt_devices: vec![dev("Buds", true), dev("Speaker", false)], bt_connected: Some(("Buds".into(), Some(80))), ..state() };
+        let rows = detail_rows(DetailKind::Bluetooth, &st, None);
+        assert_eq!(rows[0].sub.as_deref(), Some("Connected \u{00B7} 80%"));
+        assert_eq!(rows[1].sub.as_deref(), Some("Paired"));
+        // Not known yet: just connected.
+        let unknown = ControlsState { bt_connected: Some(("Buds".into(), None)), ..st };
+        assert_eq!(detail_rows(DetailKind::Bluetooth, &unknown, None)[0].sub.as_deref(), Some("Connected"));
+    }
+
+    #[test]
     fn project_page_lists_four_modes_and_marks_the_current_one() {
         let st = ControlsState { project: Some(ProjectMode::Extend), ..state() };
         let rows = detail_rows(DetailKind::Project, &st, None);
@@ -1249,5 +1459,40 @@ mod tests {
         let order = present_first(tiles(c.state.as_ref().unwrap()));
         let ids: Vec<TileId> = order.iter().take(5).map(|t| t.id).collect();
         assert_eq!(ids, [TileId::Accessibility, TileId::LiveCaptions, TileId::Cast, TileId::Project, TileId::Wifi]);
+    }
+
+    #[test]
+    fn the_brightness_slider_has_room_below_it_in_its_card() {
+        // The open island's usual left column (the default 260 tall island).
+        let left = RectF { x: 0.0, y: 0.0, w: 220.0, h: 166.0 };
+        let (v, b) = left_cards(left);
+        assert_eq!(v.h, VOLUME_CARD_H, "no empty space under the output");
+        assert_eq!(b.y + b.h, left.y + left.h);
+        // The slider's knob stands out of its bar: it keeps clear of the edge.
+        assert!(b.h - BRIGHTNESS_BODY_H >= 2.0 * CARD_PAD, "{}", b.h);
+    }
+
+    #[test]
+    fn the_screen_chip_shows_only_with_two_screens_and_switches_them() {
+        use crate::controls::display::Screen;
+        let mut c = ControlsPanel::new();
+        let mut hits = Vec::new();
+        let area = RectF { x: 0.0, y: 0.0, w: 528.0, h: 202.0 };
+        let switch = |hits: &Vec<HitRegion>| hits.iter().any(|h| matches!(&h.action, Action::Ctl(CtlAction::SwitchScreen)));
+        c.state = Some(ControlsState { brightness: Some(0.5), screen: Some(Screen::BuiltIn), screens: 1, ..state() });
+        crate::ui::painter::shot::take("controls-one-screen", 528, 202, |p| c.draw(p, area, &mut hits));
+        assert!(!switch(&hits));
+        hits.clear();
+        c.state = Some(ControlsState { brightness: Some(0.5), screen: Some(Screen::External(0)), screens: 2, ..state() });
+        crate::ui::painter::shot::take("controls-two-screens", 528, 202, |p| c.draw(p, area, &mut hits));
+        assert!(switch(&hits));
+        assert_eq!(screen_name(Screen::External(1)), "Screen 2");
+    }
+
+    #[test]
+    fn an_app_slider_being_dragged_keeps_its_place() {
+        let app = |level| crate::controls::audio::AppVolume { key: "k".into(), name: "App".into(), level, muted: false };
+        let incoming = ControlsState { apps: vec![app(0.1)], ..state() };
+        assert_eq!(merged(incoming, Some((Slider::App(0), 0.7))).apps[0].level, 0.7);
     }
 }

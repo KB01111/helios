@@ -22,7 +22,7 @@ helios-gpui-shell.exe (always on, per user)                    Helios.Launcher.e
   no hub? opens helios-launcher://settings/<page>  ───────────►  LaunchRequest → Settings page
 ```
 
-- The launcher MSIX includes the shell. Its opt-in **Helios Desktop** startup task starts it in a window at regular Windows sign-in. The pipe is created with `first_pipe_instance`, so only one copy runs per user.
+- The launcher MSIX includes the shell. Its opt-in **Helios Desktop** startup task opens a window by default. At Windows sign-in it requests takeover only if full-screen taskbar replacement was explicitly saved, fewer than three consecutive starts failed and no recovery marker is present. The pipe is created with `first_pipe_instance`, so only one copy runs per user.
 - When the hub is running, Helios Settings (in the top bar's Helios menu or the Control Center) sends `open_settings` over the pipe. When it is not, the shell activates `helios-launcher://settings[/page]`. The page name may contain only letters, digits and dashes. Windows starts the packaged hub, and its `LaunchRequest` opens that page once the intro has finished.
 - Play and Games use `helios-launcher://play` and `helios-launcher://library`. Windows redirects them to the live hub or starts it. Each click requests the destination, including when that mode is already selected.
 - Closing the hub sends `hub_closing`. The shell stays up and keeps the desktop.
@@ -80,12 +80,30 @@ The shell keeps its mode, window presentation, telemetry toggle, pinned apps, do
 
 The hub owns workspace projects in SQLite. It imports old GPUI folder pins once and writes an atomic `shell-projects.json` projection whenever the workspace list or effective coding app changes. GPUI reads that file even with the hub closed. Folder drops and unpins go back to the hub on the same-user pipe. When needed, the shell opens the hub first and sends the edit after its handshake. It keeps edits in order and replays unconfirmed edits after reconnecting. The hub acknowledges an edit after SQLite commits it and sends rejections back to the desktop.
 
+## Stage Editor
+
+Right-click the desktop and choose **Edit Desktop**, or press **Ctrl+Shift+E** while the shell has focus.
+Choose a bar (Orpheus, Islands, Sumi or Kairos) and a dock (Islands, Flush or Engawa). Each can use any
+edge. When both occupy the same edge, the bar sits outside the dock. The editor previews each change. **Save** or **Ctrl+S** commits the
+layout. **Cancel** or **Escape** restores the starting layout and leaves other preferences intact.
+**Reset all displays** previews the default bar, dock and widget grid until you save. Drag an unlocked widget to see the snap guides and drop outline.
+
+The display button cycles through connected monitors. **Shared** edits the common layout. Click it to
+copy the current layout into a **This display** override before customizing a monitor. Clicking **This
+display** again discards the override and rejoins Shared. The widget canvas and its margin controls
+belong to the display hosting the main shell. Each override includes a widget layout for when that
+display hosts the shell. GPUI derives the display key from the Windows device name, so reassigning
+display outputs can change which override is used.
+
+For a windowed check, set `HELIOS_SHELL_OPEN=stage-editor` and launch with `--windowed --data-dir <scratch>`.
+Deploy the matching guard alongside the shell for four-edge work-area reservations.
+
 ## Quick Access
 
 GPUI is the way in to what you do every day; only deep settings start the WinUI hub.
 
 - **Palette** (`views/palette.rs`, ranking in `palette.rs`): one field searches open windows, apps, pinned project
-  folders and Helios commands (Control Center, Sound, Mute, All apps, Work / Play / Games, Home, Edit widgets, the
+  folders and Helios commands (Control Center, Sound, Mute, All apps, Work / Play / Games, Home, Edit Desktop, the
   performance readout, Helios mode, Lock, Turn off display, Windows Settings, and Helios settings, which is the one
   command that opens the hub). Once you type it also searches recent files (the newest 40 shortcuts in
   `shell:Recent`, read on a worker each time it opens) and about 60 Windows Settings pages by name and synonym
@@ -126,17 +144,28 @@ GPUI is the way in to what you do every day; only deep settings start the WinUI 
   `launch` (what it opens: the Start entry, `steam://rungameid/N`, `shell:AppsFolder\<AUMID>`, a folder or a URL).
   Command items stay in the hub, but their plugins are listed in `plugins`. The dock shows fixed workspace targets next to the orb.
   When the hub has no workspace definitions, the base desktop is Work and the other choices are Research and Gaming.
-  The shell saves the selection as `workspace`. Desktop shortcuts remain optional across modes.
-- **Window ownership.** While the desktop guard is active, switching parks eligible windows beyond the virtual
-  screen. The parking journal lives on each HWND and includes its owner shell PID and original coordinates.
+  The shell saves the selection as `workspace`. The desktop starts without app tiles or Places.
+  All apps lists workspace entries and pins first, followed by the remaining catalog. Users can opt into Work shortcuts.
+- **Surface ownership.** GPUI owns the desktop, dock, app drawer, command palette, workspace switching and tray.
+  The supervised PixelPerch island owns the clock, media and live status while active. Stock Work shows Projects
+  and slim System. Play shows Jump back in. Explicit widget layouts remain editable. The WinUI Hub owns configuration,
+  onboarding and the project catalog.
+- **Depth and idle.** The background (L0) supplies one downscaled Gaussian blur per wallpaper, computed off the UI
+  thread and reused behind the drawer and palette. L1 widgets use 34% fill, L2 chrome 65% with a catchlight, and
+  L3 overlays 91% over a dimmed background. Accessibility settings may increase opacity. Springs and deceleration
+  stop requesting frames at rest. Changes to visible data can still cause redraws.
+- **Window ownership.** In desktop mode the tiler waits for a guard before parking eligible windows beyond the virtual
+  screen. With Explorer visible it starts a window-only guard on demand. The guard pins the shell process
+  handle and never hides the taskbar. Both processes use physical pixels. The parking journal lives on each HWND and includes its owner shell PID and original coordinates.
   Closing a window destroys its journal. The guard checks surviving windows on recovery and retries incomplete
   moves before clearing the recovery record. Each workspace keeps its own in-memory tiling tree when tiling is on.
-  When another app covers the dock, moving into the bottom 10 physical pixels of the primary screen reveals a temporary dock.
+  When another app covers the dock, moving into the bottom 2 physical pixels of the primary screen reveals a temporary dock.
   The transparent gap below the icons keeps the dock open as the pointer crosses it.
 - **Switching workspaces** (`glide.rs`, `views/dock.rs`, `views/apps.rs`). The tiles and the dock's label change at
   once; focus and content never wait for motion. The selected desktop's capsule glides to its new dot and the grid
-  slides 12 px in from the side it moved toward, both in 160 ms on the dock's decelerating curve. A switch during
-  the motion continues from where it is (`Glide::retarget`, `Glide::kick`), so quick switches back and forth never
+  slides 20 px in the direction of travel with a 205 ms critical spring. The optional precision touchpad
+  listener hands horizontal displacement and release velocity to the grid. The dock uses a 160 ms spring.
+  A second switch redirects the current motion so quick switches back and forth never
   queue. With Animation effects off the state changes in place. The dots keep fixed 24 px targets and the label a
   fixed width, so hovering or focusing a dot (which names it there) never moves the dock. The selected desktop is a
   wider capsule with its name in semibold, readable without color. In the row, only the selected dot is a Tab stop;
@@ -265,27 +294,31 @@ Besides Wi-Fi, Bluetooth, sound and brightness, two tiles change system state:
     from another app and a hub "show" raise it on purpose; it settles to the bottom again when it loses activation.
   - Lock, Fast User Switching and Remote Desktop disconnects (`WM_WTSSESSION_CHANGE`, `session.rs`) count as
     occluded, so sampling stops while nobody can see the session.
-- **Windows key** (`winkey.rs`). A tap opens the workspace overview when Explorer's taskbar is hidden. All apps
-  opens from the orb and Ctrl+Space. Alt+Space remains Quick Access. The `winKey` setting accepts
-  `whenTaskbarHidden`, `always` or `windows`. The last option leaves all Win chords to Windows.
+- **Windows key** (`winkey.rs`). A tap opens All apps in desktop mode, as do the orb and Ctrl+Space. Alt+Space remains Quick Access. The `winKey` setting accepts
+  `desktop` (default), `whenTaskbarHidden`, `always` or `windows`. The last option leaves all Win chords to Windows.
   Win+1 through Win+9 select dock apps, followed by named workspaces. Ctrl+Win+1 selects the base desktop
   and Ctrl+Win+2 through Ctrl+Win+9 select the first eight named workspaces.
   Win+V and Win+Shift+S call the supervised island's clipboard and capture actions. The island advertises
   available actions through `Helios.Island.Actions.v1` on its overlay window. The shell checks the child PID
   and capability bits before posting message `0x8048` with action 1 or 2. Unsupported actions stay with Windows.
-- **Workspace overview** (`views/overview.rs`). Ctrl+Alt+O also opens the grid. For three-finger swipe up,
-  assign Ctrl+Alt+O as the custom shortcut in Windows touchpad advanced gestures. Helios leaves system mappings intact.
-  Click a card to focus it, drag between eligible windows to swap, or drop on a workspace during desktop takeover
+- **Workspace overview** (`views/overview.rs`). Ctrl+Alt+O opens the grid. For three-finger swipe up,
+  assign Ctrl+Alt+O as the custom shortcut in Windows touchpad advanced gestures. Alternatively, on Precision
+  Touchpads that report three simultaneous contacts, set swipe up to Nothing in Windows, set
+  `"overviewSwipe": true` in `shell-state.json` and restart Helios. This opt-in listener waits for raw HID
+  messages and leaves system mappings intact. Use only one method to avoid triggering both actions.
+  Click a card to focus it, drag between eligible windows to swap, or drop on a workspace in desktop mode
   to move the window. Minimized windows use DWM previews when available. Protected windows retain title cards. Type to filter, press Tab for the full
   Quick Access list, or enter a calculation. `/agent` searches commands published by enabled Core plugins.
   Enter invokes the selected command. No text is sent to an external model by the overview.
-- **Failure** (`crash.rs`): every panic is appended to `shell-crash.log` with a backtrace. A panic on the UI thread
+- **Failure** (`crash.rs`): each panic appends one JSON record to `shell-crash.log` with UTC epoch seconds, build,
+  UI or worker thread, source basename and line number. The file omits panic payloads, user paths and backtraces. A panic on the UI thread
   aborts so Windows Error Reporting restarts the shell (`RegisterApplicationRestart`, after at least 60 s of run
   time), and the restarted shell says so in its notice line. A `shell-state.json` that cannot be read is kept as
   `shell-state.json.corrupt-<seconds>` instead of being overwritten by the defaults.
 - **Measuring:**
   - Ctrl+Shift+F shows the telemetry pill: fps, slowest frame and display rate from GPUI's own draw histograms. It leaves out its own repaints.
-  - Set `HELIOS_SHELL_FRAME_LOG=1` to also print per-250 ms frame percentiles to stderr.
+  - Set `HELIOS_SHELL_FRAME_LOG=1` to log draw percentiles to stderr even with the readout hidden.
+    The idle harness uses this path so the counter does not generate its own repaints.
   - `scripts/Measure-ShellIdle.ps1 -Shell <release exe>` turns that log into budgets, and CI runs it on every pull
     request. It measures time to the first window, then a quiet visible stretch (live widgets tick about once a
     second: at most 3 fps and 0.5 % of the machine) and a stretch minimized without focus (no frames beyond the one
@@ -382,16 +415,16 @@ them.
   original.
 - Corrupt records are moved aside as `taskbar-guard.json.corrupt-<seconds>` and the taskbar is shown.
 
-The takeover is opt-in (`replaceTaskbar` is off by default) and the sign-in task starts the shell windowed.
+Takeover is opt-in (`replaceTaskbar` is off by default). A recovery marker or three consecutive failed starts force a windowed start at sign-in even if full-screen replacement was saved.
 `scripts/Test-TakeoverRecovery.ps1 -Guard <exe> -Disposable` times each of these routes against a 5 s budget on a
 throw-away PC; CI runs it on its runner and uploads `takeover-recovery`. It refuses to run without `-Disposable`.
 
 ### Secondary displays
 
-The full-screen desktop opens one more window per non-primary display (`displays.rs`). The window shows only the
-wallpaper, is never activated, and is pinned to the bottom of the z-order. It follows `observe_displays`: a display
-that appears gets a window, and one that is removed or changes bounds loses it. The bar and the dock stay on the
-primary display.
+The full-screen desktop opens a wallpaper window with its own bar and dock per non-primary display
+(`displays.rs`). It opens without focus at the bottom of the z-order. Display notifications recreate
+windows when bounds change and close them on disconnect. **Edit Desktop** on a secondary display
+opens the main editor with that display selected.
 
 ## Tiling
 
@@ -399,8 +432,9 @@ Helios Desktop tiles ordinary Windows apps itself, with the hub closed. The rule
 crate; `tiler.rs` is the controller and `tiler_win32.rs` runs it on its own thread.
 
 - **Mosaic** is available through Toggle Mosaic layout in Quick Access. It enables tiling if needed and
-  toggles the current workspace between centered rows at natural sizes and Master. When the rows overflow,
-  Master takes over until the windows fit again. The choice lasts for the workspace session.
+  toggles the current workspace between Mosaic and Master. Mosaic keeps window order, minimizes the height
+  of centered rows and tries columns if rows overflow. Master takes over until natural sizes fit again.
+  Edge and Shift drag outlines preview the entire destination layout after a swap. The choice lasts for the workspace session.
 - **Layout:** Master + Stack, ported line for line from the hub's `TilingWorkspace`. The golden fixtures in
   `tests/fixtures/tiling/*.json` run against both (`cargo test -p helios-tiling` and `TilingFixtureTests`), so the
   two never drift. Rounding matches C#'s `Math.Round` (ties to even).
@@ -537,9 +571,9 @@ palette and Quick Access hand off to Windows-owned surfaces rather than imitatin
 - **Control Center** (`views/control_center.rs`, system side in `quick.rs`): Wi-Fi, a Bluetooth toggle (WinRT `Windows.Devices.Radios`), the Helios window mode and G-Helper on ASUS laptops (found running, from a Start menu shortcut or in the usual folders; opened from its own folder so a tray copy shows its window). Sound (Core Audio endpoint volume and mute) and brightness (WMI, built-in panels only) sliders, and links into Windows Settings. Values are read on worker threads each time it opens. Every tile, slider and link is a focus stop: Tab and Shift+Tab cycle inside the panel, arrows move between controls and change a focused slider by one 5 % segment (Page Up/Down four, Home/End off/full), Enter or Space presses a tile, and Escape closes it and returns focus to where it was (or to the app Quick Access was summoned from). Opened from the dock it focuses the first tile; from Quick Access's Sound command, the volume slider.
 - **Dock:** the launcher end of the glass takes a light accent tint from the bar palette. Up to three marks indicate open windows. A longer first mark identifies the foreground app. The 52 px targets touch edge to edge and stay put as the artwork lifts up to 5 px and grows from 34 to 41 px. Pointer tracking takes 78 ms independently of the 160 ms lift. Turning off dock zoom or Windows animation effects keeps a static highlight. With an app focused, use the arrows or Home and End to navigate, Enter to activate and Shift+F10 for its menu. The row scrolls to reveal the selected app.
 - **Work** starts new profiles with the desktop shortcuts hidden and two single-row cards, Projects and System. The Helios menu's **Show desktop shortcuts** restores the grid, including its Quick Access, All apps and sort controls. Hiding or sorting shortcuts keeps the pins in their saved order. This choice applies only to the Work desktop. Workspace items remain visible. Profiles without `hideWorkShortcuts` keep their grid and saved layout.
-- **All apps** opens from the dock's Helios mark or Ctrl+Space, even with both shortcuts and widgets hidden. Type to filter, move with the arrows and press Enter to launch. Escape returns focus to the previous control or the dock mark if it disappeared.
-- **Widgets** use 140 px cells with 10 px gaps at normal text size with stock geometry. Enlarged text and custom dimensions keep their theme geometry. The Helios menu offers **Hide widgets**, **Show widgets** and **Edit widgets**. Edit and Home both restore the column.
+- **All apps** opens from the dock's Helios mark, Win in desktop mode or Ctrl+Space, even with both shortcuts and widgets hidden. Type to filter, move with the arrows and press Enter to launch. Escape returns focus to the previous control or the dock mark if it disappeared.
+- **Widgets** use 140 px cells with 10 px gaps at normal text size with stock geometry. Enlarged text and custom dimensions keep their theme geometry. The Helios menu offers **Hide widgets**, **Show widgets** and **Edit Desktop**. Edit and Home both restore the column.
 - **Auto** packs widgets against the upper-right corner below the bar. It compares horizontal, vertical and compact placements, prioritizing locked widgets, then visible count, then proximity to the corner. In Edit, click Auto to restore manual positions or drag an unlocked widget to switch to Manual. Click Manual to re-enable Auto. Saved Auto and Manual choices survive restart.
 - **Widget actions** include toggling the clock to a Monday-first calendar and switching System between current meters and the last 30 readings. Edit exposes position lock, resize and hide alongside drag and drop. Dimmed additions need more free space.
-- **Dock clearance:** everything above the dock reserves `dockHeight + dockBottomMargin + dockClearance` (60 + 24 + 28 px), so no card or tile is ever drawn behind it. The grid scrolls inside that space; widgets that do not fit wait off the canvas (Edit mode names them) until there is room.
+- **Dock clearance** follows the chosen edge. The canvas reserves the dock height and clearance, plus the theme margin for Islands. The grid scrolls inside that space. Widgets that do not fit wait off the canvas until there is room.
 - **Scaling:** all sizes are logical pixels, which GPUI scales by the monitor's DPI.

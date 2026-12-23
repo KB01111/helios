@@ -75,7 +75,7 @@ impl Host {
             return false;
         }
         self.tip.hide();
-        let of = PeekOf { key: &key, bar: i, anchor, monitor: &mon, side: self.side, windows, pops: self.peek.is_none() };
+        let of = PeekOf { key: &key, bar: i, anchor, monitor: &mon, side: self.side, windows };
         match Peek::open(&self.dev, &self.theme, of) {
             Ok(p) => {
                 self.draw_peek(&p);

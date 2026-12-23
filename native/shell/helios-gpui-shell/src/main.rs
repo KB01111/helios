@@ -16,7 +16,7 @@ mod edge;
 mod file_search;
 mod focus;
 mod fonts;
-mod glide;
+pub mod glide;
 mod hdr;
 mod hotkey;
 mod icons;
@@ -33,6 +33,7 @@ mod power;
 mod power_mode;
 mod quick;
 mod session;
+mod stage;
 mod state;
 mod store;
 mod switcher;
@@ -72,6 +73,7 @@ use crate::theme::ThemeGlobal;
 actions!(helios_shell, [ToggleTelemetry, ToggleWindowed, OpenDrawer, OpenQuickAccess, CloseOverlay, Quit]);
 
 struct Args {
+    sign_in: bool,
     data_dir: Option<PathBuf>,
     windowed: Option<bool>,
     /// The shell restarted after a crash (see `crash.rs`).
@@ -81,12 +83,13 @@ struct Args {
 }
 
 fn parse_args() -> Args {
-    let mut args = Args { data_dir: None, windowed: None, restarted: false, after: None };
+    let mut args = Args { sign_in: false, data_dir: None, windowed: None, restarted: false, after: None };
     let mut iter = std::env::args().skip(1);
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "--data-dir" => args.data_dir = iter.next().map(PathBuf::from),
             "--windowed" => args.windowed = Some(true),
+            "--sign-in" => args.sign_in = true,
             "--desktop" => args.windowed = Some(false),
             crash::RESTARTED_ARG => args.restarted = true,
             crash::AFTER_ARG => args.after = iter.next().and_then(|pid| pid.parse().ok()),
@@ -356,20 +359,30 @@ fn start_tray(store: &gpui::Entity<store::Store>, cx: &mut App) {
 
 fn start_win_key(store: &gpui::Entity<store::Store>, cx: &mut App) {
     let (pressed, mut receive) = unbounded();
-    if let Ok(registration) = win32::start_hotkey(hotkey::parse("ctrl-space").unwrap(), pressed) {
-        let weak = store.downgrade();
-        cx.spawn(async move |cx| {
-            let _registration = registration;
-            while let Some(hwnd) = receive.next().await {
-                if weak.update(cx, |s, cx| s.summon_overlay(hwnd, true, cx)).is_err() {
-                    break;
+    match win32::start_hotkey(hotkey::parse(hotkey::APPS).unwrap(), pressed) {
+        Ok(registration) => {
+            let weak = store.downgrade();
+            cx.spawn(async move |cx| {
+                let _registration = registration;
+                while let Some(hwnd) = receive.next().await {
+                    if weak.update(cx, |s, cx| s.summon_overlay(hwnd, true, cx)).is_err() {
+                        break;
+                    }
                 }
-            }
-        })
-        .detach();
+            })
+            .detach();
+        }
+        Err(error) => store.update(cx, |s, cx| {
+            let previous = s.notice.take().unwrap_or_default();
+            s.notice = Some(format!(
+                "Ctrl+Space is unavailable ({error}). Open All apps from the dock’s Helios mark. {previous}"
+            ));
+            cx.emit(store::StoreEvent::Hub);
+        }),
     }
     touch::start_overview(store, cx);
     let (taps, mut tapped) = unbounded();
+    winkey::set_presented(!store.read(cx).state.windowed);
     let mode = store.read(cx).state.win_key;
     if let Err(error) = winkey::start(mode, taps) {
         eprintln!("helios-gpui-shell: the Win key hook could not start ({error})");
@@ -381,7 +394,7 @@ fn start_win_key(store: &gpui::Entity<store::Store>, cx: &mut App) {
             if weak
                 .update(cx, |store, cx| {
                     if number == 0 {
-                        store.summon_overview(foreground, cx);
+                        store.summon_overlay(foreground, true, cx);
                     } else if number >= 10 {
                         if number == 10 {
                             store.set_workspace(None, cx);
@@ -420,6 +433,9 @@ fn main() {
             Ok(ipc) => Some(ipc),
             Err(error) if error.raw_os_error() == Some(5) || error.raw_os_error() == Some(231) => {
                 // ERROR_ACCESS_DENIED / ERROR_PIPE_BUSY on a first instance: another shell owns the pipe.
+                if args.sign_in {
+                    return;
+                }
                 if let Err(handoff) = ipc::handoff_show(&name, args.windowed) {
                     eprintln!("helios-gpui-shell is already running (could not forward launch: {handoff}).");
                 }
@@ -466,7 +482,8 @@ fn main() {
         });
 
         let (store, window_events) = store::create(&data_dir, ipc, args.restarted, cx);
-        let windowed = args.windowed.unwrap_or(store.read(cx).state.windowed);
+        let state = &store.read(cx).state;
+        let windowed = if args.sign_in { state.sign_in_windowed() } else { args.windowed.unwrap_or(state.windowed) };
         store.update(cx, |store, _| store.state.windowed = windowed);
         crash::set_presentation(windowed);
 
@@ -567,7 +584,7 @@ fn main() {
         cx.bind_keys([
             KeyBinding::new("ctrl-shift-f", ToggleTelemetry, None),
             KeyBinding::new("f11", ToggleWindowed, None),
-            KeyBinding::new("ctrl-space", OpenDrawer, None),
+            KeyBinding::new(hotkey::APPS, OpenDrawer, None),
             KeyBinding::new("escape", CloseOverlay, None),
         ]);
 
@@ -643,9 +660,12 @@ fn main() {
         start_tray(&store, cx);
         start_keyboard(&store, cx);
         start_controller(&store, window.into(), cx);
-        displays::start(&store, cx);
+        displays::start(&store, window.into(), cx);
         switcher::start(&store, cx);
         views::watch_edge(store.clone(), window, cx);
+        if windowed && std::env::var("HELIOS_SHELL_OPEN").as_deref() == Ok("stage-editor") {
+            store.update(cx, |s, cx| s.set_editing_widgets(true, cx));
+        }
         // `HELIOS_SHELL_OPEN=quick-access` opens Quick Access at start, and `code-workspace` its Configure Code
         // workspace page, for screenshots and checks.
         if std::env::var("HELIOS_SHELL_OPEN").is_ok_and(|v| v == "quick-access" || v == "code-workspace") {

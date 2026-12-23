@@ -83,6 +83,7 @@ impl MenuItem {
 }
 
 pub struct MenuState {
+    pub(super) progress: f32,
     anchor: Anchor,
     corner: gpui::Anchor,
     pub(super) focus: FocusHandle,
@@ -103,6 +104,7 @@ impl MenuState {
     pub fn popup(anchor: Anchor, cx: &mut App) -> Self {
         Self {
             anchor,
+            progress: 1.,
             corner: gpui::Anchor::TopLeft,
             focus: cx.focus_handle(),
             previous_focus: None,
@@ -113,6 +115,11 @@ impl MenuState {
 
     pub fn above(mut self) -> Self {
         self.corner = gpui::Anchor::BottomRight;
+        self
+    }
+
+    pub(super) fn left_of_anchor(mut self) -> Self {
+        self.corner = gpui::Anchor::TopRight;
         self
     }
 
@@ -195,6 +202,9 @@ pub fn render_menu(
         anchored().anchor(menu.corner).position(menu.anchor).snap_to_window_with_margin(px(8.)).child(
             div()
                 .id(id)
+                .relative()
+                .top(px(-8. * (1. - menu.progress)))
+                .opacity(if t.color.glass_elevated.alpha() < 1. { menu.progress } else { 1. })
                 .role(Role::Menu)
                 .aria_label(label)
                 .track_focus(&menu.focus)

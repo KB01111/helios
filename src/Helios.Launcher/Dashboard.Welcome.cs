@@ -13,7 +13,7 @@ public sealed partial class Dashboard
 {
     private const string WelcomeSetting = "welcomeSeen";
 
-    private enum WelcomeStep { Keys, Bar, Clock, Widgets }
+    private enum WelcomeStep { Keys, Desktop, Bar, Clock, Widgets }
 
     private bool _welcomePending = true;
 
@@ -65,25 +65,43 @@ public sealed partial class Dashboard
         {
             case WelcomeStep.Keys:
                 ShowPowerCard("Welcome to Helios",
-                    "Seeing duplicate alerts? Turn off PixelPerch popups to keep Windows banners. Turning off Windows notification banners for an app also stops its PixelPerch popups.",
-                    [
-                        new("", "Next: pick a bar", () => ShowWelcome(WelcomeStep.Bar), Accent: true),
+                    "Seeing duplicate alerts? Turn off PixelPerch popups to keep Windows banners. For list-only alerts, go to Windows Settings > System > Notifications, choose the app and turn off Show notification banners. This silences both popups.",
+                    (PowerChoice[])[
+                        new("", "Next: desktop and gaming", () => ShowWelcome(WelcomeStep.Desktop), Accent: true),
                         new("", "Skip", () => ClosePowerMenu(), Cue: MenuCue.Back),
                     ]);
                 FillWelcomeKeys();
                 break;
+            case WelcomeStep.Desktop:
+                ShowPowerCard("Try Helios Desktop",
+                    "Start in a window. Use Alt+Space to choose PixelPerch, Ink or Blue Space. In the Helios menu, choose whether to show the dynamic island or replace the taskbar in full screen. F11 switches views. Ctrl+Alt+Shift+W returns to Windows. For Xbox mode, choose your home app in Windows Settings > Gaming > Xbox mode.",
+                    (PowerChoice[])[
+                        new("", "Open desktop in a window", () =>
+                        {
+                            ClosePowerMenu();
+                            OpenDesktopWindow();
+                        }),
+                        new("", "Choose Xbox mode home in Windows", () =>
+                        {
+                            ClosePowerMenu();
+                            OpenSystemSurface("ms-settings:gaming-fullscreen", "Xbox mode settings");
+                        }),
+                        new("", "Next: pick a bar", () => ShowWelcome(WelcomeStep.Bar), Accent: true),
+                        new("", "Back", () => ShowWelcome(WelcomeStep.Keys), Cue: MenuCue.Back),
+                    ], focus);
+                break;
             case WelcomeStep.Bar:
                 ShowPowerCard("Pick a bar", "You can change it later in Settings > Desktop.",
-                    [
+                    (PowerChoice[])[
                         .. Enum.GetValues<BarStyle>().Select((style, index) => Choice(ShellWidgets.Label(style), BarDescription(style),
                             _preferences.Bar == style, () => Pick(_preferences with { Bar = style }, WelcomeStep.Bar, index))),
                         new("", "Next: pick a clock", () => ShowWelcome(WelcomeStep.Clock)),
-                        new("", "Back", () => ShowWelcome(WelcomeStep.Keys), Cue: MenuCue.Back),
+                        new("", "Back", () => ShowWelcome(WelcomeStep.Desktop), Cue: MenuCue.Back),
                     ], focus);
                 break;
             case WelcomeStep.Clock:
                 ShowPowerCard("Pick a clock", "The clock is drawn on the desktop wallpaper.",
-                    [
+                    (PowerChoice[])[
                         .. Enum.GetValues<ClockFace>().Select((face, index) => Choice(ShellWidgets.Label(face), null,
                             _preferences.Clock == face, () => Pick(_preferences with { Clock = face }, WelcomeStep.Clock, index))),
                         new("", "Next: desktop widgets", () => ShowWelcome(WelcomeStep.Widgets)),
@@ -101,7 +119,7 @@ public sealed partial class Dashboard
                     ("Good night", p.WidgetNight, q => q with { WidgetNight = !q.WidgetNight }),
                 ];
                 ShowPowerCard("Desktop widgets", "Select a widget to turn it on or off. They only update while the desktop is on screen.",
-                    [
+                    (PowerChoice[])[
                         .. widgets.Select((widget, index) => new PowerChoice(widget.On ? "" : "",
                             $"{widget.Label}  ·  {(widget.On ? "On" : "Off")}", () => Pick(widget.Toggle(_preferences), WelcomeStep.Widgets, index))),
                         new("", "Done", () => ClosePowerMenu(), Accent: true),
