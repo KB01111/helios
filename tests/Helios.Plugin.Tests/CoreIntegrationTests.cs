@@ -70,8 +70,7 @@ public sealed class CoreIntegrationTests : IAsyncLifetime
         Assert.Equal(CoreResourceState.Startup, health!.Policy);
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(5), $"cold start took {watch.ElapsedMilliseconds} ms");
 
-        var plugin = Assert.Single(await core.ListPluginsAsync());
-        Assert.Equal(("helios.focus", PluginState.Ready), (plugin.Id, plugin.State));
+        AssertDefaultPlugins(await core.ListPluginsAsync());
         Assert.Contains(await core.ListCommandsAsync(), command => command.Id == "focus.start");
 
         Assert.Equal("Focus session started: 15 minutes", await core.InvokeAsync("helios.focus", "focus.start", """{"minutes":15}"""));
@@ -108,7 +107,13 @@ public sealed class CoreIntegrationTests : IAsyncLifetime
         Assert.NotNull(health);
         Assert.NotEqual(first, core.ProcessId);
         Assert.Equal(CoreStatus.Running, core.Status);
-        Assert.Single(await core.ListPluginsAsync());
+        AssertDefaultPlugins(await core.ListPluginsAsync());
+    }
+
+    private static void AssertDefaultPlugins(IReadOnlyList<PluginInfo> plugins)
+    {
+        Assert.Equal(PluginState.Ready, Assert.Single(plugins, p => p.Id == "helios.focus").State);
+        Assert.Equal(PluginState.Disabled, Assert.Single(plugins, p => p.Id == "helios.ai").State);
     }
 
     [Fact]
