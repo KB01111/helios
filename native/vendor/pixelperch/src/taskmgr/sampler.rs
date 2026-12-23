@@ -132,9 +132,7 @@ impl State {
     fn prime(&mut self) {
         self.prev_cpu = self.procs.read().into_iter().map(|p| (p.id, p.cpu_100ns)).collect();
         self.prev_sys = sys::system_times();
-        if let Some(net) = sys::net_octets() {
-            self.prev_net = Some((net, Instant::now()));
-        }
+        self.prev_net = sys::net_octets().map(|net| (net, Instant::now()));
         if let Some(p) = &self.pdh {
             p.collect();
         }

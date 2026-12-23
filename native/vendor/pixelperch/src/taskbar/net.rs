@@ -24,7 +24,7 @@ use crate::taskmgr::sys::net_octets_each_way;
 /// reading, and when.
 pub struct Speed {
     bar: usize,
-    last: (u64, u64),
+    last: Option<(u64, u64)>,
     at: Instant,
 }
 
@@ -90,7 +90,7 @@ pub fn speed_lines((down, up): (f64, f64)) -> (String, String) {
 /// The speed that always shows on the dock: the counters at the last
 /// reading, when, and the speed then.
 pub struct Live {
-    last: (u64, u64),
+    last: Option<(u64, u64)>,
     at: Instant,
     pub rates: (f64, f64),
 }
@@ -139,10 +139,12 @@ impl Host {
     /// Each second while the speed always shows: redraws when its text changes.
     pub(super) fn on_live_timer(&mut self) {
         let Some(l) = &mut self.live else { return };
-        let now = net_octets_each_way();
+        let Some(now) = net_octets_each_way() else { return };
         let secs = l.at.elapsed().as_secs_f64();
-        let rates = (per_second(l.last.0, now.0, secs), per_second(l.last.1, now.1, secs));
-        (l.last, l.at) = (now, Instant::now());
+        let last = l.last.replace(now);
+        l.at = Instant::now();
+        let Some(last) = last else { return };
+        let rates = (per_second(last.0, now.0, secs), per_second(last.1, now.1, secs));
         let changed = speed_lines(rates) != speed_lines(l.rates);
         l.rates = rates;
         if changed {
@@ -176,10 +178,12 @@ impl Host {
         if self.hover.is_none_or(|(h, part)| Some(h) != key || part != BarHit::Net) {
             return self.stop_speed();
         }
-        let now = net_octets_each_way();
+        let Some(now) = net_octets_each_way() else { return };
         let secs = sp.at.elapsed().as_secs_f64();
-        let rates = (per_second(sp.last.0, now.0, secs), per_second(sp.last.1, now.1, secs));
-        (sp.last, sp.at) = (now, Instant::now());
+        let last = sp.last.replace(now);
+        sp.at = Instant::now();
+        let Some(last) = last else { return };
+        let rates = (per_second(last.0, now.0, secs), per_second(last.1, now.1, secs));
         self.show_speed(Some(rates));
     }
 
