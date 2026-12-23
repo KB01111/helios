@@ -139,12 +139,7 @@ impl Host {
     /// Each second while the speed always shows: redraws when its text changes.
     pub(super) fn on_live_timer(&mut self) {
         let Some(l) = &mut self.live else { return };
-        let Some(now) = net_octets_each_way() else { return };
-        let secs = l.at.elapsed().as_secs_f64();
-        let last = l.last.replace(now);
-        l.at = Instant::now();
-        let Some(last) = last else { return };
-        let rates = (per_second(last.0, now.0, secs), per_second(last.1, now.1, secs));
+        let Some(rates) = sample_rates(&mut l.last, &mut l.at, net_octets_each_way(), Instant::now()) else { return };
         let changed = speed_lines(rates) != speed_lines(l.rates);
         l.rates = rates;
         if changed {
@@ -178,12 +173,7 @@ impl Host {
         if self.hover.is_none_or(|(h, part)| Some(h) != key || part != BarHit::Net) {
             return self.stop_speed();
         }
-        let Some(now) = net_octets_each_way() else { return };
-        let secs = sp.at.elapsed().as_secs_f64();
-        let last = sp.last.replace(now);
-        sp.at = Instant::now();
-        let Some(last) = last else { return };
-        let rates = (per_second(last.0, now.0, secs), per_second(last.1, now.1, secs));
+        let Some(rates) = sample_rates(&mut sp.last, &mut sp.at, net_octets_each_way(), Instant::now()) else { return };
         self.show_speed(Some(rates));
     }
 
@@ -220,9 +210,34 @@ impl Host {
     }
 }
 
+fn sample_rates(
+    last: &mut Option<(u64, u64)>,
+    at: &mut Instant,
+    sample: Option<(u64, u64)>,
+    now: Instant,
+) -> Option<(f64, f64)> {
+    let current = sample?;
+    let secs = now.duration_since(*at).as_secs_f64();
+    *at = now;
+    let previous = last.replace(current)?;
+    Some((per_second(previous.0, current.0, secs), per_second(previous.1, current.1, secs)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_reads_preserve_counters_and_elapsed_time() {
+        let start = Instant::now();
+        let mut at = start;
+        let mut last = None;
+        let tick = |n| start + std::time::Duration::from_secs(n);
+        assert_eq!(sample_rates(&mut last, &mut at, None, tick(1)), None);
+        assert_eq!(sample_rates(&mut last, &mut at, Some((1000, 500)), tick(2)), None);
+        assert_eq!(sample_rates(&mut last, &mut at, None, tick(3)), None);
+        assert_eq!(sample_rates(&mut last, &mut at, Some((1200, 600)), tick(4)), Some((100.0, 50.0)));
+    }
 
     #[test]
     fn speeds_read_in_bits_like_windows_shows_them() {
