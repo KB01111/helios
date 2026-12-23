@@ -6,7 +6,6 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -15,8 +14,6 @@ pub const DEFAULT_PROVIDER_MODEL: &str = "openai:gpt-4.1-mini";
 pub const DEFAULT_MAX_STEPS: u32 = 10;
 pub const MIN_MAX_STEPS: u32 = 1;
 pub const MAX_MAX_STEPS: u32 = 50;
-
-static ATOMIC_TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -236,12 +233,12 @@ pub(crate) fn atomic_write(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)?;
     }
-    let seq = ATOMIC_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let seq = rand::random::<u128>();
     let file_name = target.file_name().and_then(|n| n.to_str()).unwrap_or("data.json");
     let temp_path = target.with_file_name(format!(".{file_name}.{}.{}.tmp", std::process::id(), seq));
 
-    let write_result = (|| -> std::io::Result<()> {
-        let mut file = fs::File::create(&temp_path)?;
+    let mut file = fs::File::create_new(&temp_path)?;
+    let write_result = (move || -> std::io::Result<()> {
         file.write_all(bytes)?;
         file.sync_all()?;
         Ok(())

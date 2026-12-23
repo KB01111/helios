@@ -263,6 +263,7 @@ async fn run_ask_stream<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, opts:
     let mut approvals: Vec<Value> = Vec::new();
     let mut cancel_sent = false;
     let (mut reader, mut writer) = tokio::io::split(stream);
+    let mut input_owner = None;
     let mut pending: Option<(String, tokio::sync::oneshot::Receiver<ApprovalDecision>, Value)> = None;
     // Keep a partial frame alive when input or Ctrl-C wins the select.
     let mut read = Box::pin(helios_ipc::read_frame(&mut reader));
@@ -378,13 +379,22 @@ async fn run_ask_stream<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, opts:
                     "title": title, "preview": preview, "auto_denied": !interactive,
                 });
                 if interactive && !cancel_sent {
-                    let previous = pending.take().map(|(_, input, _)| input);
+                    if pending.take().is_some() {
+                        eprintln!("Previous approval expired. Press Enter to discard any outstanding input.");
+                    }
+                    let preview_line =
+                        if preview.is_empty() { String::new() } else { format!("\n  preview: {preview}") };
                     let prompt = format!(
-                        "\n[approval required] risk={} tool={}\n  title: {title}\n  preview: {preview}\nAllow once? [y/N]: ",
+                        "\n[approval required] risk={} tool={}\n  title: {title}{preview_line}\nAllow once? [y/N]: ",
                         risk_label(risk),
                         tool_name
                     );
-                    pending = Some((approval_id, prompt_approval_stdin(previous, prompt), report));
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    input_owner
+                        .get_or_insert_with(approval_input_owner)
+                        .send((prompt, tx))
+                        .map_err(|_| anyhow::anyhow!("approval input closed"))?;
+                    pending = Some((approval_id, rx, report));
                     continue;
                 } else if !opts.json_mode {
                     eprintln!(
@@ -475,20 +485,16 @@ fn parse_approval_answer(input: &str) -> ApprovalDecision {
     }
 }
 
-fn prompt_approval_stdin(
-    previous: Option<tokio::sync::oneshot::Receiver<ApprovalDecision>>,
-    prompt: String,
-) -> tokio::sync::oneshot::Receiver<ApprovalDecision> {
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    tokio::spawn(async move {
-        if let Some(old) = previous {
-            eprintln!("Previous approval expired. Press Enter to discard its input.");
-            let _ = old.await;
-        }
-        if tx.is_closed() {
-            return;
-        }
-        std::thread::spawn(move || {
+type ApprovalPrompt = (String, tokio::sync::oneshot::Sender<ApprovalDecision>);
+
+fn live_prompts(prompts: std::sync::mpsc::Receiver<ApprovalPrompt>) -> impl Iterator<Item = ApprovalPrompt> {
+    prompts.into_iter().filter(|(_, reply)| !reply.is_closed())
+}
+
+fn approval_input_owner() -> std::sync::mpsc::Sender<ApprovalPrompt> {
+    let (tx, prompts) = std::sync::mpsc::channel::<ApprovalPrompt>();
+    std::thread::spawn(move || {
+        for (prompt, reply) in live_prompts(prompts) {
             let _ = write!(std::io::stderr(), "{prompt}");
             let _ = std::io::stderr().flush();
             let mut line = String::new();
@@ -496,10 +502,10 @@ fn prompt_approval_stdin(
                 Ok(0) | Err(_) => ApprovalDecision::Deny,
                 Ok(_) => parse_approval_answer(&line),
             };
-            let _ = tx.send(decision);
-        });
+            let _ = reply.send(decision);
+        }
     });
-    rx
+    tx
 }
 
 #[cfg(test)]
@@ -524,6 +530,21 @@ mod tests {
         assert_eq!(status_label(&AiStatus { enabled: false, ..base.clone() }), "disabled");
         assert_eq!(status_label(&AiStatus { safe_mode: true, ..base.clone() }), "safe_mode");
         assert_eq!(status_label(&AiStatus { binary_available: false, ..base }), "unavailable");
+    }
+
+    #[test]
+    fn superseded_prompts_do_not_consume_input() {
+        let (tx, prompts) = std::sync::mpsc::channel();
+        let mut current = None;
+        for title in ["first", "second", "third"] {
+            let (reply, rx) = tokio::sync::oneshot::channel();
+            current = Some(rx);
+            tx.send((title.to_owned(), reply)).unwrap();
+        }
+        drop(tx);
+        let visible: Vec<_> = live_prompts(prompts).map(|(title, _)| title).collect();
+        assert_eq!(visible, ["third"]);
+        drop(current);
     }
 
     #[test]

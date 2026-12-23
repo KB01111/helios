@@ -8,8 +8,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{self, ConfigError, atomic_write};
 
-static HISTORY_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 pub const MAX_SESSIONS: usize = 50;
 pub const MAX_MESSAGES_PER_SESSION: usize = 200;
 const MAX_TITLE_CHARS: usize = 80;
@@ -113,6 +111,21 @@ impl HistoryStore {
         &self.path
     }
 
+    // Lock a stable sibling because atomic replacement changes the data file's identity.
+    fn lock_transaction(&self) -> Result<fs::File, HistoryError> {
+        if let Some(parent) = self.path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.path.with_extension("lock"))?;
+        lock.lock()?;
+        Ok(lock)
+    }
+
     fn load_file(&self) -> Result<SessionFile, HistoryError> {
         match fs::read(&self.path) {
             Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
@@ -129,7 +142,6 @@ impl HistoryStore {
 
     /// Lists all sessions ordered most-recently-updated first.
     pub fn list_sessions(&self) -> Result<Vec<SessionSummary>, HistoryError> {
-        let _transaction = HISTORY_WRITE.lock().unwrap_or_else(|e| e.into_inner());
         let mut file = self.load_file()?;
         file.sessions.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms).then_with(|| a.id.cmp(&b.id)));
         Ok(file.sessions.iter().map(SessionSummary::from).collect())
@@ -167,7 +179,7 @@ impl HistoryStore {
             return Err(HistoryError::InvalidSessionId);
         }
 
-        let _transaction = HISTORY_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+        let _transaction = self.lock_transaction()?;
         let mut file = self.load_file()?;
         let latest_ts = messages.iter().map(|m| m.timestamp_ms).max().unwrap_or_else(now_millis);
 
@@ -211,7 +223,7 @@ impl HistoryStore {
 
     /// Atomically clears all stored sessions.
     pub fn clear_all(&self) -> Result<(), HistoryError> {
-        let _transaction = HISTORY_WRITE.lock().unwrap_or_else(|e| e.into_inner());
+        let _transaction = self.lock_transaction()?;
         self.save_file(&SessionFile::default())
     }
 }

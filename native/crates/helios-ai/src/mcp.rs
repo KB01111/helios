@@ -395,21 +395,21 @@ impl McpHub {
     pub async fn reload(&mut self) -> Result<AiMcpReloadResult> {
         // A timeout must not publish a partially discovered tool set.
         let mut next = Self::new(self.data_dir.clone());
-        next.generation = self.generation + 1;
-        let result = next.discover().await?;
+        let _ = self.ensure_example_config();
+        let path = self.config_path();
+        let config = if path.try_exists()? { Some(read_config(&path)?) } else { None };
+        // Release exclusive resources before launching replacements.
+        self.shutdown().await;
+        next.generation = self.generation;
+        let result = next.discover(config).await?;
         *self = next;
         Ok(result)
     }
 
-    async fn discover(&mut self) -> Result<AiMcpReloadResult> {
-        let _ = self.ensure_example_config();
-
-        let config_path = self.config_path();
-        if !config_path.exists() {
+    async fn discover(&mut self, config: Option<McpConfigFile>) -> Result<AiMcpReloadResult> {
+        let Some(parsed) = config else {
             return Ok(AiMcpReloadResult { server_count: 0, tool_count: 0, warnings: Vec::new() });
-        }
-
-        let parsed = read_config(&config_path)?;
+        };
         let mut warnings = Vec::new();
         for (server_name, server_cfg) in parsed.mcp_servers {
             if server_cfg.disabled {
@@ -731,7 +731,9 @@ mod tests {
         assert_ne!(alias, click.to_tool_spec().name);
         assert!(alias.len() <= 64 && alias.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
         assert_eq!(hub.by_alias(&alias).unwrap().full_name, "mcp.demo.echo");
+        let previous = hub.servers["demo"].clone();
         hub.reload().await.unwrap();
+        assert!(previous.lock().await.child.try_wait().unwrap().is_some());
         assert!(hub.get_tool("mcp.demo.echo").is_some());
         assert!(hub.by_alias(&alias).is_none());
         hub.shutdown().await;

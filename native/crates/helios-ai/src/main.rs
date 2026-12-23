@@ -232,10 +232,18 @@ async fn run_worker() -> anyhow::Result<()> {
 
     requests.shutdown().await;
     init.abort();
-    let _ = init.await;
+    if let Err(err) = init.await
+        && !err.is_cancelled()
+    {
+        warn!("init task failed: {err}");
+    }
     runtime.shutdown().await;
     forwarder.abort();
-    let _ = forwarder.await;
+    if let Err(err) = forwarder.await
+        && !err.is_cancelled()
+    {
+        warn!("forwarder task failed: {err}");
+    }
     drop(out_tx);
     let _ = writer_handle.await;
     Ok(())

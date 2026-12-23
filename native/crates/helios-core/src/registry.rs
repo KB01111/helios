@@ -17,6 +17,10 @@ use helios_permissions::{Capability, CapabilitySet, Grants};
 use helios_plugin_host::{MANIFEST_FILE, Manifest, Plugin, PluginError, PluginHost};
 use serde::{Deserialize, Serialize};
 
+fn native_settings_key(id: &str) -> String {
+    format!("native:{id}")
+}
+
 const SETTINGS_FILE: &str = "plugins.json";
 const MAX_PLUGINS: usize = 64;
 
@@ -312,7 +316,7 @@ impl Registry {
         if self.slots.contains_key(AI_PLUGIN_ID) {
             return;
         }
-        let saved = self.settings.plugins.get("native:helios.ai").cloned();
+        let saved = self.settings.plugins.get(&native_settings_key(AI_PLUGIN_ID)).cloned();
         // Built-in Helios AI is opt-in (disabled by default) and NEVER auto-starts in Safe Mode.
         let enabled = saved.as_ref().is_some_and(|s| s.enabled) && !safe_mode;
         let slot = Slot {
@@ -398,8 +402,8 @@ impl Registry {
         let mut settings = self.settings.clone();
         settings.version = 1;
         let granted = if enabled { set.clone() } else { slot.granted.clone() };
-        let key = if slot.is_native() { "native:helios.ai" } else { id };
-        settings.plugins.insert(key.to_owned(), PluginSettings { enabled, granted });
+        let key = if slot.is_native() { native_settings_key(id) } else { id.to_owned() };
+        settings.plugins.insert(key, PluginSettings { enabled, granted });
         write_settings(&self.state_directory.join(SETTINGS_FILE), &settings).map_err(|error| error.to_string())?;
         self.settings = settings;
         slot.enabled = enabled;
