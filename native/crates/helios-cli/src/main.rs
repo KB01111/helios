@@ -91,12 +91,16 @@ fn main() -> std::process::ExitCode {
         Err(error) => error.exit(),
     };
     let json = cli.json;
+    let ai_ask = matches!(&cli.command, Command::Ai(AiCommand::Ask { .. }));
     match run(cli) {
         Ok(value) => {
             if json {
                 println!("{value}");
             } else if !value.is_null() {
                 println!("{}", serde_json::to_string_pretty(&value).expect("JSON value"));
+            }
+            if json && ai_ask && value["status"] == json!(helios_ipc::ai::RunStatus::Failed) {
+                return std::process::ExitCode::FAILURE;
             }
             std::process::ExitCode::SUCCESS
         }

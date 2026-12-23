@@ -70,7 +70,7 @@ pub struct AgentRuntime {
 
 impl AgentRuntime {
     pub fn new(data_dir: PathBuf, events_tx: mpsc::UnboundedSender<AiEvent>) -> Result<Self> {
-        let loaded_config = config::load_config_from(&data_dir).unwrap_or_default();
+        let loaded_config = config::load_config_from(&data_dir)?;
         let history = HistoryStore::in_dir(&data_dir);
         let mcp = McpHub::new(data_dir.clone());
         let _ = mcp.ensure_example_config();
@@ -199,7 +199,10 @@ impl AgentRuntime {
         mode: AiMode,
     ) -> Result<AiStartRunResult> {
         let run_id = generate_csprng_id("run_");
-        let session_id = session_id.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| generate_csprng_id("sess_"));
+        let session_id = session_id
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| generate_csprng_id("sess_"));
 
         let cancel = CancelSignal::new();
         {
@@ -286,7 +289,7 @@ impl AgentRuntime {
         let user_ts = now_millis();
 
         // Tier-0: deterministic local instant commands (< 5 ms, 0 LLM API calls) in Auto or Act mode.
-        if matches!(mode, AiMode::Auto | AiMode::Act)
+        let outcome = if matches!(mode, AiMode::Auto | AiMode::Act)
             && let Some(cmd) = parse_instant_command(&prompt)
         {
             let step_id = generate_csprng_id("step_");
@@ -309,42 +312,19 @@ impl AgentRuntime {
             };
             let duration_ms = started.elapsed().as_millis() as u64;
 
-            match result {
+            match &result {
                 Ok(output) => {
                     self.emit(AiEvent::StepFinished {
                         run_id: run_id.clone(),
                         step_id,
                         ok: true,
-                        summary: first_line_preview(&output, 140),
+                        summary: first_line_preview(output, 140),
                         duration_ms,
                     });
                     self.emit(AiEvent::TokenDelta { run_id: run_id.clone(), text: output.clone() });
-                    let _ = self.history.append_messages(
-                        &session_id,
-                        &[
-                            SessionMessage { role: "user".into(), content: prompt, timestamp_ms: user_ts },
-                            SessionMessage {
-                                role: "assistant".into(),
-                                content: output.clone(),
-                                timestamp_ms: now_millis(),
-                            },
-                        ],
-                    );
-                    self.finish_run_cleanup(&run_id).await;
-                    self.emit(AiEvent::RunFinished {
-                        run_id,
-                        status: RunStatus::Completed,
-                        final_text: output,
-                        error: None,
-                    });
                 }
                 Err(err) => {
                     let msg = format!("{err:#}");
-                    let status = if cancel.is_cancelled() || msg == "cancelled" {
-                        RunStatus::Cancelled
-                    } else {
-                        RunStatus::Failed
-                    };
                     self.emit(AiEvent::StepFinished {
                         run_id: run_id.clone(),
                         step_id,
@@ -352,53 +332,41 @@ impl AgentRuntime {
                         summary: first_line_preview(&msg, 140),
                         duration_ms,
                     });
-                    let _ = self.history.create_or_append(&session_id, "user", &prompt, user_ts);
-                    self.finish_run_cleanup(&run_id).await;
-                    self.emit(AiEvent::RunFinished {
-                        run_id,
-                        status,
-                        final_text: String::new(),
-                        error: (status == RunStatus::Failed).then_some(msg),
-                    });
                 }
             }
-            return;
+            result
+        } else {
+            self.run_llm_loop(&run_id, &session_id, &prompt, mode, &cancel).await
+        };
+
+        let (mut status, final_text, mut error) = match outcome {
+            Ok(text) => (RunStatus::Completed, text, None),
+            Err(err) if cancel.is_cancelled() || err.to_string() == "cancelled" => {
+                (RunStatus::Cancelled, String::new(), None)
+            }
+            Err(err) => (RunStatus::Failed, String::new(), Some(format!("{err:#}"))),
+        };
+        let mut msgs = vec![SessionMessage { role: "user".into(), content: prompt, timestamp_ms: user_ts }];
+        if !final_text.is_empty() {
+            msgs.push(SessionMessage {
+                role: "assistant".into(),
+                content: final_text.clone(),
+                timestamp_ms: now_millis(),
+            });
         }
-
-        // LLM execution loop (Chat = no tools; Auto/Act = Tier-1 native + Tier-2 MCP tools).
-        let outcome = self.run_llm_loop(&run_id, &session_id, &prompt, mode, &cancel).await;
-
+        if let Err(err) = self.history.append_messages(&session_id, &msgs) {
+            let warning = format!("History was not saved: {err}");
+            tracing::warn!("{warning}");
+            if status == RunStatus::Completed {
+                status = RunStatus::Failed;
+            }
+            error = Some(match error {
+                Some(reason) => format!("{reason}; {warning}"),
+                None => warning,
+            });
+        }
         self.finish_run_cleanup(&run_id).await;
-
-        match outcome {
-            Ok(final_text) => {
-                let mut msgs = vec![SessionMessage { role: "user".into(), content: prompt, timestamp_ms: user_ts }];
-                if !final_text.is_empty() {
-                    msgs.push(SessionMessage {
-                        role: "assistant".into(),
-                        content: final_text.clone(),
-                        timestamp_ms: now_millis(),
-                    });
-                }
-                let _ = self.history.append_messages(&session_id, &msgs);
-                self.emit(AiEvent::RunFinished { run_id, status: RunStatus::Completed, final_text, error: None });
-            }
-            Err(err) => {
-                let raw_err = format!("{err:#}");
-                let status = if cancel.is_cancelled() || raw_err == "cancelled" {
-                    RunStatus::Cancelled
-                } else {
-                    RunStatus::Failed
-                };
-                let _ = self.history.create_or_append(&session_id, "user", &prompt, user_ts);
-                self.emit(AiEvent::RunFinished {
-                    run_id,
-                    status,
-                    final_text: String::new(),
-                    error: (status == RunStatus::Failed).then_some(raw_err),
-                });
-            }
-        }
+        self.emit(AiEvent::RunFinished { run_id, status, final_text, error });
     }
 
     async fn run_llm_loop(
@@ -443,6 +411,13 @@ impl AgentRuntime {
 
         let max_steps = if mode == AiMode::Chat { 1 } else { cfg.max_steps.max(1) };
 
+        let provider_error = |err: anyhow::Error| {
+            let msg = format!("{err:#}");
+            match api_key.as_deref() {
+                Some(key) => anyhow!("{}", secrets::redact_text(&msg, &[key])),
+                None => anyhow!(msg),
+            }
+        };
         let mut accumulated_text = String::new();
 
         for step_idx in 0..max_steps {
@@ -471,17 +446,7 @@ impl AgentRuntime {
             let turn_result = self.providers.stream_turn(&turn_req, delta_tx, cancel.clone()).await;
             let _ = forwarder.await;
 
-            let turn = match turn_result {
-                Ok(t) => t,
-                Err(err) => {
-                    let msg = if let Some(secret) = api_key.as_deref() {
-                        secrets::redact_text(&format!("{err:#}"), &[secret])
-                    } else {
-                        format!("{err:#}")
-                    };
-                    bail!("{msg}");
-                }
-            };
+            let turn = turn_result.map_err(&provider_error)?;
 
             if !turn.text.is_empty() {
                 if !accumulated_text.is_empty() && !accumulated_text.ends_with('\n') {
@@ -496,6 +461,9 @@ impl AgentRuntime {
                 return Ok(accumulated_text);
             }
 
+            if mode == AiMode::Chat {
+                bail!("provider returned tool calls in Chat mode");
+            }
             for tc in &turn.tool_calls {
                 if cancel.is_cancelled() {
                     bail!("cancelled");
@@ -506,7 +474,10 @@ impl AgentRuntime {
 
             // On the final step, if the model emitted only tool calls and no text yet,
             // make one final tool-free summary call so the user gets a readable answer.
-            if step_idx + 1 == max_steps && !cancel.is_cancelled() {
+            if step_idx + 1 == max_steps {
+                if cancel.is_cancelled() {
+                    bail!("cancelled");
+                }
                 let summary_req = TurnRequest {
                     provider_model: cfg.provider_model.clone(),
                     base_url: cfg.base_url.clone(),
@@ -523,16 +494,17 @@ impl AgentRuntime {
                         let _ = events_tx.send(AiEvent::TokenDelta { run_id: run_id_owned.clone(), text: chunk });
                     }
                 });
-                if let Ok(final_turn) = self.providers.stream_turn(&summary_req, delta_tx, cancel.clone()).await {
-                    let _ = forwarder.await;
-                    if !final_turn.text.is_empty() {
-                        if !accumulated_text.is_empty() && !accumulated_text.ends_with('\n') {
-                            accumulated_text.push('\n');
-                        }
-                        accumulated_text.push_str(&final_turn.text);
+                let result = self.providers.stream_turn(&summary_req, delta_tx, cancel.clone()).await;
+                let _ = forwarder.await;
+                let final_turn = result.map_err(&provider_error)?;
+                if cancel.is_cancelled() {
+                    bail!("cancelled");
+                }
+                if !final_turn.text.is_empty() {
+                    if !accumulated_text.is_empty() && !accumulated_text.ends_with('\n') {
+                        accumulated_text.push('\n');
                     }
-                } else {
-                    let _ = forwarder.await;
+                    accumulated_text.push_str(&final_turn.text);
                 }
             }
         }
@@ -549,10 +521,21 @@ impl AgentRuntime {
         let step_id = generate_csprng_id("step_");
         let started = Instant::now();
 
+        let provider_name = &tc.name;
+        let mcp_entry = if provider_name.starts_with("mcp_") {
+            self.mcp.read().await.by_alias(provider_name).cloned()
+        } else {
+            None
+        };
+        let mut resolved = tc.clone();
+        if let Some(entry) = &mcp_entry {
+            resolved.name.clone_from(&entry.full_name);
+        }
+        let tc = &resolved;
         // Resolve tool metadata (Tier-1 native vs Tier-2 MCP).
         let (tier, ipc_risk, mcp_allowlisted) = if let Some(native) = self.native_tools.get(&tc.name) {
             (StepTier::Native, native.risk, false)
-        } else if let Some(mcp_entry) = self.mcp.read().await.get_tool(&tc.name).cloned() {
+        } else if let Some(mcp_entry) = mcp_entry {
             (StepTier::Mcp, mcp_entry.risk, mcp_entry.allowlisted)
         } else {
             let err_text = format!("Unknown tool '{}'", tc.name);
@@ -572,7 +555,7 @@ impl AgentRuntime {
             });
             return Ok(ChatMessage::ToolResult {
                 tool_call_id: tc.id.clone(),
-                tool_name: tc.name.clone(),
+                tool_name: provider_name.clone(),
                 content: err_text,
                 is_error: true,
             });
@@ -626,14 +609,18 @@ impl AgentRuntime {
                         .insert(approval_id.clone(), PendingApproval { run_id: run_id.to_owned(), decision_tx });
                 }
 
-                self.emit(AiEvent::ApprovalRequired {
+                let approval = AiEvent::ApprovalRequired {
                     run_id: run_id.to_owned(),
                     approval_id: approval_id.clone(),
                     risk: ipc_risk,
                     tool_name: tc.name.clone(),
                     title: format!("Approve {}", tc.name),
                     preview: format!("{preview} ({reason})"),
-                });
+                };
+                if serde_json::to_vec(&approval)?.len() > helios_ipc::MAX_FRAME_BYTES - 512 {
+                    bail!("approval preview exceeds the IPC frame limit");
+                }
+                self.emit(approval);
 
                 let decision = tokio::select! {
                     biased;
@@ -674,7 +661,7 @@ impl AgentRuntime {
             });
             return Ok(ChatMessage::ToolResult {
                 tool_call_id: tc.id.clone(),
-                tool_name: tc.name.clone(),
+                tool_name: provider_name.clone(),
                 content: refusal,
                 is_error: true,
             });
@@ -690,7 +677,11 @@ impl AgentRuntime {
                         self.native_tools.execute(&tc.name, &tc.arguments).await
                     }
                     StepTier::Mcp => {
-                        self.mcp.read().await.call_tool(&tc.name, tc.arguments.clone()).await
+                        let hub = self.mcp.read().await;
+                        if hub.by_alias(provider_name).is_none() {
+                            bail!("MCP tools changed; fresh authorization required");
+                        }
+                        hub.call_tool(&tc.name, tc.arguments.clone()).await
                     }
                 }
             } => res,
@@ -708,7 +699,7 @@ impl AgentRuntime {
                 });
                 Ok(ChatMessage::ToolResult {
                     tool_call_id: tc.id.clone(),
-                    tool_name: tc.name.clone(),
+                    tool_name: provider_name.clone(),
                     content: output,
                     is_error: false,
                 })
@@ -724,7 +715,7 @@ impl AgentRuntime {
                 });
                 Ok(ChatMessage::ToolResult {
                     tool_call_id: tc.id.clone(),
-                    tool_name: tc.name.clone(),
+                    tool_name: provider_name.clone(),
                     content: format!("Tool error: {err_text}"),
                     is_error: true,
                 })

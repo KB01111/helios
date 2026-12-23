@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{self, ConfigError, atomic_write};
 
+static HISTORY_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub const MAX_SESSIONS: usize = 50;
 pub const MAX_MESSAGES_PER_SESSION: usize = 200;
 const MAX_TITLE_CHARS: usize = 80;
@@ -127,6 +129,7 @@ impl HistoryStore {
 
     /// Lists all sessions ordered most-recently-updated first.
     pub fn list_sessions(&self) -> Result<Vec<SessionSummary>, HistoryError> {
+        let _transaction = HISTORY_WRITE.lock().unwrap_or_else(|e| e.into_inner());
         let mut file = self.load_file()?;
         file.sessions.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms).then_with(|| a.id.cmp(&b.id)));
         Ok(file.sessions.iter().map(SessionSummary::from).collect())
@@ -164,6 +167,7 @@ impl HistoryStore {
             return Err(HistoryError::InvalidSessionId);
         }
 
+        let _transaction = HISTORY_WRITE.lock().unwrap_or_else(|e| e.into_inner());
         let mut file = self.load_file()?;
         let latest_ts = messages.iter().map(|m| m.timestamp_ms).max().unwrap_or_else(now_millis);
 
@@ -207,6 +211,7 @@ impl HistoryStore {
 
     /// Atomically clears all stored sessions.
     pub fn clear_all(&self) -> Result<(), HistoryError> {
+        let _transaction = HISTORY_WRITE.lock().unwrap_or_else(|e| e.into_inner());
         self.save_file(&SessionFile::default())
     }
 }
@@ -237,6 +242,25 @@ pub fn clear_all() -> Result<(), HistoryError> {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn concurrent_clones_preserve_each_append() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = HistoryStore::in_dir(dir.path());
+        std::thread::scope(|scope| {
+            let start = std::sync::Barrier::new(8);
+            let start = std::sync::Arc::new(start);
+            for i in 0..8 {
+                let store = store.clone();
+                let start = start.clone();
+                scope.spawn(move || {
+                    start.wait();
+                    store.create_or_append("shared", "user", &format!("message {i}"), i).unwrap();
+                });
+            }
+        });
+        assert_eq!(store.get_session("shared").unwrap().unwrap().messages.len(), 8);
+    }
 
     #[test]
     fn session_crud_ordering_and_clear() {

@@ -30,6 +30,21 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(45);
 const MAX_CONFIG_BYTES: u64 = 512 * 1024;
 const MAX_RESULT_CHARS: usize = 32 * 1024;
 
+/// Parse without starting servers or generating files (also used by doctor).
+pub fn read_config(config_path: &std::path::Path) -> Result<McpConfigFile> {
+    let meta = std::fs::metadata(config_path).with_context(|| format!("unable to stat {}", config_path.display()))?;
+    if meta.len() > MAX_CONFIG_BYTES {
+        bail!("mcp.json exceeds maximum size of {MAX_CONFIG_BYTES} bytes");
+    }
+    let raw =
+        std::fs::read_to_string(config_path).with_context(|| format!("unable to read {}", config_path.display()))?;
+    let raw = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    if !raw.trim_start().starts_with('{') {
+        bail!("expected an object in mcp.json");
+    }
+    serde_json::from_str(raw).context("invalid JSON in mcp.json")
+}
+
 /// Top-level `mcp.json` configuration schema.
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -58,6 +73,7 @@ pub struct McpServerConfig {
 pub struct McpToolEntry {
     /// Namespaced tool identifier exposed to the LLM and policy engine: `mcp.<server>.<tool>`.
     pub full_name: String,
+    pub alias: String,
     pub server_name: String,
     pub raw_name: String,
     pub description: String,
@@ -69,7 +85,7 @@ pub struct McpToolEntry {
 impl McpToolEntry {
     pub fn to_tool_spec(&self) -> ToolSpec {
         ToolSpec {
-            name: self.full_name.clone(),
+            name: self.alias.clone(),
             description: format!("[MCP:{}] {}", self.server_name, self.description),
             parameters: self.input_schema.clone(),
         }
@@ -254,13 +270,14 @@ struct RawMcpTool {
 /// Manages active MCP stdio server connections and discovered tool metadata.
 pub struct McpHub {
     data_dir: PathBuf,
+    generation: u64,
     servers: BTreeMap<String, Arc<Mutex<McpServerConnection>>>,
     tools: BTreeMap<String, McpToolEntry>,
 }
 
 impl McpHub {
     pub fn new(data_dir: PathBuf) -> Self {
-        Self { data_dir, servers: BTreeMap::new(), tools: BTreeMap::new() }
+        Self { data_dir, generation: 0, servers: BTreeMap::new(), tools: BTreeMap::new() }
     }
 
     pub fn config_path(&self) -> PathBuf {
@@ -321,6 +338,7 @@ impl McpHub {
     /// Shuts down any active MCP child processes cleanly.
     pub async fn shutdown(&mut self) {
         let servers = std::mem::take(&mut self.servers);
+        self.generation += 1;
         self.tools.clear();
         for (_, conn) in servers {
             let mut guard = conn.lock().await;
@@ -338,16 +356,7 @@ impl McpHub {
             return Ok(AiMcpReloadResult { server_count: 0, tool_count: 0, warnings: Vec::new() });
         }
 
-        let meta =
-            std::fs::metadata(&config_path).with_context(|| format!("unable to stat {}", config_path.display()))?;
-        if meta.len() > MAX_CONFIG_BYTES {
-            bail!("mcp.json exceeds maximum size of {MAX_CONFIG_BYTES} bytes");
-        }
-        let raw = std::fs::read_to_string(&config_path)
-            .with_context(|| format!("unable to read {}", config_path.display()))?;
-        let parsed: McpConfigFile =
-            serde_json::from_str(raw.strip_prefix('\u{feff}').unwrap_or(&raw)).context("invalid JSON in mcp.json")?;
-
+        let parsed = read_config(&config_path)?;
         let mut warnings = Vec::new();
         for (server_name, server_cfg) in parsed.mcp_servers {
             if server_cfg.disabled {
@@ -387,9 +396,13 @@ impl McpHub {
                 let full_name = format!("mcp.{server_name}.{}", tool.name);
                 let allowlisted = allowset.contains(&tool.name) || allowset.contains(&full_name);
                 let risk = classify_mcp_tool_risk(&tool, allowlisted);
+                if self.tools.contains_key(&full_name) {
+                    continue;
+                }
                 self.tools.insert(
                     full_name.clone(),
                     McpToolEntry {
+                        alias: format!("mcp_{}_{}", self.generation, self.tools.len()),
                         full_name,
                         server_name: server_name.clone(),
                         raw_name: tool.name,
@@ -409,6 +422,10 @@ impl McpHub {
 
     pub fn server_count(&self) -> u32 {
         self.servers.len() as u32
+    }
+
+    pub fn by_alias(&self, alias: &str) -> Option<&McpToolEntry> {
+        self.tools.values().find(|tool| tool.alias == alias)
     }
 
     pub fn get_tool(&self, full_name: &str) -> Option<&McpToolEntry> {
@@ -483,6 +500,20 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
 mod tests {
     use super::*;
     use std::io::{BufRead, Write};
+
+    #[test]
+    fn config_validation_matches_loader_without_spawning() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(MCP_CONFIG_FILE);
+        for invalid in ["[]", r#"{"mcpServers":{"demo":{}}}"#] {
+            std::fs::write(&path, invalid).unwrap();
+            assert!(read_config(&path).is_err());
+        }
+        std::fs::write(&path, "\u{feff}{}").unwrap();
+        assert!(read_config(&path).is_ok());
+        std::fs::write(&path, format!("{}{{}}", " ".repeat(MAX_CONFIG_BYTES as usize))).unwrap();
+        assert!(read_config(&path).is_err());
+    }
 
     /// Self-invoked deterministic mock stdio MCP server used by integration tests below.
     /// Does nothing during normal `cargo test`; runs JSON-RPC 2.0 loop only when
@@ -643,6 +674,13 @@ mod tests {
         let click_out = hub.call_tool("mcp.demo.click_screen", json!({ "x": 10, "y": 20 })).await.unwrap();
         assert_eq!(click_out, "clicked");
 
+        let alias = echo.to_tool_spec().name;
+        assert_ne!(alias, click.to_tool_spec().name);
+        assert!(alias.len() <= 64 && alias.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
+        assert_eq!(hub.by_alias(&alias).unwrap().full_name, "mcp.demo.echo");
+        hub.reload().await.unwrap();
+        assert!(hub.get_tool("mcp.demo.echo").is_some());
+        assert!(hub.by_alias(&alias).is_none());
         hub.shutdown().await;
         assert_eq!(hub.server_count(), 0);
     }

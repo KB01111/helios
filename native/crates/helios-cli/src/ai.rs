@@ -262,37 +262,42 @@ async fn run_ask_stream<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, opts:
     let mut steps: Vec<Value> = Vec::new();
     let mut approvals: Vec<Value> = Vec::new();
     let mut cancel_sent = false;
-
+    let (mut reader, mut writer) = tokio::io::split(stream);
+    let mut pending: Option<(String, tokio::sync::oneshot::Receiver<ApprovalDecision>, Value)> = None;
+    // Keep a partial frame alive when input or Ctrl-C wins the select.
+    let mut read = Box::pin(helios_ipc::read_frame(&mut reader));
     loop {
         let next_event = if let Some(event) = buffered_events.pop_front() {
             Some(event)
         } else {
-            let frame_opt = if opts.listen_ctrl_c {
-                tokio::select! {
-                    read = helios_ipc::read_frame(stream) => read?,
-                    _ = tokio::signal::ctrl_c() => {
-                        if cancel_sent {
-                            bail!("Interrupted");
-                        }
-                        cancel_sent = true;
-                        let stop_id = next_id;
-                        next_id += 1;
-                        let _ = send_request(
-                            stream,
-                            stop_id,
-                            5_000,
-                            Call::Ai { request: AiRequest::StopRun { run_id: target_run_id.clone() } },
-                        ).await;
-                        if !opts.json_mode {
-                            eprintln!("\n[cancelling run...]");
-                        }
-                        continue;
-                    }
+            let frame_opt = tokio::select! {
+                biased;
+                frame = &mut read => frame?,
+                _ = tokio::signal::ctrl_c(), if opts.listen_ctrl_c => {
+                    if cancel_sent { bail!("Interrupted"); }
+                    cancel_sent = true;
+                    pending = None;
+                    let _ = send_request(&mut writer, next_id, 5_000,
+                        Call::Ai {request: AiRequest::StopRun {run_id: target_run_id.clone()}}).await;
+                    next_id += 1;
+                    if !opts.json_mode { eprintln!("\n[cancelling run...]"); }
+                    continue;
                 }
-            } else {
-                helios_ipc::read_frame(stream).await?
+                decision = async {
+                    let (_, input, _) = pending.as_mut().unwrap();
+                    input.await.unwrap_or(ApprovalDecision::Deny)
+                }, if pending.is_some() => {
+                    let (approval_id, _, mut report) = pending.take().unwrap();
+                    send_request(&mut writer, next_id, 5_000,
+                        Call::Ai {request: AiRequest::ResolveApproval {approval_id, decision}}).await?;
+                    next_id += 1;
+                    report["decision"] = json!(decision);
+                    approvals.push(report);
+                    continue;
+                }
             };
-
+            drop(read);
+            read = Box::pin(helios_ipc::read_frame(&mut reader));
             let frame = frame_opt.context("Helios Core closed the connection before the AI run finished")??;
             match frame {
                 Frame::Event(event) if event.topic == AI_EVENT_TOPIC => {
@@ -364,7 +369,15 @@ async fn run_ask_stream<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, opts:
                 }
             }
             AiEvent::ApprovalRequired { approval_id, risk, tool_name, title, preview, .. } => {
-                let (decision, auto_denied) = if !opts.json_mode && opts.interactive {
+                if cancel_sent {
+                    continue;
+                }
+                let interactive = !opts.json_mode && opts.interactive;
+                let mut report = json!({
+                    "approval_id": approval_id, "risk": risk, "tool_name": tool_name,
+                    "title": title, "preview": preview, "auto_denied": !interactive,
+                });
+                if interactive {
                     {
                         let mut err = std::io::stderr().lock();
                         let _ = writeln!(err, "\n[approval required] risk={} tool={}", risk_label(risk), tool_name);
@@ -375,38 +388,27 @@ async fn run_ask_stream<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, opts:
                         let _ = write!(err, "Allow once? [y/N]: ");
                         let _ = err.flush();
                     }
-                    (prompt_approval_stdin().await, false)
-                } else {
-                    if !opts.json_mode {
-                        eprintln!(
-                            "\n[approval denied (non-interactive)] risk={} tool={} title={}",
-                            risk_label(risk),
-                            tool_name,
-                            title
-                        );
-                    }
-                    (ApprovalDecision::Deny, true)
-                };
-
-                let resolve_id = next_id;
-                next_id += 1;
+                    pending = Some((approval_id, prompt_approval_stdin(), report));
+                    continue;
+                } else if !opts.json_mode {
+                    eprintln!(
+                        "\n[approval denied (non-interactive)] risk={} tool={} title={}",
+                        risk_label(risk),
+                        tool_name,
+                        title
+                    );
+                }
+                let decision = ApprovalDecision::Deny;
                 send_request(
-                    stream,
-                    resolve_id,
+                    &mut writer,
+                    next_id,
                     5_000,
-                    Call::Ai { request: AiRequest::ResolveApproval { approval_id: approval_id.clone(), decision } },
+                    Call::Ai { request: AiRequest::ResolveApproval { approval_id, decision } },
                 )
                 .await?;
-
-                approvals.push(json!({
-                    "approval_id": approval_id,
-                    "risk": risk,
-                    "tool_name": tool_name,
-                    "title": title,
-                    "preview": preview,
-                    "decision": decision,
-                    "auto_denied": auto_denied,
-                }));
+                next_id += 1;
+                report["decision"] = json!(decision);
+                approvals.push(report);
             }
             AiEvent::RunFinished { run_id, status, final_text, error } => {
                 if opts.json_mode {
@@ -477,7 +479,7 @@ fn parse_approval_answer(input: &str) -> ApprovalDecision {
     }
 }
 
-async fn prompt_approval_stdin() -> ApprovalDecision {
+fn prompt_approval_stdin() -> tokio::sync::oneshot::Receiver<ApprovalDecision> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     std::thread::spawn(move || {
         let mut line = String::new();
@@ -487,7 +489,7 @@ async fn prompt_approval_stdin() -> ApprovalDecision {
         };
         let _ = tx.send(decision);
     });
-    rx.await.unwrap_or(ApprovalDecision::Deny)
+    rx
 }
 
 #[cfg(test)]

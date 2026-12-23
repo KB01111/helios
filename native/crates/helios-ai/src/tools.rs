@@ -614,7 +614,18 @@ pub async fn tool_helios_switch_workspace(target: &str) -> Result<String> {
         shell_send_message(ShellMessage::Mode { mode: shell_mode }).await?;
         return Ok(format!("Switched Helios Desktop to {normalized} mode."));
     }
-    let id = if normalized == "desktop" { None } else { Some(target.trim().to_owned()) };
+    let id = if normalized == "desktop" {
+        None
+    } else {
+        let listing = shell_operator(Op::Workspaces).await?;
+        let workspaces = listing["workspaces"].as_array().context("invalid workspace listing")?;
+        let target = target.trim();
+        let selected = workspaces
+            .iter()
+            .find(|w| w["id"] == target)
+            .or_else(|| workspaces.iter().find(|w| w["name"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(target))));
+        Some(selected.and_then(|w| w["id"].as_str()).unwrap_or(target).to_owned())
+    };
     let result = shell_operator(Op::Switch { id }).await?;
     Ok(format!("Switched workspace: {result}"))
 }
@@ -1065,8 +1076,18 @@ pub fn tool_fs_list_dir(path_str: &str, limit: usize) -> Result<String> {
 pub fn tool_fs_read_text_file(path_str: &str, max_bytes: usize) -> Result<String> {
     let path = Path::new(path_str);
     validate_local_path(path)?;
-    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    if is_sensitive_path(path) || is_sensitive_path(&canonical) {
+    let canonical = std::fs::canonicalize(path)?;
+    let config = crate::config::mcp_config_path()?;
+    let resolved_config = match std::fs::canonicalize(&config) {
+        Ok(resolved) => resolved,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => config.clone(),
+        Err(e) => return Err(e.into()),
+    };
+    if is_sensitive_path(path)
+        || is_sensitive_path(&canonical)
+        || path.as_os_str().eq_ignore_ascii_case(config.as_os_str())
+        || canonical.as_os_str().eq_ignore_ascii_case(resolved_config.as_os_str())
+    {
         bail!("access denied: reading credential, SSH key, or secret files is blocked");
     }
     if !path.is_file() {
@@ -1079,6 +1100,11 @@ pub fn tool_fs_read_text_file(path_str: &str, max_bytes: usize) -> Result<String
     let truncated = buf.len() > cap;
     if truncated {
         buf.truncate(cap);
+        if let Err(err) = std::str::from_utf8(&buf)
+            && err.error_len().is_none()
+        {
+            buf.truncate(err.valid_up_to());
+        }
     }
     let text =
         String::from_utf8(buf).map_err(|_| anyhow!("file is not valid UTF-8 text (binary files cannot be read)"))?;
@@ -1264,15 +1290,32 @@ pub async fn tool_shell_run(command: &str, cwd: Option<&str>) -> Result<String> 
     run_bounded_command(cmd).await
 }
 
-async fn run_bounded_command(mut cmd: Command) -> Result<String> {
-    let output = tokio::time::timeout(CMD_TIMEOUT, cmd.output())
-        .await
-        .context("command timed out")?
-        .context("failed to execute command")?;
+async fn drain_output(mut pipe: impl tokio::io::AsyncRead + Unpin) -> std::io::Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let mut bytes = Vec::new();
+    let mut chunk = [0; 8192];
+    loop {
+        let n = pipe.read(&mut chunk).await?;
+        if n == 0 {
+            return Ok(bytes);
+        }
+        let remaining = 4 * MAX_CMD_OUTPUT_CHARS - bytes.len();
+        bytes.extend_from_slice(&chunk[..n.min(remaining)]);
+    }
+}
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let code = output.status.code().unwrap_or(-1);
+async fn run_bounded_command(mut cmd: Command) -> Result<String> {
+    let mut child = cmd.kill_on_drop(true).spawn().context("failed to execute command")?;
+    let stdout = child.stdout.take().context("missing stdout")?;
+    let stderr = child.stderr.take().context("missing stderr")?;
+    let (status, stdout, stderr) = tokio::time::timeout(CMD_TIMEOUT, async {
+        tokio::try_join!(child.wait(), drain_output(stdout), drain_output(stderr))
+    })
+    .await
+    .context("command timed out")??;
+    let stdout = String::from_utf8_lossy(&stdout);
+    let stderr = String::from_utf8_lossy(&stderr);
+    let code = status.code().unwrap_or(-1);
 
     let mut combined = String::new();
     if !stdout.trim().is_empty() {
@@ -1286,7 +1329,7 @@ async fn run_bounded_command(mut cmd: Command) -> Result<String> {
     }
     if combined.is_empty() {
         combined = format!("(no output; exit code {code})");
-    } else if !output.status.success() {
+    } else if !status.success() {
         combined.push_str(&format!("\n[exit code: {code}]"));
     }
 
@@ -1386,7 +1429,36 @@ fn win32_clipboard_set(text: &str) -> Result<()> {
 
     // SAFETY: Standard Win32 clipboard allocation and transfer. On failure we free `hmem`; on success Windows owns it.
     unsafe {
-        if OpenClipboard(std::ptr::null_mut()) == 0 {
+        use std::ptr::null_mut;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, HWND_MESSAGE};
+        struct Owner(windows_sys::Win32::Foundation::HWND);
+        impl Drop for Owner {
+            fn drop(&mut self) {
+                // SAFETY: This thread owns the message-only window.
+                unsafe {
+                    DestroyWindow(self.0);
+                }
+            }
+        }
+        let hwnd = CreateWindowExW(
+            0,
+            windows_sys::w!("STATIC"),
+            null_mut(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+        );
+        if hwnd.is_null() {
+            bail!("unable to create clipboard owner");
+        }
+        let _owner = Owner(hwnd);
+        if OpenClipboard(hwnd) == 0 {
             bail!("unable to open Windows clipboard");
         }
         struct Guard;
@@ -1399,10 +1471,6 @@ fn win32_clipboard_set(text: &str) -> Result<()> {
             }
         }
         let _guard = Guard;
-
-        if EmptyClipboard() == 0 {
-            bail!("unable to clear Windows clipboard");
-        }
         let hmem = GlobalAlloc(GMEM_MOVEABLE, byte_len);
         if hmem.is_null() {
             bail!("GlobalAlloc failed for clipboard");
@@ -1415,6 +1483,10 @@ fn win32_clipboard_set(text: &str) -> Result<()> {
         std::ptr::copy_nonoverlapping(wide.as_ptr(), dest, wide.len());
         GlobalUnlock(hmem);
 
+        if EmptyClipboard() == 0 {
+            GlobalFree(hmem);
+            bail!("unable to clear Windows clipboard");
+        }
         if SetClipboardData(CF_UNICODETEXT, hmem).is_null() {
             GlobalFree(hmem);
             bail!("SetClipboardData failed");
@@ -1513,6 +1585,11 @@ mod tests {
 
         let content = tool_fs_read_text_file(&file.to_string_lossy(), 1024).unwrap();
         assert_eq!(content, "Hello Helios AI");
+
+        std::fs::write(&file, "abcé").unwrap();
+        assert_eq!(tool_fs_read_text_file(&file.to_string_lossy(), 4).unwrap(), "abc\n...[truncated at 4 bytes]");
+        std::fs::write(&file, [0xff, b'a', b'b']).unwrap();
+        assert!(tool_fs_read_text_file(&file.to_string_lossy(), 2).is_err());
 
         let env_file = dir.path().join(".env");
         std::fs::write(&env_file, "SECRET=123").unwrap();

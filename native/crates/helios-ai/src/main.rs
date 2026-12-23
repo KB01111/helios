@@ -82,9 +82,28 @@ fn read_worker_request_sync<R: Read>(
 /// Writes one length-prefixed JSON `AiWorkerMessage` to a blocking writer (wire-identical
 /// to `helios_ipc::ai::write_worker_message`).
 fn write_worker_message_sync<W: Write>(writer: &mut W, message: &AiWorkerMessage) -> std::io::Result<()> {
-    let body = serde_json::to_vec(message).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    if body.len() > MAX_FRAME_BYTES {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, ProtocolError::FrameTooLarge(body.len())));
+    let mut body = serde_json::to_vec(message).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    // Reserve room for Core's outer IPC envelope too.
+    let envelope = if matches!(message, AiWorkerMessage::Event(_)) { 256 } else { 0 };
+    if body.len() + envelope > MAX_FRAME_BYTES {
+        use helios_ipc::ai::{AiEvent, RunStatus};
+        let reason = "AI result exceeds the IPC frame limit";
+        let fallback = match message {
+            AiWorkerMessage::Response { id, .. } => AiWorkerMessage::error(*id, ErrorCode::Internal, reason),
+            AiWorkerMessage::Event(AiEvent::RunFinished { run_id, .. }) => {
+                AiWorkerMessage::Event(AiEvent::RunFinished {
+                    run_id: run_id.clone(),
+                    status: RunStatus::Failed,
+                    final_text: String::new(),
+                    error: Some(reason.into()),
+                })
+            }
+            AiWorkerMessage::Event(_) => {
+                warn!("oversized AI event omitted");
+                return Ok(());
+            }
+        };
+        body = serde_json::to_vec(&fallback)?;
     }
     let mut frame = Vec::with_capacity(4 + body.len());
     frame.extend_from_slice(&(body.len() as u32).to_le_bytes());
@@ -129,7 +148,7 @@ async fn run_worker() -> anyhow::Result<()> {
 
     // Forward streaming AiEvents onto the serialized stdout writer channel.
     let out_tx_events = out_tx.clone();
-    tokio::spawn(async move {
+    let forwarder = tokio::spawn(async move {
         while let Some(ev) = event_rx.recv().await {
             if out_tx_events.send(AiWorkerMessage::Event(ev)).is_err() {
                 break;
@@ -153,7 +172,7 @@ async fn run_worker() -> anyhow::Result<()> {
 
     // Best-effort initial MCP server load in the background so worker responds immediately.
     let mcp_init_runtime = Arc::clone(&runtime);
-    tokio::spawn(async move {
+    let init = tokio::spawn(async move {
         match mcp_init_runtime.reload_mcp().await {
             Ok(res) => {
                 info!(
@@ -184,12 +203,14 @@ async fn run_worker() -> anyhow::Result<()> {
         }
     })?;
 
+    let mut requests = tokio::task::JoinSet::new();
     while let Some(frame_result) = in_rx.recv().await {
         match frame_result {
             Ok(Some(Ok(worker_req))) => {
                 let rt = Arc::clone(&runtime);
                 let tx = out_tx.clone();
-                tokio::spawn(async move {
+                while requests.try_join_next().is_some() {}
+                requests.spawn(async move {
                     let reply = dispatch_request(&rt, worker_req).await;
                     let _ = tx.send(reply);
                 });
@@ -209,7 +230,12 @@ async fn run_worker() -> anyhow::Result<()> {
         }
     }
 
+    requests.shutdown().await;
+    init.abort();
+    let _ = init.await;
     runtime.shutdown().await;
+    forwarder.abort();
+    let _ = forwarder.await;
     drop(out_tx);
     let _ = writer_handle.await;
     Ok(())
@@ -278,6 +304,20 @@ async fn dispatch_request(runtime: &Arc<AgentRuntime>, req: AiWorkerRequest) -> 
 mod tests {
     use super::*;
     use helios_ipc::ai::{AiMode, read_worker_message, write_worker_request};
+
+    #[tokio::test]
+    async fn oversized_reply_does_not_break_next_frame() {
+        let mut wire = Vec::new();
+        write_worker_message_sync(&mut wire, &AiWorkerMessage::ok(1, "x".repeat(MAX_FRAME_BYTES))).unwrap();
+        let next = AiWorkerMessage::ok(2, true);
+        write_worker_message_sync(&mut wire, &next).unwrap();
+        let mut reader = wire.as_slice();
+        assert!(matches!(
+            read_worker_message(&mut reader).await.unwrap().unwrap().unwrap(),
+            AiWorkerMessage::Response { id: 1, outcome: helios_ipc::Outcome::Error(_) }
+        ));
+        assert_eq!(read_worker_message(&mut reader).await.unwrap().unwrap().unwrap(), next);
+    }
 
     #[tokio::test]
     async fn sync_and_async_worker_codecs_are_wire_compatible() {

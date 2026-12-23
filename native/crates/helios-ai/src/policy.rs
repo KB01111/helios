@@ -331,7 +331,10 @@ fn normalize_text(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut last_was_space = true;
     for ch in input.chars() {
-        if ch.is_whitespace() {
+        if matches!(ch, '\r' | '\n') {
+            out.push('\n');
+            last_was_space = true;
+        } else if ch.is_whitespace() {
             if !last_was_space {
                 out.push(' ');
                 last_was_space = true;
@@ -724,6 +727,7 @@ mod tests {
             r"del /Q /S /F %USERPROFILE%\*",
             r"rd /s /q C:\Windows\System32",
             r"rmdir /s /q \",
+            "Write-Output ok\r\nRemove-Item -Recurse -Force C:\\",
             r"Remove-Item -Path C:\ -Recurse -Force",
             r"remove-item -recurse -force $env:USERPROFILE",
             "format C: /q",

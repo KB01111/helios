@@ -200,19 +200,14 @@ fn look_valid(value: &Value) -> bool {
 }
 
 fn mcp_config_path() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|local| PathBuf::from(local).join("Helios").join("ai").join("mcp.json"))
+    helios_ai::config::mcp_config_path().ok()
 }
 
 fn check_mcp_config_valid(path: &Path) -> Option<bool> {
-    if !path.exists() {
+    if matches!(path.try_exists(), Ok(false)) {
         return None;
     }
-    Some(
-        fs::read(path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .is_some_and(|value| value.is_object()),
-    )
+    Some(helios_ai::mcp::read_config(path).is_ok())
 }
 
 fn helios_ai_doctor(core_connected: bool) -> anyhow::Result<Value> {
@@ -326,6 +321,10 @@ mod tests {
 
         let valid = unique_temp_path("valid-mcp.json");
         fs::write(&valid, r#"{"mcpServers":{}}"#).unwrap();
+        assert_eq!(check_mcp_config_valid(&valid), Some(true));
+        fs::write(&valid, r#"{"mcpServers":{"github":{}}}"#).unwrap();
+        assert_eq!(check_mcp_config_valid(&valid), Some(false));
+        fs::write(&valid, "\u{feff}{}").unwrap();
         assert_eq!(check_mcp_config_valid(&valid), Some(true));
         let _ = fs::remove_file(&valid);
 

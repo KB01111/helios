@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+helios-ai = { path = "../helios-ai" }
 helios-core = { path = "../helios-core" }
 helios-ipc.workspace = true
 helios-theme.workspace = true

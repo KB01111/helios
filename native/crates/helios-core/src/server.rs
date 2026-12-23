@@ -3,7 +3,7 @@
 //! - One pipe per user, ACL'd to that user, remote clients rejected, and `first_pipe_instance` so a second
 //!   process cannot squat on the name.
 //! - Each connection must `hello` first and agree on the protocol version.
-//! - Outgoing frames go through a bounded queue (backpressure). Events that do not fit are dropped for that
+//! - Outgoing frames go through a bounded queue (backpressure). Ordinary plugin events that do not fit are dropped for that
 //!   connection rather than blocking the server.
 //! - At most [`MAX_IN_FLIGHT`] requests per connection; more are answered `busy`.
 //! - Every request has a deadline and can be cancelled. Plugin calls also carry their own fuel and epoch budget,
@@ -52,6 +52,7 @@ pub struct Shared {
     started: Instant,
     safe_mode: bool,
     ai: AiSupervisor,
+    ai_gate: tokio::sync::Mutex<()>,
 }
 
 impl Shared {
@@ -99,6 +100,7 @@ impl Shared {
             started: Instant::now(),
             safe_mode,
             ai,
+            ai_gate: Default::default(),
         }))
     }
 
@@ -127,6 +129,7 @@ impl Shared {
     }
 
     async fn set_ai_enabled(&self, enabled: bool, granted: &[String]) -> Result<PluginInfo, (ErrorCode, String)> {
+        let _gate = self.ai_gate.lock().await;
         if enabled && self.safe_mode {
             return Err((ErrorCode::Disabled, "helios.ai cannot be enabled in safe mode".to_owned()));
         }
@@ -303,6 +306,7 @@ async fn serve(pipe: NamedPipeServer, shared: Arc<Shared>) -> std::io::Result<()
         tokio::spawn(async move {
             loop {
                 match events.recv().await {
+                    Ok(event) if event.topic == helios_ipc::ai::AI_EVENT_TOPIC => continue,
                     Ok(event) => {
                         let wanted = topics.lock().unwrap().iter().any(|topic| event.topic.starts_with(topic.as_str()));
                         if wanted && outgoing.try_send(Frame::Event(event)).is_err() {
@@ -383,6 +387,9 @@ async fn serve(pipe: NamedPipeServer, shared: Arc<Shared>) -> std::io::Result<()
                     continue;
                 }
                 if let Call::Subscribe { topics: wanted } = &request.call {
+                    shared
+                        .ai
+                        .subscribe(&outgoing, wanted.iter().any(|t| helios_ipc::ai::AI_EVENT_TOPIC.starts_with(t)));
                     *topics.lock().unwrap() = wanted.clone();
                     let _ = outgoing.send(Frame::Response(Response::ok(request.id, Value::Null))).await;
                     continue;
@@ -431,6 +438,7 @@ async fn serve(pipe: NamedPipeServer, shared: Arc<Shared>) -> std::io::Result<()
         }
     };
 
+    shared.ai.subscribe(&outgoing, false);
     event_task.abort();
     drop(outgoing);
     let _ = writer_task.await;
@@ -544,10 +552,13 @@ async fn dispatch(shared: Arc<Shared>, request: Request) -> Response {
                 if shared.safe_mode {
                     return Response::error(id, ErrorCode::Disabled, "helios.ai is disabled in safe mode");
                 }
+                let gate = shared.ai_gate.lock().await;
                 if !shared.is_ai_enabled() {
                     return Response::error(id, ErrorCode::Disabled, "helios.ai is turned off");
                 }
-                Response { id, outcome: shared.ai.forward(other).await }
+                let reply = shared.ai.prepare(other).await;
+                drop(gate);
+                Response { id, outcome: reply.await }
             }
         },
     }

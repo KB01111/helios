@@ -802,13 +802,18 @@ async fn check_http_status(response: reqwest::Response, api_key: Option<&str>) -
         return Ok(response);
     }
     let raw_body = response.text().await.unwrap_or_default();
-    let mut snippet: String = raw_body.chars().take(512).collect();
+    let snippet = error_preview(raw_body, api_key);
+    bail!("provider returned HTTP {}: {}", status.as_u16(), snippet.trim());
+}
+
+fn error_preview(raw_body: String, api_key: Option<&str>) -> String {
+    let mut snippet = raw_body;
     if let Some(key) = api_key
         && !key.is_empty()
     {
         snippet = snippet.replace(key, "[REDACTED]");
     }
-    bail!("provider returned HTTP {}: {}", status.as_u16(), snippet.trim());
+    snippet.chars().take(512).collect()
 }
 
 /// Parses an HTTP Server-Sent Events stream incrementally while respecting [`CancelSignal`].
@@ -894,6 +899,13 @@ mod tests {
         request_line: String,
         headers: String,
         body: String,
+    }
+
+    #[test]
+    fn redacts_before_preview_boundary() {
+        let key = "synthetic-secret";
+        let body = format!("{}{key}", "a".repeat(500));
+        assert!(error_preview(body, Some(key)).ends_with("[REDACTED]"));
     }
 
     async fn spawn_mock_sse_server(

@@ -10,16 +10,18 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
+#[cfg(test)]
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use helios_ipc::ai::{
-    AI_EVENT_TOPIC, AiRequest, AiWorkerMessage, AiWorkerRequest, read_worker_message, write_worker_request,
+    AI_EVENT_TOPIC, AiEvent, AiRequest, AiWorkerMessage, AiWorkerRequest, RunStatus, read_worker_message,
+    write_worker_request,
 };
-use helios_ipc::{ErrorBody, ErrorCode, Event, Outcome, ProtocolError};
+use helios_ipc::{ErrorBody, ErrorCode, Event, Frame, Outcome, ProtocolError};
+use tokio::fs::File;
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Command;
 use tokio::sync::{Mutex as AsyncMutex, broadcast, mpsc, oneshot};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::System::JobObjects::{
@@ -27,7 +29,6 @@ use windows_sys::Win32::System::JobObjects::{
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
     TerminateJobObject,
 };
-use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 /// Optional environment variable overriding the path to `helios-ai.exe` (primarily for tests/dev).
 pub const AI_BIN_ENV: &str = "HELIOS_AI_BIN";
@@ -125,25 +126,176 @@ pub fn resolve_binary_path(explicit_override: Option<&PathBuf>) -> Option<PathBu
     Some(current.parent()?.join(AI_BIN_NAME))
 }
 
+/// Only the worker ends of the three pipes are inherited. Install job membership
+/// in the same CreateProcessW call, before any worker code can run.
+fn spawn_worker(binary: &std::path::Path, job: &JobObject) -> io::Result<(File, File, File)> {
+    use std::os::windows::{
+        ffi::OsStrExt,
+        io::{AsRawHandle, OwnedHandle},
+    };
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+    use windows_sys::Win32::System::Threading::*;
+
+    let (input, stdin) = io::pipe()?;
+    let (stdout, output) = io::pipe()?;
+    let (stderr, error) = io::pipe()?;
+    let handles = [input.as_raw_handle(), output.as_raw_handle(), error.as_raw_handle()];
+    let path: Vec<u16> = binary.as_os_str().encode_wide().chain([0]).collect();
+    let mut command: Vec<u16> = "helios-ai.exe --worker\0".encode_utf16().collect();
+    let mut size = 0;
+
+    // SAFETY: The pipe handles and job remain live through creation. The aligned
+    // attribute buffer and both attribute values outlive the initialized list.
+    unsafe {
+        for handle in handles {
+            if SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        InitializeProcThreadAttributeList(null_mut(), 2, 0, &mut size);
+        if size == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut storage = vec![0usize; size.div_ceil(size_of::<usize>())];
+        let list = storage.as_mut_ptr().cast();
+        if InitializeProcThreadAttributeList(list, 2, 0, &mut size) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        struct Attributes(LPPROC_THREAD_ATTRIBUTE_LIST);
+        impl Drop for Attributes {
+            fn drop(&mut self) {
+                // SAFETY: Guard exists only for a successfully initialized list.
+                unsafe {
+                    DeleteProcThreadAttributeList(self.0);
+                }
+            }
+        }
+        let _attributes = Attributes(list);
+        for (key, values) in [
+            (PROC_THREAD_ATTRIBUTE_JOB_LIST, std::slice::from_ref(&job.handle)),
+            (PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles.as_slice()),
+        ] {
+            if UpdateProcThreadAttribute(
+                list,
+                0,
+                key as usize,
+                values.as_ptr().cast(),
+                size_of_val(values),
+                null_mut(),
+                null(),
+            ) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        let startup = STARTUPINFOEXW {
+            StartupInfo: STARTUPINFOW {
+                cb: size_of::<STARTUPINFOEXW>() as u32,
+                dwFlags: STARTF_USESTDHANDLES,
+                hStdInput: handles[0],
+                hStdOutput: handles[1],
+                hStdError: handles[2],
+                ..Default::default()
+            },
+            lpAttributeList: list,
+        };
+        let mut process = PROCESS_INFORMATION::default();
+        if CreateProcessW(
+            path.as_ptr(),
+            command.as_mut_ptr(),
+            null(),
+            null(),
+            1,
+            CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
+            null(),
+            null(),
+            &startup.StartupInfo,
+            &mut process,
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+    }
+    let as_file = |pipe: OwnedHandle| File::from_std(pipe.into());
+    Ok((as_file(stdin.into()), as_file(stdout.into()), as_file(stderr.into())))
+}
+
 type PendingMap = Arc<StdMutex<HashMap<u64, oneshot::Sender<Outcome>>>>;
 type StateCallback = Arc<dyn Fn(bool, Option<String>) + Send + Sync>;
 
+// A fast run can even finish before the StartRun response is written.
+#[derive(PartialEq)]
+enum RunPhase {
+    Started,
+    Acknowledged,
+    FinishedBeforeAck,
+}
+
+#[derive(Clone, Default)]
+struct Subscribers(Arc<StdMutex<Vec<mpsc::WeakSender<Frame>>>>);
+
+impl Subscribers {
+    fn live(&self) -> Vec<mpsc::Sender<Frame>> {
+        self.0.lock().unwrap().iter().filter_map(mpsc::WeakSender::upgrade).collect()
+    }
+
+    async fn reserve(&self) -> Vec<mpsc::OwnedPermit<Frame>> {
+        let mut permits = Vec::new();
+        for client in self.live() {
+            if let Ok(permit) = client.reserve_owned().await {
+                permits.push(permit);
+            }
+        }
+        permits
+    }
+}
+
+fn ai_frame(event: AiEvent) -> Event {
+    Event { topic: AI_EVENT_TOPIC.into(), payload: serde_json::to_value(event).expect("serializable AI event") }
+}
+
 struct ActiveWorker {
+    runs: HashMap<String, RunPhase>,
     generation: u64,
     tx: mpsc::Sender<AiWorkerRequest>,
     pending: PendingMap,
     _job: JobObject,
     writer_task: tokio::task::JoinHandle<()>,
     reader_task: tokio::task::JoinHandle<()>,
-    stderr_task: Option<tokio::task::JoinHandle<()>>,
+    stderr_task: tokio::task::JoinHandle<()>,
 }
 
 impl ActiveWorker {
+    fn interrupt(&self, events: &broadcast::Sender<Event>, clients: &Subscribers, reason: Option<&str>) {
+        for (id, phase) in &self.runs {
+            if *phase == RunPhase::FinishedBeforeAck {
+                continue;
+            }
+            let event = ai_frame(AiEvent::RunFinished {
+                run_id: id.clone(),
+                status: if reason.is_some() { RunStatus::Failed } else { RunStatus::Cancelled },
+                final_text: String::new(),
+                error: reason.map(str::to_owned),
+            });
+            let _ = events.send(event.clone());
+            for client in clients.live() {
+                let frame = Frame::Event(event.clone());
+                // Never block job teardown on a full client queue.
+                if let Err(mpsc::error::TrySendError::Full(frame)) = client.try_send(frame) {
+                    tokio::spawn(async move {
+                        let _ = client.send(frame).await;
+                    });
+                }
+            }
+        }
+    }
+
     fn abort_aux_tasks(&self) {
         self.writer_task.abort();
-        if let Some(stderr) = &self.stderr_task {
-            stderr.abort();
-        }
+        self.stderr_task.abort();
     }
 
     fn abort_all_tasks(&self) {
@@ -170,6 +322,7 @@ impl Drop for PendingGuard {
 
 /// Supervises the lifecycle and stdio RPC bridge for `helios-ai.exe`.
 pub struct AiSupervisor {
+    clients: Subscribers,
     binary_override: Option<PathBuf>,
     events: broadcast::Sender<Event>,
     on_state_change: StateCallback,
@@ -186,6 +339,7 @@ impl AiSupervisor {
         binary_override: Option<PathBuf>,
     ) -> Self {
         Self {
+            clients: Subscribers::default(),
             binary_override,
             events,
             on_state_change,
@@ -193,6 +347,14 @@ impl AiSupervisor {
             running: Arc::new(AtomicBool::new(false)),
             next_request_id: AtomicU64::new(1),
             next_generation: AtomicU64::new(1),
+        }
+    }
+
+    pub(crate) fn subscribe(&self, client: &mpsc::Sender<Frame>, enabled: bool) {
+        let mut clients = self.clients.0.lock().unwrap();
+        clients.retain(|c| c.upgrade().is_some_and(|other| !other.same_channel(client)));
+        if enabled {
+            clients.push(client.downgrade());
         }
     }
 
@@ -215,13 +377,10 @@ impl AiSupervisor {
 
     /// Stops `helios-ai.exe` and terminates its Job Object immediately.
     pub async fn stop(&self) {
-        let removed = {
-            let mut guard = self.worker.lock().await;
-            let removed = guard.take();
-            self.running.store(false, Ordering::SeqCst);
-            removed
-        };
-        if let Some(active) = removed {
+        let mut guard = self.worker.lock().await;
+        self.running.store(false, Ordering::SeqCst);
+        if let Some(active) = guard.take() {
+            active.interrupt(&self.events, &self.clients, None);
             fail_all_pending(&active.pending, ErrorCode::Disabled, "helios.ai was stopped");
             active.abort_all_tasks();
             drop(active);
@@ -231,11 +390,19 @@ impl AiSupervisor {
 
     /// Forwards an [`AiRequest`] to `helios-ai.exe`, lazily spawning it if needed.
     pub async fn forward(&self, request: AiRequest) -> Outcome {
-        let (tx, pending) = match self.acquire_worker().await {
-            Ok(pair) => pair,
-            Err(message) => return Outcome::Error(ErrorBody { code: ErrorCode::PluginFailed, message }),
-        };
-        self.send_via(tx, pending, request).await
+        self.prepare(request).await.await
+    }
+
+    /// Acquire under the server's enablement gate; release it before waiting for a reply.
+    pub(crate) async fn prepare(&self, request: AiRequest) -> impl Future<Output = Outcome> + '_ {
+        let worker = self.acquire_worker().await;
+        async move {
+            let (tx, pending) = match worker {
+                Ok(pair) => pair,
+                Err(message) => return Outcome::Error(ErrorBody { code: ErrorCode::PluginFailed, message }),
+            };
+            self.send_via(tx, pending, request).await
+        }
     }
 
     /// Forwards an [`AiRequest`] only if the worker is already running; never spawns a new process.
@@ -288,9 +455,11 @@ impl AiSupervisor {
             // Drop any dead worker and its Job Object before spawning a fresh one.
             if let Some(dead) = guard.take() {
                 fail_all_pending(&dead.pending, ErrorCode::PluginFailed, "helios-ai worker restarted");
+                dead.interrupt(&self.events, &self.clients, Some("helios-ai worker restarted"));
                 dead.abort_all_tasks();
                 drop(dead);
                 self.running.store(false, Ordering::SeqCst);
+                (self.on_state_change)(false, Some("helios-ai worker restarted".into()));
             }
 
             let binary = self.binary_path().ok_or_else(|| "cannot resolve path to helios-ai.exe".to_owned())?;
@@ -301,31 +470,8 @@ impl AiSupervisor {
             let job = JobObject::new_kill_on_close()
                 .map_err(|error| format!("failed to create Job Object for helios-ai: {error}"))?;
 
-            let mut command = Command::new(&binary);
-            command
-                .arg("--worker")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true)
-                .creation_flags(CREATE_NO_WINDOW);
-
-            let mut child =
-                command.spawn().map_err(|error| format!("failed to spawn {}: {error}", binary.display()))?;
-
-            let Some(raw_handle) = child.raw_handle() else {
-                let _ = child.start_kill();
-                return Err("helios-ai exited immediately before job assignment".to_owned());
-            };
-            // SAFETY: `raw_handle` comes from the freshly spawned `child` process handle owned by this scope.
-            if let Err(error) = unsafe { job.assign_process(raw_handle) } {
-                let _ = child.start_kill();
-                return Err(format!("failed to assign helios-ai to Job Object: {error}"));
-            }
-
-            let mut stdin = child.stdin.take().ok_or_else(|| "helios-ai stdin unavailable".to_owned())?;
-            let mut stdout = child.stdout.take().ok_or_else(|| "helios-ai stdout unavailable".to_owned())?;
-            let stderr = child.stderr.take();
+            let (mut stdin, mut stdout, stderr) = spawn_worker(&binary, &job)
+                .map_err(|error| format!("failed to spawn {} in job: {error}", binary.display()))?;
 
             let generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
             let (tx, mut rx) = mpsc::channel::<AiWorkerRequest>(WORKER_QUEUE_CAPACITY);
@@ -340,16 +486,15 @@ impl AiSupervisor {
                 }
             });
 
-            let stderr_task = stderr.map(|err_pipe| {
-                tokio::spawn(async move {
-                    let mut lines = BufReader::new(err_pipe).lines();
-                    while let Ok(Some(line)) = lines.next_line().await {
-                        tracing::debug!(target: "helios_ai", "{line}");
-                    }
-                })
+            let stderr_task = tokio::spawn(async move {
+                let mut lines = BufReader::new(stderr).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    tracing::debug!(target: "helios_ai", "{line}");
+                }
             });
 
             let reader_pending = pending.clone();
+            let clients = self.clients.clone();
             let reader_events = self.events.clone();
             let reader_worker = self.worker.clone();
             let reader_running = self.running.clone();
@@ -361,6 +506,17 @@ impl AiSupervisor {
                     match read_worker_message(&mut stdout).await {
                         Ok(None) => break,
                         Ok(Some(Ok(AiWorkerMessage::Response { id, outcome }))) => {
+                            let mut guard = reader_worker.lock().await;
+                            let Some(active) = guard.as_mut().filter(|w| w.generation == generation) else {
+                                return;
+                            };
+                            if let Outcome::Ok(value) = &outcome
+                                && let Some(id) = value.get("run_id").and_then(serde_json::Value::as_str)
+                                && value.get("session_id").is_some()
+                                && active.runs.remove(id) != Some(RunPhase::FinishedBeforeAck)
+                            {
+                                active.runs.insert(id.to_owned(), RunPhase::Acknowledged);
+                            }
                             let sender = {
                                 let mut map = reader_pending.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                                 map.remove(&id)
@@ -370,9 +526,29 @@ impl AiSupervisor {
                             }
                         }
                         Ok(Some(Ok(AiWorkerMessage::Event(event)))) => {
-                            if let Ok(payload) = serde_json::to_value(&event) {
-                                let _ = reader_events.send(Event { topic: AI_EVENT_TOPIC.to_owned(), payload });
+                            // Reserve queue capacity outside the lifecycle lock. Stop may
+                            // supersede this generation while a slow subscriber drains.
+                            let permits = clients.reserve().await;
+                            let mut guard = reader_worker.lock().await;
+                            let Some(active) = guard.as_mut().filter(|w| w.generation == generation) else {
+                                return;
+                            };
+                            match &event {
+                                AiEvent::RunStarted { run_id, .. } => {
+                                    active.runs.entry(run_id.clone()).or_insert(RunPhase::Started);
+                                }
+                                AiEvent::RunFinished { run_id, .. }
+                                    if active.runs.remove(run_id) == Some(RunPhase::Started) =>
+                                {
+                                    active.runs.insert(run_id.clone(), RunPhase::FinishedBeforeAck);
+                                }
+                                _ => {}
                             }
+                            let event = ai_frame(event);
+                            for permit in permits {
+                                permit.send(Frame::Event(event.clone()));
+                            }
+                            let _ = reader_events.send(event);
                         }
                         Ok(Some(Err(error @ (ProtocolError::FrameTooLarge(_) | ProtocolError::EmptyFrame)))) => {
                             exit_reason = format!("helios-ai framing error: {error}");
@@ -390,21 +566,13 @@ impl AiSupervisor {
                     }
                 }
 
-                // Reap the child process handle if it hasn't exited yet.
-                let _ = child.try_wait();
-
                 fail_all_pending(&reader_pending, ErrorCode::PluginFailed, &exit_reason);
 
-                let dead = {
-                    let mut guard = reader_worker.lock().await;
-                    if guard.as_ref().is_some_and(|active| active.generation == generation) {
-                        reader_running.store(false, Ordering::SeqCst);
-                        guard.take()
-                    } else {
-                        None
-                    }
-                };
-                if let Some(dead) = dead {
+                let mut guard = reader_worker.lock().await;
+                if guard.as_ref().is_some_and(|active| active.generation == generation) {
+                    reader_running.store(false, Ordering::SeqCst);
+                    let dead = guard.take().unwrap();
+                    dead.interrupt(&reader_events, &clients, Some(&exit_reason));
                     // Abort auxiliary tasks and drop the Job Object so any grandchild MCP processes die.
                     dead.abort_aux_tasks();
                     drop(dead);
@@ -413,13 +581,21 @@ impl AiSupervisor {
             });
 
             let pair = (tx.clone(), pending.clone());
-            *guard = Some(ActiveWorker { generation, tx, pending, _job: job, writer_task, reader_task, stderr_task });
+            *guard = Some(ActiveWorker {
+                runs: HashMap::new(),
+                generation,
+                tx,
+                pending,
+                _job: job,
+                writer_task,
+                reader_task,
+                stderr_task,
+            });
             self.running.store(true, Ordering::SeqCst);
             tracing::info!(binary = %binary.display(), generation, "helios-ai worker started");
+            (self.on_state_change)(true, None);
             pair
         };
-
-        (self.on_state_change)(true, None);
         Ok(pair)
     }
 }
@@ -493,6 +669,14 @@ fn main() {
             let ev1 = "{\"kind\":\"event\",\"event\":\"run_started\",\"run_id\":\"r1\",\"session_id\":\"s1\"}";
             let ev2 = "{\"kind\":\"event\",\"event\":\"token_delta\",\"run_id\":\"r1\",\"text\":\"hello\"}";
             let ev3 = "{\"kind\":\"event\",\"event\":\"run_finished\",\"run_id\":\"r1\",\"status\":\"completed\",\"final_text\":\"hello\"}";
+            if msg.contains("\"hang\"") || msg.contains("\"exit_after_start\"") {
+                let resp = format!(
+                    "{{\"kind\":\"response\",\"id\":{id},\"ok\":{{\"run_id\":\"r2\",\"session_id\":\"s1\"}}}}"
+                );
+                write_frame(&mut stdout, &resp).unwrap();
+                if msg.contains("\"exit_after_start\"") { return; }
+                continue;
+            }
             write_frame(&mut stdout, ev1).unwrap();
             write_frame(&mut stdout, ev2).unwrap();
             write_frame(&mut stdout, ev3).unwrap();
@@ -617,7 +801,28 @@ fn main() {
         assert!(matches!(recovered, Outcome::Ok(_)), "expected respawn to succeed, got {recovered:?}");
         assert!(supervisor.is_running());
 
-        // Explicit stop kills worker cleanly.
+        assert!(events_rx.try_recv().is_err(), "a late StartRun reply must not resurrect a finished run");
+        let (outgoing, mut frames) = mpsc::channel(1);
+        supervisor.subscribe(&outgoing, true);
+        for (prompt, expected) in [("exit_after_start", RunStatus::Failed), ("hang", RunStatus::Cancelled)] {
+            outgoing.send(Frame::Cancel { id: 9 }).await.unwrap();
+            let start = supervisor
+                .forward(AiRequest::StartRun { session_id: None, prompt: prompt.into(), mode: AiMode::Auto })
+                .await;
+            assert!(matches!(start, Outcome::Ok(_)));
+            if expected == RunStatus::Cancelled {
+                supervisor.stop().await;
+            }
+            let event = tokio::time::timeout(Duration::from_secs(2), events_rx.recv()).await.unwrap().unwrap();
+            assert!(matches!(serde_json::from_value::<AiEvent>(event.payload.clone()).unwrap(),
+                AiEvent::RunFinished {run_id, status, ..} if run_id == "r2" && status == expected));
+            assert_eq!(frames.recv().await, Some(Frame::Cancel { id: 9 }));
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(2), frames.recv()).await.unwrap(),
+                Some(Frame::Event(event))
+            );
+        }
+        // Explicit stop is idempotent.
         supervisor.stop().await;
         assert!(!supervisor.is_running());
         assert!(transitions.lock().unwrap().len() >= 4);
