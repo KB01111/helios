@@ -235,21 +235,23 @@ enum RunPhase {
 }
 
 #[derive(Clone, Default)]
-struct Subscribers(Arc<StdMutex<Vec<mpsc::WeakSender<Frame>>>>);
+struct Subscribers(Arc<StdMutex<Vec<Subscriber>>>);
+
+struct Subscriber {
+    client: mpsc::WeakSender<Frame>,
+    queue: mpsc::Sender<Frame>,
+    disconnect: tokio::task::AbortHandle,
+}
 
 impl Subscribers {
-    fn live(&self) -> Vec<mpsc::Sender<Frame>> {
-        self.0.lock().unwrap().iter().filter_map(mpsc::WeakSender::upgrade).collect()
-    }
-
-    async fn reserve(&self) -> Vec<mpsc::OwnedPermit<Frame>> {
-        let mut permits = Vec::new();
-        for client in self.live() {
-            if let Ok(permit) = client.reserve_owned().await {
-                permits.push(permit);
+    fn deliver(&self, event: &Event) {
+        self.0.lock().unwrap().retain(|sub| {
+            if sub.queue.try_send(Frame::Event(event.clone())).is_err() {
+                sub.disconnect.abort();
+                return false;
             }
-        }
-        permits
+            true
+        });
     }
 }
 
@@ -281,15 +283,7 @@ impl ActiveWorker {
                 error: reason.map(str::to_owned),
             });
             let _ = events.send(event.clone());
-            for client in clients.live() {
-                let frame = Frame::Event(event.clone());
-                // Never block job teardown on a full client queue.
-                if let Err(mpsc::error::TrySendError::Full(frame)) = client.try_send(frame) {
-                    tokio::spawn(async move {
-                        let _ = client.send(frame).await;
-                    });
-                }
-            }
+            clients.deliver(&event);
         }
     }
 
@@ -350,11 +344,21 @@ impl AiSupervisor {
         }
     }
 
-    pub(crate) fn subscribe(&self, client: &mpsc::Sender<Frame>, enabled: bool) {
+    pub(crate) fn subscribe(&self, client: &mpsc::Sender<Frame>, enabled: bool, disconnect: tokio::task::AbortHandle) {
         let mut clients = self.clients.0.lock().unwrap();
-        clients.retain(|c| c.upgrade().is_some_and(|other| !other.same_channel(client)));
+        clients.retain(|c| c.client.upgrade().is_some_and(|other| !other.same_channel(client)));
         if enabled {
-            clients.push(client.downgrade());
+            let (queue, mut rx) = mpsc::channel(64);
+            let weak = client.downgrade();
+            clients.push(Subscriber { client: weak.clone(), queue, disconnect });
+            tokio::spawn(async move {
+                while let Some(frame) = rx.recv().await {
+                    let Some(client) = weak.upgrade() else { break };
+                    if client.send(frame).await.is_err() {
+                        break;
+                    }
+                }
+            });
         }
     }
 
@@ -526,9 +530,6 @@ impl AiSupervisor {
                             }
                         }
                         Ok(Some(Ok(AiWorkerMessage::Event(event)))) => {
-                            // Reserve queue capacity outside the lifecycle lock. Stop may
-                            // supersede this generation while a slow subscriber drains.
-                            let permits = clients.reserve().await;
                             let mut guard = reader_worker.lock().await;
                             let Some(active) = guard.as_mut().filter(|w| w.generation == generation) else {
                                 return;
@@ -545,9 +546,7 @@ impl AiSupervisor {
                                 _ => {}
                             }
                             let event = ai_frame(event);
-                            for permit in permits {
-                                permit.send(Frame::Event(event.clone()));
-                            }
+                            clients.deliver(&event);
                             let _ = reader_events.send(event);
                         }
                         Ok(Some(Err(error @ (ProtocolError::FrameTooLarge(_) | ProtocolError::EmptyFrame)))) => {
@@ -724,6 +723,27 @@ fn main() {
     }
 
     #[tokio::test]
+    async fn full_subscriber_is_disconnected_without_blocking_healthy_subscribers() {
+        let (events, _) = broadcast::channel(1);
+        let supervisor = AiSupervisor::new(events, Arc::new(|_, _| {}), None);
+        let (slow, _blocked) = mpsc::channel(1);
+        let (fast, mut frames) = mpsc::channel(1);
+        let stalled = tokio::spawn(std::future::pending::<()>());
+        let healthy = tokio::spawn(std::future::pending::<()>());
+        supervisor.subscribe(&slow, true, stalled.abort_handle());
+        supervisor.subscribe(&fast, true, healthy.abort_handle());
+        for i in 0..80 {
+            let event = Event { topic: AI_EVENT_TOPIC.into(), payload: serde_json::json!(i) };
+            supervisor.clients.deliver(&event);
+            let received = tokio::time::timeout(Duration::from_secs(2), frames.recv()).await.unwrap();
+            assert_eq!(received, Some(Frame::Event(event)));
+        }
+        assert!(stalled.is_finished());
+        assert!(!healthy.is_finished());
+        healthy.abort();
+    }
+
+    #[tokio::test]
     async fn supervisor_spawns_streams_events_recovers_from_crash_and_stops() {
         let temp = tempfile::tempdir().unwrap();
         let mock_bin = build_mock_worker(temp.path());
@@ -802,7 +822,7 @@ fn main() {
 
         assert!(events_rx.try_recv().is_err(), "a late StartRun reply must not resurrect a finished run");
         let (outgoing, mut frames) = mpsc::channel(1);
-        supervisor.subscribe(&outgoing, true);
+        supervisor.subscribe(&outgoing, true, tokio::spawn(async {}).abort_handle());
         for (prompt, expected) in [("exit_after_start", RunStatus::Failed), ("hang", RunStatus::Cancelled)] {
             outgoing.send(Frame::Cancel { id: 9 }).await.unwrap();
             let start = supervisor

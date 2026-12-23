@@ -126,6 +126,9 @@ impl AgentRuntime {
         let mut cfg = self.config.write().await;
         let mut candidate = cfg.clone();
         if let Some(pm) = provider_model {
+            if pm.split(':').next() != cfg.provider_model.split(':').next() {
+                candidate.base_url = None;
+            }
             candidate.provider_model = pm;
         }
         if let Some(url) = base_url {
@@ -156,7 +159,9 @@ impl AgentRuntime {
     }
 
     pub async fn reload_mcp(&self) -> Result<AiMcpReloadResult> {
-        self.mcp.write().await.reload().await
+        tokio::time::timeout(std::time::Duration::from_secs(26), async { self.mcp.write().await.reload().await })
+            .await
+            .map_err(|_| anyhow::anyhow!("MCP reload timed out"))?
     }
 
     pub fn list_sessions(&self) -> Result<Vec<AiSessionSummary>> {
@@ -174,7 +179,7 @@ impl AgentRuntime {
 
     pub fn get_session(&self, session_id: &str) -> Result<Option<AiSessionDetail>> {
         let record = self.history.get_session(session_id)?;
-        Ok(record.map(|r| AiSessionDetail {
+        let mut detail = record.map(|r| AiSessionDetail {
             id: r.id,
             title: r.title,
             updated_at_ms: r.updated_at_ms,
@@ -183,10 +188,37 @@ impl AgentRuntime {
                 .into_iter()
                 .map(|m| AiSessionMessage { role: m.role, content: m.content, timestamp_ms: m.timestamp_ms })
                 .collect(),
-        }))
+        });
+        if let Some(session) = &mut detail {
+            // Return the newest complete messages that fit, preserving the on-disk history.
+            let mut budget = helios_ipc::MAX_FRAME_BYTES - 4096;
+            let mut keep = 0;
+            for msg in session.messages.iter().rev() {
+                let Some(left) = budget.checked_sub(serde_json::to_vec(msg)?.len() + 1) else { break };
+                budget = left;
+                keep += 1;
+            }
+            let omitted = session.messages.len() - keep;
+            session.messages.drain(..omitted);
+            if omitted > 0 {
+                session.messages.insert(
+                    0,
+                    AiSessionMessage {
+                        role: "system".into(),
+                        content: format!("{omitted} earlier messages omitted to fit the IPC limit."),
+                        timestamp_ms: session.updated_at_ms,
+                    },
+                );
+            }
+        }
+        Ok(detail)
     }
 
-    pub fn clear_history(&self) -> Result<()> {
+    pub async fn clear_history(&self) -> Result<()> {
+        let active = self.active_run.lock().await;
+        if active.is_some() {
+            bail!("Stop the active run before clearing history");
+        }
         self.history.clear_all()?;
         Ok(())
     }
@@ -798,6 +830,9 @@ fn collect_strings(value: &Value, out: &mut Vec<String>) {
 
 fn build_tool_preview(tool_name: &str, args: &Value) -> String {
     if let Some(cmd) = args.get("command").and_then(Value::as_str) {
+        if let Some(cwd) = args.get("cwd").and_then(Value::as_str) {
+            return format!("{tool_name} (cwd: {cwd:?}): {cmd}");
+        }
         return format!("{tool_name}: {cmd}");
     }
     if let Some(path) = args.get("path").and_then(Value::as_str) {
@@ -828,6 +863,26 @@ fn first_line_preview(text: &str, max_chars: usize) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn session_response_keeps_recent_messages_within_frame_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, _) = mpsc::unbounded_channel();
+        let runtime = AgentRuntime::new(dir.path().to_path_buf(), tx).unwrap();
+        for n in 1..=5 {
+            runtime.history.create_or_append("session", "user", &"x".repeat(65536), n).unwrap();
+        }
+        let detail = runtime.get_session("session").unwrap().unwrap();
+        assert!(serde_json::to_vec(&detail).unwrap().len() < helios_ipc::MAX_FRAME_BYTES - 256);
+        assert_eq!(detail.messages.last().unwrap().timestamp_ms, 5);
+        assert_eq!(runtime.history.get_session("session").unwrap().unwrap().messages.len(), 5);
+    }
+
+    #[test]
+    fn shell_preview_includes_working_directory() {
+        let preview = build_tool_preview("shell_run", &json!({"command":"dir", "cwd":"project"}));
+        assert!(preview.contains("project") && preview.contains("dir"));
+    }
 
     #[test]
     fn canonical_json_is_key_order_invariant() {

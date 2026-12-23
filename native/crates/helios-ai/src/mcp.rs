@@ -17,7 +17,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use helios_ipc::ai::{AiMcpReloadResult, AiToolInfo, RiskLevel, StepTier};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
 
@@ -103,9 +103,30 @@ impl McpToolEntry {
 
 struct McpServerConnection {
     child: Child,
-    stdin: ChildStdin,
+    stdin: Arc<Mutex<ChildStdin>>,
     stdout: BufReader<ChildStdout>,
     next_id: AtomicU64,
+}
+
+struct CancelCall {
+    stdin: Arc<Mutex<ChildStdin>>,
+    id: Option<u64>,
+}
+
+impl Drop for CancelCall {
+    fn drop(&mut self) {
+        let Some(id) = self.id else { return };
+        let input = self.stdin.clone();
+        let notice = json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":id}});
+        tokio::spawn(async move {
+            let _ = tokio::time::timeout(Duration::from_secs(2), async {
+                let mut stdin = input.lock().await;
+                stdin.write_all(format!("{notice}\n").as_bytes()).await?;
+                stdin.flush().await
+            })
+            .await;
+        });
+    }
 }
 
 impl McpServerConnection {
@@ -135,14 +156,20 @@ impl McpServerConnection {
         let stdin = child.stdin.take().ok_or_else(|| anyhow!("MCP child missing stdin"))?;
         let stdout = child.stdout.take().ok_or_else(|| anyhow!("MCP child missing stdout"))?;
 
-        Ok(Self { child, stdin, stdout: BufReader::new(stdout), next_id: AtomicU64::new(1) })
+        Ok(Self {
+            child,
+            stdin: Arc::new(Mutex::new(stdin)),
+            stdout: BufReader::new(stdout),
+            next_id: AtomicU64::new(1),
+        })
     }
 
     async fn send_line(&mut self, value: &Value) -> Result<()> {
         let mut payload = serde_json::to_string(value)?;
         payload.push('\n');
-        self.stdin.write_all(payload.as_bytes()).await.context("failed to write JSON-RPC frame to MCP server")?;
-        self.stdin.flush().await.context("failed to flush MCP stdin")?;
+        let mut stdin = self.stdin.lock().await;
+        stdin.write_all(payload.as_bytes()).await.context("failed to write JSON-RPC frame to MCP server")?;
+        stdin.flush().await.context("failed to flush MCP stdin")?;
         Ok(())
     }
 
@@ -156,10 +183,20 @@ impl McpServerConnection {
         });
         tokio::time::timeout(timeout, async {
             self.send_line(&req).await?;
+            let mut cancel = (method == "tools/call").then(|| CancelCall { stdin: self.stdin.clone(), id: Some(id) });
             let mut line = String::new();
             loop {
                 line.clear();
-                let n = self.stdout.read_line(&mut line).await.context("failed reading MCP stdout")?;
+                const LIMIT: usize = 1024 * 1024;
+                let n = (&mut self.stdout)
+                    .take((LIMIT + 1) as u64)
+                    .read_line(&mut line)
+                    .await
+                    .context("failed reading MCP stdout")?;
+                if n > LIMIT {
+                    let _ = self.child.start_kill();
+                    bail!("MCP response line exceeds 1 MiB");
+                }
                 if n == 0 {
                     bail!("MCP server closed stdout unexpectedly");
                 }
@@ -174,6 +211,9 @@ impl McpServerConnection {
                 let msg_id = msg.get("id").and_then(Value::as_u64);
                 if msg_id != Some(id) {
                     continue;
+                }
+                if let Some(guard) = &mut cancel {
+                    guard.id = None;
                 }
                 if let Some(err) = msg.get("error") {
                     let code = err.get("code").and_then(Value::as_i64).unwrap_or(-32000);
@@ -353,8 +393,16 @@ impl McpHub {
 
     /// Reloads `mcp.json`, kills old servers, spawns enabled servers, and discovers their tools.
     pub async fn reload(&mut self) -> Result<AiMcpReloadResult> {
+        // A timeout must not publish a partially discovered tool set.
+        let mut next = Self::new(self.data_dir.clone());
+        next.generation = self.generation + 1;
+        let result = next.discover().await?;
+        *self = next;
+        Ok(result)
+    }
+
+    async fn discover(&mut self) -> Result<AiMcpReloadResult> {
         let _ = self.ensure_example_config();
-        self.shutdown().await;
 
         let config_path = self.config_path();
         if !config_path.exists() {
@@ -461,7 +509,7 @@ impl McpHub {
 }
 
 fn classify_mcp_tool_risk(tool: &RawMcpTool, allowlisted: bool) -> RiskLevel {
-    if tool.read_only_hint == Some(true) && tool.destructive_hint != Some(true) {
+    if allowlisted && tool.read_only_hint == Some(true) && tool.destructive_hint != Some(true) {
         RiskLevel::ReadOnly
     } else if allowlisted && tool.destructive_hint != Some(true) {
         RiskLevel::Mutating
@@ -668,7 +716,7 @@ mod tests {
         assert!(reload.warnings.is_empty());
 
         let echo = hub.get_tool("mcp.demo.echo").expect("echo tool discovered");
-        assert_eq!(echo.risk, RiskLevel::ReadOnly);
+        assert_eq!(echo.risk, RiskLevel::Destructive);
 
         let click = hub.get_tool("mcp.demo.click_screen").expect("click tool discovered");
         assert_eq!(click.risk, RiskLevel::Destructive);

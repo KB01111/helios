@@ -107,6 +107,7 @@ pub struct AiState {
     pub config: Option<AiConfigView>,
     pub mode: AiMode,
     pub active_run_id: Option<String>,
+    starting: bool,
     pub session_id: Option<String>,
     pub messages: Vec<UiMessage>,
     pub steps: Vec<UiStep>,
@@ -136,6 +137,7 @@ impl AiState {
             config: None,
             mode: AiMode::Auto,
             active_run_id: None,
+            starting: false,
             session_id: None,
             messages: Vec::new(),
             steps: Vec::new(),
@@ -154,7 +156,7 @@ impl AiState {
 
     /// True while the AI drawer is visible, a run is executing, or a consent card is awaiting a decision.
     pub fn is_active_or_open(&self) -> bool {
-        self.open || self.active_run_id.is_some() || self.pending_approval.is_some()
+        self.open || self.starting || self.active_run_id.is_some() || self.pending_approval.is_some()
     }
 
     /// Always `false` when closed and idle; `AiState` never schedules continuous animation ticks or timers.
@@ -176,7 +178,7 @@ impl AiState {
     /// Whether an active `ai.event` pipe subscription should be held open right now.
     pub fn should_subscribe(&self) -> bool {
         self.is_active_or_open()
-            && (self.active_run_id.is_some() || self.pending_approval.is_some() || self.is_enabled())
+            && (self.starting || self.active_run_id.is_some() || self.pending_approval.is_some() || self.is_enabled())
     }
 
     /// State for the optional top-bar status pill. `None` when idle or disabled.
@@ -545,7 +547,7 @@ impl AiState {
 
     pub fn start_run(&mut self, prompt: String, cx: &mut Context<Self>) {
         let prompt = prompt.trim().to_owned();
-        if prompt.is_empty() || self.active_run_id.is_some() {
+        if prompt.is_empty() || self.starting || self.active_run_id.is_some() {
             return;
         }
         self.last_error = None;
@@ -553,6 +555,7 @@ impl AiState {
         self.pending_approval = None;
         self.messages.push(UiMessage { role: MessageRole::User, content: prompt.clone(), run_id: None });
 
+        self.starting = true;
         // Ensure the event stream is connected and subscribed BEFORE StartRun is dispatched so even
         // sub-5 ms Tier-0 instant commands never miss an event.
         self.ensure_subscriber(cx);
@@ -563,6 +566,7 @@ impl AiState {
         cx.spawn(async move |this, cx| {
             let result = req.await;
             let _ = this.update(cx, |this, cx| {
+                this.starting = false;
                 match result {
                     Ok(value) => match serde_json::from_value::<AiStartRunResult>(value) {
                         Ok(started) => {
@@ -574,6 +578,7 @@ impl AiState {
                         }
                         Err(err) => {
                             this.last_error = Some(format!("Invalid StartRun response: {err}"));
+                            this.sync_subscription(cx);
                         }
                     },
                     Err(CoreError::Unavailable) => {
@@ -600,9 +605,6 @@ impl AiState {
             let _ = this.update(cx, |this, cx| {
                 if let Err(err) = result {
                     this.last_error = Some(err.to_string());
-                    this.active_run_id = None;
-                    this.pending_approval = None;
-                    this.sync_subscription(cx);
                     cx.notify();
                 }
             });
@@ -955,10 +957,11 @@ fn call_ai_once(request: AiRequest) -> Result<Value, CoreError> {
     runtime.block_on(async move {
         let mut client = connect_core_pipe().await?;
         let hello = Call::Hello { protocol: PROTOCOL_VERSION, client: "helios-desktop-ai".into() };
+        let rpc_timeout = if matches!(request, AiRequest::ReloadMcp) { Duration::from_secs(30) } else { RPC_TIMEOUT };
         let call = Call::Ai { request };
         for (index, call) in [hello, call].into_iter().enumerate() {
             let id = index as u64 + 1;
-            let timeout = if index == 0 { HANDSHAKE_TIMEOUT } else { RPC_TIMEOUT };
+            let timeout = if index == 0 { HANDSHAKE_TIMEOUT } else { rpc_timeout };
             let deadline = tokio::time::Instant::now() + timeout;
             let frame = Frame::Request(Request { id, timeout_ms: Some(timeout.as_millis() as u32), call });
             tokio::time::timeout_at(deadline, helios_ipc::write_frame(&mut client, &frame))
@@ -1079,7 +1082,7 @@ fn run_pipe_session(
                     next_id += 1;
                     let frame = Frame::Request(Request {
                         id,
-                        timeout_ms: Some(RPC_TIMEOUT.as_millis() as u32),
+                        timeout_ms: Some(if matches!(cmd.request, AiRequest::ReloadMcp) { 30_000 } else { RPC_TIMEOUT.as_millis() as u32 }),
                         call: Call::Ai { request: cmd.request },
                     });
                     if helios_ipc::write_frame(&mut writer, &frame).await.is_err() {

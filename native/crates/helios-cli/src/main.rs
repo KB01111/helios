@@ -176,20 +176,26 @@ fn run(cli: Cli) -> anyhow::Result<Value> {
 }
 
 fn ask(pipe: Option<String>, call: Call) -> anyhow::Result<serde_json::Value> {
+    let timeout_ms =
+        if matches!(&call, Call::Ai { request: helios_ipc::ai::AiRequest::ReloadMcp }) { 30_000u32 } else { 5_000 };
+    let deadline = Duration::from_millis(u64::from(timeout_ms) + 1000);
     let name = match pipe {
         Some(name) => name,
         None => helios_core_pipe()?,
     };
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     runtime.block_on(async {
-        tokio::time::timeout(Duration::from_secs(6), async {
+        tokio::time::timeout(deadline, async {
             let mut client =
                 ClientOptions::new().open(&name).with_context(|| format!("Helios Core is not running at {name}"))?;
             let mut answer = async |id: u64, call: Call| -> anyhow::Result<serde_json::Value> {
-                helios_ipc::write_frame(&mut client, &Frame::Request(Request { id, timeout_ms: Some(5_000), call }))
-                    .await?;
+                helios_ipc::write_frame(
+                    &mut client,
+                    &Frame::Request(Request { id, timeout_ms: Some(timeout_ms), call }),
+                )
+                .await?;
                 loop {
-                    let frame = tokio::time::timeout(Duration::from_secs(6), helios_ipc::read_frame(&mut client))
+                    let frame = tokio::time::timeout(deadline, helios_ipc::read_frame(&mut client))
                         .await
                         .context("no answer")??
                         .context("connection closed")??;

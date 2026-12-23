@@ -64,6 +64,8 @@
   <ItemGroup>
     <Content Include="$(HeliosNativeOut)helios-core.exe" Link="HeliosCore\helios-core.exe" CopyToOutputDirectory="PreserveNewest"
              Condition="Exists('$(HeliosNativeOut)helios-core.exe')" />
+    <Content Include="$(HeliosNativeOut)helios-ai.exe" Link="HeliosCore\helios-ai.exe" CopyToOutputDirectory="PreserveNewest"
+             Condition="Exists('$(HeliosNativeOut)helios-ai.exe')" />
     <Content Include="$(HeliosNativeOut)helios.exe" Link="HeliosDesktop\helios.exe" CopyToOutputDirectory="PreserveNewest"
              Condition="Exists('$(HeliosNativeOut)helios.exe')" />
     <Content Include="$(HeliosDesktopExe)" Link="HeliosDesktop\helios-gpui-shell.exe" CopyToOutputDirectory="PreserveNewest"

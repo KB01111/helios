@@ -25,6 +25,7 @@ try {
     $root = Split-Path $PSScriptRoot -Parent
     $payload = @{
         'HeliosCore/helios-core.exe' = 'native/target/release/helios-core.exe'
+        'HeliosCore/helios-ai.exe' = 'native/target/release/helios-ai.exe'
         'HeliosDesktop/helios.exe' = 'native/target/release/helios.exe'
         'HeliosDesktop/helios-gpui-shell.exe' = 'native/shell/target/release/helios-gpui-shell.exe'
         'HeliosDesktop/helios-guard.exe' = 'native/shell/target/release/helios-guard.exe'

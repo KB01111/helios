@@ -377,18 +377,14 @@ async fn run_ask_stream<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, opts:
                     "approval_id": approval_id, "risk": risk, "tool_name": tool_name,
                     "title": title, "preview": preview, "auto_denied": !interactive,
                 });
-                if interactive {
-                    {
-                        let mut err = std::io::stderr().lock();
-                        let _ = writeln!(err, "\n[approval required] risk={} tool={}", risk_label(risk), tool_name);
-                        let _ = writeln!(err, "  title: {title}");
-                        if !preview.is_empty() {
-                            let _ = writeln!(err, "  preview: {preview}");
-                        }
-                        let _ = write!(err, "Allow once? [y/N]: ");
-                        let _ = err.flush();
-                    }
-                    pending = Some((approval_id, prompt_approval_stdin(), report));
+                if interactive && !cancel_sent {
+                    let previous = pending.take().map(|(_, input, _)| input);
+                    let prompt = format!(
+                        "\n[approval required] risk={} tool={}\n  title: {title}\n  preview: {preview}\nAllow once? [y/N]: ",
+                        risk_label(risk),
+                        tool_name
+                    );
+                    pending = Some((approval_id, prompt_approval_stdin(previous, prompt), report));
                     continue;
                 } else if !opts.json_mode {
                     eprintln!(
@@ -479,15 +475,29 @@ fn parse_approval_answer(input: &str) -> ApprovalDecision {
     }
 }
 
-fn prompt_approval_stdin() -> tokio::sync::oneshot::Receiver<ApprovalDecision> {
+fn prompt_approval_stdin(
+    previous: Option<tokio::sync::oneshot::Receiver<ApprovalDecision>>,
+    prompt: String,
+) -> tokio::sync::oneshot::Receiver<ApprovalDecision> {
     let (tx, rx) = tokio::sync::oneshot::channel();
-    std::thread::spawn(move || {
-        let mut line = String::new();
-        let decision = match std::io::stdin().read_line(&mut line) {
-            Ok(0) | Err(_) => ApprovalDecision::Deny,
-            Ok(_) => parse_approval_answer(&line),
-        };
-        let _ = tx.send(decision);
+    tokio::spawn(async move {
+        if let Some(old) = previous {
+            eprintln!("Previous approval expired. Press Enter to discard its input.");
+            let _ = old.await;
+        }
+        if tx.is_closed() {
+            return;
+        }
+        std::thread::spawn(move || {
+            let _ = write!(std::io::stderr(), "{prompt}");
+            let _ = std::io::stderr().flush();
+            let mut line = String::new();
+            let decision = match std::io::stdin().read_line(&mut line) {
+                Ok(0) | Err(_) => ApprovalDecision::Deny,
+                Ok(_) => parse_approval_answer(&line),
+            };
+            let _ = tx.send(decision);
+        });
     });
     rx
 }

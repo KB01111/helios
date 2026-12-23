@@ -84,7 +84,7 @@ fn read_worker_request_sync<R: Read>(
 fn write_worker_message_sync<W: Write>(writer: &mut W, message: &AiWorkerMessage) -> std::io::Result<()> {
     let mut body = serde_json::to_vec(message).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     // Reserve room for Core's outer IPC envelope too.
-    let envelope = if matches!(message, AiWorkerMessage::Event(_)) { 256 } else { 0 };
+    let envelope = 256;
     if body.len() + envelope > MAX_FRAME_BYTES {
         use helios_ipc::ai::{AiEvent, RunStatus};
         let reason = "AI result exceeds the IPC frame limit";
@@ -293,7 +293,7 @@ async fn dispatch_request(runtime: &Arc<AgentRuntime>, req: AiWorkerRequest) -> 
             Ok(None) => AiWorkerMessage::error(id, ErrorCode::NotFound, format!("session '{session_id}' not found")),
             Err(err) => AiWorkerMessage::error(id, ErrorCode::Internal, format!("{err:#}")),
         },
-        AiRequest::ClearHistory => match runtime.clear_history() {
+        AiRequest::ClearHistory => match runtime.clear_history().await {
             Ok(()) => AiWorkerMessage::ok(id, json!({ "cleared": true })),
             Err(err) => AiWorkerMessage::error(id, ErrorCode::Internal, format!("{err:#}")),
         },

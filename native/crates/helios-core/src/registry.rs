@@ -312,7 +312,7 @@ impl Registry {
         if self.slots.contains_key(AI_PLUGIN_ID) {
             return;
         }
-        let saved = self.settings.plugins.get(AI_PLUGIN_ID).cloned();
+        let saved = self.settings.plugins.get("native:helios.ai").cloned();
         // Built-in Helios AI is opt-in (disabled by default) and NEVER auto-starts in Safe Mode.
         let enabled = saved.as_ref().is_some_and(|s| s.enabled) && !safe_mode;
         let slot = Slot {
@@ -398,7 +398,8 @@ impl Registry {
         let mut settings = self.settings.clone();
         settings.version = 1;
         let granted = if enabled { set.clone() } else { slot.granted.clone() };
-        settings.plugins.insert(id.to_owned(), PluginSettings { enabled, granted });
+        let key = if slot.is_native() { "native:helios.ai" } else { id };
+        settings.plugins.insert(key.to_owned(), PluginSettings { enabled, granted });
         write_settings(&self.state_directory.join(SETTINGS_FILE), &settings).map_err(|error| error.to_string())?;
         self.settings = settings;
         slot.enabled = enabled;
@@ -564,6 +565,9 @@ mod tests {
         let state_dir = temp.path().join("s");
         // Attempt to shadow helios.ai with a user plugin must be ignored.
         plugin(&user, AI_PLUGIN_ID, "");
+        let mut legacy = Settings::default();
+        legacy.plugins.insert(AI_PLUGIN_ID.into(), PluginSettings { enabled: true, granted: CapabilitySet::new() });
+        write_settings(&state_dir.join(SETTINGS_FILE), &legacy).unwrap();
 
         let mut registry = Registry::scan(None, Some(&user), &state_dir, false);
         let info = lock(&registry.get(AI_PLUGIN_ID).unwrap()).info();

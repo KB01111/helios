@@ -126,12 +126,14 @@ pub struct ProviderClient {
 impl ProviderClient {
     pub fn new() -> Result<Self> {
         let remote_http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(300))
             .user_agent("helios-ai/0.5")
             .build()
             .context("failed to build HTTP client")?;
         let local_http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(300))
             .no_proxy()
@@ -184,6 +186,9 @@ impl ProviderClient {
             .trim_end_matches('/')
             .to_owned();
 
+        if api_key.is_some() {
+            validate_credential_destination(kind, &base_url)?;
+        }
         match kind {
             ProviderKind::OpenAi
             | ProviderKind::Ollama
@@ -253,7 +258,7 @@ impl ProviderClient {
         }
 
         let response = send_cancellable(req_builder, &cancel).await?;
-        let response = check_http_status(response, api_key).await?;
+        let response = check_http_status(response, api_key, &cancel).await?;
 
         let mut text = String::new();
         let mut tool_acc: BTreeMap<usize, OpenAiToolAccum> = BTreeMap::new();
@@ -366,7 +371,7 @@ impl ProviderClient {
             .json(&body);
 
         let response = send_cancellable(req_builder, &cancel).await?;
-        let response = check_http_status(response, Some(api_key)).await?;
+        let response = check_http_status(response, Some(api_key), &cancel).await?;
 
         let mut text = String::new();
         let mut active_tools: BTreeMap<usize, AnthropicToolAccum> = BTreeMap::new();
@@ -527,7 +532,7 @@ impl ProviderClient {
             .json(&body);
 
         let response = send_cancellable(req_builder, &cancel).await?;
-        let response = check_http_status(response, Some(api_key)).await?;
+        let response = check_http_status(response, Some(api_key), &cancel).await?;
 
         let mut text = String::new();
         let mut tool_calls: Vec<ToolCallRequest> = Vec::new();
@@ -788,6 +793,19 @@ fn sanitize_gemini_schema(schema: &Value) -> Value {
     }
 }
 
+fn validate_credential_destination(kind: ProviderKind, base: &str) -> Result<()> {
+    let url = reqwest::Url::parse(base)?;
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        bail!("Provider credentials require HTTPS without embedded credentials");
+    }
+    if let Some(expected) = kind.default_base_url()
+        && url.origin() != reqwest::Url::parse(expected)?.origin()
+    {
+        bail!("Use a custom provider and separate credentials for a different origin");
+    }
+    Ok(())
+}
+
 async fn send_cancellable(builder: reqwest::RequestBuilder, cancel: &CancelSignal) -> Result<reqwest::Response> {
     tokio::select! {
         biased;
@@ -796,12 +814,28 @@ async fn send_cancellable(builder: reqwest::RequestBuilder, cancel: &CancelSigna
     }
 }
 
-async fn check_http_status(response: reqwest::Response, api_key: Option<&str>) -> Result<reqwest::Response> {
+async fn check_http_status(
+    response: reqwest::Response,
+    api_key: Option<&str>,
+    cancel: &CancelSignal,
+) -> Result<reqwest::Response> {
     let status = response.status();
     if status.is_success() {
         return Ok(response);
     }
-    let raw_body = response.text().await.unwrap_or_default();
+    let mut bytes = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = tokio::select! {
+        () = cancel.cancelled() => bail!("cancelled"),
+        chunk = stream.next() => chunk,
+    } {
+        let chunk = chunk?;
+        if bytes.len() + chunk.len() > 64 * 1024 {
+            bail!("provider returned HTTP {} (oversized error body)", status.as_u16());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let raw_body = String::from_utf8_lossy(&bytes).into_owned();
     let snippet = error_preview(raw_body, api_key);
     bail!("provider returned HTTP {}: {}", status.as_u16(), snippet.trim());
 }
@@ -823,6 +857,7 @@ where
     F: FnMut(Option<&str>, &str) -> Result<bool>,
 {
     let mut stream = response.bytes_stream();
+    let mut remaining = 8 * 1024 * 1024usize;
     let mut buffer: Vec<u8> = Vec::with_capacity(4096);
     let mut current_event: Option<String> = None;
     let mut data_lines: Vec<String> = Vec::new();
@@ -836,6 +871,7 @@ where
 
         match next_chunk {
             Some(Ok(bytes)) => {
+                remaining = remaining.checked_sub(bytes.len()).context("provider stream exceeds 8 MiB")?;
                 buffer.extend_from_slice(&bytes);
                 while let Some(pos) = buffer.iter().position(|&b| b == b'\n') {
                     let mut line_bytes: Vec<u8> = buffer.drain(..=pos).collect();
@@ -899,6 +935,14 @@ mod tests {
         request_line: String,
         headers: String,
         body: String,
+    }
+
+    #[test]
+    fn credentials_stay_on_the_provider_https_origin() {
+        assert!(validate_credential_destination(ProviderKind::OpenAi, "https://api.openai.com/v1").is_ok());
+        assert!(validate_credential_destination(ProviderKind::OpenAi, "https://other.example").is_err());
+        assert!(validate_credential_destination(ProviderKind::Custom, "http://gateway.example").is_err());
+        assert!(validate_credential_destination(ProviderKind::Custom, "https://gateway.example").is_ok());
     }
 
     #[test]
@@ -996,7 +1040,17 @@ mod tests {
         // Ensure Debug never leaks the API key.
         assert!(!format!("{req:?}").contains("sk-secret-test"));
 
-        let turn = client.stream_turn(&req, tx, CancelSignal::new()).await.unwrap();
+        let turn = client
+            .stream_openai_compatible(
+                req.base_url.as_deref().unwrap(),
+                &parse_provider_model(&req.provider_model).unwrap().model,
+                req.api_key.as_deref(),
+                &req,
+                tx,
+                CancelSignal::new(),
+            )
+            .await
+            .unwrap();
         let mut streamed = Vec::new();
         while let Ok(delta) = rx.try_recv() {
             streamed.push(delta);
@@ -1074,7 +1128,17 @@ mod tests {
             max_tokens: 1024,
         };
 
-        let turn = client.stream_turn(&req, tx, CancelSignal::new()).await.unwrap();
+        let turn = client
+            .stream_anthropic(
+                req.base_url.as_deref().unwrap(),
+                &parse_provider_model(&req.provider_model).unwrap().model,
+                req.api_key.as_deref().unwrap(),
+                &req,
+                tx,
+                CancelSignal::new(),
+            )
+            .await
+            .unwrap();
         let mut streamed = Vec::new();
         while let Ok(d) = rx.try_recv() {
             streamed.push(d);
@@ -1121,7 +1185,17 @@ mod tests {
             max_tokens: 512,
         };
 
-        let turn = client.stream_turn(&req, tx, CancelSignal::new()).await.unwrap();
+        let turn = client
+            .stream_gemini(
+                req.base_url.as_deref().unwrap(),
+                &parse_provider_model(&req.provider_model).unwrap().model,
+                req.api_key.as_deref().unwrap(),
+                &req,
+                tx,
+                CancelSignal::new(),
+            )
+            .await
+            .unwrap();
         let mut streamed = Vec::new();
         while let Ok(d) = rx.try_recv() {
             streamed.push(d);

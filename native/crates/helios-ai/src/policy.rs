@@ -564,7 +564,20 @@ fn hard_deny_reason(args_text: &str) -> Option<&'static str> {
 
     // 5. Per-segment checks for destructive delete / format commands
     for segment in split_command_segments(&norm) {
-        let raw_tokens: Vec<&str> = segment.split_whitespace().collect();
+        let raw_tokens: Vec<&str> = {
+            let mut quote = None;
+            segment
+                .split(|ch: char| {
+                    if quote == Some(ch) {
+                        quote = None;
+                    } else if quote.is_none() && matches!(ch, '\'' | '"') {
+                        quote = Some(ch);
+                    }
+                    quote.is_none() && ch.is_whitespace()
+                })
+                .filter(|s| !s.is_empty())
+                .collect()
+        };
         if raw_tokens.is_empty() {
             continue;
         }
@@ -714,6 +727,7 @@ mod tests {
     fn hard_denied_commands_are_blocked_and_cannot_be_approved() {
         let dangerous = [
             "rm -rf /",
+            r"Remove-Item -LiteralPath 'C:\Program Files' -Recurse -Force",
             "powershell -ExecutionPolicy Unrestricted -Command rm -rf /",
             "RM   -FR   /",
             "rm -rf ~",

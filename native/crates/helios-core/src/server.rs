@@ -321,7 +321,11 @@ async fn serve(pipe: NamedPipeServer, shared: Arc<Shared>) -> std::io::Result<()
     };
 
     let result = loop {
-        let frame = match helios_ipc::read_frame(&mut reader).await {
+        let incoming = tokio::select! {
+            _ = outgoing.closed() => break Ok(()),
+            frame = helios_ipc::read_frame(&mut reader) => frame,
+        };
+        let frame = match incoming {
             Ok(None) => break Ok(()),
             Ok(Some(Ok(frame))) => frame,
             Ok(Some(Err(error @ (ProtocolError::FrameTooLarge(_) | ProtocolError::EmptyFrame)))) => {
@@ -387,9 +391,11 @@ async fn serve(pipe: NamedPipeServer, shared: Arc<Shared>) -> std::io::Result<()
                     continue;
                 }
                 if let Call::Subscribe { topics: wanted } = &request.call {
-                    shared
-                        .ai
-                        .subscribe(&outgoing, wanted.iter().any(|t| helios_ipc::ai::AI_EVENT_TOPIC.starts_with(t)));
+                    shared.ai.subscribe(
+                        &outgoing,
+                        wanted.iter().any(|t| helios_ipc::ai::AI_EVENT_TOPIC.starts_with(t)),
+                        writer_task.abort_handle(),
+                    );
                     *topics.lock().unwrap() = wanted.clone();
                     let _ = outgoing.send(Frame::Response(Response::ok(request.id, Value::Null))).await;
                     continue;
@@ -438,7 +444,7 @@ async fn serve(pipe: NamedPipeServer, shared: Arc<Shared>) -> std::io::Result<()
         }
     };
 
-    shared.ai.subscribe(&outgoing, false);
+    shared.ai.subscribe(&outgoing, false, writer_task.abort_handle());
     event_task.abort();
     drop(outgoing);
     let _ = writer_task.await;

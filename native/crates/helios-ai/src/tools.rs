@@ -1375,7 +1375,7 @@ fn win32_clipboard_get() -> Result<String> {
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
     };
-    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 
     // SAFETY: Standard Win32 clipboard sequence; clipboard is always closed and locked memory unlocked.
     unsafe {
@@ -1404,7 +1404,7 @@ fn win32_clipboard_get() -> Result<String> {
         if ptr.is_null() {
             return Ok(String::new());
         }
-        let max_u16 = MAX_READ_BYTES;
+        let max_u16 = GlobalSize(handle).min(MAX_READ_BYTES) / size_of::<u16>();
         let mut len = 0usize;
         while len < max_u16 && *ptr.add(len) != 0 {
             len += 1;
