@@ -1,5 +1,5 @@
 //! Helios AI worker library: policy engine, secrets, config, history, instant command grammar,
-//! and (once wired) streaming providers, native tools, MCP hub, and agent runner.
+//! and streaming providers, native tools, MCP hub, and agent runner.
 
 pub mod config;
 pub mod history;
