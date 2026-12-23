@@ -141,23 +141,25 @@ pub fn memory() -> (u64, u64) {
 }
 
 /// Total octets moved on hardware interfaces that are up.
-pub fn net_octets() -> u64 {
-    let (down, up) = net_octets_each_way();
-    down + up
+pub fn net_octets() -> Option<u64> {
+    let (down, up) = net_octets_each_way()?;
+    Some(down + up)
 }
 
 /// Octets received and sent on hardware interfaces that are up. Filter-layer
 /// duplicates (QoS, WFP) and loopback are skipped so nothing counts twice.
-pub fn net_octets_each_way() -> (u64, u64) {
+pub fn net_octets_each_way() -> Option<(u64, u64)> {
     const HARDWARE: u8 = 1;
     const FILTER: u8 = 2;
     const LOOPBACK: u32 = 24;
     let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
-    if unsafe { GetIfTable2(&mut table) }.is_err() || table.is_null() {
-        return (0, 0);
+    if unsafe { GetIfTable2(&mut table) }.is_err() {
+        return None;
     }
     let total = unsafe {
-        let t = &*table;
+        // On success we own the returned buffer until FreeMibTable below.
+        // Check for null before borrowing its interface rows.
+        let t = table.as_ref()?;
         std::slice::from_raw_parts(t.Table.as_ptr(), t.NumEntries as usize)
             .iter()
             .filter(|r| {
@@ -167,7 +169,7 @@ pub fn net_octets_each_way() -> (u64, u64) {
             .fold((0, 0), |(down, up), r| (down + r.InOctets, up + r.OutOctets))
     };
     unsafe { FreeMibTable(table as *const c_void) };
-    total
+    Some(total)
 }
 
 /// PDH query for GPU engines and total disk throughput.
