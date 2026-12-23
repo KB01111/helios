@@ -1,5 +1,7 @@
 //! Helios operator and plugin development commands.
+mod ai;
 mod operator;
+use ai::AiCommand;
 use operator::*;
 use serde_json::{Value, json};
 
@@ -44,6 +46,9 @@ enum Command {
     Theme(ThemeCommand),
     #[command(subcommand)]
     Plugin(PluginCommand),
+    /// Inspect and interact with Helios AI.
+    #[command(subcommand)]
+    Ai(AiCommand),
     #[command(subcommand)]
     Diag(Diag),
     /// Checks a plugin folder's manifest and module without running it.
@@ -86,12 +91,16 @@ fn main() -> std::process::ExitCode {
         Err(error) => error.exit(),
     };
     let json = cli.json;
+    let ai_ask = matches!(&cli.command, Command::Ai(AiCommand::Ask { .. }));
     match run(cli) {
         Ok(value) => {
             if json {
                 println!("{value}");
             } else if !value.is_null() {
                 println!("{}", serde_json::to_string_pretty(&value).expect("JSON value"));
+            }
+            if json && ai_ask && value["status"] == json!(helios_ipc::ai::RunStatus::Failed) {
+                return std::process::ExitCode::FAILURE;
             }
             std::process::ExitCode::SUCCESS
         }
@@ -116,6 +125,7 @@ fn run(cli: Cli) -> anyhow::Result<Value> {
         Command::Wm(command) => return wm(command),
         Command::Theme(command) => return theme(&dir()?, command),
         Command::Plugin(command) => return plugin(command),
+        Command::Ai(command) => return ai::run(command, cli.json),
         Command::Diag(Diag::Export { path }) => return export(&dir()?, &path),
         Command::Validate { folder } => {
             let manifest = Manifest::load(&folder)?;
@@ -166,20 +176,26 @@ fn run(cli: Cli) -> anyhow::Result<Value> {
 }
 
 fn ask(pipe: Option<String>, call: Call) -> anyhow::Result<serde_json::Value> {
+    let timeout_ms =
+        if matches!(&call, Call::Ai { request: helios_ipc::ai::AiRequest::ReloadMcp }) { 30_000u32 } else { 5_000 };
+    let deadline = Duration::from_millis(u64::from(timeout_ms) + 1000);
     let name = match pipe {
         Some(name) => name,
         None => helios_core_pipe()?,
     };
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     runtime.block_on(async {
-        tokio::time::timeout(Duration::from_secs(6), async {
+        tokio::time::timeout(deadline, async {
             let mut client =
                 ClientOptions::new().open(&name).with_context(|| format!("Helios Core is not running at {name}"))?;
             let mut answer = async |id: u64, call: Call| -> anyhow::Result<serde_json::Value> {
-                helios_ipc::write_frame(&mut client, &Frame::Request(Request { id, timeout_ms: Some(5_000), call }))
-                    .await?;
+                helios_ipc::write_frame(
+                    &mut client,
+                    &Frame::Request(Request { id, timeout_ms: Some(timeout_ms), call }),
+                )
+                .await?;
                 loop {
-                    let frame = tokio::time::timeout(Duration::from_secs(6), helios_ipc::read_frame(&mut client))
+                    let frame = tokio::time::timeout(deadline, helios_ipc::read_frame(&mut client))
                         .await
                         .context("no answer")??
                         .context("connection closed")??;
@@ -209,11 +225,97 @@ fn helios_core_pipe() -> anyhow::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ai::CliAiMode;
+
     #[test]
     fn recovery_is_explicit_and_never_implicit_in_doctor() {
         let cli = Cli::try_parse_from(["helios", "--json", "recover"]).unwrap();
         assert!(cli.json && matches!(cli.command, Command::Recover));
         assert!(matches!(Cli::try_parse_from(["helios", "doctor"]).unwrap().command, Command::Doctor { fix: false }));
         assert!(Cli::try_parse_from(["helios", "recover", "--fix"]).is_err());
+    }
+
+    #[test]
+    fn ai_subcommands_and_flags_parse() {
+        let cli = Cli::try_parse_from(["helios", "ai", "status"]).unwrap();
+        assert!(!cli.json);
+        assert!(matches!(cli.command, Command::Ai(AiCommand::Status)));
+
+        let cli = Cli::try_parse_from(["helios", "--json", "ai", "status"]).unwrap();
+        assert!(cli.json);
+        assert!(matches!(cli.command, Command::Ai(AiCommand::Status)));
+
+        let cli = Cli::try_parse_from(["helios", "ai", "status", "--json"]).unwrap();
+        assert!(cli.json);
+        assert!(matches!(cli.command, Command::Ai(AiCommand::Status)));
+
+        assert!(matches!(
+            Cli::try_parse_from(["helios", "ai", "enable"]).unwrap().command,
+            Command::Ai(AiCommand::Enable)
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["helios", "ai", "disable"]).unwrap().command,
+            Command::Ai(AiCommand::Disable)
+        ));
+
+        let cli = Cli::try_parse_from(["helios", "ai", "ask", "switch to work"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Ai(AiCommand::Ask { ref prompt, mode: CliAiMode::Auto, session: None })
+                if prompt == "switch to work"
+        ));
+
+        let cli = Cli::try_parse_from([
+            "helios",
+            "--json",
+            "ai",
+            "ask",
+            "explain layout",
+            "--mode",
+            "chat",
+            "--session",
+            "sess-42",
+        ])
+        .unwrap();
+        assert!(cli.json);
+        assert!(matches!(
+            cli.command,
+            Command::Ai(AiCommand::Ask { ref prompt, mode: CliAiMode::Chat, session: Some(ref s) })
+                if prompt == "explain layout" && s == "sess-42"
+        ));
+
+        let cli = Cli::try_parse_from(["helios", "ai", "ask", "tile code", "--mode", "act"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Ai(AiCommand::Ask { ref prompt, mode: CliAiMode::Act, session: None })
+                if prompt == "tile code"
+        ));
+        assert!(Cli::try_parse_from(["helios", "ai", "ask", "hi", "--mode", "invalid"]).is_err());
+
+        assert!(matches!(
+            Cli::try_parse_from(["helios", "ai", "stop"]).unwrap().command,
+            Command::Ai(AiCommand::Stop { run_id: None })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["helios", "ai", "stop", "--run-id", "run-7"]).unwrap().command,
+            Command::Ai(AiCommand::Stop { run_id: Some(ref id) }) if id == "run-7"
+        ));
+
+        assert!(matches!(
+            Cli::try_parse_from(["helios", "ai", "tools"]).unwrap().command,
+            Command::Ai(AiCommand::Tools)
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["helios", "ai", "mcp-reload"]).unwrap().command,
+            Command::Ai(AiCommand::McpReload)
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["helios", "ai", "history"]).unwrap().command,
+            Command::Ai(AiCommand::History { clear: false })
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["helios", "ai", "history", "--clear"]).unwrap().command,
+            Command::Ai(AiCommand::History { clear: true })
+        ));
     }
 }

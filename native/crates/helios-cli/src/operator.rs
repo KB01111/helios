@@ -158,7 +158,7 @@ pub fn plugin(command: PluginCommand) -> anyhow::Result<Value> {
     ask(None, Call::SetPluginEnabled { plugin: id, enabled, granted: info.granted })
 }
 
-fn sibling(name: &str) -> anyhow::Result<PathBuf> {
+pub(crate) fn sibling(name: &str) -> anyhow::Result<PathBuf> {
     let exe = std::env::current_exe()?;
     let here = exe.with_file_name(name);
     if here.is_file() {
@@ -197,6 +197,36 @@ fn look_valid(value: &Value) -> bool {
         && ["width", "height", "radius", "top"].iter().all(|k| value["island"][*k].is_number())
         && value["dock"]["gap"].is_number()
         && value["dock"].get("zoom").is_none_or(Value::is_boolean)
+}
+
+fn mcp_config_path() -> Option<PathBuf> {
+    helios_ai::config::mcp_config_path().ok()
+}
+
+fn check_mcp_config_valid(path: &Path) -> Option<bool> {
+    if matches!(path.try_exists(), Ok(false)) {
+        return None;
+    }
+    Some(helios_ai::mcp::read_config(path).is_ok())
+}
+
+fn helios_ai_doctor(core_connected: bool) -> anyhow::Result<Value> {
+    let installed = sibling("helios-ai.exe")?.is_file();
+    let status = if core_connected {
+        ask(None, Call::Ai { request: helios_ipc::ai::AiRequest::GetStatus })
+            .ok()
+            .and_then(|value| serde_json::from_value::<helios_ipc::ai::AiStatus>(value).ok())
+            .map(|ai| super::ai::status_label(&ai))
+            .unwrap_or("unavailable")
+    } else {
+        "unavailable"
+    };
+    let mcp_config_valid = mcp_config_path().and_then(|path| check_mcp_config_valid(&path));
+    Ok(json!({
+        "installed": installed,
+        "status": status,
+        "mcpConfigValid": mcp_config_valid,
+    }))
 }
 
 // Inspect only startup fields. Never launch the shell or invoke its quarantine-on-load path.
@@ -241,6 +271,7 @@ pub fn doctor(dir: &Path, fix: bool) -> anyhow::Result<Value> {
         None
     };
     let health = status();
+    let core_connected = !health["core"].is_null();
     let look = dir.join("PixelPerch/helios-look.json");
     let plugins = ask(None, Call::ListPlugins)
         .ok()
@@ -258,7 +289,8 @@ pub fn doctor(dir: &Path, fix: bool) -> anyhow::Result<Value> {
             .map(|p| p.id)
             .collect::<Vec<_>>()
     });
-    Ok(json!({"shellConnected":!health["shell"].is_null(),"coreConnected":!health["core"].is_null(),
+    let helios_ai = helios_ai_doctor(core_connected)?;
+    Ok(json!({"shellConnected":!health["shell"].is_null(),"coreConnected":core_connected,
         "themeReadable":Theme::load(&file).is_ok(),"lookV1":look.exists().then(||fs::read(&look).ok().and_then(|b|serde_json::from_slice::<Value>(&b).ok()).is_some_and(|v|look_valid(&v))),
         "shellStartupSettings": startup_settings(&dir.join("shell-state.json")),
         "recoveryMarker":dir.join("taskbar-recovered.json").exists(),
@@ -267,6 +299,7 @@ pub fn doctor(dir: &Path, fix: bool) -> anyhow::Result<Value> {
         "quickAccessHotkey":health["shell"]["quickAccessHotkey"],"takeover":health["shell"]["takeover"],
         "orphanedWindows":orphaned_windows(), "guardInstalled":sibling("helios-guard.exe")?.is_file(),"guardRecord":record.exists(),
         "pixelperchInstalled":sibling("pixelperch.exe")?.is_file(),"pixelperch":health["shell"]["pixelperch"],
+        "heliosAi":helios_ai,
         "pluginsNeedingReview":issues,"repair":repair}))
 }
 
@@ -304,4 +337,40 @@ pub fn export(dir: &Path, path: &Path) -> anyhow::Result<Value> {
     }
     zip.finish()?;
     Ok(json!({"path":path}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_temp_path(name: &str) -> PathBuf {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        std::env::temp_dir().join(format!("helios-cli-test-{}-{nanos}-{name}", std::process::id()))
+    }
+
+    #[test]
+    fn mcp_config_validation_handles_absent_valid_and_invalid_files() {
+        let missing = unique_temp_path("missing-mcp.json");
+        assert_eq!(check_mcp_config_valid(&missing), None);
+
+        let valid = unique_temp_path("valid-mcp.json");
+        fs::write(&valid, r#"{"mcpServers":{}}"#).unwrap();
+        assert_eq!(check_mcp_config_valid(&valid), Some(true));
+        fs::write(&valid, r#"{"mcpServers":{"github":{}}}"#).unwrap();
+        assert_eq!(check_mcp_config_valid(&valid), Some(false));
+        fs::write(&valid, "\u{feff}{}").unwrap();
+        assert_eq!(check_mcp_config_valid(&valid), Some(true));
+        let _ = fs::remove_file(&valid);
+
+        let array_json = unique_temp_path("array-mcp.json");
+        fs::write(&array_json, r#"[]"#).unwrap();
+        assert_eq!(check_mcp_config_valid(&array_json), Some(false));
+        let _ = fs::remove_file(&array_json);
+
+        let broken = unique_temp_path("broken-mcp.json");
+        fs::write(&broken, "{not json").unwrap();
+        assert_eq!(check_mcp_config_valid(&broken), Some(false));
+        let _ = fs::remove_file(&broken);
+    }
 }

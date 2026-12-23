@@ -3,6 +3,7 @@
 //! the grid or the other cards. Fixed-size entities are embedded with `.cached()` so GPUI reuses their
 //! subtree until they are notified.
 
+mod ai;
 mod apps;
 mod aurora;
 mod bar_popup;
@@ -44,7 +45,7 @@ use helios_theme::Theme;
 use crate::clock::{self, Minute};
 use crate::store::{Store, StoreEvent};
 use crate::theme::{ThemeGlobal, hsla, theme};
-use crate::{CloseOverlay, OpenDrawer, OpenQuickAccess, ToggleTelemetry, ToggleWindowed};
+use crate::{CloseOverlay, OpenDrawer, OpenQuickAccess, ToggleAi, ToggleTelemetry, ToggleWindowed};
 
 /// Local time as minutes since midnight. `HELIOS_SHELL_TIME=HH:MM` pins it, for screenshots and checks.
 pub fn now_minute() -> Minute {
@@ -430,6 +431,10 @@ pub struct HomeView {
     drawer: Entity<apps::Drawer>,
     before_search: Option<FocusHandle>,
     palette: Entity<palette::Palette>,
+    ai: Entity<crate::ai::AiState>,
+    ai_drawer: Entity<ai::AiDrawer>,
+    ai_open: bool,
+    before_ai: Option<FocusHandle>,
     osd: Entity<osd::VolumeOsd>,
     /// Right-click context menu on the desktop background (available across the whole desktop, even with widgets hidden).
     desktop_menu: Option<places::DesktopMenu>,
@@ -449,6 +454,8 @@ impl HomeView {
         store.update(cx, |store, cx| store.fit_icons(window.scale_factor(), plate, window, cx));
         let grid = cx.new(|cx| apps::AppGrid::new(store.clone(), window, cx));
         let dock = cx.new(|cx| dock::Dock::new(store.clone(), window, cx));
+        let ai = crate::ai::entity(cx);
+        let ai_drawer = cx.new(|cx| ai::AiDrawer::new(ai.clone(), cx));
         let initial = if store.read(cx).show_grid() {
             grid.read(cx).focus_handle(cx)
         } else {
@@ -457,6 +464,32 @@ impl HomeView {
         window.focus(&initial, cx);
         let subscriptions = vec![
             cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
+            cx.observe_in(&ai, window, |this, ai, window, cx| {
+                let open = ai.read(cx).open;
+                if open != this.ai_open {
+                    this.ai_open = open;
+                    this.desktop_menu = None;
+                    let ai_focus = this.ai_drawer.read(cx).focus_handle(cx);
+                    if open {
+                        if this.before_ai.is_none() {
+                            this.before_ai =
+                                window.focused(cx).or_else(|| Some(this.dock.read(cx).launcher_focus.clone()));
+                        }
+                        window.focus(&ai_focus, cx);
+                    } else {
+                        let previous = this.before_ai.take();
+                        if ai_focus.contains_focused(window, cx) || window.focused(cx).is_none() {
+                            let target = crate::focus::return_target(
+                                previous,
+                                |h| h.is_rendered(window),
+                                || this.dock.read(cx).launcher_focus.clone(),
+                            );
+                            window.focus(&target, cx);
+                        }
+                    }
+                    cx.notify();
+                }
+            }),
             // Only layout-level changes repaint the root: the drawer opening or closing.
             cx.subscribe_in(&store, window, |this, _, event, window, cx| match event {
                 StoreEvent::Drawer | StoreEvent::Palette => {
@@ -612,6 +645,10 @@ impl HomeView {
             before_search: None,
             drawer: cx.new(|cx| apps::Drawer::new(store.clone(), cx)),
             palette: cx.new(|cx| palette::Palette::new(store.clone(), cx)),
+            ai,
+            ai_drawer,
+            ai_open: false,
+            before_ai: None,
             desktop_menu: None,
             plugin_cards: cx.new(|cx| plugin_surface::PluginSurface::workspace(store.clone(), cx)),
             grid,
@@ -668,6 +705,7 @@ impl Render for HomeView {
         let menu_closed = self.desktop_menu.is_none();
         let drawer_open = self.store.read(cx).drawer.is_some();
         let palette_open = self.store.read(cx).palette_open;
+        let ai_open = self.ai_open;
         let ui = crate::theme::ui_text(&t);
 
         let full_screen = !self.store.read(cx).state.windowed;
@@ -675,6 +713,7 @@ impl Render for HomeView {
         let reactive = live::Scene::of(self.store.read(cx).state.wallpaper).is_some()
             && !palette_open
             && !drawer_open
+            && !ai_open
             && menu_closed;
         let wallpaper = self.wallpaper.clone();
         ui.id("home")
@@ -711,6 +750,7 @@ impl Render for HomeView {
                     && editing
                     && !drawer_open
                     && !palette_open
+                    && !ai_open
                     && key.modifiers.control
                     && !key.modifiers.alt
                     && !key.modifiers.platform
@@ -723,6 +763,7 @@ impl Render for HomeView {
                 if menu_closed
                     && !drawer_open
                     && !palette_open
+                    && !ai_open
                     && key.key.eq_ignore_ascii_case("e")
                     && key.modifiers.control
                     && key.modifiers.shift
@@ -733,13 +774,14 @@ impl Render for HomeView {
                     cx.stop_propagation();
                     return;
                 }
-                if menu_closed && !drawer_open && !palette_open && key.key == "f10" && key.modifiers.shift {
+                if menu_closed && !drawer_open && !palette_open && !ai_open && key.key == "f10" && key.modifiers.shift {
                     this.open_desktop_menu(places::Page::Desktop, point(px(width / 2.), px(height / 2.)), window, cx);
                     cx.stop_propagation();
                     return;
                 }
                 if !drawer_open
                     && !palette_open
+                    && !ai_open
                     && key.key == "tab"
                     && !key.modifiers.control
                     && !key.modifiers.alt
@@ -768,7 +810,22 @@ impl Render for HomeView {
                     store.set_palette(open, cx);
                 });
             }))
+            .on_action(cx.listener(|this, _: &ToggleAi, _, cx| {
+                this.store.update(cx, |store, cx| {
+                    if store.palette_open {
+                        store.set_palette(false, cx);
+                    }
+                    if store.drawer.is_some() {
+                        store.set_drawer(false, cx);
+                    }
+                });
+                this.ai.update(cx, |ai, cx| ai.toggle_open(cx));
+            }))
             .on_action(cx.listener(move |this, _: &CloseOverlay, window, cx| {
+                if this.ai.read(cx).open {
+                    this.ai.update(cx, |ai, cx| ai.handle_escape(cx));
+                    return;
+                }
                 if this.files.is_some() && !drawer_open && !palette_open && !this.store.read(cx).editing_widgets {
                     this.close_files(window, cx);
                     return;
@@ -880,6 +937,7 @@ impl Render for HomeView {
             )
             .child(div().absolute().inset_0().child(self.drawer.clone()))
             .child(div().absolute().inset_0().child(self.palette.clone()))
+            .when(ai_open, |root| root.child(div().absolute().inset_0().child(self.ai_drawer.clone())))
             .children(self.desktop_menu.as_ref().map(|menu| {
                 let (title, items) = self.place_menu(menu, cx);
                 let entity = cx.entity().downgrade();

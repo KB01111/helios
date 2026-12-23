@@ -91,6 +91,8 @@ pub struct TopBar {
     tray: Entity<TrayIsland>,
     bell: Entity<NotificationBell>,
     plugins: Entity<PluginSurface>,
+    ai: Entity<crate::ai::AiState>,
+    ai_pill: Option<crate::ai::AiPillState>,
     control_center_trigger: FocusHandle,
     /// One per mode tab. Only the selected tab is a Tab stop; the arrow keys move between them.
     mode_focus: [FocusHandle; 3],
@@ -178,6 +180,8 @@ impl TopBar {
             cx.new(|cx| ControlCenter::new(store.clone(), control_center_trigger.clone(), main_window, window, cx));
         let bell = cx.new(|cx| NotificationBell::new(store.clone(), is_main_host, cx));
         let plugins = cx.new(|cx| PluginSurface::bar(store.clone(), cx));
+        let ai = crate::ai::entity(cx);
+        let ai_pill = ai.read(cx).pill_state();
         let subscriptions = vec![
             super::bar_popup::watch(desktop, cx),
             bell.update(cx, |_, cx| super::bar_popup::watch(desktop, cx)),
@@ -186,6 +190,14 @@ impl TopBar {
             cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
             cx.observe_global::<pixelperch::PerchGlobal>(|_, cx| cx.notify()),
             cx.observe(&control_center, |_, _, cx| cx.notify()),
+            // Observe AiState strictly for pill state transitions (idle <-> running <-> approval needed).
+            cx.observe(&ai, |this, ai, cx| {
+                let next = ai.read(cx).pill_state();
+                if next != this.ai_pill {
+                    this.ai_pill = next;
+                    cx.notify();
+                }
+            }),
             cx.subscribe(&store, |this, store, event, cx| match event {
                 StoreEvent::Mode => {
                     cx.notify();
@@ -260,6 +272,8 @@ impl TopBar {
             tray: cx.new(|cx| TrayIsland::new(store.clone(), cx)),
             bell,
             plugins,
+            ai,
+            ai_pill,
             control_center_trigger,
             volume: store.read(cx).last_volume.map(volume_status),
             window_count: store.read(cx).windows().len(),
@@ -889,6 +903,44 @@ impl Render for TopBar {
                 this.child(
                     AnyView::from(self.telemetry.clone())
                         .cached(StyleRefinement::default().w(px(telemetry::WIDTH)).h(px(26.))),
+                )
+            })
+            .when_some(self.ai_pill, |this, pill_state| {
+                let ai = self.ai.clone();
+                let (label, dot) = match pill_state {
+                    crate::ai::AiPillState::Running => ("AI · Running", hsla(t.color.accent_bright)),
+                    crate::ai::AiPillState::ApprovalNeeded => ("AI · Approval needed", hsla(t.color.warn)),
+                };
+                this.child(
+                    div()
+                        .id("bar-ai-status")
+                        .role(Role::Button)
+                        .aria_label(label)
+                        .tab_index(0)
+                        .h(px(24.))
+                        .px(px(9.))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .rounded(px(t.metrics.control_radius))
+                        .bg(dot.opacity(0.14))
+                        .border_1()
+                        .border_color(dot.opacity(0.45))
+                        .focus_visible(|s| s.border_color(hsla(t.color.accent_bright)))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(dot.opacity(0.22)))
+                        .tooltip(tooltip(format!("{label} · Click to open Helios AI (Alt+A)")))
+                        .on_click(move |_, _, cx| {
+                            ai.update(cx, |ai, cx| ai.set_open(true, cx));
+                        })
+                        .child(div().size(px(6.)).rounded_full().bg(dot))
+                        .child(
+                            div()
+                                .text_size(px(t.type_scale.label))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(hsla(t.color.text_primary))
+                                .child(label),
+                        ),
                 )
             })
             .child(self.plugins.clone())

@@ -65,6 +65,7 @@ enum Command {
     Notifications,
     PowerOptions,
     HeliosSettings,
+    HeliosAi,
     WindowsSettings,
     Lock,
     DisplayOff,
@@ -86,6 +87,65 @@ enum Target {
     Found(PathBuf, bool),
     /// A plugin's command, run by Helios Core: plugin id, command id and title.
     Plugin(String, String, String),
+    /// Open the Helios AI drawer without submitting a prompt.
+    AiOpen,
+    /// Open the Helios AI drawer and submit a prompt immediately.
+    AiAsk(String),
+    /// Launch a terminal coding CLI (`claude`, `codex`, `gemini`) rooted in a local folder.
+    CodingCli {
+        cli: &'static str,
+        folder: PathBuf,
+        project_name: String,
+    },
+}
+
+/// Parsed prefix shortcut in Quick Access for Helios AI (`?`, `/ai`) or coding CLIs (`/claude`, `/codex`, `/gemini`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PaletteAiAction {
+    OpenAi,
+    AskAi(String),
+    LaunchCodingCli { cli: &'static str, filter: String },
+}
+
+pub(crate) fn parse_ai_prefix(query: &str) -> Option<PaletteAiAction> {
+    let trimmed = query.trim();
+    if let Some(rest) = trimmed.strip_prefix('?') {
+        let prompt = rest.trim();
+        return Some(if prompt.is_empty() {
+            PaletteAiAction::OpenAi
+        } else {
+            PaletteAiAction::AskAi(prompt.to_owned())
+        });
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let split_slash = |prefix: &str| -> Option<String> {
+        let rest = lower.strip_prefix(prefix)?;
+        if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+            // Slice the original string so the prompt/filter preserves user casing.
+            Some(trimmed[prefix.len()..].trim().to_owned())
+        } else {
+            None
+        }
+    };
+    if let Some(prompt) = split_slash("/ai") {
+        return Some(if prompt.is_empty() { PaletteAiAction::OpenAi } else { PaletteAiAction::AskAi(prompt) });
+    }
+    for cli in ["claude", "codex", "gemini"] {
+        let prefix = format!("/{cli}");
+        if let Some(filter) = split_slash(&prefix) {
+            return Some(PaletteAiAction::LaunchCodingCli { cli, filter });
+        }
+    }
+    None
+}
+
+fn cli_display_name(cli: &str) -> &'static str {
+    match cli {
+        "claude" => "Claude",
+        "codex" => "Codex",
+        "gemini" => "Gemini",
+        _ => "Terminal",
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -294,6 +354,13 @@ fn commands(store: &Store) -> Vec<Entry<Row>> {
             Command::HeliosSettings,
         ),
         command(
+            "Helios AI",
+            "Open the Helios AI drawer (Alt+A)",
+            "ai assistant chat mcp copilot agent",
+            glyph::BOLT,
+            Command::HeliosAi,
+        ),
+        command(
             "Windows Settings",
             "System settings",
             "ms-settings control panel preferences",
@@ -491,6 +558,8 @@ fn kind_label(entry: &Entry<Row>) -> &'static str {
         Target::Found(_, true) => return "Folder",
         Target::Found(..) => return "File",
         Target::Plugin(..) => return "Plugin",
+        Target::AiOpen | Target::AiAsk(_) => return "AI",
+        Target::CodingCli { cli, .. } => return cli_display_name(cli),
         _ => {}
     }
     match entry.kind {
@@ -605,6 +674,65 @@ impl Palette {
     /// The results for the current query: a typed path lists its folder (in that order); anything else is ranked
     /// with the files Windows Search found, after a calculator result when the query is a sum.
     fn compute(&self, store: &Store) -> Vec<Entry<Row>> {
+        if let Some(action) = parse_ai_prefix(&self.query) {
+            return match action {
+                PaletteAiAction::OpenAi => vec![Entry {
+                    kind: Kind::Command,
+                    title: "Open Helios AI".into(),
+                    detail: "Open the Helios AI drawer (Alt+A)".into(),
+                    keywords: String::new(),
+                    target: Row { target: Target::AiOpen, glyph: Glyph::Static(glyph::BOLT) },
+                }],
+                PaletteAiAction::AskAi(prompt) => vec![Entry {
+                    kind: Kind::Command,
+                    title: format!("Ask Helios AI: {prompt}"),
+                    detail: "Enter opens Helios AI and sends this prompt".into(),
+                    keywords: String::new(),
+                    target: Row { target: Target::AiAsk(prompt), glyph: Glyph::Static(glyph::BOLT) },
+                }],
+                PaletteAiAction::LaunchCodingCli { cli, filter } => {
+                    let display = cli_display_name(cli);
+                    let projects: Vec<Entry<Row>> = store
+                        .projects
+                        .iter()
+                        .filter(|project| is_local_drive_path(&project.path))
+                        .map(|project| Entry {
+                            kind: Kind::Project,
+                            title: project.name.clone(),
+                            detail: match &project.branch {
+                                Some(branch) => format!("Launch {display} in {} · {branch}", project.short_path),
+                                None => format!("Launch {display} in {}", project.short_path),
+                            },
+                            keywords: format!("{} {cli} project", project.short_path),
+                            target: Row {
+                                target: Target::CodingCli {
+                                    cli,
+                                    folder: project.path.clone(),
+                                    project_name: project.name.clone(),
+                                },
+                                glyph: Glyph::Static(glyph::TERMINAL),
+                            },
+                        })
+                        .collect();
+                    if projects.is_empty() && filter.is_empty() {
+                        let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+                        if let Some(folder) = home.filter(|p| is_local_drive_path(p)) {
+                            return vec![Entry {
+                                kind: Kind::Project,
+                                title: format!("Launch {display}"),
+                                detail: format!("No pinned projects · opens in {}", folder.display()),
+                                keywords: String::new(),
+                                target: Row {
+                                    target: Target::CodingCli { cli, folder, project_name: "Home".into() },
+                                    glyph: Glyph::Static(glyph::TERMINAL),
+                                },
+                            }];
+                        }
+                    }
+                    palette::rank(projects, &filter, LIMIT)
+                }
+            };
+        }
         if let Some(q) = overview::agent_query(&self.query) {
             return palette::rank(self.plugin_commands.iter().map(plugin_entry).collect(), q, LIMIT);
         }
@@ -642,7 +770,7 @@ impl Palette {
     fn look_up(&mut self, cx: &mut Context<Self>) {
         self.generation += 1;
         let generation = self.generation;
-        if overview::agent_query(&self.query).is_some() {
+        if parse_ai_prefix(&self.query).is_some() || overview::agent_query(&self.query).is_some() {
             return;
         }
         let query = self.query.clone();
@@ -795,6 +923,34 @@ impl Palette {
                 })
                 .detach();
             }),
+            Target::AiOpen => {
+                store.update(cx, |store, cx| {
+                    store.set_palette(false, cx);
+                    store.clear_summoner();
+                });
+                crate::ai::entity(cx).update(cx, |ai, cx| ai.set_open(true, cx));
+            }
+            Target::AiAsk(prompt) => {
+                store.update(cx, |store, cx| {
+                    store.set_palette(false, cx);
+                    store.clear_summoner();
+                });
+                crate::ai::entity(cx).update(cx, |ai, cx| ai.open_and_ask(prompt, cx));
+            }
+            Target::CodingCli { cli, folder, project_name } => store.update(cx, |store, cx| {
+                store.set_palette(false, cx);
+                let result = if !is_local_drive_path(&folder) {
+                    Err(std::io::Error::other("project folders must be on a local Windows drive"))
+                } else {
+                    let app = crate::state::CodingApp {
+                        name: cli_display_name(cli).into(),
+                        target: format!("terminal:{cli}"),
+                        accepts_folder: true,
+                    };
+                    super::cards::open_project_coding_app(&app, &folder)
+                };
+                report_open(store, result, &format!("{} in {project_name}", cli_display_name(cli)), cx);
+            }),
         }
     }
 
@@ -860,6 +1016,12 @@ impl Palette {
                 Command::TilingGaps => store.cycle_tiling_gaps(cx),
                 Command::TrayIcons => store.toggle_tray_icons(cx),
                 Command::HeliosSettings => store.open_settings(None, cx),
+                Command::HeliosAi => {
+                    store.clear_summoner();
+                    cx.defer(|cx| {
+                        crate::ai::entity(cx).update(cx, |ai, cx| ai.set_open(true, cx));
+                    });
+                }
                 Command::Notifications => {
                     store.clear_summoner();
                     store.open_notifications(cx);
@@ -1437,10 +1599,44 @@ fn reselect<'a>(previous: Option<&Target>, mut ranked: impl Iterator<Item = &'a 
 
 #[cfg(test)]
 mod tests {
-    use super::{Target, is_local_drive_path, reselect, same_target};
+    use super::{PaletteAiAction, Target, is_local_drive_path, parse_ai_prefix, reselect, same_target};
     use crate::win32::TaskWindow;
     use std::path::Path;
     use std::path::PathBuf;
+
+    #[test]
+    fn parses_ai_and_coding_cli_prefixes() {
+        assert_eq!(parse_ai_prefix("?"), Some(PaletteAiAction::OpenAi));
+        assert_eq!(parse_ai_prefix("  ?   "), Some(PaletteAiAction::OpenAi));
+        assert_eq!(parse_ai_prefix("? switch to work"), Some(PaletteAiAction::AskAi("switch to work".into())));
+        assert_eq!(parse_ai_prefix("/ai"), Some(PaletteAiAction::OpenAi));
+        assert_eq!(parse_ai_prefix("/AI   Explain Git "), Some(PaletteAiAction::AskAi("Explain Git".into())));
+        assert_eq!(
+            parse_ai_prefix("/claude"),
+            Some(PaletteAiAction::LaunchCodingCli { cli: "claude", filter: "".into() })
+        );
+        assert_eq!(
+            parse_ai_prefix("/claude helios"),
+            Some(PaletteAiAction::LaunchCodingCli { cli: "claude", filter: "helios".into() })
+        );
+        assert_eq!(
+            parse_ai_prefix("/Codex  my-repo "),
+            Some(PaletteAiAction::LaunchCodingCli { cli: "codex", filter: "my-repo".into() })
+        );
+        assert_eq!(
+            parse_ai_prefix("/gemini app"),
+            Some(PaletteAiAction::LaunchCodingCli { cli: "gemini", filter: "app".into() })
+        );
+
+        // Word-boundary safety: similar prefixes must not be hijacked.
+        assert_eq!(parse_ai_prefix("/aider"), None);
+        assert_eq!(parse_ai_prefix("/claudette"), None);
+        assert_eq!(parse_ai_prefix("/codex2"), None);
+        assert_eq!(parse_ai_prefix("/geminis"), None);
+        assert_eq!(parse_ai_prefix("/agent run"), None);
+        assert_eq!(parse_ai_prefix("visual studio"), None);
+        assert_eq!(parse_ai_prefix(""), None);
+    }
 
     #[test]
     fn project_filter_accepts_only_local_drive_paths() {

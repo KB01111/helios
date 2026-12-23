@@ -37,7 +37,7 @@ if ($Check) {
     Invoke-Cargo @('fmt', '--all', '--check') $native
     Invoke-Cargo @('clippy', '--workspace', '--all-targets', '--', '-D', 'warnings') $native
 }
-Invoke-Cargo @('build', '--release', '--locked', '-p', 'helios-core', '-p', 'helios-cli') $native
+Invoke-Cargo @('build', '--release', '--locked', '-p', 'helios-core', '-p', 'helios-cli', '-p', 'helios-ai') $native
 
 foreach ($plugin in Get-ChildItem (Join-Path $root 'plugins') -Directory) {
     $cargo = Join-Path $plugin.FullName 'Cargo.toml'

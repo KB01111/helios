@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
+pub mod ai;
 pub mod shell;
 mod widget;
 pub use widget::{Emphasis, Node, NodeKind, Widget, WidgetError};
@@ -76,6 +77,10 @@ pub enum Call {
     },
     Subscribe {
         topics: Vec<String>,
+    },
+    /// Forwards a request to the built-in `helios.ai` native plugin.
+    Ai {
+        request: ai::AiRequest,
     },
 }
 
@@ -276,6 +281,7 @@ impl Request {
             Call::Subscribe { topics } if topics.len() > 16 || topics.iter().any(|t| t.is_empty() || t.len() > 64) => {
                 invalid("topics")
             }
+            Call::Ai { request } => request.validate(),
             _ => Ok(()),
         }
     }

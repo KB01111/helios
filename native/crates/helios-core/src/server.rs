@@ -3,7 +3,7 @@
 //! - One pipe per user, ACL'd to that user, remote clients rejected, and `first_pipe_instance` so a second
 //!   process cannot squat on the name.
 //! - Each connection must `hello` first and agree on the protocol version.
-//! - Outgoing frames go through a bounded queue (backpressure). Events that do not fit are dropped for that
+//! - Outgoing frames go through a bounded queue (backpressure). Ordinary plugin events that do not fit are dropped for that
 //!   connection rather than blocking the server.
 //! - At most [`MAX_IN_FLIGHT`] requests per connection; more are answered `busy`.
 //! - Every request has a deadline and can be cancelled. Plugin calls also carry their own fuel and epoch budget,
@@ -11,13 +11,15 @@
 //! - The server exits when told to, when its parent shell exits, or after a period without clients.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use std::time::{Duration, Instant};
 
+use helios_ipc::ai::{AI_PLUGIN_ID, AiRequest, AiStatus};
 use helios_ipc::{
-    Call, CommandInfo, ErrorCode, Event, Frame, HealthResult, HelloResult, InvokeResult, PROTOCOL_VERSION,
-    ProtocolError, Request, ResourceState, Response,
+    Call, CommandInfo, ErrorCode, Event, Frame, HealthResult, HelloResult, InvokeResult, Outcome, PROTOCOL_VERSION,
+    PluginInfo, ProtocolError, Request, ResourceState, Response,
 };
 use helios_plugin_host::PluginHost;
 use serde_json::{Value, json};
@@ -25,6 +27,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use tokio::sync::{Notify, Semaphore, broadcast, mpsc, oneshot};
 
+use crate::ai_plugin::AiSupervisor;
 use crate::registry::{Registry, SlotError, lock};
 use crate::security::PipeSecurity;
 
@@ -40,7 +43,7 @@ pub struct Options {
 
 pub struct Shared {
     host: PluginHost,
-    registry: RwLock<Registry>,
+    registry: Arc<RwLock<Registry>>,
     policy: StdMutex<ResourceState>,
     events: broadcast::Sender<Event>,
     shutdown: Notify,
@@ -48,14 +51,47 @@ pub struct Shared {
     connections_changed: Notify,
     started: Instant,
     safe_mode: bool,
+    ai: AiSupervisor,
+    ai_gate: tokio::sync::Mutex<()>,
 }
 
 impl Shared {
     pub fn new(registry: Registry, safe_mode: bool) -> anyhow::Result<Arc<Shared>> {
+        Self::new_with_ai_binary(registry, safe_mode, None)
+    }
+
+    pub fn new_with_ai_binary(
+        registry: Registry,
+        safe_mode: bool,
+        ai_binary_override: Option<PathBuf>,
+    ) -> anyhow::Result<Arc<Shared>> {
         let (events, _) = broadcast::channel(64);
+        let registry = Arc::new(RwLock::new(registry));
+        let ai_registry = registry.clone();
+        let ai_events = events.clone();
+        let ai = AiSupervisor::new(
+            events.clone(),
+            Arc::new(move |running, error| {
+                let state = {
+                    let reg = ai_registry.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    reg.get(AI_PLUGIN_ID).map(|slot| {
+                        let mut slot = lock(&slot);
+                        slot.set_native_running(running, error);
+                        slot.state()
+                    })
+                };
+                if let Some(state) = state {
+                    let _ = ai_events.send(Event {
+                        topic: "plugin.state".to_owned(),
+                        payload: json!({ "id": AI_PLUGIN_ID, "state": state }),
+                    });
+                }
+            }),
+            ai_binary_override,
+        );
         Ok(Arc::new(Shared {
             host: PluginHost::new().map_err(|error| anyhow::anyhow!("{error:#}"))?,
-            registry: RwLock::new(registry),
+            registry,
             policy: StdMutex::new(ResourceState::Startup),
             events,
             shutdown: Notify::new(),
@@ -63,6 +99,8 @@ impl Shared {
             connections_changed: Notify::new(),
             started: Instant::now(),
             safe_mode,
+            ai,
+            ai_gate: Default::default(),
         }))
     }
 
@@ -78,6 +116,111 @@ impl Shared {
 
     fn registry(&self) -> std::sync::RwLockReadGuard<'_, Registry> {
         self.registry.read().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn is_ai_enabled(&self) -> bool {
+        self.registry().get(AI_PLUGIN_ID).is_some_and(|slot| lock(&slot).is_enabled())
+    }
+
+    fn set_ai_slot_running(&self, running: bool, error: Option<String>) {
+        if let Some(slot) = self.registry().get(AI_PLUGIN_ID) {
+            lock(&slot).set_native_running(running, error);
+        }
+    }
+
+    async fn set_ai_enabled(&self, enabled: bool, granted: &[String]) -> Result<PluginInfo, (ErrorCode, String)> {
+        let _gate = self.ai_gate.lock().await;
+        if enabled && self.safe_mode {
+            return Err((ErrorCode::Disabled, "helios.ai cannot be enabled in safe mode".to_owned()));
+        }
+        let info = {
+            let mut reg = self.registry.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+            reg.set_enabled(AI_PLUGIN_ID, enabled, granted).map_err(|message| (ErrorCode::InvalidRequest, message))?
+        };
+        if enabled {
+            if self.ai.binary_available()
+                && let Err(error) = self.ai.ensure_started().await
+            {
+                tracing::warn!(%error, "helios-ai failed to start on enable");
+                self.set_ai_slot_running(false, Some(error));
+            }
+        } else {
+            self.ai.stop().await;
+            self.set_ai_slot_running(false, None);
+        }
+        let updated = self.registry().get(AI_PLUGIN_ID).map(|slot| lock(&slot).info()).unwrap_or(info);
+        self.publish("plugin.state", json!({ "id": AI_PLUGIN_ID, "state": updated.state }));
+        Ok(updated)
+    }
+
+    async fn ai_status(&self) -> AiStatus {
+        let (enabled, slot_error) = {
+            let reg = self.registry();
+            match reg.get(AI_PLUGIN_ID) {
+                Some(slot) => {
+                    let slot = lock(&slot);
+                    (slot.is_enabled(), slot.error().map(str::to_owned))
+                }
+                None => (false, Some("helios.ai plugin not registered".to_owned())),
+            }
+        };
+        let binary_available = self.ai.binary_available();
+        let running = self.ai.is_running();
+
+        if !enabled || self.safe_mode || !running {
+            return AiStatus {
+                enabled,
+                running: false,
+                safe_mode: self.safe_mode,
+                binary_available,
+                active_run_id: None,
+                provider_model: None,
+                mcp_servers: 0,
+                error: slot_error,
+            };
+        }
+
+        match self.ai.forward_if_running(AiRequest::GetStatus).await {
+            Some(Outcome::Ok(value)) => match serde_json::from_value::<AiStatus>(value) {
+                Ok(mut status) => {
+                    status.enabled = true;
+                    status.running = self.ai.is_running();
+                    status.safe_mode = self.safe_mode;
+                    status.binary_available = binary_available;
+                    status
+                }
+                Err(_) => AiStatus {
+                    enabled: true,
+                    running: self.ai.is_running(),
+                    safe_mode: self.safe_mode,
+                    binary_available,
+                    active_run_id: None,
+                    provider_model: None,
+                    mcp_servers: 0,
+                    error: slot_error,
+                },
+            },
+            Some(Outcome::Error(err)) => AiStatus {
+                enabled: true,
+                running: self.ai.is_running(),
+                safe_mode: self.safe_mode,
+                binary_available,
+                active_run_id: None,
+                provider_model: None,
+                mcp_servers: 0,
+                error: Some(err.message),
+            },
+            None => AiStatus {
+                enabled: true,
+                running: false,
+                safe_mode: self.safe_mode,
+                binary_available,
+                active_run_id: None,
+                provider_model: None,
+                mcp_servers: 0,
+                error: slot_error,
+            },
+        }
     }
 }
 
@@ -133,6 +276,7 @@ pub async fn run(shared: Arc<Shared>, options: Options) -> anyhow::Result<()> {
             () = shared.connections_changed.notified() => {}
         }
     }
+    shared.ai.stop().await;
     Ok(())
 }
 
@@ -162,6 +306,7 @@ async fn serve(pipe: NamedPipeServer, shared: Arc<Shared>) -> std::io::Result<()
         tokio::spawn(async move {
             loop {
                 match events.recv().await {
+                    Ok(event) if event.topic == helios_ipc::ai::AI_EVENT_TOPIC => continue,
                     Ok(event) => {
                         let wanted = topics.lock().unwrap().iter().any(|topic| event.topic.starts_with(topic.as_str()));
                         if wanted && outgoing.try_send(Frame::Event(event)).is_err() {
@@ -176,7 +321,11 @@ async fn serve(pipe: NamedPipeServer, shared: Arc<Shared>) -> std::io::Result<()
     };
 
     let result = loop {
-        let frame = match helios_ipc::read_frame(&mut reader).await {
+        let incoming = tokio::select! {
+            _ = outgoing.closed() => break Ok(()),
+            frame = helios_ipc::read_frame(&mut reader) => frame,
+        };
+        let frame = match incoming {
             Ok(None) => break Ok(()),
             Ok(Some(Ok(frame))) => frame,
             Ok(Some(Err(error @ (ProtocolError::FrameTooLarge(_) | ProtocolError::EmptyFrame)))) => {
@@ -242,6 +391,11 @@ async fn serve(pipe: NamedPipeServer, shared: Arc<Shared>) -> std::io::Result<()
                     continue;
                 }
                 if let Call::Subscribe { topics: wanted } = &request.call {
+                    shared.ai.subscribe(
+                        &outgoing,
+                        wanted.iter().any(|t| helios_ipc::ai::AI_EVENT_TOPIC.starts_with(t)),
+                        writer_task.abort_handle(),
+                    );
                     *topics.lock().unwrap() = wanted.clone();
                     let _ = outgoing.send(Frame::Response(Response::ok(request.id, Value::Null))).await;
                     continue;
@@ -290,6 +444,7 @@ async fn serve(pipe: NamedPipeServer, shared: Arc<Shared>) -> std::io::Result<()
         }
     };
 
+    shared.ai.subscribe(&outgoing, false, writer_task.abort_handle());
     event_task.abort();
     drop(outgoing);
     let _ = writer_task.await;
@@ -317,17 +472,24 @@ async fn dispatch(shared: Arc<Shared>, request: Request) -> Response {
         }
         Call::ListPlugins => Response::ok(id, shared.registry().infos()),
         Call::SetPluginEnabled { plugin, enabled, granted } => {
-            let result = shared
-                .registry
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .set_enabled(&plugin, enabled, &granted);
-            match result {
-                Ok(info) => {
-                    shared.publish("plugin.state", json!({ "id": plugin, "state": info.state }));
-                    Response::ok(id, info)
+            if plugin == AI_PLUGIN_ID {
+                match shared.set_ai_enabled(enabled, &granted).await {
+                    Ok(info) => Response::ok(id, info),
+                    Err((code, message)) => Response::error(id, code, message),
                 }
-                Err(message) => Response::error(id, ErrorCode::NotFound, message),
+            } else {
+                let result = shared
+                    .registry
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .set_enabled(&plugin, enabled, &granted);
+                match result {
+                    Ok(info) => {
+                        shared.publish("plugin.state", json!({ "id": plugin, "state": info.state }));
+                        Response::ok(id, info)
+                    }
+                    Err(message) => Response::error(id, ErrorCode::NotFound, message),
+                }
             }
         }
         Call::SetPolicy { state } => {
@@ -347,8 +509,9 @@ async fn dispatch(shared: Arc<Shared>, request: Request) -> Response {
                 for plugin in registry.ids() {
                     let slot = registry.get(plugin).expect("listed");
                     let mut slot = lock(&slot);
-                    // Only enabled, healthy plugins contribute; a failing one is skipped, not fatal.
-                    if matches!(slot.state(), helios_ipc::PluginState::Ready | helios_ipc::PluginState::Running)
+                    // Only enabled, healthy WASM plugins contribute; native plugins and failing ones are skipped.
+                    if !slot.is_native()
+                        && matches!(slot.state(), helios_ipc::PluginState::Ready | helios_ipc::PluginState::Running)
                         && let Ok(list) = slot.with_plugin(&shared.host, |plugin| plugin.commands())
                     {
                         commands.extend(list);
@@ -385,6 +548,25 @@ async fn dispatch(shared: Arc<Shared>, request: Request) -> Response {
             })
             .await
         }
+        Call::Ai { request } => match request {
+            AiRequest::GetStatus => Response::ok(id, shared.ai_status().await),
+            AiRequest::SetEnabled { enabled } => match shared.set_ai_enabled(enabled, &[]).await {
+                Ok(_) => Response::ok(id, shared.ai_status().await),
+                Err((code, message)) => Response::error(id, code, message),
+            },
+            other => {
+                if shared.safe_mode {
+                    return Response::error(id, ErrorCode::Disabled, "helios.ai is disabled in safe mode");
+                }
+                let gate = shared.ai_gate.lock().await;
+                if !shared.is_ai_enabled() {
+                    return Response::error(id, ErrorCode::Disabled, "helios.ai is turned off");
+                }
+                let reply = shared.ai.prepare(other).await;
+                drop(gate);
+                Response { id, outcome: reply.await }
+            }
+        },
     }
 }
 
@@ -394,5 +576,130 @@ async fn blocking(id: u64, work: impl FnOnce() -> Result<Value, (ErrorCode, Stri
         Ok(Ok(value)) => Response::ok(id, value),
         Ok(Err((code, message))) => Response::error(id, code, message),
         Err(error) => Response::error(id, ErrorCode::Internal, format!("plugin worker failed: {error}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use helios_ipc::PluginState;
+    use helios_ipc::ai::AiMode;
+
+    fn req(id: u64, call: Call) -> Request {
+        Request { id, timeout_ms: None, call }
+    }
+
+    #[tokio::test]
+    async fn ai_disabled_by_default_and_synchronized_with_set_plugin_enabled() {
+        let temp = tempfile::tempdir().unwrap();
+        let registry = Registry::scan(None, None, temp.path(), false);
+        // Point to a non-existent binary so enabling persists without spawning an external process.
+        let missing = temp.path().join("no-such-helios-ai.exe");
+        let shared = Shared::new_with_ai_binary(registry, false, Some(missing)).unwrap();
+
+        // GetStatus reports disabled without spawning.
+        let resp = dispatch(shared.clone(), req(1, Call::Ai { request: AiRequest::GetStatus })).await;
+        let status: AiStatus = match resp.outcome {
+            Outcome::Ok(v) => serde_json::from_value(v).unwrap(),
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert!(!status.enabled);
+        assert!(!status.running);
+        assert!(!status.safe_mode);
+        assert!(!status.binary_available);
+
+        // StartRun fails with Disabled while off.
+        let resp = dispatch(
+            shared.clone(),
+            req(
+                2,
+                Call::Ai {
+                    request: AiRequest::StartRun { session_id: None, prompt: "hello".into(), mode: AiMode::Auto },
+                },
+            ),
+        )
+        .await;
+        assert!(matches!(resp.outcome, Outcome::Error(ref e) if e.code == ErrorCode::Disabled));
+
+        // Enable via Call::Ai::SetEnabled -> reflects in ListPlugins.
+        let resp =
+            dispatch(shared.clone(), req(3, Call::Ai { request: AiRequest::SetEnabled { enabled: true } })).await;
+        let status: AiStatus = match resp.outcome {
+            Outcome::Ok(v) => serde_json::from_value(v).unwrap(),
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert!(status.enabled);
+
+        let plugins: Vec<PluginInfo> = match dispatch(shared.clone(), req(4, Call::ListPlugins)).await.outcome {
+            Outcome::Ok(v) => serde_json::from_value(v).unwrap(),
+            other => panic!("unexpected: {other:?}"),
+        };
+        let ai = plugins.iter().find(|p| p.id == AI_PLUGIN_ID).unwrap();
+        assert_eq!(ai.state, PluginState::Ready);
+        assert_eq!(ai.runtime, "native");
+
+        // ListCommands skips native plugin gracefully; Invoke/Render reject it without touching WASM.
+        let cmds = dispatch(shared.clone(), req(5, Call::ListCommands)).await;
+        assert!(matches!(cmds.outcome, Outcome::Ok(_)));
+        let inv = dispatch(
+            shared.clone(),
+            req(6, Call::Invoke { plugin: AI_PLUGIN_ID.into(), command: "x".into(), args: Value::Null }),
+        )
+        .await;
+        assert!(matches!(inv.outcome, Outcome::Error(ref e) if e.code == ErrorCode::InvalidRequest));
+        let ren =
+            dispatch(shared.clone(), req(7, Call::Render { plugin: AI_PLUGIN_ID.into(), surface: "island".into() }))
+                .await;
+        assert!(matches!(ren.outcome, Outcome::Error(ref e) if e.code == ErrorCode::InvalidRequest));
+
+        // Disable via Call::SetPluginEnabled -> reflects in AiRequest::GetStatus.
+        let resp = dispatch(
+            shared.clone(),
+            req(8, Call::SetPluginEnabled { plugin: AI_PLUGIN_ID.into(), enabled: false, granted: vec![] }),
+        )
+        .await;
+        let info: PluginInfo = match resp.outcome {
+            Outcome::Ok(v) => serde_json::from_value(v).unwrap(),
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert_eq!(info.state, PluginState::Disabled);
+
+        let resp = dispatch(shared.clone(), req(9, Call::Ai { request: AiRequest::GetStatus })).await;
+        let status: AiStatus = match resp.outcome {
+            Outcome::Ok(v) => serde_json::from_value(v).unwrap(),
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert!(!status.enabled);
+        assert!(!status.running);
+    }
+
+    #[tokio::test]
+    async fn safe_mode_refuses_ai_enable_and_requests() {
+        let temp = tempfile::tempdir().unwrap();
+        let registry = Registry::scan(None, None, temp.path(), true);
+        let shared = Shared::new_with_ai_binary(registry, true, Some(temp.path().join("missing.exe"))).unwrap();
+
+        let resp =
+            dispatch(shared.clone(), req(1, Call::Ai { request: AiRequest::SetEnabled { enabled: true } })).await;
+        assert!(matches!(resp.outcome, Outcome::Error(ref e) if e.code == ErrorCode::Disabled));
+
+        let resp = dispatch(
+            shared.clone(),
+            req(2, Call::SetPluginEnabled { plugin: AI_PLUGIN_ID.into(), enabled: true, granted: vec![] }),
+        )
+        .await;
+        assert!(matches!(resp.outcome, Outcome::Error(ref e) if e.code == ErrorCode::Disabled));
+
+        let resp = dispatch(shared.clone(), req(3, Call::Ai { request: AiRequest::ListTools })).await;
+        assert!(matches!(resp.outcome, Outcome::Error(ref e) if e.code == ErrorCode::Disabled));
+
+        let resp = dispatch(shared.clone(), req(4, Call::Ai { request: AiRequest::GetStatus })).await;
+        let status: AiStatus = match resp.outcome {
+            Outcome::Ok(v) => serde_json::from_value(v).unwrap(),
+            other => panic!("unexpected: {other:?}"),
+        };
+        assert!(!status.enabled);
+        assert!(!status.running);
+        assert!(status.safe_mode);
     }
 }

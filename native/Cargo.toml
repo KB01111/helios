@@ -8,6 +8,7 @@ members = [
     "crates/helios-plugin-host",
     "crates/helios-core",
     "crates/helios-cli",
+    "crates/helios-ai",
 ]
 
 [workspace.package]
@@ -29,7 +30,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 wasmtime = { version = "51", default-features = false, features = ["cranelift", "component-model", "runtime", "std", "parallel-compilation", "cache"] }
 wasmtime-wasi = { version = "51", default-features = false, features = ["p2"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading", "Win32_System_Pipes"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Pipes"] }
 helios-ipc = { path = "crates/helios-ipc" }
 helios-theme = { path = "crates/helios-theme" }
 helios-permissions = { path = "crates/helios-permissions" }

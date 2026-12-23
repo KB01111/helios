@@ -6,6 +6,7 @@
 //! two talk over `\\.\pipe\helios-shell-ipc-<SID>` and share `theme.json`. See docs/architecture/gpui-shell.md.
 
 mod access;
+mod ai;
 mod bluetooth;
 mod calc;
 mod clock;
@@ -70,7 +71,7 @@ use helios_theme::Theme;
 use crate::ipc::Inbound;
 use crate::theme::ThemeGlobal;
 
-actions!(helios_shell, [ToggleTelemetry, ToggleWindowed, OpenDrawer, OpenQuickAccess, CloseOverlay, Quit]);
+actions!(helios_shell, [ToggleTelemetry, ToggleWindowed, OpenDrawer, OpenQuickAccess, ToggleAi, CloseOverlay, Quit]);
 
 struct Args {
     sign_in: bool,
@@ -480,6 +481,7 @@ fn main() {
             path: theme_path.clone(),
             error: error.map(Into::into),
         });
+        ai::init(cx);
 
         let (store, window_events) = store::create(&data_dir, ipc, args.restarted, cx);
         let state = &store.read(cx).state;
@@ -585,6 +587,7 @@ fn main() {
             KeyBinding::new("ctrl-shift-f", ToggleTelemetry, None),
             KeyBinding::new("f11", ToggleWindowed, None),
             KeyBinding::new(hotkey::APPS, OpenDrawer, None),
+            KeyBinding::new(hotkey::AI, ToggleAi, None),
             KeyBinding::new("escape", CloseOverlay, None),
         ]);
 
