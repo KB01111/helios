@@ -112,8 +112,9 @@ public sealed class CoreIntegrationTests : IAsyncLifetime
 
     private static void AssertDefaultPlugins(IReadOnlyList<PluginInfo> plugins)
     {
-        Assert.Equal(PluginState.Ready, Assert.Single(plugins, p => p.Id == "helios.focus").State);
-        Assert.Equal(PluginState.Disabled, Assert.Single(plugins, p => p.Id == "helios.ai").State);
+        Assert.Equal(
+            new[] { ("helios.ai", PluginState.Disabled), ("helios.focus", PluginState.Ready) },
+            plugins.OrderBy(p => p.Id, StringComparer.Ordinal).Select(p => (p.Id, p.State)));
     }
 
     [Fact]
