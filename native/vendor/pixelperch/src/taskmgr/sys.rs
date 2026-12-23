@@ -157,8 +157,8 @@ pub fn net_octets_each_way() -> Option<(u64, u64)> {
         return None;
     }
     let total = unsafe {
-        // GetIfTable2 owns the allocation until FreeMibTable. Check for null
-        // before borrowing the table returned by a successful call.
+        // On success we own the returned buffer until FreeMibTable below.
+        // Check for null before borrowing its interface rows.
         let t = table.as_ref()?;
         std::slice::from_raw_parts(t.Table.as_ptr(), t.NumEntries as usize)
             .iter()
