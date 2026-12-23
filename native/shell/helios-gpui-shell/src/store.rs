@@ -415,12 +415,16 @@ impl Store {
         let mut notice = notice;
         if state.replace_taskbar && data_dir.join(crate::takeover::RECOVERED_FILE_NAME).exists() {
             state.replace_taskbar = false;
-            let _ = state.save(&state_path);
+            let saved = state.save(&state_path);
             notice = Some(
                 "Helios Recovery brought back the Windows taskbar, so Replace the Windows taskbar is off. Turn it on \
                  again from Quick Access when you want it."
                     .into(),
             );
+            if let Err(error) = saved {
+                notice =
+                    Some(format!("Recovery disabled taskbar replacement but could not save shell-state.json: {error}"));
+            }
         }
         // A shell and guard that both died leave their record behind; with the takeover off nobody would adopt it.
         if !state.replace_taskbar {
@@ -977,7 +981,14 @@ impl Store {
         self.state.replace_taskbar = !self.state.replace_taskbar;
         if self.state.replace_taskbar {
             // Turned on by the user: a fresh start, whatever Recovery or a failure budget decided before.
-            let _ = std::fs::remove_file(self.data_dir().join(crate::takeover::RECOVERED_FILE_NAME));
+            if let Err(error) = std::fs::remove_file(self.data_dir().join(crate::takeover::RECOVERED_FILE_NAME))
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                self.state.replace_taskbar = false;
+                self.notice = Some(format!("Taskbar replacement is off. Could not clear the recovery marker: {error}"));
+                cx.emit(StoreEvent::Hub);
+                return;
+            }
             self.state.takeover_failures = 0;
             self.takeover_blocked_until = None;
         }
@@ -1311,6 +1322,21 @@ impl Store {
         }
     }
 
+    fn quick_access_status(&self) -> &'static str {
+        let spec = self.state.quick_access_shortcut.trim();
+        if spec.is_empty() {
+            "disabled"
+        } else if crate::hotkey::parse(spec).is_err() {
+            "invalid"
+        } else if crate::hotkey::shell_conflict(spec).is_some() {
+            "shell conflict"
+        } else if self.quick_access_hotkey.is_none() {
+            "registration failed"
+        } else {
+            "registered"
+        }
+    }
+
     fn operator_reply(&self, session: u64, result: serde_json::Value, error: Option<String>) {
         if let Some(ipc) = &self.ipc {
             ipc.send_to(session, ShellMessage::OperatorResult { result, error });
@@ -1389,6 +1415,10 @@ impl Store {
                 "guardPid": self.takeover.as_ref().map(|g| g.guard_pid),
                 "pixelperch": {"enabled": self.state.island, "active": crate::pixelperch::active(cx).is_some()},
                 "quickAccessHotkey": self.quick_access_hotkey,
+                "quickAccessStatus": self.quick_access_status(),
+                "workAreaMatchesReserve": self.takeover.as_ref()
+                    .filter(|_| self.takeover_phase == crate::takeover::Phase::Active)
+                    .and_then(|guard| win32::primary_work_area_matches(guard.reserve())),
                 "launcherConnected": self.launcher_session().is_some(),
                 "tiling": {"enabled": self.state.tiling, "active": self.tiling.active,
                     "paused": self.tiling.paused, "windows": self.tiling.windows, "template": self.tiling.workspace}
@@ -1505,9 +1535,12 @@ impl Store {
         .detach();
     }
 
-    pub fn media_command(&self, command: MediaCommand) {
-        if let Some(media) = &self.media {
-            media.send(command);
+    pub fn media_command(&mut self, command: MediaCommand, cx: &mut Context<Self>) {
+        if !self.media.as_ref().is_some_and(|media| media.send(command)) {
+            self.now_playing = None;
+            self.notice = Some("Media controls are unavailable. Restart Helios to reconnect.".into());
+            cx.emit(StoreEvent::Media);
+            cx.emit(StoreEvent::Hub);
         }
     }
 
@@ -2242,7 +2275,11 @@ impl Store {
     }
 
     pub fn desktop_widgets(&self, cx: &gpui::App) -> crate::widget_grid::WidgetLayout {
-        self.widgets().desktop(crate::pixelperch::active(cx).is_some(), self.state.mode == ShellMode::Work)
+        self.widgets().visible_desktop(
+            crate::pixelperch::active(cx).is_some(),
+            self.state.mode == ShellMode::Work,
+            self.editing_widgets,
+        )
     }
 
     pub fn widgets(&self) -> &crate::widget_grid::WidgetLayout {
@@ -2411,10 +2448,18 @@ impl Store {
         true
     }
 
+    pub fn focus_dock_window(&mut self, task: Option<&TaskWindow>, cx: &mut Context<Self>) {
+        if !task.is_some_and(|window| self.focus_window(window)) {
+            self.notice = Some("Could not switch to that window. Check the open windows list.".into());
+            self.refresh_windows_now(cx);
+            cx.emit(StoreEvent::Hub);
+        }
+    }
+
     pub fn activate_dock(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(entry) = self.dock.iter().find(|d| d.id() == id) else { return };
-        if let Some(window) = entry.windows.first() {
-            win32::focus_task_window(window);
+        if let Some(window) = entry.windows.first().cloned() {
+            self.focus_dock_window(Some(&window), cx);
         } else if let Some(app) = entry.app.clone() {
             self.launch(&app, false, cx);
         }

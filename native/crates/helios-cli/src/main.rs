@@ -31,7 +31,7 @@ struct Cli {
 enum Command {
     /// Live health. An unavailable process is represented by null.
     Status,
-    /// Check local files and live services. --fix only asks the guard to repair stale records.
+    /// Check local files and live services. --fix creates a missing theme and asks the guard to repair stale records.
     Doctor {
         #[arg(long)]
         fix: bool,

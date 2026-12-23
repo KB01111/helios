@@ -3,7 +3,7 @@
 Measures the GPUI desktop shell's start and idle costs against its budgets.
 
 .DESCRIPTION
-Starts helios-gpui-shell.exe in a window with a scratch data folder, the performance readout on and
+Starts helios-gpui-shell.exe in a window with a scratch data folder, the performance readout off and
 HELIOS_SHELL_FRAME_LOG set, so every frame drawn is logged to stderr. After the shell has settled, it
 measures two quiet stretches and then stops the shell:
 
@@ -119,7 +119,7 @@ if ($running) {
 $data = Join-Path ([IO.Path]::GetTempPath()) "helios-shell-measure-$PID"
 New-Item -ItemType Directory -Force $data | Out-Null
 Get-ChildItem $data -Force | Remove-Item -Recurse -Force
-'{"windowed":true,"telemetryVisible":true}' | Set-Content (Join-Path $data 'shell-state.json') -Encoding ascii
+'{"windowed":true,"telemetryVisible":false}' | Set-Content (Join-Path $data 'shell-state.json') -Encoding ascii
 $stderr = Join-Path $data 'stderr.txt'
 
 function Get-LoggedFrames([string] $path) {
@@ -147,6 +147,45 @@ function Stop-Measuring([string] $why) {
 $process = $null
 $frameLog = $env:HELIOS_SHELL_FRAME_LOG
 try {
+    # Once per session: a second run in the same PowerShell finds the type already there.
+    if (-not ('HeliosMeasure.Native' -as [type])) {
+        Add-Type -Namespace HeliosMeasure -Name Native -MemberDefinition @'
+[StructLayout(LayoutKind.Sequential)] public struct Point { public int X; public int Y; }
+[StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left; public int Top; public int Right; public int Bottom; }
+[DllImport("user32.dll")] public static extern bool ShowWindowAsync(System.IntPtr window, int command);
+[DllImport("user32.dll")] public static extern bool IsIconic(System.IntPtr window);
+[DllImport("user32.dll")] public static extern bool GetCursorPos(out Point point);
+[DllImport("user32.dll")] public static extern bool GetWindowRect(System.IntPtr window, out Rect rect);
+// MainWindowHandle can select a 50x50 Windows input indicator owned by the same process.
+private delegate bool Callback(System.IntPtr hwnd, System.IntPtr arg);
+[DllImport("user32.dll")] private static extern bool EnumWindows(Callback callback, System.IntPtr arg);
+[DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(System.IntPtr hwnd, out uint pid);
+[DllImport("user32.dll")] private static extern bool IsWindowVisible(System.IntPtr hwnd);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)]
+private static extern int GetClassName(System.IntPtr hwnd, System.Text.StringBuilder text, int length);
+public static System.IntPtr DesktopWindow(uint pid) {
+    var best = System.IntPtr.Zero;
+    long largest = 0;
+    EnumWindows(delegate(System.IntPtr hwnd, System.IntPtr arg) {
+        uint owner;
+        GetWindowThreadProcessId(hwnd, out owner);
+        if (owner != pid || !IsWindowVisible(hwnd)) return true;
+        var name = new System.Text.StringBuilder(128);
+        GetClassName(hwnd, name, name.Capacity);
+        Rect bounds;
+        if (name.ToString() == "GpuiFast::Window" && GetWindowRect(hwnd, out bounds)) {
+            long width = (long)bounds.Right - bounds.Left;
+            long height = (long)bounds.Bottom - bounds.Top;
+            if (width <= 0 || height <= 0) return true;
+            long area = width * height;
+            if (area > largest) { best = hwnd; largest = area; }
+        }
+        return true;
+    }, System.IntPtr.Zero);
+    return best;
+}
+'@
+    }
     $env:HELIOS_SHELL_FRAME_LOG = '1'
     $clock = [Diagnostics.Stopwatch]::StartNew()
     # Start-Process joins the arguments into one command line without quoting them, so quote the folder (a user
@@ -159,26 +198,14 @@ try {
     $startMs = $null
     while ($clock.ElapsedMilliseconds -lt $waitMs -and -not $process.HasExited) {
         $process.Refresh()
-        if ($process.MainWindowHandle -ne [IntPtr]::Zero) { $startMs = $clock.ElapsedMilliseconds; break }
+        $shellWindow = [HeliosMeasure.Native]::DesktopWindow($process.Id)
+        if ($shellWindow -ne [IntPtr]::Zero) { $startMs = $clock.ElapsedMilliseconds; break }
         Start-Sleep -Milliseconds 50
     }
     if ($null -eq $startMs) {
         if ($process.HasExited) { Stop-Measuring "The shell exited with code $($process.ExitCode) before showing a window." }
         Stop-Measuring "The shell showed no window within $($waitMs / 1000) s."
     }
-
-    # Once per session: a second run in the same PowerShell finds the type already there.
-    if (-not ('HeliosMeasure.Native' -as [type])) {
-        Add-Type -Namespace HeliosMeasure -Name Native -MemberDefinition @'
-[StructLayout(LayoutKind.Sequential)] public struct Point { public int X; public int Y; }
-[StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left; public int Top; public int Right; public int Bottom; }
-[DllImport("user32.dll")] public static extern bool ShowWindowAsync(System.IntPtr window, int command);
-[DllImport("user32.dll")] public static extern bool IsIconic(System.IntPtr window);
-[DllImport("user32.dll")] public static extern bool GetCursorPos(out Point point);
-[DllImport("user32.dll")] public static extern bool GetWindowRect(System.IntPtr window, out Rect rect);
-'@
-    }
-    $shellWindow = $process.MainWindowHandle
 
     # Whether the pointer is over the window, and where.
     function Get-Pointer {
@@ -222,12 +249,14 @@ try {
     # Starting up draws frames, so an empty log means the frame log is not working, and zero frames would pass both
     # frame budgets without measuring anything.
     if ((Get-LoggedFrames $stderr) -eq 0) { Stop-Measuring ('The shell logged no frames. It logs them only ' +
-            'while the performance readout runs (telemetryVisible in shell-state.json, which this script sets) and ' +
-            'HELIOS_SHELL_FRAME_LOG is set, as lines starting "frames N ".') }
+            'when HELIOS_SHELL_FRAME_LOG is set, as lines starting "frames N ".') }
     $visible = Measure-Stretch 'the visible desktop'
     $workingSetMb = [math]::Round($process.WorkingSet64 / 1MB)
 
     # ShowWindowAsync returns nonzero when the request was posted (unlike ShowWindow, which returns the old state).
+    if ([HeliosMeasure.Native]::DesktopWindow($process.Id) -ne $shellWindow) {
+        Stop-Measuring 'The desktop window changed during measurement.'
+    }
     if (-not [HeliosMeasure.Native]::ShowWindowAsync($shellWindow, 7)) { # SW_SHOWMINNOACTIVE
         Stop-Measuring 'Windows did not take the request to minimize the shell.'
     }

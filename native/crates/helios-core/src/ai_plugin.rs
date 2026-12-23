@@ -566,9 +566,8 @@ impl AiSupervisor {
                     }
                 }
 
-                fail_all_pending(&reader_pending, ErrorCode::PluginFailed, &exit_reason);
-
                 let mut guard = reader_worker.lock().await;
+                fail_all_pending(&reader_pending, ErrorCode::PluginFailed, &exit_reason);
                 if guard.as_ref().is_some_and(|active| active.generation == generation) {
                     reader_running.store(false, Ordering::SeqCst);
                     let dead = guard.take().unwrap();

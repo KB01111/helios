@@ -166,7 +166,7 @@ pub fn read_stored_api_key(provider: &str) -> Result<Option<SecretString>, Secre
 
     // SAFETY: `CredReadW` succeeded so `cred_ptr` is non-null and valid until `CredFree`.
     let bytes = unsafe {
-        let cred = &*cred_ptr;
+        let cred = cred_ptr.as_ref().ok_or_else(|| SecretError::Os(io::Error::other("Missing credential")))?;
         let result = if cred.CredentialBlob.is_null() || cred.CredentialBlobSize == 0 {
             Vec::new()
         } else {
@@ -184,8 +184,9 @@ pub fn read_stored_api_key(provider: &str) -> Result<Option<SecretString>, Secre
 /// Resolves a provider API key, checking Windows Credential Manager first and then the
 /// corresponding environment variable fallback (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, etc.).
 pub fn get_api_key(provider: &str) -> Result<Option<SecretString>, SecretError> {
-    if let Some(stored) = read_stored_api_key(provider)? {
-        return Ok(Some(stored));
+    let stored = read_stored_api_key(provider);
+    if matches!(stored, Ok(Some(_))) {
+        return stored;
     }
     if let Some(env_var) = env_var_for_provider(provider)
         && let Ok(val) = std::env::var(env_var)
@@ -195,7 +196,7 @@ pub fn get_api_key(provider: &str) -> Result<Option<SecretString>, SecretError> 
             return Ok(Some(SecretString::new(trimmed.to_owned())));
         }
     }
-    Ok(None)
+    stored
 }
 
 /// Deletes a provider API key from Windows Credential Manager. Succeeds idempotently if absent.

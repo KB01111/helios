@@ -434,7 +434,8 @@ impl AiState {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(value) => match serde_json::from_value::<AiStatus>(value) {
-                        Ok(status) => {
+                        Ok(mut status) => {
+                            status.active_run_id = status.active_run_id.filter(|id| !this.finished_runs.contains(id));
                             let enabled = status.enabled && !status.safe_mode;
                             if this.active_run_id.is_none() {
                                 this.active_run_id = status.active_run_id.clone();
@@ -612,11 +613,15 @@ impl AiState {
     pub fn resolve_approval(&mut self, decision: ApprovalDecision, cx: &mut Context<Self>) {
         let Some(approval) = self.pending_approval.take() else { return };
         cx.notify();
-        let req = self.send_request(AiRequest::ResolveApproval { approval_id: approval.approval_id, decision }, cx);
+        let req =
+            self.send_request(AiRequest::ResolveApproval { approval_id: approval.approval_id.clone(), decision }, cx);
         cx.spawn(async move |this, cx| {
             let result = req.await;
             let _ = this.update(cx, |this, cx| {
                 if let Err(err) = result {
+                    if this.pending_approval.is_none() && this.active_run_id.as_ref() == Some(&approval.run_id) {
+                        this.pending_approval = Some(approval);
+                    }
                     this.last_error = Some(format!("Approval failed: {err}"));
                     cx.notify();
                 }
@@ -1063,6 +1068,8 @@ fn run_pipe_session(
         let mut next_id: u64 = 10;
         let mut pending: HashMap<u64, tokio::sync::oneshot::Sender<Result<Value, CoreError>>> = HashMap::new();
 
+        // Keep partially consumed frames alive across outbound commands.
+        let mut read = Box::pin(helios_ipc::read_frame(&mut reader));
         loop {
             tokio::select! {
                 _ = &mut stop_rx => break,
@@ -1081,7 +1088,9 @@ fn run_pipe_session(
                     }
                     pending.insert(id, cmd.reply);
                 }
-                incoming = helios_ipc::read_frame(&mut reader) => {
+                incoming = &mut read => {
+                    drop(read);
+                    read = Box::pin(helios_ipc::read_frame(&mut reader));
                     match incoming {
                         Ok(Some(Ok(Frame::Event(ev)))) if ev.topic == AI_EVENT_TOPIC => {
                             if let Ok(parsed) = serde_json::from_value::<AiEvent>(ev.payload) {

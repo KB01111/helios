@@ -3,7 +3,7 @@
 use windows::Win32::Foundation::{CloseHandle, WAIT_ABANDONED_0, WAIT_OBJECT_0};
 use windows::Win32::Foundation::{HANDLE, HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromRect, MonitorFromWindow,
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect, MonitorFromWindow,
 };
 use windows::Win32::System::Threading::{
     CreateMutexW, OpenProcess, PROCESS_SYNCHRONIZE, ReleaseMutex, WaitForSingleObject,
@@ -84,19 +84,29 @@ pub fn parked(h: HWND, pid: u32) -> bool {
 
 // Use monitor rectangles, not the virtual bounding box (which can contain gaps).
 // Preserve visible placements, including maximized frames with invisible borders.
-fn visible_target(r: RECT) -> Option<RECT> {
+pub fn visible_target(r: RECT) -> Option<RECT> {
+    let caption = RECT { bottom: r.bottom.min(r.top.saturating_add(32)), ..r };
     // SAFETY: the two monitor queries only read the supplied rectangle.
     unsafe {
-        if !MonitorFromRect(&r, MONITOR_DEFAULTTONULL).0.is_null() {
-            return Some(r);
-        }
-        let monitor = MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST);
+        let monitor = MonitorFromRect(&caption, MONITOR_DEFAULTTONEAREST);
         let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
         if !GetMonitorInfoW(monitor, &mut info).as_bool() {
             return None;
         }
+        if reachable_caption(r, info.rcWork) {
+            return Some(r);
+        }
         fit_to_work_area(r, info.rcWork)
     }
+}
+
+// A sliver of the client area on a remaining display is not a usable drag handle.
+fn reachable_caption(r: RECT, work: RECT) -> bool {
+    let width = r.right.saturating_sub(r.left);
+    let height = r.bottom.saturating_sub(r.top);
+    let across = r.right.min(work.right).saturating_sub(r.left.max(work.left));
+    let down = r.bottom.min(r.top.saturating_add(32)).min(work.bottom).saturating_sub(r.top.max(work.top));
+    width > 0 && height > 0 && across >= width.min(64) && down >= height.min(16)
 }
 
 fn fit_to_work_area(r: RECT, work: RECT) -> Option<RECT> {
@@ -250,7 +260,7 @@ fn restore_impl(h: HWND, pid: u32, release: bool, wait: bool) -> bool {
                 // The original position can still be visible before the queued park runs.
                 // Observe the outbound move first. A successor can retry a return
                 // when the original process died between tagging it and posting it.
-                let outside = MonitorFromRect(&r, MONITOR_DEFAULTTONULL).0.is_null();
+                let outside = visible_target(r) != Some(r);
                 // The owner can die between marking the HWND and dispatching its move.
                 // Queue the return even if the park has not reached the target thread yet.
                 if (outside || restore_issuer == 0) && can_submit(restore_issuer, caller) {
@@ -365,6 +375,17 @@ fn restore_impl(h: HWND, pid: u32, release: bool, wait: bool) -> bool {
 mod tests {
     use super::*;
     #[test]
+    fn a_sliver_or_a_hidden_caption_is_not_a_completed_restore() {
+        let work = RECT { left: -1600, top: 40, right: 0, bottom: 900 };
+        let r = RECT { left: -400, top: 32, right: 8, bottom: 300 };
+        assert!(reachable_caption(r, work));
+        assert!(!reachable_caption(RECT { left: -1, ..r }, work));
+        assert!(!reachable_caption(RECT { top: 0, ..r }, work));
+        assert!(reachable_caption(RECT { left: -20, right: 0, ..r }, work));
+        assert!(!reachable_caption(RECT::default(), work));
+    }
+
+    #[test]
     fn detached_display_is_rebased_without_resizing_or_losing_the_title_bar() {
         let work = RECT { left: -1600, top: 40, right: 0, bottom: 900 };
         let far = RECT { left: 2000, top: 1200, right: 2450, bottom: 1500 };
@@ -429,7 +450,7 @@ mod tests {
             SetPropW(h, X, Some(encoded)).unwrap();
             SetPropW(h, Y, Some(encoded)).unwrap();
             assert!(restore(h, pid + 1));
-            assert!(!MonitorFromRect(&bounds(), MONITOR_DEFAULTTONULL).0.is_null());
+            assert_eq!(visible_target(bounds()), Some(bounds()));
             assert!(!parked(h, pid + 1));
             DestroyWindow(h).unwrap();
         }

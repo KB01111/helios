@@ -221,6 +221,11 @@ impl SavedLayout {
 }
 
 impl ShellState {
+    /// Recovery markers have already disabled takeover in Store::new.
+    pub fn sign_in_windowed(&self) -> bool {
+        self.windowed || !self.replace_taskbar || self.takeover_failures >= crate::takeover::MAX_FAILED_STARTS
+    }
+
     pub fn save_committed(&self, path: &Path, baseline: Option<&SavedLayout>) -> std::io::Result<()> {
         let Some(layout) = baseline else { return self.save(path) };
         let mut committed = self.clone();
@@ -277,6 +282,9 @@ impl ShellState {
                 (Self::default(), moved.then_some(aside))
             }
         };
+        // Preserve the first pin and its order, including distinct shortcuts to the same executable.
+        let mut seen = std::collections::HashSet::new();
+        state.dock_apps.retain(|id| seen.insert(id.clone()));
         state.stage.sanitize();
         state.widgets = std::mem::take(&mut state.widgets).sanitized();
         (state, quarantined)
@@ -674,6 +682,28 @@ mod tests {
         assert_eq!(ShellState::load(&path).stage, state.stage);
         baseline.restore(&mut state);
         assert_eq!(state, saved);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn sign_in_requires_explicit_desktop_takeover_and_a_remaining_retry_budget() {
+        let mut state = ShellState::default();
+        assert!(state.sign_in_windowed());
+        state.replace_taskbar = true;
+        assert!(!state.sign_in_windowed());
+        state.windowed = true;
+        assert!(state.sign_in_windowed());
+        state.windowed = false;
+        state.takeover_failures = crate::takeover::MAX_FAILED_STARTS;
+        assert!(state.sign_in_windowed());
+    }
+
+    #[test]
+    fn repeated_dock_pins_are_removed_before_the_first_unpin() {
+        let dir = scratch("duplicate-pins");
+        let path = dir.join(FILE_NAME);
+        std::fs::write(&path, r#"{"dockApps":["Chrome","Code","Chrome","Example_abc!App","Code"]}"#).unwrap();
+        assert_eq!(ShellState::load(&path).dock_apps, ["Chrome", "Code", "Example_abc!App"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

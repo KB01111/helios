@@ -27,8 +27,9 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{HSTRING, PCWSTR};
 
-/// The guard waits up to 3 s for a guard still finishing an earlier takeover and then has 5 s to verify its own.
-pub const ACK_TIMEOUT: Duration = Duration::from_secs(10);
+/// Allow the guard's previous-owner wait (3 s), Explorer startup (5 s), verification (5 s)
+/// and process setup. This does not extend the recovery deadline.
+pub const ACK_TIMEOUT: Duration = Duration::from_secs(16);
 
 /// Failed starts in a row before the takeover turns itself off.
 pub const MAX_FAILED_STARTS: u8 = 3;

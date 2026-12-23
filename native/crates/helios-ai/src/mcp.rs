@@ -113,7 +113,12 @@ impl McpServerConnection {
         if config.command.trim().is_empty() {
             bail!("MCP server command is empty");
         }
-        let mut cmd = Command::new(&config.command);
+        let program = if cfg!(windows) && config.command.eq_ignore_ascii_case("npx") {
+            "npx.cmd"
+        } else {
+            config.command.as_str()
+        };
+        let mut cmd = Command::new(program);
         cmd.args(&config.args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
 
         #[cfg(windows)]

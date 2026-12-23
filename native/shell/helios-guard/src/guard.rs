@@ -43,8 +43,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MSG, MessageBoxW, MsgWaitForMultipleObjects, OBJID_WINDOW,
     PBT_APMRESUMEAUTOMATIC, PM_REMOVE, PeekMessageW, PostMessageW, QS_ALLINPUT, RegisterClassW, RegisterWindowMessageW,
     SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, SetTimer, SetWindowPos, ShowWindowAsync,
-    TranslateMessage, WINEVENT_OUTOFCONTEXT, WM_APP, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_POWERBROADCAST, WM_TIMER,
-    WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    TranslateMessage, WINEVENT_OUTOFCONTEXT, WM_APP, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_POWERBROADCAST,
+    WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
@@ -992,12 +992,16 @@ pub fn recover(
         become_dpi_aware(&|m| write_log(path, m));
     }
     let started = Instant::now();
+    let mut marker_failed = false;
     if !only_stale && !no_marker {
         // Owners read this when their guard ends or before they take over again.
         let marker = format!("{{\"atMs\":{},\"by\":\"recovery\"}}", now_ms());
         for path in &records {
-            if path.parent().is_some_and(Path::is_dir) {
-                let _ = std::fs::write(path.with_file_name(plan::RECOVERED_FILE_NAME), &marker);
+            if path.parent().is_some_and(Path::is_dir)
+                && let Err(error) = std::fs::write(path.with_file_name(plan::RECOVERED_FILE_NAME), &marker)
+            {
+                marker_failed = true;
+                log_to(path, &format!("could not persist the recovery marker: {error}"));
             }
         }
     }
@@ -1061,12 +1065,21 @@ pub fn recover(
             Err(_) => outcome = Recovery::Incomplete,
         }
     }
+    // Always try to restore first, including the no-journal fallback. Never promise
+    // the next sign-in is safe if a recovery marker could not be written.
+    if marker_failed || (outcome == Recovery::LeftLive && !only_stale && only_guard.is_none() && only_kind.is_none()) {
+        outcome = Recovery::Incomplete;
+    }
     let elapsed = started.elapsed().as_millis();
     if let Some(path) = &first_log {
         write_log(path, &format!("recovery finished: {outcome:?} in {elapsed} ms"));
     }
     if !quiet {
         let (text, icon) = match outcome {
+            Recovery::Incomplete if marker_failed => (
+                "Helios could not save the recovery setting. Disable Helios Desktop in Windows startup settings before signing out, then retry Helios Recovery.".to_string(),
+                MB_ICONWARNING,
+            ),
             Recovery::Incomplete => (
                 "Helios could not fully restore the Windows taskbar. Sign out and \
                  back in, or run Helios Recovery again in a moment."
@@ -1487,7 +1500,7 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
         }),
         WM_APPBAR if wparam.0 as u32 == ABN_POSCHANGED => schedule(TIMER_REAPPLY, REAPPLY_AFTER_APPBAR_MS),
         WM_APPBAR => {}
-        WM_DISPLAYCHANGE if main => schedule(TIMER_REAPPLY, REAPPLY_AFTER_DISPLAY_MS),
+        WM_DISPLAYCHANGE | WM_DPICHANGED if main => schedule(TIMER_REAPPLY, REAPPLY_AFTER_DISPLAY_MS),
         // Back from sleep or hibernation: Explorer may have re-laid out its bars, and the primary monitor may differ.
         WM_POWERBROADCAST if main && wparam.0 as u32 == PBT_APMRESUMEAUTOMATIC => {
             schedule(TIMER_REAPPLY, REAPPLY_AFTER_DISPLAY_MS);

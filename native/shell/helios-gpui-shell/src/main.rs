@@ -74,6 +74,7 @@ use crate::theme::ThemeGlobal;
 actions!(helios_shell, [ToggleTelemetry, ToggleWindowed, OpenDrawer, OpenQuickAccess, ToggleAi, CloseOverlay, Quit]);
 
 struct Args {
+    sign_in: bool,
     data_dir: Option<PathBuf>,
     windowed: Option<bool>,
     /// The shell restarted after a crash (see `crash.rs`).
@@ -83,12 +84,13 @@ struct Args {
 }
 
 fn parse_args() -> Args {
-    let mut args = Args { data_dir: None, windowed: None, restarted: false, after: None };
+    let mut args = Args { sign_in: false, data_dir: None, windowed: None, restarted: false, after: None };
     let mut iter = std::env::args().skip(1);
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "--data-dir" => args.data_dir = iter.next().map(PathBuf::from),
             "--windowed" => args.windowed = Some(true),
+            "--sign-in" => args.sign_in = true,
             "--desktop" => args.windowed = Some(false),
             crash::RESTARTED_ARG => args.restarted = true,
             crash::AFTER_ARG => args.after = iter.next().and_then(|pid| pid.parse().ok()),
@@ -432,6 +434,9 @@ fn main() {
             Ok(ipc) => Some(ipc),
             Err(error) if error.raw_os_error() == Some(5) || error.raw_os_error() == Some(231) => {
                 // ERROR_ACCESS_DENIED / ERROR_PIPE_BUSY on a first instance: another shell owns the pipe.
+                if args.sign_in {
+                    return;
+                }
                 if let Err(handoff) = ipc::handoff_show(&name, args.windowed) {
                     eprintln!("helios-gpui-shell is already running (could not forward launch: {handoff}).");
                 }
@@ -479,7 +484,8 @@ fn main() {
         ai::init(cx);
 
         let (store, window_events) = store::create(&data_dir, ipc, args.restarted, cx);
-        let windowed = args.windowed.unwrap_or(store.read(cx).state.windowed);
+        let state = &store.read(cx).state;
+        let windowed = if args.sign_in { state.sign_in_windowed() } else { args.windowed.unwrap_or(state.windowed) };
         store.update(cx, |store, _| store.state.windowed = windowed);
         crash::set_presentation(windowed);
 
