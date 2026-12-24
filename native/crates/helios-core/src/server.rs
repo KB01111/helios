@@ -6,13 +6,13 @@
 //! - Outgoing frames go through a bounded queue (backpressure). Ordinary plugin events that do not fit are dropped for that
 //!   connection rather than blocking the server.
 //! - At most [`MAX_IN_FLIGHT`] requests per connection; more are answered `busy`.
-//! - Every request has a deadline and can be cancelled. Plugin calls also carry their own fuel and epoch budget,
-//!   so a cancelled call stops being waited on immediately and stops running within its budget.
+//! - Every request has a response deadline and can be cancelled. A committed AI lifecycle transition must finish
+//!   even if the caller stops waiting. Plugin calls carry their own fuel and epoch budget.
 //! - The server exits when told to, when its parent shell exits, or after a period without clients.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -57,7 +57,8 @@ pub struct Shared {
     started: Instant,
     safe_mode: bool,
     ai: AiSupervisor,
-    ai_gate: tokio::sync::Mutex<()>,
+    ai_gate: Arc<tokio::sync::Mutex<()>>,
+    ai_shutting_down: AtomicBool,
 }
 
 impl Shared {
@@ -106,6 +107,7 @@ impl Shared {
             safe_mode,
             ai,
             ai_gate: Default::default(),
+            ai_shutting_down: AtomicBool::new(false),
         }))
     }
 
@@ -133,8 +135,15 @@ impl Shared {
         }
     }
 
-    async fn set_ai_enabled(&self, enabled: bool, granted: &[String]) -> Result<PluginInfo, (ErrorCode, String)> {
-        let _gate = self.ai_gate.lock().await;
+    async fn set_ai_enabled(
+        self: &Arc<Self>,
+        enabled: bool,
+        granted: &[String],
+    ) -> Result<PluginInfo, (ErrorCode, String)> {
+        let gate = self.ai_gate.clone().lock_owned().await;
+        if self.ai_shutting_down.load(Ordering::SeqCst) {
+            return Err((ErrorCode::Cancelled, "Core is shutting down".to_owned()));
+        }
         if enabled && self.safe_mode {
             return Err((ErrorCode::Disabled, "helios.ai cannot be enabled in safe mode".to_owned()));
         }
@@ -142,20 +151,38 @@ impl Shared {
             let mut reg = self.registry.write().unwrap_or_else(|poisoned| poisoned.into_inner());
             reg.set_enabled(AI_PLUGIN_ID, enabled, granted).map_err(|message| (ErrorCode::InvalidRequest, message))?
         };
-        if enabled {
-            if self.ai.binary_available()
-                && let Err(error) = self.ai.ensure_started().await
-            {
-                tracing::warn!(%error, "helios-ai failed to start on enable");
-                self.set_ai_slot_running(false, Some(error));
+        // The setting has committed. Transfer the gate with no intervening
+        // await so a cancelled response cannot abandon worker reconciliation.
+        // Waiting callers still acquire the gate cancellably; holding the
+        // owned guard in the task bounds detached work to one transition.
+        let shared = self.clone();
+        tokio::spawn(async move {
+            let _gate = gate;
+            if enabled {
+                if shared.ai.binary_available()
+                    && let Err(error) = shared.ai.ensure_started().await
+                {
+                    tracing::warn!(%error, "helios-ai failed to start on enable");
+                    shared.set_ai_slot_running(false, Some(error));
+                }
+            } else {
+                shared.ai.stop().await;
+                shared.set_ai_slot_running(false, None);
             }
-        } else {
-            self.ai.stop().await;
-            self.set_ai_slot_running(false, None);
-        }
-        let updated = self.registry().get(AI_PLUGIN_ID).map(|slot| lock(&slot).info()).unwrap_or(info);
-        self.publish("plugin.state", json!({ "id": AI_PLUGIN_ID, "state": updated.state }));
-        Ok(updated)
+            let updated = shared.registry().get(AI_PLUGIN_ID).map(|slot| lock(&slot).info()).unwrap_or(info);
+            shared.publish("plugin.state", json!({ "id": AI_PLUGIN_ID, "state": updated.state }));
+            updated
+        })
+        .await
+        .map_err(|error| (ErrorCode::Internal, format!("AI lifecycle task failed: {error}")))
+    }
+
+    async fn stop_ai_for_shutdown(&self) {
+        // Finish a committed transition before stopping, and refuse a queued
+        // request that acquires the gate during or after shutdown.
+        self.ai_shutting_down.store(true, Ordering::SeqCst);
+        let _gate = self.ai_gate.lock().await;
+        self.ai.stop().await;
     }
 
     async fn ai_status(&self) -> AiStatus {
@@ -320,7 +347,7 @@ pub async fn run(shared: Arc<Shared>, options: Options) -> anyhow::Result<()> {
             () = shared.connections_changed.notified() => {}
         }
     }
-    shared.ai.stop().await;
+    shared.stop_ai_for_shutdown().await;
     Ok(())
 }
 
@@ -612,6 +639,9 @@ async fn dispatch(shared: Arc<Shared>, request: Request) -> Response {
                     return Response::error(id, ErrorCode::Disabled, "helios.ai is disabled in safe mode");
                 }
                 let gate = shared.ai_gate.lock().await;
+                if shared.ai_shutting_down.load(Ordering::SeqCst) {
+                    return Response::error(id, ErrorCode::Cancelled, "Core is shutting down");
+                }
                 if !shared.is_ai_enabled() {
                     return Response::error(id, ErrorCode::Disabled, "helios.ai is turned off");
                 }
@@ -724,6 +754,95 @@ mod tests {
         };
         assert!(!status.enabled);
         assert!(!status.running);
+    }
+
+    #[tokio::test]
+    async fn cancelled_ai_transition_waiting_for_gate_does_not_commit() {
+        let temp = tempfile::tempdir().unwrap();
+        let registry = Registry::scan(None, None, temp.path(), false);
+        let shared = Shared::new_with_ai_binary(registry, false, Some(temp.path().join("missing.exe"))).unwrap();
+        let gate = shared.ai_gate.lock().await;
+        let mut queued = Box::pin(shared.set_ai_enabled(true, &[]));
+        assert!(std::future::poll_fn(|cx| std::task::Poll::Ready(queued.as_mut().poll(cx))).await.is_pending());
+        drop(queued);
+        drop(gate);
+        assert!(!shared.is_ai_enabled(), "a cancelled transition must not commit after the gate opens");
+    }
+
+    #[tokio::test]
+    async fn committed_ai_disable_finishes_after_response_cancellation() {
+        let temp = tempfile::tempdir().unwrap();
+        let registry = Registry::scan(None, None, temp.path(), false);
+        let mock = crate::ai_plugin::build_mock_worker(temp.path());
+        let shared = Shared::new_with_ai_binary(registry, false, Some(mock)).unwrap();
+        shared.set_ai_enabled(true, &[]).await.unwrap();
+        assert!(shared.ai.is_running());
+
+        // Hold the worker mutex precisely where the persisted disable would
+        // otherwise be interrupted. Dropping the dispatch future models the
+        // server's request-cancel/timeout/disconnect select branches.
+        let (locked_tx, locked_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        let holder = {
+            let shared = shared.clone();
+            tokio::spawn(async move { shared.ai.hold_worker_for_test(locked_tx, release_rx).await })
+        };
+        locked_rx.await.unwrap();
+        let mut events = shared.events.subscribe();
+        let mut disabling =
+            Box::pin(dispatch(shared.clone(), req(1, Call::Ai { request: AiRequest::SetEnabled { enabled: false } })));
+        assert!(std::future::poll_fn(|cx| std::task::Poll::Ready(disabling.as_mut().poll(cx))).await.is_pending());
+        assert!(!shared.is_ai_enabled(), "disable is committed before waiting for the worker");
+        assert!(shared.ai.is_running(), "the worker mutex still prevents stop");
+        drop(disabling);
+        assert!(shared.ai_gate.try_lock().is_err(), "committed lifecycle work retains the gate after cancellation");
+
+        release_tx.send(()).unwrap();
+        holder.await.unwrap();
+        let _gate = tokio::time::timeout(Duration::from_secs(5), shared.ai_gate.lock()).await.unwrap();
+        assert!(!shared.ai.is_running(), "committed disable must stop the worker");
+        assert!(!shared.is_ai_enabled());
+        let event = events.try_recv().expect("committed disable publishes state even after cancellation");
+        assert_eq!(event.topic, "plugin.state");
+        assert_eq!(event.payload, json!({"id": AI_PLUGIN_ID, "state": PluginState::Disabled}));
+    }
+
+    #[tokio::test]
+    async fn shutdown_waits_for_committed_enable_and_refuses_new_work() {
+        let temp = tempfile::tempdir().unwrap();
+        let registry = Registry::scan(None, None, temp.path(), false);
+        let mock = crate::ai_plugin::build_mock_worker(temp.path());
+        let shared = Shared::new_with_ai_binary(registry, false, Some(mock)).unwrap();
+        let (locked_tx, locked_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+        let holder = {
+            let shared = shared.clone();
+            tokio::spawn(async move { shared.ai.hold_worker_for_test(locked_tx, release_rx).await })
+        };
+        locked_rx.await.unwrap();
+        let mut events = shared.events.subscribe();
+        let mut enabling = Box::pin(dispatch(
+            shared.clone(),
+            req(1, Call::SetPluginEnabled { plugin: AI_PLUGIN_ID.into(), enabled: true, granted: vec![] }),
+        ));
+        assert!(std::future::poll_fn(|cx| std::task::Poll::Ready(enabling.as_mut().poll(cx))).await.is_pending());
+        assert!(shared.is_ai_enabled(), "enable is committed");
+        drop(enabling);
+        let mut shutdown = Box::pin(shared.stop_ai_for_shutdown());
+        assert!(std::future::poll_fn(|cx| std::task::Poll::Ready(shutdown.as_mut().poll(cx))).await.is_pending());
+        assert!(shared.ai_shutting_down.load(Ordering::SeqCst));
+        release_tx.send(()).unwrap();
+        holder.await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), shutdown).await.unwrap();
+        assert!(!shared.ai.is_running(), "shutdown must stop the committed enable's worker");
+        let mut ran = false;
+        while let Ok(event) = events.try_recv() {
+            ran |= event.topic == "plugin.state" && event.payload["state"] == json!(PluginState::Running);
+        }
+        assert!(ran, "the committed enable completed before shutdown");
+        assert!(matches!(shared.set_ai_enabled(true, &[]).await, Err((ErrorCode::Cancelled, _))));
+        let response = dispatch(shared, req(2, Call::Ai { request: AiRequest::ListTools })).await;
+        assert!(matches!(response.outcome, Outcome::Error(ref error) if error.code == ErrorCode::Cancelled));
     }
 
     #[tokio::test]

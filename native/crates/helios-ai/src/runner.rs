@@ -384,20 +384,7 @@ impl AgentRuntime {
             }
             Err(err) => (RunStatus::Failed, String::new(), Some(format!("{err:#}"))),
         };
-        let mut msgs = vec![SessionMessage {
-            role: "user".into(),
-            content: prompt,
-            timestamp_ms: user_ts,
-            context_scope: scope.clone(),
-        }];
-        if !final_text.is_empty() {
-            msgs.push(SessionMessage {
-                role: "assistant".into(),
-                content: final_text.clone(),
-                timestamp_ms: now_millis(),
-                context_scope: scope,
-            });
-        }
+        let msgs = history_turn_messages(status, scope, prompt, &final_text, user_ts, now_millis());
         if let Err(err) = self.history.append_messages(&session_id, &msgs) {
             let warning = format!("History was not saved: {err}");
             tracing::warn!("{warning}");
@@ -879,6 +866,34 @@ async fn wait_for_approval(
     }
 }
 
+fn history_turn_messages(
+    status: RunStatus,
+    scope: Option<String>,
+    prompt: String,
+    final_text: &str,
+    user_ts: u64,
+    assistant_ts: u64,
+) -> Vec<SessionMessage> {
+    // An intended destination does not establish that a failed or cancelled
+    // request reached it. Keep those prompts local, even on a later retry.
+    let scope = if status == RunStatus::Completed { scope } else { None };
+    let mut msgs = vec![SessionMessage {
+        role: "user".into(),
+        content: prompt,
+        timestamp_ms: user_ts,
+        context_scope: scope.clone(),
+    }];
+    if !final_text.is_empty() {
+        msgs.push(SessionMessage {
+            role: "assistant".into(),
+            content: final_text.to_owned(),
+            timestamp_ms: assistant_ts,
+            context_scope: scope,
+        });
+    }
+    msgs
+}
+
 fn context_scope(cfg: &AiConfig) -> Option<String> {
     let provider = cfg.parsed_provider_model().ok()?.provider;
     let endpoint = cfg
@@ -1136,6 +1151,74 @@ mod tests {
         let coordinator = runtime.approvals.lock().await;
         assert!(coordinator.waiters.is_empty());
         assert_eq!(coordinator.ledger.pending_count(), 0);
+    }
+
+    #[test]
+    fn failed_and_cancelled_runs_remain_local_and_break_replay() {
+        let dir = tempfile::tempdir().unwrap();
+        let history = HistoryStore::in_dir(dir.path());
+        let scope = context_scope(&AiConfig::default()).unwrap();
+
+        let shared = history_turn_messages(
+            RunStatus::Completed,
+            Some(scope.clone()),
+            "shared prompt".into(),
+            "shared response",
+            1,
+            2,
+        );
+        history.append_messages("session", &shared).unwrap();
+        let record = history.get_session("session").unwrap().unwrap();
+        assert_eq!(replayable_suffix(&record.messages, Some(&scope)).len(), 2);
+
+        for (status, prompt, ts) in [
+            (RunStatus::Failed, "missing-key private prompt", 3),
+            (RunStatus::Cancelled, "cancelled private prompt", 4),
+        ] {
+            let local = history_turn_messages(status, Some(scope.clone()), prompt.into(), "", ts, ts);
+            history.append_messages("session", &local).unwrap();
+            let record = history.get_session("session").unwrap().unwrap();
+            let last = record.messages.last().unwrap();
+            assert_eq!(last.content, prompt);
+            assert!(last.context_scope.is_none());
+            assert!(replayable_suffix(&record.messages, Some(&scope)).is_empty());
+        }
+
+        // A later successful turn remains replayable, without either private prompt.
+        let next =
+            history_turn_messages(RunStatus::Completed, Some(scope.clone()), "new prompt".into(), "new response", 5, 6);
+        history.append_messages("session", &next).unwrap();
+        let record = history.get_session("session").unwrap().unwrap();
+        assert_eq!(record.messages.len(), 6);
+        let replay = replayable_suffix(&record.messages, Some(&scope));
+        assert_eq!(replay.len(), 2);
+        assert_eq!(replay[0].content, "new prompt");
+        assert_eq!(replay[1].content, "new response");
+        assert!(replay.iter().all(|message| message.context_scope.as_deref() == Some(scope.as_str())));
+
+        // A successful local instant command still has no provider scope.
+        let instant = history_turn_messages(RunStatus::Completed, None, "helios status".into(), "status", 7, 8);
+        assert!(instant.iter().all(|message| message.context_scope.is_none()));
+    }
+
+    #[tokio::test]
+    async fn cancelled_before_any_provider_turn_is_saved_locally_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let runtime = AgentRuntime::new(dir.path().to_path_buf(), tx).unwrap();
+        let scope = context_scope(&runtime.config.read().await.clone()).unwrap();
+        let cancel = CancelSignal::new();
+        cancel.cancel();
+        runtime
+            .execute_run("run_cancelled".into(), "session".into(), "private prompt".into(), AiMode::Chat, cancel)
+            .await;
+        let record = runtime.history.get_session("session").unwrap().unwrap();
+        assert_eq!(record.messages.len(), 1);
+        assert_eq!(record.messages[0].content, "private prompt");
+        assert!(record.messages[0].context_scope.is_none());
+        assert!(replayable_suffix(&record.messages, Some(&scope)).is_empty());
+        assert!(matches!(rx.try_recv().unwrap(), AiEvent::RunStarted { .. }));
+        assert!(matches!(rx.try_recv().unwrap(), AiEvent::RunFinished { status: RunStatus::Cancelled, .. }));
     }
 
     #[test]

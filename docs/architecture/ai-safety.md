@@ -25,5 +25,5 @@ and endpoint origin, and the declared mutation/destruction risk. Calls which
 cannot be displayed within the approval budget fail closed. Previously saved
 messages remain readable, but model context reuses only the consecutive turns
 bound to the same model and full effective endpoint (excluding trailing
-slashes). Local instant commands and legacy unbound messages are not sent as
-history.
+slashes). Failed and cancelled runs, local instant commands, and legacy
+unbound messages remain local and are not sent as history.

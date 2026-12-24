@@ -16,6 +16,20 @@ use windows::Win32::Foundation::HWND;
 const STOPPING_TILING: &str = "Stopping tiling; waiting for window release.";
 const TILING_STOP_UNCONFIRMED: &str = "Helios could not confirm tiling stopped.";
 
+fn apply_tiling_waiting_report(enabled: bool, waiting: bool, current: &mut bool, notice: &mut Option<String>) -> bool {
+    // The worker may have queued this report before the store disabled tiling.
+    // It must not replace the current stop notice or an unrelated error.
+    if waiting && !enabled {
+        return false;
+    }
+    *current = waiting;
+    if waiting {
+        *notice =
+            Some("The hub is tiling windows in Helios mode. Helios Desktop takes over tiling when it stops.".into());
+    }
+    true
+}
+
 /// Guard exit codes that leave no journal behind: restored (0), the user changed the setting (9) or recovery ran (12).
 /// Any other exit may have left its journal for cleanup.
 const NO_JOURNAL_EXIT_CODES: [i32; 3] = [0, 9, 12];
@@ -1045,12 +1059,9 @@ impl Store {
                 }
             }
             Report::WaitingForHub(waiting) => {
-                self.tiling_waiting = waiting;
-                if waiting {
-                    self.notice = Some(
-                        "The hub is tiling windows in Helios mode. Helios Desktop takes over tiling when it stops."
-                            .into(),
-                    );
+                if !apply_tiling_waiting_report(self.state.tiling, waiting, &mut self.tiling_waiting, &mut self.notice)
+                {
+                    return;
                 }
             }
             Report::Requested(command) => {
@@ -2596,6 +2607,29 @@ pub fn workspace_entries(items: &[SharedItem], apps: &[AppEntry]) -> Vec<AppEntr
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn disabled_tiling_ignores_stale_hub_wait_without_overwriting_notices() {
+        let mut waiting = false;
+        let mut notice = Some(super::STOPPING_TILING.into());
+        assert!(!super::apply_tiling_waiting_report(false, true, &mut waiting, &mut notice));
+        assert!(!waiting);
+        assert_eq!(notice.as_deref(), Some(super::STOPPING_TILING));
+        assert!(super::apply_tiling_waiting_report(false, false, &mut waiting, &mut notice));
+        assert_eq!(notice.as_deref(), Some(super::STOPPING_TILING));
+
+        notice = Some("Workspace save failed.".into());
+        assert!(!super::apply_tiling_waiting_report(false, true, &mut waiting, &mut notice));
+        assert_eq!(notice.as_deref(), Some("Workspace save failed."));
+        assert!(super::apply_tiling_waiting_report(false, false, &mut waiting, &mut notice));
+        assert_eq!(notice.as_deref(), Some("Workspace save failed."));
+
+        assert!(super::apply_tiling_waiting_report(true, true, &mut waiting, &mut notice));
+        assert!(waiting);
+        assert!(notice.as_deref().is_some_and(|text| text.starts_with("The hub is tiling")));
+        assert!(super::apply_tiling_waiting_report(true, false, &mut waiting, &mut notice));
+        assert!(!waiting);
+    }
+
     #[test]
     fn packaged_icons_do_not_depend_on_app_enumeration() {
         let id = "Example_abc!App";

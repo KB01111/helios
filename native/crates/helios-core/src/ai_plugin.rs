@@ -379,6 +379,13 @@ impl AiSupervisor {
         self.acquire_worker().await.map(|_| ())
     }
 
+    #[cfg(test)]
+    pub(crate) async fn hold_worker_for_test(&self, locked: oneshot::Sender<()>, release: oneshot::Receiver<()>) {
+        let _guard = self.worker.lock().await;
+        let _ = locked.send(());
+        let _ = release.await;
+    }
+
     /// Stops `helios-ai.exe` and terminates its Job Object immediately.
     pub async fn stop(&self) {
         let mut guard = self.worker.lock().await;
@@ -609,13 +616,16 @@ fn fail_all_pending(pending: &PendingMap, code: ErrorCode, message: &str) {
 }
 
 #[cfg(test)]
+pub(crate) use tests::build_mock_worker;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use helios_ipc::ai::{AiEvent, AiMode, AiStartRunResult, RunStatus};
     use std::time::{Duration, Instant};
 
     /// Compiles a tiny `std`-only mock `helios-ai.exe` into `dir` using `rustc`.
-    fn build_mock_worker(dir: &std::path::Path) -> PathBuf {
+    pub(crate) fn build_mock_worker(dir: &std::path::Path) -> PathBuf {
         let src = dir.join("mock_ai.rs");
         let exe = dir.join("mock-helios-ai.exe");
         std::fs::write(
