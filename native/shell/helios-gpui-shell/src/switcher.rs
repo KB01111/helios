@@ -405,7 +405,9 @@ impl Switcher {
                 self.finish(true, cx);
                 if !activated {
                     self.report_activation_notice("Windows did not activate the selected window.", cx);
-                } else if let Some(handoff) = self.handoff.filter(|h| h.source_owner != Some(h.destination)) {
+                } else if let Some(handoff) =
+                    self.handoff.filter(|h| h.source_owner.is_some_and(|source| source != h.destination))
+                {
                     // SetForegroundWindow can complete asynchronously. Allow a
                     // busy target time to respond, and never retry activation.
                     cx.spawn(async move |cx| {
@@ -419,6 +421,7 @@ impl Switcher {
                                     && activation_unconfirmed(
                                         handoff.source_owner,
                                         handoff.destination,
+                                        // SAFETY: no arguments; reads only the current foreground HWND.
                                         root_owner_id(unsafe { GetForegroundWindow() }),
                                         FOREGROUND_EPOCH.load(SeqCst) != foreground_epoch,
                                     )

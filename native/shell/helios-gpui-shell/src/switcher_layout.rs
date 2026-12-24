@@ -57,12 +57,12 @@ pub fn take_missed_release(
     active: &AtomicU64,
     requested: u64,
     alt_down: bool,
-    owns_input: bool,
+    owns_input: impl FnOnce() -> bool,
 ) -> Option<MissedRelease> {
     if requested == 0 || alt_down || active.compare_exchange(requested, 0, SeqCst, SeqCst).is_err() {
         return None;
     }
-    Some(if owns_input { MissedRelease::Commit } else { MissedRelease::Cancel })
+    Some(if owns_input() { MissedRelease::Commit } else { MissedRelease::Cancel })
 }
 
 /// Only an unchanged, known source can justify an unconfirmed-switch notice.
@@ -111,28 +111,46 @@ mod tests {
     #[test]
     fn missed_release_ignores_stale_tokens_and_held_alt() {
         let active = AtomicU64::new(4);
-        assert_eq!(take_missed_release(&active, 3, false, false), None);
-        assert_eq!(take_missed_release(&active, 4, true, true), None);
-        assert_eq!(take_missed_release(&active, 0, false, true), None);
+        assert_eq!(take_missed_release(&active, 3, false, || panic!("stale gesture must not query ownership")), None);
+        assert_eq!(take_missed_release(&active, 4, true, || panic!("held Alt must not query ownership")), None);
+        assert_eq!(take_missed_release(&active, 0, false, || panic!("zero token must not query ownership")), None);
         assert_eq!(active.load(SeqCst), 4);
     }
 
     #[test]
     fn missed_release_consumes_the_current_gesture_once() {
         let active = AtomicU64::new(4);
-        assert_eq!(take_missed_release(&active, 4, false, true), Some(MissedRelease::Commit));
+        assert_eq!(
+            take_missed_release(&active, 4, false, || {
+                assert_eq!(active.load(SeqCst), 0);
+                true
+            }),
+            Some(MissedRelease::Commit)
+        );
         assert_eq!(active.load(SeqCst), 0);
         active.store(5, SeqCst);
-        assert_eq!(take_missed_release(&active, 4, false, true), None);
+        assert_eq!(
+            take_missed_release(&active, 4, false, || panic!("replaced gesture must not query ownership")),
+            None
+        );
         assert_eq!(active.load(SeqCst), 5);
     }
 
     #[test]
     fn missed_release_cancels_when_input_ownership_is_lost() {
         let active = AtomicU64::new(4);
-        assert_eq!(take_missed_release(&active, 4, false, false), Some(MissedRelease::Cancel));
+        assert_eq!(
+            take_missed_release(&active, 4, false, || {
+                assert_eq!(active.load(SeqCst), 0);
+                false
+            }),
+            Some(MissedRelease::Cancel)
+        );
         assert_eq!(active.load(SeqCst), 0);
-        assert_eq!(take_missed_release(&active, 4, false, false), None);
+        assert_eq!(
+            take_missed_release(&active, 4, false, || panic!("consumed gesture must not query ownership")),
+            None
+        );
     }
 
     #[test]

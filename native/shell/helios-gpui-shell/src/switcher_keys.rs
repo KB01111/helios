@@ -215,7 +215,7 @@ impl Hook {
                                         &keyboard.gate.active,
                                         id,
                                         down(VK_MENU),
-                                        keyboard.gate.owns_input(),
+                                        || keyboard.gate.owns_input(),
                                     )
                                 {
                                     use crate::switcher_layout::MissedRelease;
