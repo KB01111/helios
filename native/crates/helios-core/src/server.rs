@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use tokio::sync::{Notify, Semaphore, broadcast, mpsc, oneshot};
+use windows_sys::Win32::Foundation::{ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_NOT_CONNECTED};
 
 use crate::ai_plugin::AiSupervisor;
 use crate::registry::{Registry, SlotError, lock};
@@ -34,6 +35,10 @@ use crate::security::PipeSecurity;
 pub const MAX_IN_FLIGHT: usize = 8;
 const OUTGOING_QUEUE: usize = 64;
 const MAX_CONNECTIONS: usize = 4;
+
+fn disconnected_pipe(error: &std::io::Error) -> bool {
+    error.raw_os_error().is_some_and(|code| matches!(code as u32, ERROR_NO_DATA | ERROR_PIPE_NOT_CONNECTED))
+}
 
 pub struct Options {
     pub pipe_name: String,
@@ -232,7 +237,9 @@ pub async fn run(shared: Arc<Shared>, options: Options) -> anyhow::Result<()> {
         builder
             .first_pipe_instance(first)
             .reject_remote_clients(true)
-            .max_instances(MAX_CONNECTIONS + 1)
+            // The Windows/Mio handle may survive a logical disconnect until
+            // overlapped I/O has drained. Keep the four-client cap in the accept
+            // loop, not in CreateNamedPipe's physical-instance count.
             .in_buffer_size(64 * 1024)
             .out_buffer_size(64 * 1024);
         // SAFETY: `security` outlives every pipe instance created here.
@@ -254,8 +261,43 @@ pub async fn run(shared: Arc<Shared>, options: Options) -> anyhow::Result<()> {
             // Keep one listening instance reserved. At capacity, leave it pending until
             // a served client disconnects instead of trying to allocate a sixth instance.
             connected = server.connect(), if shared.connections.load(Ordering::SeqCst) < MAX_CONNECTIONS => {
-                connected?;
-                let next = create(false)?;
+                if let Err(error) = connected {
+                    // A client may open and close the pending instance before
+                    // ConnectNamedPipe observes it. Re-arm only that listener.
+                    if disconnected_pipe(&error) {
+                        if let Err(disconnect) = server.disconnect()
+                            && !disconnected_pipe(&disconnect)
+                        {
+                            return Err(disconnect.into());
+                        }
+                        tracing::debug!(?error, "pending client disconnected before accept");
+                        continue;
+                    }
+                    return Err(error.into());
+                }
+                let next = match create(false) {
+                    Ok(next) => next,
+                    Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => {
+                        // PIPE_BUSY: an old overlapped operation can temporarily
+                        // retain an instance. Release only this incoming client;
+                        // keep existing sessions and the singleton listener.
+                        tracing::warn!(?error, "pipe capacity temporarily busy; re-arming listener");
+                        if let Err(disconnect) = server.disconnect()
+                            && !disconnected_pipe(&disconnect)
+                        {
+                            return Err(disconnect.into());
+                        }
+                        tokio::select! {
+                            () = tokio::time::sleep(Duration::from_millis(25)) => {}
+                            () = shared.shutdown.notified() => break,
+                        }
+                        continue;
+                    }
+                    Err(error) => {
+                        tracing::error!(?error, "could not allocate next named pipe listener");
+                        return Err(error.into());
+                    }
+                };
                 let client = std::mem::replace(&mut server, next);
                 shared.connections.fetch_add(1, Ordering::SeqCst);
                 let shared = shared.clone();
@@ -452,6 +494,11 @@ async fn serve(pipe: NamedPipeServer, shared: Arc<Shared>) -> std::io::Result<()
 
     shared.ai.subscribe(&outgoing, false, writer_task.abort_handle());
     event_task.abort();
+    // Disconnected clients must not retain response senders or logical slots
+    // until every outstanding request reaches its normal deadline.
+    for (_, cancel) in in_flight.lock().unwrap().drain() {
+        let _ = cancel.send(());
+    }
     drop(outgoing);
     let _ = writer_task.await;
     result

@@ -241,9 +241,17 @@ pub fn evaluate_tool(tool_name: &str, risk: RiskLevel, args_text: &str, mcp_allo
                 | "helios_list_workspaces"
         )
     {
-        return PolicyVerdict::RequireApproval {
-            reason: "tool may disclose private data; approve sharing its output with the selected model".to_owned(),
+        let disclosure = "tool may disclose private data; approve sharing its output with the selected model";
+        let reason = match risk {
+            RiskLevel::ReadOnly => disclosure.to_owned(),
+            RiskLevel::Mutating => {
+                format!("mutating tool '{tool_name}' may change external or local state; {disclosure}")
+            }
+            RiskLevel::Destructive => {
+                format!("destructive tool '{tool_name}' may delete or irreversibly change data; {disclosure}")
+            }
         };
+        return PolicyVerdict::RequireApproval { reason };
     }
 
     match risk {
@@ -849,6 +857,20 @@ mod tests {
             evaluate_tool("shell_run", RiskLevel::ReadOnly, "echo hi", true),
             PolicyVerdict::RequireApproval { .. }
         ));
+    }
+
+    #[test]
+    fn mcp_approval_explains_disclosure_and_side_effects_even_when_allowlisted() {
+        for (risk, expected) in [
+            (RiskLevel::ReadOnly, "disclose"),
+            (RiskLevel::Mutating, "mutating"),
+            (RiskLevel::Destructive, "destructive"),
+        ] {
+            let PolicyVerdict::RequireApproval { reason } = evaluate_tool("mcp.example.tool", risk, "{}", true) else {
+                panic!("MCP must need approval");
+            };
+            assert!(reason.contains(expected) && reason.contains("disclose"));
+        }
     }
 
     #[test]

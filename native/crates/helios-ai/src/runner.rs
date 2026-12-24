@@ -25,6 +25,7 @@ use crate::tools::{NativeToolRegistry, execute_instant};
 
 const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 2048;
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
+const MAX_APPROVAL_PREVIEW_BYTES: usize = 4096;
 const MAX_HISTORY_CONTEXT_MESSAGES: usize = 20;
 
 const SYSTEM_PROMPT: &str = "\
@@ -321,10 +322,14 @@ impl AgentRuntime {
 
         let user_ts = now_millis();
 
+        // Freeze the model config once so historical context is labelled with
+        // the actual destination used for this run, even if Settings changes.
+        let cfg = self.config.read().await.clone();
+        let instant = if matches!(mode, AiMode::Auto | AiMode::Act) { parse_instant_command(&prompt) } else { None };
+        let scope = if instant.is_none() { context_scope(&cfg) } else { None };
+
         // Tier-0: deterministic local instant commands (< 5 ms, 0 LLM API calls) in Auto or Act mode.
-        let outcome = if matches!(mode, AiMode::Auto | AiMode::Act)
-            && let Some(cmd) = parse_instant_command(&prompt)
-        {
+        let outcome = if let Some(cmd) = instant {
             let step_id = generate_csprng_id("step_");
             let tool_name = cmd.tool_name().to_owned();
             let summary = cmd.summary();
@@ -369,7 +374,7 @@ impl AgentRuntime {
             }
             result
         } else {
-            self.run_llm_loop(&run_id, &session_id, &prompt, mode, &cancel).await
+            self.run_llm_loop(&run_id, &session_id, &prompt, mode, &cancel, &cfg).await
         };
 
         let (mut status, final_text, mut error) = match outcome {
@@ -379,12 +384,18 @@ impl AgentRuntime {
             }
             Err(err) => (RunStatus::Failed, String::new(), Some(format!("{err:#}"))),
         };
-        let mut msgs = vec![SessionMessage { role: "user".into(), content: prompt, timestamp_ms: user_ts }];
+        let mut msgs = vec![SessionMessage {
+            role: "user".into(),
+            content: prompt,
+            timestamp_ms: user_ts,
+            context_scope: scope.clone(),
+        }];
         if !final_text.is_empty() {
             msgs.push(SessionMessage {
                 role: "assistant".into(),
                 content: final_text.clone(),
                 timestamp_ms: now_millis(),
+                context_scope: scope,
             });
         }
         if let Err(err) = self.history.append_messages(&session_id, &msgs) {
@@ -409,20 +420,21 @@ impl AgentRuntime {
         prompt: &str,
         mode: AiMode,
         cancel: &CancelSignal,
+        cfg: &AiConfig,
     ) -> Result<String> {
-        let cfg = self.config.read().await.clone();
         let parsed = cfg.parsed_provider_model()?;
-        let destination = model_destination(&cfg, parsed.provider);
+        let destination = model_destination(cfg, parsed.provider);
         let api_key_secret = secrets::get_api_key(parsed.provider.as_str()).ok().flatten();
         let api_key = api_key_secret.as_ref().map(|s| s.expose().to_owned());
 
         let mut messages = Vec::new();
         messages.push(ChatMessage::System(SYSTEM_PROMPT.to_owned()));
 
-        // Load bounded prior conversation context from history if this session already exists.
+        // Only replay the contiguous suffix already shared with the same model
+        // and endpoint. Local/legacy/other-provider turns stay in local history.
         if let Ok(Some(session)) = self.history.get_session(session_id) {
-            let start = session.messages.len().saturating_sub(MAX_HISTORY_CONTEXT_MESSAGES);
-            for msg in &session.messages[start..] {
+            let scope = context_scope(cfg);
+            for msg in replayable_suffix(&session.messages, scope.as_deref()) {
                 match msg.role.as_str() {
                     "user" => messages.push(ChatMessage::User(msg.content.clone())),
                     "assistant" => {
@@ -650,11 +662,29 @@ impl AgentRuntime {
                     risk: ipc_risk,
                     tool_name: tc.name.clone(),
                     title: format!("Approve {}", tc.name),
-                    preview: format!("Output will be sent to {destination}. {preview} ({reason})"),
+                    preview: format!(
+                        "{}Output will be sent to {destination}. {} ({reason})",
+                        if tier == StepTier::Mcp {
+                            "Arguments will be sent to the configured MCP server. "
+                        } else {
+                            ""
+                        },
+                        canonical
+                    ),
                 };
-                if serde_json::to_vec(&approval)?.len() > helios_ipc::MAX_FRAME_BYTES - 512 {
+                if serde_json::to_vec(&approval)?.len() > helios_ipc::MAX_FRAME_BYTES - 512
+                    || canonical.len() > MAX_APPROVAL_PREVIEW_BYTES
+                {
+                    let reason = "Approval is too large to display safely; narrow the tool arguments and retry.";
                     self.approvals.lock().await.revoke_run(run_id);
-                    bail!("approval preview exceeds the IPC frame limit");
+                    self.emit(AiEvent::StepFinished {
+                        run_id: run_id.to_owned(),
+                        step_id,
+                        ok: false,
+                        summary: reason.into(),
+                        duration_ms: started.elapsed().as_millis() as u64,
+                    });
+                    bail!("{reason}");
                 }
                 self.emit(approval);
 
@@ -849,10 +879,38 @@ async fn wait_for_approval(
     }
 }
 
+fn context_scope(cfg: &AiConfig) -> Option<String> {
+    let provider = cfg.parsed_provider_model().ok()?.provider;
+    let endpoint = cfg
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| provider.default_base_url())?
+        .trim_end_matches('/');
+    // Store only a fingerprint, not URLs which could contain private path/query values.
+    let binding = serde_json::to_string(&(&cfg.provider_model, endpoint)).ok()?;
+    Some(policy::canonical_args_hash(&binding))
+}
+
+fn replayable_suffix<'a>(messages: &'a [SessionMessage], scope: Option<&str>) -> Vec<&'a SessionMessage> {
+    let Some(scope) = scope else { return Vec::new() };
+    let mut replay: Vec<_> = messages
+        .iter()
+        .rev()
+        .take_while(|message| message.context_scope.as_deref() == Some(scope))
+        .take(MAX_HISTORY_CONTEXT_MESSAGES)
+        .collect();
+    replay.reverse();
+    replay
+}
+
 fn model_destination(cfg: &AiConfig, provider: config::ProviderKind) -> String {
     let origin = cfg
         .base_url
         .as_deref()
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
         .or_else(|| provider.default_base_url())
         .and_then(|url| reqwest::Url::parse(url).ok())
         .map(|url| url.origin().ascii_serialization())
@@ -1053,6 +1111,69 @@ mod tests {
         assert!(!ok);
         assert_eq!(summary, error);
         assert!(runtime.resolve_approval(&approval_id, ApprovalDecision::AllowOnce).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn oversized_approval_finishes_step_and_revokes_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let runtime = AgentRuntime::new(dir.path().to_path_buf(), tx).unwrap();
+        let tc = ToolCallRequest {
+            id: "oversized".into(),
+            name: "fs_read_text_file".into(),
+            arguments: json!({"path": "a".repeat(helios_ipc::MAX_FRAME_BYTES)}),
+        };
+        let error =
+            runtime.execute_tool_call("run_large", &tc, &CancelSignal::new(), "test provider").await.unwrap_err();
+        assert!(error.to_string().contains("too large"));
+        let AiEvent::StepStarted { step_id, .. } = rx.try_recv().unwrap() else { panic!("expected start") };
+        let AiEvent::StepFinished { step_id: finished, ok, .. } = rx.try_recv().unwrap() else {
+            panic!("expected failed step")
+        };
+        assert_eq!(step_id, finished);
+        assert!(!ok);
+        assert!(rx.try_recv().is_err(), "no approval or execution event");
+        let coordinator = runtime.approvals.lock().await;
+        assert!(coordinator.waiters.is_empty());
+        assert_eq!(coordinator.ledger.pending_count(), 0);
+    }
+
+    #[test]
+    fn history_never_replays_turns_from_another_endpoint_or_local_context() {
+        let a = AiConfig {
+            provider_model: "custom:example".into(),
+            base_url: Some("https://a.example/v1".into()),
+            ..AiConfig::default()
+        };
+        let b = AiConfig { base_url: Some("https://b.example/v1".into()), ..a.clone() };
+        let a_scope = context_scope(&a).unwrap();
+        let b_scope = context_scope(&b).unwrap();
+        assert_ne!(a_scope, b_scope);
+        let fixture = |content: &str, scope: Option<String>| SessionMessage {
+            role: "assistant".into(),
+            content: content.into(),
+            timestamp_ms: 1,
+            context_scope: scope,
+        };
+        let mut messages = vec![fixture("synthetic private answer", Some(a_scope.clone()))];
+        assert_eq!(replayable_suffix(&messages, Some(&a_scope)).len(), 1);
+        assert!(replayable_suffix(&messages, Some(&b_scope)).is_empty());
+        messages.push(fixture("local-only", None));
+        assert!(replayable_suffix(&messages, Some(&a_scope)).is_empty());
+        messages.push(fixture("new reply", Some(a_scope.clone())));
+        assert_eq!(replayable_suffix(&messages, Some(&a_scope))[0].content, "new reply");
+        assert_eq!(replayable_suffix(&messages, Some(&a_scope)).len(), 1);
+        let legacy: SessionMessage =
+            serde_json::from_str(r#"{"role":"assistant","content":"legacy","timestamp_ms":1}"#).unwrap();
+        assert!(legacy.context_scope.is_none());
+    }
+
+    #[test]
+    fn blank_base_url_uses_provider_default_in_consent() {
+        for url in ["", "  "] {
+            let cfg = AiConfig { base_url: Some(url.into()), ..AiConfig::default() };
+            assert!(model_destination(&cfg, config::ProviderKind::OpenAi).contains("https://api.openai.com"));
+        }
     }
 
     #[tokio::test]

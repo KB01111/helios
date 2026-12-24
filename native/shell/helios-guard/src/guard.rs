@@ -1172,8 +1172,13 @@ fn show_taskbars() -> bool {
             }
             shown = bars;
         }
-        // SAFETY: read-only visibility checks on the windows just enumerated.
-        if !shown.is_empty() && shown.iter().all(|&bar| unsafe { IsWindowVisible(bar) }.as_bool()) {
+        // A secondary may have appeared while the show commands were posted.
+        // Confirm the current set, not just the list we previously requested.
+        let current = tray_windows();
+        if !current.is_empty()
+            && current == shown
+            && current.iter().all(|&bar| unsafe { IsWindowVisible(bar) }.as_bool())
+        {
             return true;
         }
         pump_for(Duration::from_millis(25).min(deadline.saturating_duration_since(Instant::now())));

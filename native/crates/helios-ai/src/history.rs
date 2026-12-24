@@ -30,6 +30,10 @@ pub struct SessionMessage {
     pub role: String,
     pub content: String,
     pub timestamp_ms: u64,
+    /// Fingerprint of the model and exact effective endpoint that received this
+    /// turn. Legacy and local-only messages remain visible but are never replayed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_scope: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -164,7 +168,7 @@ impl HistoryStore {
     ) -> Result<SessionRecord, HistoryError> {
         self.append_messages(
             session_id,
-            &[SessionMessage { role: role.to_owned(), content: content.to_owned(), timestamp_ms }],
+            &[SessionMessage { role: role.to_owned(), content: content.to_owned(), timestamp_ms, context_scope: None }],
         )
     }
 
@@ -324,6 +328,7 @@ mod tests {
                 role: if i % 2 == 0 { "user".into() } else { "assistant".into() },
                 content: format!("msg-{i}"),
                 timestamp_ms: 50_000 + i as u64,
+                context_scope: None,
             })
             .collect();
         let rec = store.append_messages("bounded", &msgs).unwrap();
