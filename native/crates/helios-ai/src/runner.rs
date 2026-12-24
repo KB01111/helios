@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
 use helios_ipc::ai::{
@@ -24,6 +24,7 @@ use crate::secrets;
 use crate::tools::{NativeToolRegistry, execute_instant};
 
 const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 2048;
+const APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_HISTORY_CONTEXT_MESSAGES: usize = 20;
 
 const SYSTEM_PROMPT: &str = "\
@@ -411,6 +412,7 @@ impl AgentRuntime {
     ) -> Result<String> {
         let cfg = self.config.read().await.clone();
         let parsed = cfg.parsed_provider_model()?;
+        let destination = model_destination(&cfg, parsed.provider);
         let api_key_secret = secrets::get_api_key(parsed.provider.as_str()).ok().flatten();
         let api_key = api_key_secret.as_ref().map(|s| s.expose().to_owned());
 
@@ -478,7 +480,7 @@ impl AgentRuntime {
             let turn_result = self.providers.stream_turn(&turn_req, delta_tx, cancel.clone()).await;
             let _ = forwarder.await;
 
-            let turn = turn_result.map_err(&provider_error)?;
+            let turn = turn_result.map_err(provider_error)?;
 
             if !turn.text.is_empty() {
                 if !accumulated_text.is_empty() && !accumulated_text.ends_with('\n') {
@@ -500,7 +502,7 @@ impl AgentRuntime {
                 if cancel.is_cancelled() {
                     bail!("cancelled");
                 }
-                let result_msg = self.execute_tool_call(run_id, tc, cancel).await?;
+                let result_msg = self.execute_tool_call(run_id, tc, cancel, &destination).await?;
                 messages.push(result_msg);
             }
 
@@ -528,7 +530,7 @@ impl AgentRuntime {
                 });
                 let result = self.providers.stream_turn(&summary_req, delta_tx, cancel.clone()).await;
                 let _ = forwarder.await;
-                let final_turn = result.map_err(&provider_error)?;
+                let final_turn = result.map_err(provider_error)?;
                 if cancel.is_cancelled() {
                     bail!("cancelled");
                 }
@@ -549,6 +551,7 @@ impl AgentRuntime {
         run_id: &str,
         tc: &ToolCallRequest,
         cancel: &CancelSignal,
+        destination: &str,
     ) -> Result<ChatMessage> {
         let step_id = generate_csprng_id("step_");
         let started = Instant::now();
@@ -647,22 +650,19 @@ impl AgentRuntime {
                     risk: ipc_risk,
                     tool_name: tc.name.clone(),
                     title: format!("Approve {}", tc.name),
-                    preview: format!("{preview} ({reason})"),
+                    preview: format!("Output will be sent to {destination}. {preview} ({reason})"),
                 };
                 if serde_json::to_vec(&approval)?.len() > helios_ipc::MAX_FRAME_BYTES - 512 {
+                    self.approvals.lock().await.revoke_run(run_id);
                     bail!("approval preview exceeds the IPC frame limit");
                 }
                 self.emit(approval);
 
-                let decision = tokio::select! {
-                    biased;
-                    () = cancel.cancelled() => {
+                let decision = match wait_for_approval(cancel, decision_rx, APPROVAL_TIMEOUT).await {
+                    Ok(decision) => decision,
+                    Err(error) => {
                         self.approvals.lock().await.revoke_run(run_id);
-                        bail!("cancelled");
-                    }
-                    res = decision_rx => match res {
-                        Ok(d) => d,
-                        Err(_) => ApprovalDecision::Deny,
+                        return Err(error);
                     }
                 };
 
@@ -828,6 +828,31 @@ fn collect_strings(value: &Value, out: &mut Vec<String>) {
     }
 }
 
+/// A lost approval event must never keep the worker busy forever.
+async fn wait_for_approval(
+    cancel: &CancelSignal,
+    decision_rx: oneshot::Receiver<ApprovalDecision>,
+    timeout: Duration,
+) -> Result<ApprovalDecision> {
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => bail!("cancelled"),
+        () = tokio::time::sleep(timeout) => bail!("Tool approval expired; start a new run to retry."),
+        res = decision_rx => Ok(res.unwrap_or(ApprovalDecision::Deny)),
+    }
+}
+
+fn model_destination(cfg: &AiConfig, provider: config::ProviderKind) -> String {
+    let origin = cfg
+        .base_url
+        .as_deref()
+        .or_else(|| provider.default_base_url())
+        .and_then(|url| reqwest::Url::parse(url).ok())
+        .map(|url| url.origin().ascii_serialization())
+        .unwrap_or_else(|| "unknown endpoint".into());
+    format!("{} ({origin})", cfg.provider_model)
+}
+
 fn build_tool_preview(tool_name: &str, args: &Value) -> String {
     if let Some(cmd) = args.get("command").and_then(Value::as_str) {
         if let Some(cwd) = args.get("cwd").and_then(Value::as_str) {
@@ -923,7 +948,7 @@ mod tests {
             name: "shell_run".into(),
             arguments: json!({"command": "rm -rf /"}),
         };
-        let result = runtime.execute_tool_call("run_test", &tc, &CancelSignal::new()).await.unwrap();
+        let result = runtime.execute_tool_call("run_test", &tc, &CancelSignal::new(), "test provider").await.unwrap();
 
         match result {
             ChatMessage::ToolResult { is_error, content, .. } => {
@@ -942,6 +967,76 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn private_file_is_not_returned_when_disclosure_is_denied() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("example.txt");
+        std::fs::write(&file, "synthetic-private-content").unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let runtime = Arc::new(AgentRuntime::new(dir.path().to_path_buf(), tx).unwrap());
+        let rt = runtime.clone();
+        let task = tokio::spawn(async move {
+            let tc = ToolCallRequest {
+                id: "read".into(),
+                name: "fs_read_text_file".into(),
+                arguments: json!({"path": file.to_string_lossy()}),
+            };
+            rt.execute_tool_call("run_private", &tc, &CancelSignal::new(), "test provider").await.unwrap()
+        });
+        let approval_id = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match rx.recv().await.unwrap() {
+                    AiEvent::ApprovalRequired { approval_id, preview, .. } => {
+                        assert!(preview.contains("test provider"));
+                        assert!(!preview.contains("synthetic-private-content"));
+                        break approval_id;
+                    }
+                    AiEvent::StepFinished { .. } => panic!("read completed without approval"),
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
+        runtime.resolve_approval(&approval_id, ApprovalDecision::Deny).await.unwrap();
+        match task.await.unwrap() {
+            ChatMessage::ToolResult { is_error, content, .. } => {
+                assert!(is_error);
+                assert!(!content.contains("synthetic-private-content"));
+            }
+            _ => panic!("expected tool result"),
+        }
+    }
+
+    #[tokio::test]
+    async fn pending_approval_expires_and_late_allow_cannot_execute() {
+        let (tx, rx) = oneshot::channel();
+        let err = wait_for_approval(&CancelSignal::new(), rx, Duration::from_millis(10)).await.unwrap_err();
+        assert!(err.to_string().contains("expired"));
+        assert!(tx.send(ApprovalDecision::AllowOnce).is_err());
+    }
+
+    #[tokio::test]
+    async fn cancellation_wins_over_pending_allow() {
+        let (tx, rx) = oneshot::channel();
+        tx.send(ApprovalDecision::AllowOnce).unwrap();
+        let cancel = CancelSignal::new();
+        cancel.cancel();
+        assert!(wait_for_approval(&cancel, rx, Duration::from_secs(5)).await.is_err());
+    }
+
+    #[test]
+    fn destination_preview_omits_url_credentials_and_query() {
+        let cfg = AiConfig {
+            provider_model: "custom:example".into(),
+            base_url: Some("https://user:secret@example.com/v1?token=secret".into()),
+            ..AiConfig::default()
+        };
+        let destination = model_destination(&cfg, config::ProviderKind::Custom);
+        assert!(destination.contains("https://example.com"));
+        assert!(!destination.contains("secret"));
+    }
+
+    #[tokio::test]
     async fn runner_requires_approval_for_shell_run_and_executes_only_after_allow_once() {
         let dir = tempfile::tempdir().unwrap();
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -954,7 +1049,7 @@ mod tests {
                 name: "shell_run".into(),
                 arguments: json!({"command": "Write-Output 'helios-approved'"}),
             };
-            rt_clone.execute_tool_call("run_appr", &tc, &CancelSignal::new()).await.unwrap()
+            rt_clone.execute_tool_call("run_appr", &tc, &CancelSignal::new(), "test provider").await.unwrap()
         });
 
         // Wait for ApprovalRequired event.

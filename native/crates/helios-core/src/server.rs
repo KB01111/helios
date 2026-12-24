@@ -232,7 +232,7 @@ pub async fn run(shared: Arc<Shared>, options: Options) -> anyhow::Result<()> {
         builder
             .first_pipe_instance(first)
             .reject_remote_clients(true)
-            .max_instances(MAX_CONNECTIONS)
+            .max_instances(MAX_CONNECTIONS + 1)
             .in_buffer_size(64 * 1024)
             .out_buffer_size(64 * 1024);
         // SAFETY: `security` outlives every pipe instance created here.
@@ -251,7 +251,9 @@ pub async fn run(shared: Arc<Shared>, options: Options) -> anyhow::Result<()> {
             }
         };
         tokio::select! {
-            connected = server.connect() => {
+            // Keep one listening instance reserved. At capacity, leave it pending until
+            // a served client disconnects instead of trying to allocate a sixth instance.
+            connected = server.connect(), if shared.connections.load(Ordering::SeqCst) < MAX_CONNECTIONS => {
                 connected?;
                 let next = create(false)?;
                 let client = std::mem::replace(&mut server, next);
@@ -286,7 +288,10 @@ async fn serve(pipe: NamedPipeServer, shared: Arc<Shared>) -> std::io::Result<()
 
     let writer_task = tokio::spawn(async move {
         while let Some(frame) = queue.recv().await {
-            if helios_ipc::write_frame(&mut writer, &frame).await.is_err() {
+            if !matches!(
+                tokio::time::timeout(Duration::from_secs(5), helios_ipc::write_frame(&mut writer, &frame)).await,
+                Ok(Ok(()))
+            ) {
                 break;
             }
         }
@@ -422,9 +427,10 @@ async fn serve(pipe: NamedPipeServer, shared: Arc<Shared>) -> std::io::Result<()
                         _ = cancelled => Response::error(id, ErrorCode::Cancelled, "cancelled"),
                     };
                     in_flight.lock().unwrap().remove(&id);
-                    drop(permit);
-                    // Backpressure: wait for room rather than dropping a response.
+                    // Hold the permit until the response is queued, bounding pending tasks
+                    // even when a client stops reading.
                     let _ = outgoing.send(Frame::Response(response)).await;
+                    drop(permit);
                 });
             }
             Frame::Cancel { id } => {

@@ -920,8 +920,19 @@ fn restore_record(record: &Record, path: &Path, log: &dyn Fn(&str), limits: Rest
                 wrote = Some(target);
             }
             let observed = observe(0, 0);
-            if recovered && plan::check_restored(&observed, wrote.flatten()).is_ok() {
-                let _ = std::fs::remove_file(path);
+            // Confirm all current Explorer bars, not only the primary.
+            let current_bars = tray_windows();
+            let all_visible =
+                !current_bars.is_empty() && current_bars.iter().all(|&bar| unsafe { IsWindowVisible(bar).as_bool() });
+            if recovered && all_visible && plan::check_restored(&observed, wrote.flatten()).is_ok() {
+                match std::fs::remove_file(path) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        log(&format!("Windows restored, but the recovery record could not be removed: {error}"));
+                        return false;
+                    }
+                }
                 log(&format!("restored and verified in {} ms", started.elapsed().as_millis()));
                 return true;
             }
@@ -1596,7 +1607,8 @@ fn create_window(title: PCWSTR) -> Option<HWND> {
 
 /// Explorer's primary taskbar first, then the secondary ones.
 fn tray_windows() -> Vec<HWND> {
-    let mut bars = Vec::new();
+    let mut primary = None;
+    let mut secondaries = Vec::new();
     // SAFETY: window lookups by class name.
     unsafe {
         // Helios Desktop's tray window has the same class while it collects the apps' icons; it is not Explorer's.
@@ -1607,25 +1619,25 @@ fn tray_windows() -> Vec<HWND> {
                 break;
             }
             if GetPropW(next, w!("HeliosTrayHost")).is_invalid() {
-                bars.push(next);
+                primary = Some(next);
                 break;
             }
             after = Some(next);
         }
         let mut after: Option<HWND> = None;
         while let Ok(next) = FindWindowExW(None, after, w!("Shell_SecondaryTrayWnd"), PCWSTR::null()) {
-            if next.is_invalid() || bars.contains(&next) {
+            if next.is_invalid() || secondaries.contains(&next) {
                 break;
             }
-            bars.push(next);
+            secondaries.push(next);
             after = Some(next);
         }
     }
-    bars.retain(|&bar| {
-        // SAFETY: validity check.
-        unsafe { IsWindow(Some(bar)).as_bool() }
-    });
-    bars
+    // Never promote a secondary to primary, even if Explorer removed the
+    // primary while enumerating other displays.
+    secondaries.retain(|&bar| unsafe { IsWindow(Some(bar)).as_bool() });
+    let primary = primary.filter(|&bar| unsafe { IsWindow(Some(bar)).as_bool() });
+    plan::ordered_taskbars(primary, secondaries)
 }
 
 /// Explorer's primary taskbar as its handle value and owning process id.

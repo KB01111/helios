@@ -201,3 +201,29 @@ async fn exits_when_idle_and_refuses_a_second_server() {
 
     tokio::time::timeout(Duration::from_secs(5), server).await.expect("idle exit").unwrap().unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn full_client_capacity_does_not_stop_core_and_recovers_after_disconnect() {
+    let temp = tempfile::tempdir().unwrap();
+    let shared = Shared::new(Registry::scan(None, None, temp.path(), false), false).unwrap();
+    let name = format!(r"\\.\pipe\helios-core-test-capacity-{}", std::process::id());
+    let server =
+        tokio::spawn(server::run(shared, Options { pipe_name: name.clone(), idle_exit: None, safe_mode: false }));
+
+    let mut clients = Vec::new();
+    for _ in 0..4 {
+        let mut client = Client::connect(&name).await;
+        assert_eq!(client.ok(hello()).await["protocol"], PROTOCOL_VERSION);
+        clients.push(client);
+    }
+    assert!(!server.is_finished(), "all four connections must be served");
+    for client in &mut clients {
+        assert!(client.ok(Call::Health).await.is_object());
+    }
+    drop(clients.pop());
+    let mut replacement = Client::connect(&name).await;
+    assert_eq!(replacement.ok(hello()).await["protocol"], PROTOCOL_VERSION);
+    drop(clients);
+    replacement.ok(Call::Shutdown).await;
+    tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap().unwrap();
+}

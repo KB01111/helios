@@ -1024,6 +1024,9 @@ impl Store {
                     self.finish_return_to_windows(true, cx);
                     return;
                 }
+                if !self.state.tiling {
+                    self.notice = Some("Tiling stopped.".into());
+                }
             }
             Report::WaitingForHub(waiting) => {
                 self.tiling_waiting = waiting;
@@ -1076,7 +1079,7 @@ impl Store {
         self.notice = Some(if self.state.tiling {
             format!("Tiling app windows. {}", crate::tiler_win32::SHORTCUTS_HELP)
         } else {
-            "Stopped tiling. Windows went back where they were.".into()
+            "Stopping tiling; waiting for window release.".into()
         });
         cx.emit(StoreEvent::Hub);
     }

@@ -16,6 +16,20 @@ use std::path::PathBuf;
 /// A rectangle as Windows reports it: left, top, right, bottom.
 pub type Rect = [i32; 4];
 
+/// A list whose first element is interpreted as the primary must never start
+/// with a secondary bar. During Explorer startup we wait for the primary.
+#[cfg(any(windows, test))]
+pub fn ordered_taskbars<T: Copy + PartialEq>(primary: Option<T>, secondaries: Vec<T>) -> Vec<T> {
+    let Some(primary) = primary else { return Vec::new() };
+    let mut bars = vec![primary];
+    for bar in secondaries {
+        if !bars.contains(&bar) {
+            bars.push(bar);
+        }
+    }
+    bars
+}
+
 /// `ABS_AUTOHIDE` in the taskbar state (`ABM_GETSTATE` / `ABM_SETSTATE`).
 pub const AUTOHIDE: u32 = 0x1;
 /// `ABS_AUTOHIDE | ABS_ALWAYSONTOP`: anything else in a record is damage.
@@ -545,6 +559,12 @@ pub const RECOVERED_FILE_NAME: &str = "taskbar-recovered.json";
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn secondary_only_during_explorer_restart_is_not_a_primary_taskbar() {
+        assert!(super::ordered_taskbars::<u32>(None, vec![2, 3]).is_empty());
+        assert_eq!(super::ordered_taskbars(Some(1), vec![2, 1, 3]), vec![1, 2, 3]);
+    }
+
     use super::*;
 
     #[test]
