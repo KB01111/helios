@@ -24,10 +24,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::store::{Store, StoreEvent};
 use crate::switcher_keys::{self, Gate, Gesture, Hook};
+use crate::switcher_layout::{REVEAL_DELAY, SLOT, should_animate_exit};
 use crate::views::switcher::{Entry, SwitcherView};
 use crate::win32::{self, TaskWindow};
 
-const QUICK_TAP: Duration = Duration::from_millis(60);
 const WATCH_INTERVAL: Duration = Duration::from_millis(65);
 type WindowId = (isize, u32);
 static FOREGROUND: Mutex<VecDeque<WindowId>> = Mutex::new(VecDeque::new());
@@ -84,7 +84,6 @@ struct Session {
     observed_origin: isize,
     windows: Vec<TaskWindow>,
     selected: usize,
-    opening: Instant,
     displayed: bool,
     backward: bool,
 }
@@ -97,16 +96,7 @@ impl Session {
         let recent = FOREGROUND.lock().ok();
         order(&mut windows, recent.as_deref().unwrap_or(&VecDeque::new()));
         let selected = if backward { windows.len() - 1 } else { usize::from(windows[0].focused) };
-        Some(Self {
-            id,
-            origin,
-            observed_origin: origin,
-            windows,
-            selected,
-            opening: Instant::now(),
-            displayed: false,
-            backward,
-        })
+        Some(Self { id, origin, observed_origin: origin, windows, selected, displayed: false, backward })
     }
 
     fn step(&mut self, backward: bool) {
@@ -313,9 +303,9 @@ impl Switcher {
             return;
         }
         if let Gesture::Start { origin: observed_origin, backward } = event {
-            if self.session.is_some() {
-                self.hide(cx);
-            }
+            // The previous gesture may have ended while its cancel fade is still
+            // visible. A new gesture must start with an empty, hidden popup.
+            self.hide(cx);
             let handoff = self.handoff.take();
             // SAFETY: reads the current foreground and its top-level owner without changing either.
             let foreground = unsafe { GetForegroundWindow() };
@@ -339,9 +329,11 @@ impl Switcher {
             self.session = Some(session);
             if self.gate.active.load(SeqCst) == id {
                 switcher_keys::suppress_alt_menu();
-                self.draw(cx);
+                // A quick tap commits without ever presenting a dimmed overlay.
+                // Holding Alt or stepping again reveals the picker; commit is
+                // still immediate and independent of this visual delay.
                 cx.spawn(async move |cx| {
-                    cx.background_executor().timer(WATCH_INTERVAL).await;
+                    cx.background_executor().timer(REVEAL_DELAY).await;
                     while cx.update(|cx| cx.update_global::<Switcher, _>(|switcher, cx| switcher.watch(id, cx))) {
                         cx.background_executor().timer(WATCH_INTERVAL).await;
                     }
@@ -377,7 +369,8 @@ impl Switcher {
             }
             Gesture::Commit => {
                 let origin = hwnd(session.origin);
-                if let Some(target) = session.windows.get(session.selected).filter(|target| target.switchable())
+                let activated = if let Some(target) =
+                    session.windows.get(session.selected).filter(|target| target.switchable())
                     && activate(target, origin)
                 {
                     self.handoff = Some(FocusHandoff {
@@ -386,11 +379,46 @@ impl Switcher {
                         source: session.origin,
                         destination: target.hwnd,
                     });
-                }
+                    true
+                } else {
+                    false
+                };
+                // Do not dim the selected app while handing focus over, including
+                // on a refusal. Never silently activate a different target.
                 self.finish(true, cx);
+                if !activated {
+                    self.report_activation_failure(cx);
+                } else if let Some(handoff) = self.handoff.filter(|h| h.source != h.destination) {
+                    // SetForegroundWindow is asynchronous across threads. Do
+                    // not report a successful request as observed activation.
+                    // This is observation only, never a delayed focus steal.
+                    cx.spawn(async move |cx| {
+                        cx.background_executor().timer(Duration::from_millis(120)).await;
+                        cx.update(|cx| {
+                            cx.update_global::<Switcher, _>(|picker, cx| {
+                                if picker.gate.latest.load(SeqCst) == handoff.id
+                                    && picker.gate.enabled.load(SeqCst)
+                                    && picker.session.is_none()
+                                    && valid_origin(handoff.source)
+                                {
+                                    picker.report_activation_failure(cx);
+                                }
+                            })
+                        });
+                    })
+                    .detach();
+                }
             }
             Gesture::Cancel => self.finish(false, cx),
         }
+    }
+
+    fn report_activation_failure(&self, cx: &mut App) {
+        eprintln!("helios-gpui-shell: Windows did not activate the selected switcher window");
+        self.store.update(cx, |store, cx| {
+            store.notice = Some("Windows did not activate the selected window.".into());
+            cx.emit(StoreEvent::Hub);
+        });
     }
 
     fn watch(&mut self, id: u64, cx: &mut App) -> bool {
@@ -405,7 +433,9 @@ impl Switcher {
         if !switcher_keys::down(VK_MENU) {
             // The hook may have queued a commit since the first active check.
             if self.gate.active.load(SeqCst) == id {
-                self.hide(cx);
+                // A missed key-up is equivalent to releasing Alt. Consume the
+                // current session exactly once; a later queued commit is ignored.
+                self.handle(id, Gesture::Commit, cx);
             }
             return false;
         }
@@ -427,7 +457,7 @@ impl Switcher {
             return;
         };
         let width = ((work.right - work.left) as f32 / scale).max(132.);
-        let capacity = ((width - 20.) / 112.).floor() as usize;
+        let capacity = ((width - 20.) / SLOT).floor() as usize;
         let visible = capacity.clamp(1, 8).min(session.windows.len());
         if visible == 0 {
             self.hide(cx);
@@ -503,10 +533,8 @@ impl Switcher {
     fn finish(&mut self, commit: bool, cx: &mut App) {
         let Some(session) = self.session.take() else { return };
         self.gate.abandon(session.id);
-        if session.displayed
-            && session.opening.elapsed() >= QUICK_TAP
-            && win32::animations_enabled()
-            && self.popup.update(cx, |view, _, cx| view.dismiss(session.selected, commit, cx)).is_ok()
+        if should_animate_exit(commit, session.displayed, win32::animations_enabled())
+            && self.popup.update(cx, |view, _, cx| view.dismiss(session.selected, cx)).is_ok()
         {
             pass_through(hwnd(self.gate.picker), true);
             // A minimized or occluded popup may stop receiving frames during handoff.
