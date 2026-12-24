@@ -1188,7 +1188,7 @@ mod tests {
         }
         // Same origin, different path is a different history destination.
         let other_path = AiConfig { base_url: Some(format!("{endpoint}/other")), ..default };
-        assert_ne!(context_scope(&other_path).as_deref(), Some(expected.as_str()));
+        assert_ne!(context_scope(&other_path).unwrap(), expected);
     }
 
     #[tokio::test]
