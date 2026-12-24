@@ -1642,7 +1642,7 @@ fn tray_windows() -> Vec<HWND> {
     // primary while enumerating other displays.
     secondaries.retain(|&bar| unsafe { IsWindow(Some(bar)).as_bool() });
     let primary = primary.filter(|&bar| unsafe { IsWindow(Some(bar)).as_bool() });
-    plan::ordered_taskbars(primary, secondaries)
+    plan::ordered_taskbars(primary, secondaries, |bar| bar.0 as usize)
 }
 
 /// Explorer's primary taskbar as its handle value and owning process id.

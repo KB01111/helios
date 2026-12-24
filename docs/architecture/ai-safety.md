@@ -20,10 +20,10 @@ a Job Object controls lifetime, not access to files, credentials, or networks.
 Only configure trusted MCP executables. This change is not a full sandbox,
 project-root access control, or content-level data loss prevention system.
 
-
 Approval cards show complete, bounded canonical arguments, the selected model
-endpoint, and the declared mutation/destruction risk. Calls which cannot be
-displayed within the approval budget fail closed. Previously saved messages
-remain readable, but model context reuses only the consecutive turns bound to
-the same model and effective endpoint. Local instant commands and legacy
-unbound messages are not sent as history.
+and endpoint origin, and the declared mutation/destruction risk. Calls which
+cannot be displayed within the approval budget fail closed. Previously saved
+messages remain readable, but model context reuses only the consecutive turns
+bound to the same model and full effective endpoint (excluding trailing
+slashes). Local instant commands and legacy unbound messages are not sent as
+history.

@@ -672,8 +672,8 @@ impl AgentRuntime {
                         canonical
                     ),
                 };
-                if serde_json::to_vec(&approval)?.len() > helios_ipc::MAX_FRAME_BYTES - 512
-                    || canonical.len() > MAX_APPROVAL_PREVIEW_BYTES
+                if canonical.len() > MAX_APPROVAL_PREVIEW_BYTES
+                    || serde_json::to_vec(&approval)?.len() > helios_ipc::MAX_FRAME_BYTES - 512
                 {
                     let reason = "Approval is too large to display safely; narrow the tool arguments and retry.";
                     self.approvals.lock().await.revoke_run(run_id);
@@ -1174,6 +1174,21 @@ mod tests {
             let cfg = AiConfig { base_url: Some(url.into()), ..AiConfig::default() };
             assert!(model_destination(&cfg, config::ProviderKind::OpenAi).contains("https://api.openai.com"));
         }
+    }
+
+    #[test]
+    fn context_scope_normalizes_blank_urls_and_trailing_slashes() {
+        let default = AiConfig::default();
+        let expected = context_scope(&default).unwrap();
+        let endpoint = default.parsed_provider_model().unwrap().provider.default_base_url().unwrap();
+        let trailing = format!("{endpoint}///");
+        for url in ["", "  ", endpoint, trailing.as_str()] {
+            let cfg = AiConfig { base_url: Some(url.into()), ..default.clone() };
+            assert_eq!(context_scope(&cfg).as_deref(), Some(expected.as_str()));
+        }
+        // Same origin, different path is a different history destination.
+        let other_path = AiConfig { base_url: Some(format!("{endpoint}/other")), ..default };
+        assert_ne!(context_scope(&other_path).as_deref(), Some(expected.as_str()));
     }
 
     #[tokio::test]

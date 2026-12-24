@@ -210,6 +210,8 @@ async fn full_client_capacity_does_not_stop_core_and_recovers_after_disconnect()
     let server =
         tokio::spawn(server::run(shared, Options { pipe_name: name.clone(), idle_exit: None, safe_mode: false }));
 
+    // Keep these stage diagnostics: libtest captures them on successful runs,
+    // while a Windows CI failure needs to identify the exact stage that failed.
     let mut clients = Vec::new();
     for index in 0..4 {
         eprintln!("capacity: connecting and handshaking client {index}");
@@ -228,10 +230,28 @@ async fn full_client_capacity_does_not_stop_core_and_recovers_after_disconnect()
     let mut replacement = Client::connect(&name).await;
     let hello_id = replacement.send(hello()).await;
     assert!(!server.is_finished(), "listener must remain live at capacity");
-    drop(clients.pop());
-    eprintln!("capacity: freed slot, awaiting pending hello");
-    match replacement.receive().await {
-        Frame::Response(response) => assert_eq!(response.id, hello_id),
+    let response = {
+        // A timed-out framed read may have consumed part of a frame. Keep
+        // polling the same future after releasing a slot instead of starting
+        // a new read and losing those bytes.
+        let pending_hello = replacement.receive();
+        tokio::pin!(pending_hello);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), pending_hello.as_mut()).await.is_err(),
+            "fifth hello must remain unanswered while all four clients are connected"
+        );
+        drop(clients.pop());
+        eprintln!("capacity: freed slot, awaiting pending hello");
+        pending_hello.await
+    };
+    match response {
+        Frame::Response(response) => {
+            assert_eq!(response.id, hello_id);
+            match response.outcome {
+                Outcome::Ok(value) => assert_eq!(value["protocol"], PROTOCOL_VERSION),
+                Outcome::Error(error) => panic!("pending hello failed: {:?}: {}", error.code, error.message),
+            }
+        }
         other => panic!("expected hello response, got {other:?}"),
     }
     assert!(replacement.ok(Call::Health).await.is_object());
