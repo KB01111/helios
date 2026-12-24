@@ -13,6 +13,9 @@ use helios_ipc::shell::{RunningApp, ShellMessage, ShellMode};
 use smallvec::smallvec;
 use windows::Win32::Foundation::HWND;
 
+const STOPPING_TILING: &str = "Stopping tiling; waiting for window release.";
+const TILING_STOP_UNCONFIRMED: &str = "Helios could not confirm tiling stopped.";
+
 /// Guard exit codes that leave no journal behind: restored (0), the user changed the setting (9) or recovery ran (12).
 /// Any other exit may have left its journal for cleanup.
 const NO_JOURNAL_EXIT_CODES: [i32; 3] = [0, 9, 12];
@@ -180,7 +183,9 @@ pub struct Store {
     /// The hub's tiler holds the session; this one starts when the hub lets go.
     pub tiling_waiting: bool,
     /// Return to Windows is waiting for the tiler to confirm it stopped before it reports success.
-    leaving_windows: bool,
+    leaving_windows: Option<u64>,
+    /// Identifies the latest tiling stop request.
+    tiling_stop_generation: u64,
     /// Counts the tiling states sent to hubs (`ShellMessage::Tiling::revision`).
     tiling_revision: u64,
     pub apps: Vec<AppEntry>,
@@ -448,14 +453,21 @@ impl Store {
         if state.tiling
             && let Some(tiler) = &tiler
         {
-            tiler.send(crate::tiler_win32::Request::Enable(true));
+            tiler.send(crate::tiler_win32::Request::Enable);
         }
         cx.spawn(async move |this, cx| {
             while let Some(report) = tiling_events.next().await {
                 if this.update(cx, |store, cx| store.tiling_report(report, cx)).is_err() {
-                    break;
+                    return;
                 }
             }
+            // The worker can exit after accepting a stop but before processing it.
+            let _ = this.update(cx, |store, cx| {
+                if store.notice.as_deref() == Some(STOPPING_TILING) {
+                    store.notice = Some(TILING_STOP_UNCONFIRMED.into());
+                    cx.emit(StoreEvent::Hub);
+                }
+            });
         })
         .detach();
 
@@ -463,7 +475,8 @@ impl Store {
             tiler,
             tiling: crate::tiler::Status::default(),
             tiling_waiting: false,
-            leaving_windows: false,
+            leaving_windows: None,
+            tiling_stop_generation: 0,
             tiling_revision: 0,
             projects: Vec::new(),
             workspaces: Vec::new(),
@@ -1019,12 +1032,15 @@ impl Store {
                 self.send(message);
             }
             Report::Notice(text) => self.notice = Some(text),
-            Report::Stopped => {
-                if self.leaving_windows {
+            Report::Stopped(generation) => {
+                if generation != self.tiling_stop_generation {
+                    return;
+                }
+                if self.leaving_windows == Some(generation) {
                     self.finish_return_to_windows(true, cx);
                     return;
                 }
-                if !self.state.tiling {
+                if !self.state.tiling && self.notice.as_deref() == Some(STOPPING_TILING) {
                     self.notice = Some("Tiling stopped.".into());
                 }
             }
@@ -1062,24 +1078,33 @@ impl Store {
         }
     }
 
+    fn next_tiling_stop(&mut self) -> u64 {
+        self.tiling_stop_generation = self.tiling_stop_generation.wrapping_add(1);
+        self.tiling_stop_generation
+    }
+
     /// Turns Helios Desktop's tiling on or off. Off hands every window back where it was, unless it moved since.
     pub fn toggle_tiling(&mut self, cx: &mut Context<Self>) {
         self.state.tiling = !self.state.tiling;
         self.save();
-        let Some(tiler) = &self.tiler else {
-            self.notice = Some("Window tiling is not available in this session.".into());
-            cx.emit(StoreEvent::Hub);
-            return;
-        };
-        tiler.send(crate::tiler_win32::Request::Enable(self.state.tiling));
-        if !self.state.tiling {
+        use crate::tiler_win32::Request;
+        let request = if self.state.tiling {
+            Request::Enable
+        } else {
             self.tiling = crate::tiler::Status::default();
             self.tiling_waiting = false;
-        }
-        self.notice = Some(if self.state.tiling {
-            format!("Tiling app windows. {}", crate::tiler_win32::SHORTCUTS_HELP)
-        } else {
-            "Stopping tiling; waiting for window release.".into()
+            Request::Stop(self.next_tiling_stop())
+        };
+        self.notice = Some(match &self.tiler {
+            Some(tiler) if tiler.try_send(request).is_ok() => {
+                if self.state.tiling {
+                    format!("Tiling app windows. {}", crate::tiler_win32::SHORTCUTS_HELP)
+                } else {
+                    STOPPING_TILING.into()
+                }
+            }
+            Some(_) if !self.state.tiling => TILING_STOP_UNCONFIRMED.into(),
+            _ => "Window tiling is not available in this session.".into(),
         });
         cx.emit(StoreEvent::Hub);
     }
@@ -1126,7 +1151,7 @@ impl Store {
         let roles = workspace.then(|| self.code_roles());
         let tiler = self.tiler.as_ref().expect("checked above");
         if enable {
-            tiler.send(crate::tiler_win32::Request::Enable(true));
+            tiler.send(crate::tiler_win32::Request::Enable);
         }
         if let Some(roles) = roles {
             tiler.send(crate::tiler_win32::Request::Roles(roles));
@@ -1244,18 +1269,22 @@ impl Store {
             self.recover_abandoned();
         }
         self.clear_summoner();
+        let generation = self.next_tiling_stop();
         let Some(tiler) = &self.tiler else {
             self.finish_return_to_windows(true, cx);
             return;
         };
-        self.leaving_windows = true;
         tiler.send(crate::tiler_win32::Request::ReleaseWindows);
-        tiler.send(crate::tiler_win32::Request::Enable(false));
+        if tiler.try_send(crate::tiler_win32::Request::Stop(generation)).is_err() {
+            self.finish_return_to_windows(false, cx);
+            return;
+        }
+        self.leaving_windows = Some(generation);
         // The tiler normally answers within its restore settle time. If it never does, leaving must still work.
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
             let _ = this.update(cx, |store, cx| {
-                if store.leaving_windows {
+                if store.leaving_windows == Some(generation) {
                     store.finish_return_to_windows(false, cx);
                 }
             });
@@ -1265,7 +1294,7 @@ impl Store {
 
     /// The tail of Return to Windows. `stopped` is false when the tiler never confirmed (the notice says so).
     fn finish_return_to_windows(&mut self, stopped: bool, cx: &mut Context<Self>) {
-        self.leaving_windows = false;
+        self.leaving_windows = None;
         self.tiling = crate::tiler::Status::default();
         self.tiling_waiting = false;
         let message = self.tiling_message();

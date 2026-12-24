@@ -662,6 +662,13 @@ impl AgentRuntime {
                     Ok(decision) => decision,
                     Err(error) => {
                         self.approvals.lock().await.revoke_run(run_id);
+                        self.emit(AiEvent::StepFinished {
+                            run_id: run_id.to_owned(),
+                            step_id,
+                            ok: false,
+                            summary: first_line_preview(&error.to_string(), 140),
+                            duration_ms: started.elapsed().as_millis() as u64,
+                        });
                         return Err(error);
                     }
                 };
@@ -1013,6 +1020,39 @@ mod tests {
         let err = wait_for_approval(&CancelSignal::new(), rx, Duration::from_millis(10)).await.unwrap_err();
         assert!(err.to_string().contains("expired"));
         assert!(tx.send(ApprovalDecision::AllowOnce).is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn expired_approval_finishes_the_step_and_revokes_the_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let runtime = Arc::new(AgentRuntime::new(dir.path().to_path_buf(), tx).unwrap());
+        let tc = ToolCallRequest {
+            id: "read".into(),
+            name: "fs_read_text_file".into(),
+            arguments: json!({"path": dir.path().join("example.txt")}),
+        };
+        let rt = runtime.clone();
+        let task = tokio::spawn(async move {
+            rt.execute_tool_call("run_expiry", &tc, &CancelSignal::new(), "test provider").await
+        });
+
+        let Some(AiEvent::StepStarted { step_id, .. }) = rx.recv().await else {
+            panic!("expected a started step");
+        };
+        let Some(AiEvent::ApprovalRequired { approval_id, .. }) = rx.recv().await else {
+            panic!("expected an approval prompt");
+        };
+        let error = task.await.unwrap().unwrap_err().to_string();
+        assert!(error.contains("expired"), "{error}");
+        let AiEvent::StepFinished { run_id, step_id: finished_id, ok, summary, .. } = rx.try_recv().unwrap() else {
+            panic!("expected a finished step");
+        };
+        assert_eq!(run_id, "run_expiry");
+        assert_eq!(finished_id, step_id);
+        assert!(!ok);
+        assert_eq!(summary, error);
+        assert!(runtime.resolve_approval(&approval_id, ApprovalDecision::AllowOnce).await.is_err());
     }
 
     #[tokio::test]

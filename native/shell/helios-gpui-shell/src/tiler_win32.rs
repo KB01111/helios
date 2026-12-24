@@ -90,7 +90,8 @@ pub enum Request {
     AdoptPreview(Option<String>),
     GuardDraining(bool),
     RemoveWorkspaces(Vec<String>),
-    Enable(bool),
+    Enable,
+    Stop(u64),
     Gaps(String),
     Roles(Vec<(Role, Option<String>)>),
     Command(Command),
@@ -114,7 +115,7 @@ pub enum Report {
     Requested(Command),
     /// A request to stop tiling was handled: the windows are back, the hooks and shortcuts are gone, and the session
     /// mutex is released. Sent whether or not this session was tiling, so a caller can wait for it.
-    Stopped,
+    Stopped(u64),
 }
 
 pub fn movable_window(window: WindowId, pid: u32) -> bool {
@@ -136,19 +137,19 @@ impl TilerThread {
     }
 
     pub fn send(&self, request: Request) {
-        if self.requests.send(request).is_ok() {
-            // SAFETY: a thread message to our own thread; failure only means it has exited.
-            unsafe {
-                let _ = PostThreadMessageW(self.thread_id, WAKE, WPARAM(0), LPARAM(0));
-            }
-        }
+        let _ = self.try_send(request);
+    }
+
+    pub fn try_send(&self, request: Request) -> io::Result<()> {
+        self.requests.send(request).map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
+        // SAFETY: a thread message to our own thread, after its message queue was created.
+        unsafe { PostThreadMessageW(self.thread_id, WAKE, WPARAM(0), LPARAM(0)) }.map_err(io::Error::other)
     }
 }
 
 impl Drop for TilerThread {
     fn drop(&mut self) {
-        self.send(Request::Enable(false));
-        // SAFETY: as above.
+        // SAFETY: asks our own thread to exit through its cleanup path.
         unsafe {
             let _ = PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0));
         }
@@ -617,7 +618,7 @@ struct Session {
     retired: Vec<Tiler>,
     parked: HashMap<WindowId, Option<String>>,
     failed_parks: HashMap<WindowId, (u32, Option<String>)>,
-    stop_pending: bool,
+    stop_pending: Option<u64>,
     destination: Option<String>,
     restoring: HashMap<WindowId, u32>,
     retry: Option<(Instant, u8)>,
@@ -696,15 +697,14 @@ impl Session {
     fn begin_restore(&mut self) {
         self.restore_windows();
         self.retry = (!self.restoring.is_empty()).then(|| (Instant::now() + VERIFY_AFTER, 12));
-        if self.stop_pending && self.restoring.is_empty() {
-            self.acknowledge_stop();
-        }
+        self.acknowledge_stop();
     }
 
     fn acknowledge_stop(&mut self) {
-        self.stop_pending = !self.restoring.is_empty();
-        if !self.stop_pending {
-            self.report(Report::Stopped);
+        if self.restoring.is_empty()
+            && let Some(generation) = self.stop_pending.take()
+        {
+            self.report(Report::Stopped(generation));
         }
     }
 
@@ -1068,7 +1068,7 @@ impl Session {
     }
 }
 
-/// Starts the tiling thread, off until `Request::Enable(true)`.
+/// Starts the tiling thread, off until `Request::Enable`.
 pub fn start(
     data_dir: PathBuf,
     gaps: String,
@@ -1113,7 +1113,7 @@ fn run(
     let mut session = Session {
         parked: HashMap::new(),
         failed_parks: HashMap::new(),
-        stop_pending: false,
+        stop_pending: None,
         layouts: HashMap::new(),
         retired: Vec::new(),
         destination: workspace.clone(),
@@ -1392,44 +1392,43 @@ fn run(
                             session.tiler.resume_workspace(&mut session.desk, &current_gaps);
                         }
                     }
-                    Request::Enable(on) if on != wanted => {
-                        wanted = on;
-                        if on {
-                            session.stop_pending = false;
-                            if pending_switch.is_some() {
-                                continue; // Acquire once in the wait loop and switch before enabling.
+                    Request::Enable if !wanted => {
+                        wanted = true;
+                        session.stop_pending = None;
+                        if pending_switch.is_some() {
+                            continue; // Acquire once in the wait loop and switch before enabling.
+                        }
+                        match windows::Win32::System::Threading::WaitForSingleObject(mutex, 0) {
+                            r if r == WAIT_OBJECT_0 || r == WAIT_ABANDONED_0 => {
+                                owned = true;
+                                session.start();
                             }
-                            match windows::Win32::System::Threading::WaitForSingleObject(mutex, 0) {
-                                r if r == WAIT_OBJECT_0 || r == WAIT_ABANDONED_0 => {
-                                    owned = true;
-                                    session.start();
-                                }
-                                _ => {
-                                    session.report(Report::WaitingForHub(true));
-                                    waiting_reported = true;
-                                }
+                            _ => {
+                                session.report(Report::WaitingForHub(true));
+                                waiting_reported = true;
                             }
-                        } else {
-                            if owned {
-                                session.stop();
-                                let _ = ReleaseMutex(mutex);
-                                owned = false;
-                            }
-                            if waiting_reported {
-                                session.report(Report::WaitingForHub(false));
-                                waiting_reported = false;
-                            }
-                            session.acknowledge_stop();
                         }
                     }
-                    // Already off: still acknowledged, so "stop tiling" can be waited for.
-                    Request::Enable(false) => {
-                        if !session.restoring.is_empty() && session.retry.is_none() {
+                    Request::Enable => {}
+                    Request::Stop(generation) => {
+                        wanted = false;
+                        // Replace any earlier stop still waiting for parked windows.
+                        session.stop_pending = None;
+                        if owned {
+                            session.stop();
+                            let _ = ReleaseMutex(mutex);
+                            owned = false;
+                        } else if !session.restoring.is_empty() && session.retry.is_none() {
                             session.begin_restore();
                         }
+                        if waiting_reported {
+                            session.report(Report::WaitingForHub(false));
+                            waiting_reported = false;
+                        }
+                        // Even when already off, the caller needs an acknowledgement.
+                        session.stop_pending = Some(generation);
                         session.acknowledge_stop();
                     }
-                    Request::Enable(true) => {}
                     Request::Gaps(gaps) => {
                         current_gaps = gaps;
                         session.tiler.set_gaps(&current_gaps, &mut session.desk)
@@ -1462,7 +1461,7 @@ fn run(
                 }
                 session.retry =
                     (left > 1 && !session.restoring.is_empty()).then(|| (Instant::now() + VERIFY_AFTER, left - 1));
-                if session.stop_pending {
+                if session.stop_pending.is_some() {
                     if session.restoring.is_empty() {
                         session.acknowledge_stop();
                     } else if session.retry.is_none() {

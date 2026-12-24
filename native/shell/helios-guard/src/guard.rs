@@ -1157,26 +1157,26 @@ fn restore_legacy_pixelperch(marker: &Path, log: &dyn Fn(&str)) -> bool {
     restore_record(&record, marker, log, RestoreLimits::normal())
 }
 
-/// Shows every Explorer taskbar and waits (up to 2 s) until Windows reports them visible. False when there is no
-/// taskbar to show (Explorer is not running) or they did not appear.
+/// Waits for Explorer's primary taskbar, then shows and verifies the current taskbars within the same 2 s budget.
 fn show_taskbars() -> bool {
-    let bars = tray_windows();
-    if bars.is_empty() {
-        return false;
-    }
-    for &bar in &bars {
-        // SAFETY: shows Explorer's own bars again without taking focus.
-        unsafe {
-            let _ = ShowWindowAsync(bar, SW_SHOWNOACTIVATE);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut shown = Vec::new();
+    while Instant::now() < deadline {
+        let bars = tray_windows();
+        if bars != shown {
+            for &bar in &bars {
+                // SAFETY: shows Explorer's own bars again without taking focus.
+                unsafe {
+                    let _ = ShowWindowAsync(bar, SW_SHOWNOACTIVATE);
+                }
+            }
+            shown = bars;
         }
-    }
-    let started = Instant::now();
-    while started.elapsed() < Duration::from_millis(2_000) {
-        // SAFETY: read-only visibility checks.
-        if bars.iter().all(|&bar| unsafe { IsWindowVisible(bar) }.as_bool()) {
+        // SAFETY: read-only visibility checks on the windows just enumerated.
+        if !shown.is_empty() && shown.iter().all(|&bar| unsafe { IsWindowVisible(bar) }.as_bool()) {
             return true;
         }
-        pump_for(Duration::from_millis(25));
+        pump_for(Duration::from_millis(25).min(deadline.saturating_duration_since(Instant::now())));
     }
     false
 }
