@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::ffi::c_void;
-use std::sync::atomic::Ordering::SeqCst;
+use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -31,8 +31,10 @@ use crate::win32::{self, TaskWindow};
 const WATCH_INTERVAL: Duration = Duration::from_millis(65);
 type WindowId = (isize, u32);
 static FOREGROUND: Mutex<VecDeque<WindowId>> = Mutex::new(VecDeque::new());
+static FOREGROUND_EPOCH: AtomicU64 = AtomicU64::new(0);
 
 pub fn record_foreground(hwnd: HWND) {
+    FOREGROUND_EPOCH.fetch_add(1, SeqCst);
     let mut pid = 0;
     // SAFETY: HWND queries only, including for a window that has since closed.
     let owner = unsafe { GetAncestor(hwnd, GA_ROOTOWNER) };
@@ -369,6 +371,7 @@ impl Switcher {
             }
             Gesture::Commit => {
                 let origin = hwnd(session.origin);
+                let foreground_epoch = FOREGROUND_EPOCH.load(SeqCst);
                 let activated = if let Some(target) =
                     session.windows.get(session.selected).filter(|target| target.switchable())
                     && activate(target, origin)
@@ -399,6 +402,10 @@ impl Switcher {
                                 if picker.gate.latest.load(SeqCst) == handoff.id
                                     && picker.gate.enabled.load(SeqCst)
                                     && picker.session.is_none()
+                                    // An intervening foreground event may be a
+                                    // successful switch or later user choice.
+                                    && FOREGROUND_EPOCH.load(SeqCst) == foreground_epoch
+                                    && picker.handoff.is_some_and(|h| h.id == handoff.id)
                                     && valid_origin(handoff.source)
                                 {
                                     picker.report_activation_failure(cx);
@@ -433,18 +440,24 @@ impl Switcher {
         if !switcher_keys::down(VK_MENU) {
             // The hook may have queued a commit since the first active check.
             if self.gate.active.load(SeqCst) == id {
-                // A missed key-up is equivalent to releasing Alt. Consume the
-                // current session exactly once; a later queued commit is ignored.
-                self.handle(id, Gesture::Commit, cx);
+                if self._hook.queue_missed_release(id) {
+                    // Let the hook thread append Commit behind queued Steps;
+                    // a physical release or new gesture invalidates this id.
+                    return true;
+                }
+                // Failed to reach the hook: cancel safely, never guess a target.
+                self.hide(cx);
             }
             return false;
         }
         let (changed, _) = session.prune(false);
+        let details_changed =
+            session.windows.get_mut(session.selected).is_some_and(TaskWindow::refresh_switcher_details);
         if !session.windows.iter().any(|window| !window.focused) {
             self.hide(cx);
             return false;
         }
-        if !session.displayed || changed {
+        if !session.displayed || changed || details_changed {
             self.draw(cx);
         }
         self.session.is_some()
@@ -452,6 +465,9 @@ impl Switcher {
 
     fn draw(&mut self, cx: &mut App) {
         let Some(session) = &mut self.session else { return };
+        if let Some(selected) = session.windows.get_mut(session.selected) {
+            selected.refresh_switcher_details();
+        }
         let Some((scale, work)) = monitor(hwnd(session.origin)) else {
             self.fail_to_open(cx);
             return;

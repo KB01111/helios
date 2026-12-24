@@ -176,9 +176,16 @@ thread_local! {
     static KEYBOARD: RefCell<Option<Keyboard>> = const { RefCell::new(None) };
 }
 
+const WM_MISSED_ALT_RELEASE: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 41;
+
 pub struct Hook(u32);
 
 impl Hook {
+    pub fn queue_missed_release(&self, id: u64) -> bool {
+        // SAFETY: integer-only private message to the hook thread's queue.
+        unsafe { PostThreadMessageW(self.0, WM_MISSED_ALT_RELEASE, WPARAM(id as usize), LPARAM(0)).is_ok() }
+    }
+
     pub fn start(gate: Arc<Gate>, events: UnboundedSender<(u64, Gesture)>) -> io::Result<Self> {
         let (ready, result) = std::sync::mpsc::sync_channel::<io::Result<u32>>(1);
         std::thread::Builder::new().name("helios-desktop-alt-tab".into()).spawn(move || {
@@ -196,7 +203,26 @@ impl Hook {
                 };
                 KEYBOARD.set(Some(Keyboard { gate, events, consumed: HashSet::new() }));
                 if ready.send(Ok(GetCurrentThreadId())).is_ok() {
-                    while GetMessageW(&mut message, None, 0, 0).0 > 0 {}
+                    while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+                        if message.message == WM_MISSED_ALT_RELEASE {
+                            let id = message.wParam.0 as u64;
+                            // Serialize the synthesis on the same thread that
+                            // queues physical steps/commits. A GPUI timer must
+                            // never overtake a pending keyboard step.
+                            KEYBOARD.with_borrow_mut(|state| {
+                                if let Some(keyboard) = state.as_mut()
+                                    && crate::switcher_layout::should_synthesize_release(
+                                        keyboard.gate.active.load(SeqCst),
+                                        id,
+                                        down(VK_MENU),
+                                    )
+                                    && keyboard.gate.owns_input()
+                                {
+                                    keyboard.send(id, Gesture::Commit, None);
+                                }
+                            });
+                        }
+                    }
                 }
                 let _ = UnhookWindowsHookEx(hook);
             }

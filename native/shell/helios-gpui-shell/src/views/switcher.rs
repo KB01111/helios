@@ -80,6 +80,14 @@ impl SwitcherView {
             *self = Self::new();
         }
         let first = self.cards.is_empty();
+        if self
+            .cards
+            .get(self.selected)
+            .zip(entries.get(selected))
+            .is_some_and(|(old, new)| old.entry.key() == new.key() && old.entry.task.minimized != new.task.minimized)
+        {
+            self.preview = None;
+        }
         self.token = token;
         self.exiting = false;
         self.selected = selected;
@@ -173,7 +181,7 @@ impl Render for SwitcherView {
         let label = t.type_scale.label;
         let accent = hsla(t.color.accent);
         let height = 100. + (label - 13.).max(0.) * 1.3;
-        let geometry = layout(f32::from(viewport.width), f32::from(viewport.height), height);
+        let geometry = layout(f32::from(viewport.width), f32::from(viewport.height), height, label + 1.);
         // Move both glass panels as a single composition, not the background
         // independently of the selection ring and icons.
         let shift = 8. * (1. - progress);
@@ -268,6 +276,7 @@ impl Render for SwitcherView {
                         .bottom(px(9.))
                         .text_center()
                         .text_size(px(label + 1.))
+                        .line_height(px(((label + 1.) * 1.3).ceil()))
                         .text_color(foreground)
                         .truncate()
                         .child(title),
