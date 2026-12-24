@@ -211,14 +211,21 @@ impl Hook {
                             // never overtake a pending keyboard step.
                             KEYBOARD.with_borrow_mut(|state| {
                                 if let Some(keyboard) = state.as_mut()
-                                    && crate::switcher_layout::should_synthesize_release(
-                                        keyboard.gate.active.load(SeqCst),
+                                    && let Some(release) = crate::switcher_layout::take_missed_release(
+                                        &keyboard.gate.active,
                                         id,
                                         down(VK_MENU),
+                                        keyboard.gate.owns_input(),
                                     )
-                                    && keyboard.gate.owns_input()
                                 {
-                                    keyboard.send(id, Gesture::Commit, None);
+                                    use crate::switcher_layout::MissedRelease;
+                                    let gesture = match release {
+                                        MissedRelease::Commit => Gesture::Commit,
+                                        MissedRelease::Cancel => Gesture::Cancel,
+                                    };
+                                    // The matching token is already consumed. The same producer
+                                    // preserves ordering with queued physical key events.
+                                    let _ = keyboard.events.unbounded_send((id, gesture));
                                 }
                             });
                         }

@@ -24,11 +24,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::store::{Store, StoreEvent};
 use crate::switcher_keys::{self, Gate, Gesture, Hook};
-use crate::switcher_layout::{REVEAL_DELAY, SLOT, should_animate_exit};
+use crate::switcher_layout::{REVEAL_DELAY, SLOT, activation_unconfirmed, should_animate_exit};
 use crate::views::switcher::{Entry, SwitcherView};
 use crate::win32::{self, TaskWindow};
 
 const WATCH_INTERVAL: Duration = Duration::from_millis(65);
+const ACTIVATION_OBSERVATION: Duration = Duration::from_millis(750);
 type WindowId = (isize, u32);
 static FOREGROUND: Mutex<VecDeque<WindowId>> = Mutex::new(VecDeque::new());
 static FOREGROUND_EPOCH: AtomicU64 = AtomicU64::new(0);
@@ -134,7 +135,8 @@ struct FocusHandoff {
     id: u64,
     observed_origin: isize,
     source: isize,
-    destination: isize,
+    source_owner: Option<WindowId>,
+    destination: WindowId,
 }
 
 impl FocusHandoff {
@@ -142,8 +144,8 @@ impl FocusHandoff {
         self.id.checked_add(1) == Some(id) && (origin == self.observed_origin || origin == self.source)
     }
 
-    fn rebase(self, id: u64, origin: isize, foreground: isize, foreground_owner: isize) -> Option<isize> {
-        (self.follows(id, origin) && foreground_owner == self.destination).then_some(foreground)
+    fn rebase(self, id: u64, origin: isize, foreground: isize, foreground_owner: Option<WindowId>) -> Option<isize> {
+        (self.follows(id, origin) && foreground_owner == Some(self.destination)).then_some(foreground)
     }
 }
 
@@ -228,7 +230,7 @@ fn install(store: &Entity<Store>, cx: &mut App) -> anyhow::Result<()> {
                                 && switcher.handoff.is_some_and(|handoff| {
                                     handoff.follows(id, origin)
                                         && valid_origin(handoff.source)
-                                        && handoff.source != handoff.destination
+                                        && handoff.source_owner != Some(handoff.destination)
                                 })
                         })
                     {
@@ -277,6 +279,16 @@ fn valid_origin(origin: isize) -> bool {
     win32::is_foreground(hwnd(origin))
 }
 
+/// A foreground modal dialog belongs to its root owner. Validate the process
+/// as well as the HWND so a recycled handle cannot confirm the handoff.
+fn root_owner_id(window: HWND) -> Option<WindowId> {
+    // SAFETY: read-only HWND and process queries; stale or invalid handles have no identity.
+    let owner = unsafe { GetAncestor(window, GA_ROOTOWNER) };
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(owner, Some(&mut pid)) };
+    (pid != 0).then_some((owner.0 as isize, pid))
+}
+
 fn hwnd(raw: isize) -> HWND {
     HWND(raw as *mut c_void)
 }
@@ -312,7 +324,7 @@ impl Switcher {
             // SAFETY: reads the current foreground and its top-level owner without changing either.
             let foreground = unsafe { GetForegroundWindow() };
             let raw = foreground.0 as isize;
-            let owner = unsafe { GetAncestor(foreground, GA_ROOTOWNER) }.0 as isize;
+            let owner = root_owner_id(foreground);
             let origin = if raw == observed_origin {
                 Some(raw)
             } else {
@@ -371,16 +383,18 @@ impl Switcher {
             }
             Gesture::Commit => {
                 let origin = hwnd(session.origin);
+                let source_owner = root_owner_id(origin);
                 let foreground_epoch = FOREGROUND_EPOCH.load(SeqCst);
                 let activated = if let Some(target) =
                     session.windows.get(session.selected).filter(|target| target.switchable())
-                    && activate(target, origin)
+                    && (source_owner == Some((target.hwnd, target.pid)) || activate(target, origin))
                 {
                     self.handoff = Some(FocusHandoff {
                         id,
                         observed_origin: session.observed_origin,
                         source: session.origin,
-                        destination: target.hwnd,
+                        source_owner,
+                        destination: (target.hwnd, target.pid),
                     });
                     true
                 } else {
@@ -390,25 +404,31 @@ impl Switcher {
                 // on a refusal. Never silently activate a different target.
                 self.finish(true, cx);
                 if !activated {
-                    self.report_activation_failure(cx);
-                } else if let Some(handoff) = self.handoff.filter(|h| h.source != h.destination) {
-                    // SetForegroundWindow is asynchronous across threads. Do
-                    // not report a successful request as observed activation.
-                    // This is observation only, never a delayed focus steal.
+                    self.report_activation_notice("Windows did not activate the selected window.", cx);
+                } else if let Some(handoff) = self.handoff.filter(|h| h.source_owner != Some(h.destination)) {
+                    // SetForegroundWindow can complete asynchronously. Allow a
+                    // busy target time to respond, and never retry activation.
                     cx.spawn(async move |cx| {
-                        cx.background_executor().timer(Duration::from_millis(120)).await;
+                        cx.background_executor().timer(ACTIVATION_OBSERVATION).await;
                         cx.update(|cx| {
                             cx.update_global::<Switcher, _>(|picker, cx| {
                                 if picker.gate.latest.load(SeqCst) == handoff.id
-                                    && picker.gate.enabled.load(SeqCst)
+                                    && picker.gate.owns_input()
                                     && picker.session.is_none()
-                                    // An intervening foreground event may be a
-                                    // successful switch or later user choice.
-                                    && FOREGROUND_EPOCH.load(SeqCst) == foreground_epoch
                                     && picker.handoff.is_some_and(|h| h.id == handoff.id)
-                                    && valid_origin(handoff.source)
+                                    && activation_unconfirmed(
+                                        handoff.source_owner,
+                                        handoff.destination,
+                                        root_owner_id(unsafe { GetForegroundWindow() }),
+                                        FOREGROUND_EPOCH.load(SeqCst) != foreground_epoch,
+                                    )
                                 {
-                                    picker.report_activation_failure(cx);
+                                    // A timeout is not proof of refusal. The app
+                                    // may finish the accepted request later.
+                                    picker.report_activation_notice(
+                                        "Windows has not confirmed the selected window yet.",
+                                        cx,
+                                    );
                                 }
                             })
                         });
@@ -420,10 +440,10 @@ impl Switcher {
         }
     }
 
-    fn report_activation_failure(&self, cx: &mut App) {
-        eprintln!("helios-gpui-shell: Windows did not activate the selected switcher window");
+    fn report_activation_notice(&self, message: &str, cx: &mut App) {
+        eprintln!("helios-gpui-shell: {message}");
         self.store.update(cx, |store, cx| {
-            store.notice = Some("Windows did not activate the selected window.".into());
+            store.notice = Some(message.into());
             cx.emit(StoreEvent::Hub);
         });
     }
@@ -672,13 +692,27 @@ mod tests {
 
     #[test]
     fn consecutive_taps_follow_only_the_previous_switchers_foreground_change() {
-        let first = FocusHandoff { id: 1, observed_origin: 100, source: 100, destination: 200 };
-        assert_eq!(first.rebase(2, 100, 201, 200), Some(201));
-        assert_eq!(first.rebase(2, 100, 300, 300), None);
-        assert_eq!(first.rebase(3, 100, 200, 200), None);
-        assert_eq!(first.rebase(2, 300, 200, 200), None);
-        let second = FocusHandoff { id: 2, observed_origin: 100, source: 201, destination: 300 };
-        assert_eq!(second.rebase(3, 100, 300, 300), Some(300));
+        let first = FocusHandoff {
+            id: 1,
+            observed_origin: 100,
+            source: 100,
+            source_owner: Some((100, 1)),
+            destination: (200, 2),
+        };
+        assert_eq!(first.rebase(2, 100, 201, Some((200, 2))), Some(201));
+        assert_eq!(first.rebase(2, 100, 300, Some((300, 3))), None);
+        assert_eq!(first.rebase(2, 100, 201, Some((200, 9))), None);
+        assert_eq!(first.rebase(2, 100, 201, None), None);
+        assert_eq!(first.rebase(3, 100, 200, Some((200, 2))), None);
+        assert_eq!(first.rebase(2, 300, 200, Some((200, 2))), None);
+        let second = FocusHandoff {
+            id: 2,
+            observed_origin: 100,
+            source: 201,
+            source_owner: Some((200, 2)),
+            destination: (300, 3),
+        };
+        assert_eq!(second.rebase(3, 100, 300, Some((300, 3))), Some(300));
     }
 
     fn task(hwnd: isize, focused: bool, minimized: bool) -> TaskWindow {

@@ -566,6 +566,18 @@ pub fn task_windows() -> Vec<TaskWindow> {
     }
 }
 
+fn update_switcher_title(title: &mut String, observed: &[u16]) -> bool {
+    // Compare the displayed lossy text without allocating; an unpaired surrogate
+    // must compare equal to the replacement character already stored.
+    let changed = !char::decode_utf16(observed.iter().copied())
+        .map(|unit| unit.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .eq(title.chars());
+    if changed {
+        *title = String::from_utf16_lossy(observed);
+    }
+    changed
+}
+
 impl TaskWindow {
     pub fn switchable(&self) -> bool {
         let hwnd = HWND(self.hwnd as *mut c_void);
@@ -578,15 +590,14 @@ impl TaskWindow {
     pub fn refresh_switcher_details(&mut self) -> bool {
         let hwnd = HWND(self.hwnd as *mut c_void);
         let mut title = [0u16; 256];
+        // SAFETY: GetCurrentProcessId has no arguments; task_slot validates this HWND and PID.
         let Some((pid, length)) = task_slot(hwnd, unsafe { GetCurrentProcessId() }, &mut title) else { return false };
         if pid != self.pid {
             return false;
         }
+        // SAFETY: IsIconic queries only a window handle and accepts stale handles.
         let minimized = unsafe { IsIconic(hwnd).as_bool() };
-        let changed_title = !self.title.encode_utf16().eq(title[..length].iter().copied());
-        if changed_title {
-            self.title = String::from_utf16_lossy(&title[..length]);
-        }
+        let changed_title = update_switcher_title(&mut self.title, &title[..length]);
         let changed = changed_title || self.minimized != minimized;
         self.minimized = minimized;
         changed
@@ -1237,6 +1248,20 @@ pub fn shell_icon(parsing_name: &str, size: i32) -> Option<IconPixels> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn switcher_title_only_redraws_when_displayed_lossy_text_changes() {
+        let malformed = [0x0041, 0xD800, 0x0042];
+        let mut title = String::from_utf16_lossy(&malformed);
+        assert!(!super::update_switcher_title(&mut title, &malformed));
+        assert!(!super::update_switcher_title(&mut title, &[0x0041, 0xDC00, 0x0042]));
+        assert!(!super::update_switcher_title(&mut title, &[0x0041, 0xFFFD, 0x0042]));
+        assert!(super::update_switcher_title(&mut title, &[0x0041, 0xD83D, 0xDE80, 0x0042]));
+        assert_eq!(title, "A🚀B");
+        assert!(!super::update_switcher_title(&mut title, &[0x0041, 0xD83D, 0xDE80, 0x0042]));
+        assert!(super::update_switcher_title(&mut title, &[0x0041, 0x0042]));
+        assert_eq!(title, "AB");
+        assert!(!super::update_switcher_title(&mut title, &[0x0041, 0x0042]));
+    }
 
     #[test]
     fn reads_this_process_integrity_level() {

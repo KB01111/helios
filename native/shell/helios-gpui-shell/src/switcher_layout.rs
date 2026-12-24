@@ -1,4 +1,5 @@
 //! Pure switcher layout and presentation policy (no GPUI or Windows handles).
+use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::time::Duration;
 
 pub const SLOT: f32 = 112.;
@@ -44,8 +45,35 @@ pub fn layout(viewport_width: f32, viewport_height: f32, row_height: f32, title_
     }
 }
 
-pub fn should_synthesize_release(active: u64, requested: u64, alt_down: bool) -> bool {
-    requested != 0 && active == requested && !alt_down
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MissedRelease {
+    Commit,
+    Cancel,
+}
+
+/// Consume only the matching gesture. Once Alt is up, loss of input ownership
+/// still ends it, but must never activate the selected app.
+pub fn take_missed_release(
+    active: &AtomicU64,
+    requested: u64,
+    alt_down: bool,
+    owns_input: bool,
+) -> Option<MissedRelease> {
+    if requested == 0 || alt_down || active.compare_exchange(requested, 0, SeqCst, SeqCst).is_err() {
+        return None;
+    }
+    Some(if owns_input { MissedRelease::Commit } else { MissedRelease::Cancel })
+}
+
+/// Only an unchanged, known source can justify an unconfirmed-switch notice.
+/// A matching target root owner is success even if its WinEvent was delayed.
+pub fn activation_unconfirmed(
+    source: Option<(isize, u32)>,
+    target: (isize, u32),
+    foreground: Option<(isize, u32)>,
+    foreground_changed: bool,
+) -> bool {
+    !foreground_changed && source.is_some() && foreground == source && foreground != Some(target)
 }
 
 pub fn should_animate_exit(commit: bool, displayed: bool, animations: bool) -> bool {
@@ -82,10 +110,45 @@ mod tests {
 
     #[test]
     fn missed_release_ignores_stale_tokens_and_held_alt() {
-        assert!(should_synthesize_release(4, 4, false));
-        assert!(!should_synthesize_release(4, 3, false));
-        assert!(!should_synthesize_release(4, 4, true));
-        assert!(!should_synthesize_release(0, 0, false));
+        let active = AtomicU64::new(4);
+        assert_eq!(take_missed_release(&active, 3, false, false), None);
+        assert_eq!(take_missed_release(&active, 4, true, true), None);
+        assert_eq!(take_missed_release(&active, 0, false, true), None);
+        assert_eq!(active.load(SeqCst), 4);
+    }
+
+    #[test]
+    fn missed_release_consumes_the_current_gesture_once() {
+        let active = AtomicU64::new(4);
+        assert_eq!(take_missed_release(&active, 4, false, true), Some(MissedRelease::Commit));
+        assert_eq!(active.load(SeqCst), 0);
+        active.store(5, SeqCst);
+        assert_eq!(take_missed_release(&active, 4, false, true), None);
+        assert_eq!(active.load(SeqCst), 5);
+    }
+
+    #[test]
+    fn missed_release_cancels_when_input_ownership_is_lost() {
+        let active = AtomicU64::new(4);
+        assert_eq!(take_missed_release(&active, 4, false, false), Some(MissedRelease::Cancel));
+        assert_eq!(active.load(SeqCst), 0);
+        assert_eq!(take_missed_release(&active, 4, false, false), None);
+    }
+
+    #[test]
+    fn activation_notice_requires_the_unchanged_source_and_a_different_target() {
+        let source = Some((10, 100));
+        let target = (20, 200);
+        assert!(activation_unconfirmed(source, target, source, false));
+        // A live target, including an owned foreground dialog identified by its root owner, is success.
+        assert!(!activation_unconfirmed(source, target, Some(target), false));
+        // Other user focus, a recycled HWND, an unqueryable foreground, or an observed focus change is inconclusive.
+        assert!(!activation_unconfirmed(source, target, Some((30, 200)), false));
+        assert!(!activation_unconfirmed(source, target, Some((10, 999)), false));
+        assert!(!activation_unconfirmed(source, target, None, false));
+        assert!(!activation_unconfirmed(source, target, source, true));
+        assert!(!activation_unconfirmed(None, target, None, false));
+        assert!(!activation_unconfirmed(source, (10, 100), source, false));
     }
 
     #[test]
