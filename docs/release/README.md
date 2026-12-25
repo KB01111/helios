@@ -160,8 +160,9 @@ To prepare a promotion:
 - A standalone MSIX (Stable or Preview) can be installed from the app only with a non-throwaway release signer matching
   the actual primary signer in the installed MSIX signature footprint. At Install click, Helios checks again (the offer cannot change silently),
   downloads the exact versioned MSIX, verifies the SHA-256 from `build-info.json`, manifest identity/publisher/version/
-  architecture/variant, and the actual PKCS#7 signer. Windows PackageManager performs final signature, chain and trust
-  verification for deployment. If the certificate changed, is throwaway, or cannot be read, use the official release
+  architecture/variant, and the actual PKCS#7 signer using the same read-only locked local file handle. The lease
+  denies writes/deletion/rename while Windows PackageManager opens the source and stages it; incompatible file sharing
+  fails closed rather than unlocking and retrying. Windows performs final signature, chain and trust verification. If the certificate changed, is throwaway, or cannot be read, use the official release
   instructions; the app does not import it. A maintainer can configure the existing `HELIOS_SIGNING_PFX` and
   `HELIOS_SIGNING_PASSWORD` to sign successive previews with a durable certificate already trusted on the test PC.
   This is separate from stable promotion and does not qualify a Preview as stable.
@@ -191,8 +192,9 @@ registered Stable Desktop discovery routes where available. Confirm that:
    and normal shell exit, Install stages the update without abruptly closing the hub or other apps.
 4. After normal close/reopen, the package identity/version and both WinUI/GPUI binaries match the new release; Settings,
    workspaces and startup choices survive. Registered Stable gets an informational Windows-managed update offer, never
-   an in-app bypass; its App Installer association remains unchanged. A failed/interrupted download or
-   Windows trust refusal leaves the existing version and taskbar intact; no success is claimed before reopening.
+   an in-app bypass; its App Installer association remains unchanged. Verify Windows can stage while the read lease is
+   held. A sharing conflict, failed/interrupted download or Windows trust refusal leaves the existing version and taskbar
+   intact, with no unlocked retry; no success is claimed before reopening.
 
 
 - **Install (stable):** open `Helios-Desktop.appinstaller` from the latest release, or run

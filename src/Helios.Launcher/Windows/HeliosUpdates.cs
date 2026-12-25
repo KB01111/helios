@@ -1,4 +1,3 @@
-using System.IO.Compression;
 using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography;
@@ -16,7 +15,6 @@ internal static class HeliosUpdates
 {
     private const string Identity = "KB01111.HeliosLauncher";
     private const int TextLimit = 2 * 1024 * 1024;
-    private const long PackageLimit = 2L * 1024 * 1024 * 1024;
     private static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect = false })
     {
         Timeout = TimeSpan.FromMinutes(10),
@@ -88,29 +86,18 @@ internal static class HeliosUpdates
         if (checkedAgain.Current != selected.Current || checkedAgain.Offer != expected || checkedAgain.Metadata != expectedInfo)
             throw new InvalidOperationException("The update changed. Check for updates again before installing.");
 
-        // App-local temporary files, unique per attempt. No external program or downloaded script is launched.
-        string directory = Path.Combine(ApplicationData.Current.TemporaryFolder.Path, "helios-update-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(directory);
+        // App-local temporary files, unique per attempt. A pre-existing name is a failure, never reused.
+        cancellation.ThrowIfCancellationRequested();
+        var folder = await ApplicationData.Current.TemporaryFolder.CreateFolderAsync("helios-update-" + Guid.NewGuid().ToString("N"), CreationCollisionOption.FailIfExists);
+        string directory = folder.Path;
+        string path = Path.Combine(directory, Path.GetFileName(expected.PackageUri.AbsolutePath));
         try
         {
-            string path = Path.Combine(directory, Path.GetFileName(expected.PackageUri.AbsolutePath));
-            await DownloadPackageAsync(expected.PackageUri, path, expectedInfo.Sha256, cancellation);
-            using (var archive = ZipFile.OpenRead(path))
-            {
-                var manifests = archive.Entries.Where(entry => entry.FullName.Equals("AppxManifest.xml", StringComparison.OrdinalIgnoreCase)).ToArray();
-                if (manifests.Length != 1 || manifests[0].Length > TextLimit)
-                    throw new InvalidDataException("MSIX manifest missing, duplicated or too large.");
-                using var stream = manifests[0].Open();
-                UpdatePolicy.VerifyPackageManifest(await ReadTextStreamAsync(stream, cancellation), expected, Identity, selected.Current.Publisher);
-                var signatures = archive.Entries.Where(entry => entry.FullName.Equals("AppxSignature.p7x", StringComparison.OrdinalIgnoreCase)).ToArray();
-                if (signatures.Length != 1 || signatures[0].Length > TextLimit)
-                    throw new InvalidDataException("MSIX signature missing, duplicated or too large.");
-                using var signature = signatures[0].Open();
-                string signer = await ReadSignerThumbprintAsync(signature, cancellation);
-                if (!string.Equals(signer, expectedInfo.Thumbprint, StringComparison.OrdinalIgnoreCase)
-                    || !string.Equals(signer, selected.Current.SignerThumbprint, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("MSIX signing certificate does not match the installed package.");
-            }
+            cancellation.ThrowIfCancellationRequested();
+            await DownloadPackageAsync(expected.PackageUri, path, cancellation);
+            // This lease verifies SHA-256/manifest/CMS from the same locked handle and denies writing or renaming the
+            // staged source while Windows opens it for reading. If deployment requires incompatible sharing, fail closed.
+            await using var package = await VerifiedUpdatePackage.OpenAsync(path, expected, expectedInfo, Identity, selected.Current.Publisher, selected.Current.SignerThumbprint, cancellation);
             cancellation.ThrowIfCancellationRequested();
             var installedAgain = await ReadInstalledAsync(cancellation);
             cancellation.ThrowIfCancellationRequested();
@@ -127,42 +114,39 @@ internal static class HeliosUpdates
                 ForceUpdateFromAnyVersion = false,
                 AllowUnsigned = false,
             };
-            var result = await manager.AddPackageByUriAsync(new Uri(path), options);
+            var result = await manager.AddPackageByUriAsync(package.SourceUri, options);
             if (!string.IsNullOrWhiteSpace(result.ErrorText))
                 throw new InvalidOperationException(result.ErrorText);
             return result.IsRegistered;
         }
         finally
         {
-            try { Directory.Delete(directory, recursive: true); }
+            // The read lease is disposed before cleanup. Do not recursively remove unexpected directory contents.
+            try { File.Delete(path); Directory.Delete(directory, recursive: false); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { System.Diagnostics.Debug.WriteLine(error); }
         }
     }
 
-    private static async Task DownloadPackageAsync(Uri uri, string path, string expected, CancellationToken cancellation)
+    private static async Task DownloadPackageAsync(Uri uri, string path, CancellationToken cancellation)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         timeout.CancelAfter(TimeSpan.FromMinutes(10));
         cancellation = timeout.Token;
         using var response = await OpenAsync(uri, cancellation);
-        if (response.Content.Headers.ContentLength > PackageLimit)
+        if (response.Content.Headers.ContentLength > VerifiedUpdatePackage.PackageLimit)
             throw new InvalidDataException("MSIX exceeds the update size limit.");
         await using var source = await response.Content.ReadAsStreamAsync(cancellation);
         await using var target = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 128 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         byte[] buffer = new byte[128 * 1024];
         long length = 0;
         int read;
         while ((read = await source.ReadAsync(buffer, cancellation)) != 0)
         {
             length += read;
-            if (length > PackageLimit)
+            if (length > VerifiedUpdatePackage.PackageLimit)
                 throw new InvalidDataException("MSIX exceeds the update size limit.");
-            hash.AppendData(buffer, 0, read);
             await target.WriteAsync(buffer.AsMemory(0, read), cancellation);
         }
-        if (!string.Equals(Convert.ToHexString(hash.GetHashAndReset()), expected, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("MSIX SHA-256 does not match the release metadata.");
     }
 
     private static async Task<string> ReadTextAsync(Uri uri, CancellationToken cancellation)
