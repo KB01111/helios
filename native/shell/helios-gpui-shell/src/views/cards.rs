@@ -577,32 +577,61 @@ impl UsageHistory {
     }
 }
 
+/// Skip the first counter reading after startup, a hidden interval, or an error: it only establishes the baseline.
+/// Outer `None` means no display/history update; `Some(None)` reports a failed counter read.
+fn sample_visible<S: Default, T>(
+    sampler: &mut Option<S>,
+    visible: bool,
+    read: impl FnOnce(&mut S) -> Option<T>,
+) -> Option<Option<T>> {
+    if !visible {
+        *sampler = None;
+        return None;
+    }
+    let priming = sampler.is_none();
+    let sample = read(sampler.get_or_insert_default());
+    if sample.is_none() {
+        *sampler = None;
+        return Some(None);
+    }
+    if priming { None } else { Some(sample) }
+}
+
 pub struct VitalsCard {
     history: UsageHistory,
     show_history: bool,
     sample: Option<win32::VitalsSample>,
-    _sampler: Task<()>,
+    _sampler: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl VitalsCard {
-    pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let sampler = cx.spawn_in(window, async move |this, cx| {
-            let mut vitals = win32::Vitals::default();
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        Self {
+            history: UsageHistory::default(),
+            show_history: false,
+            sample: None,
+            _sampler: None,
+            _subscriptions: vec![cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify())],
+        }
+    }
+
+    /// The canvas mounts the live body only when the arranged slot actually exists.
+    pub(super) fn start_sampling(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self._sampler.is_some() {
+            return;
+        }
+        self._sampler = Some(cx.spawn_in(window, async move |this, cx| {
+            let mut vitals = None;
             loop {
-                // Read whenever the desktop can be seen, even under ordinary windows (it is the desktop, so it is
-                // rarely the active window). Under a maximized or full-screen app or game it costs nothing.
-                let visible = this
-                    .update_in(cx, |_, window, cx| {
-                        let state = store.read(cx);
-                        !state.widgets_collapsed
-                            && !state.editing_widgets
-                            && state.desktop_widgets(cx).get(WidgetKind::Telemetry).is_some_and(|w| !w.hidden)
-                            && crate::win32::hwnd_of(window).is_none_or(|hwnd| !win32::desktop_occluded(hwnd))
-                    })
-                    .unwrap_or(false);
-                if visible {
-                    let sample = vitals.sample();
+                // A mounted card still needs a cheap visibility check to resume after a covering app closes.
+                // No counters are sampled while the desktop is occluded.
+                let Ok(visible) = this.update_in(cx, |_, window, _| {
+                    crate::win32::hwnd_of(window).is_none_or(|hwnd| !win32::desktop_occluded(hwnd))
+                }) else {
+                    break;
+                };
+                if let Some(sample) = sample_visible(&mut vitals, visible, win32::Vitals::sample) {
                     let changed = this.update(cx, |this, cx| {
                         let displayed = |sample: Option<win32::VitalsSample>| {
                             sample
@@ -622,14 +651,12 @@ impl VitalsCard {
                 }
                 cx.background_executor().timer(Duration::from_secs(2)).await;
             }
-        });
-        Self {
-            history: UsageHistory::default(),
-            show_history: false,
-            sample: None,
-            _sampler: sampler,
-            _subscriptions: vec![cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify())],
-        }
+        }));
+    }
+
+    pub(super) fn stop_sampling(&mut self) {
+        // Dropping the foreground task cancels its pending timer; a missing slot costs no polling.
+        self._sampler = None;
     }
 }
 
@@ -766,5 +793,30 @@ mod tests {
         assert_eq!(found.as_deref(), Some(exe.as_path()));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn vitals_priming_never_inserts_false_zero_or_bridges_hidden_time() {
+        let mut sampler = None::<u8>;
+        let read = |reads: &mut u8| {
+            let previous = *reads;
+            *reads += 1;
+            Some(previous)
+        };
+        // A fresh counter's first result is zero because no interval elapsed yet.
+        assert_eq!(super::sample_visible(&mut sampler, true, read), None);
+        assert_eq!(super::sample_visible(&mut sampler, true, read), Some(Some(1)));
+        assert_eq!(
+            super::sample_visible(&mut sampler, false, |_| -> Option<u8> { panic!("hidden counter read") }),
+            None
+        );
+        assert_eq!(sampler, None);
+        assert_eq!(super::sample_visible(&mut sampler, true, read), None);
+        assert_eq!(super::sample_visible(&mut sampler, true, read), Some(Some(1)));
+        // A failed read clears the interval baseline, too.
+        assert_eq!(super::sample_visible(&mut sampler, true, |_| None::<u8>), Some(None));
+        assert_eq!(sampler, None);
+        assert_eq!(super::sample_visible(&mut sampler, true, read), None);
+        assert_eq!(super::sample_visible(&mut sampler, true, read), Some(Some(1)));
     }
 }

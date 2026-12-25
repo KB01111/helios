@@ -34,6 +34,8 @@ taskbar and work area were looked at, not only the log.
 - [ ] Repeat with the hub open, then close it during a held Desktop gesture. Enter and leave Gaming/Xbox mode.
       Only WinUI handles the chord in Gaming. Windows handles it in a preview window and in other GPUI views.
 - [ ] Alt+Space opens Quick Access; choosing **Code** places the editor left, the browser top-right and the AI bottom-right.
+- [ ] In Quick Access, type a file query, quickly change it and retype the original, then close and reopen while a search is pending. Old file choices must not return before the current lookup. Disable a test plugin, reopen, and check its old commands are absent.
+- [ ] With Helios Win-key shortcuts enabled, hold both physical Win keys, release either first, and try a dock digit while the other is held. None of these should open Apps or invoke a Helios shortcut; after both keys are up, a fresh lone Win tap and ordinary Windows shortcuts must work.
 - [ ] Open three real apps; switch workspace; close one: the rest are placed again.
 - [ ] Drag a window: the drop marker matches where it lands, and the window moves only on release.
 
@@ -60,10 +62,13 @@ For each row: top bar and clock, Quick Access, no extra `pixelperch.exe` left (`
 
 ## 4. Environment
 
+- [ ] Separately, open the WinUI hub and tile ordinary test windows, minimize/restore, float, retile and stop tiling; check original placement is restored. Press an app-targeted shortcut during rapid focus changes; a stale queued target must not close or move a different app. Use disposable test windows only, then close the hub.
 - [ ] High contrast (Aquatic and Night sky), larger text, reduced motion and transparency effects off. Check the dock,
       Quick Access and Desktop Alt+Tab. Compare before and after at the same DPI and wallpaper.
 - [ ] Mixed DPI: two displays at 100 % and 150 %; the bar, the island and the dock line up on each.
 - [ ] Idle, 60 s, island on versus off (`Measure-ShellIdle.ps1` for the shell; `Get-Process` CPU time for `pixelperch`):
       no new recurring cost, no frames while hidden.
+- [ ] Make the widget canvas too small for the telemetry and media cards without disabling them, then resize it so they return. Compare sleeping sampler/progress work while unmounted, the resumed CPU graph and the media progress display. Collapse, enter the editor and pause playback; no duplicate periodic work after rapid show/hide.
+- [ ] With a controlled test AI worker (no real private data or paid provider), let an approval card be replaced while its old button is pressed; a stale Allow/Deny must not resolve the replacement. While the first start acknowledgement is pending, type a second draft and attempt to send it; confirm the unsent text remains.
 - [ ] A full-screen game, if the machine allows it: the island hides, the game's frame rate is unchanged, and the
       desktop is back after quitting it. Record what Alt+Space and Alt+Tab do over the game.

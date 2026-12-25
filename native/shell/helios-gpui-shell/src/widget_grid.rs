@@ -145,6 +145,30 @@ impl Slot {
     }
 }
 
+/// Which high-frequency cards actually have a live body on the canvas.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LiveWidgets {
+    pub vitals: bool,
+    pub media: bool,
+}
+
+impl LiveWidgets {
+    pub fn from_slots(slots: &[Slot], collapsed: bool, editing: bool) -> Self {
+        if collapsed || editing {
+            return Self::default();
+        }
+        Self {
+            vitals: slots.iter().any(|slot| slot.kind == WidgetKind::Telemetry),
+            media: slots.iter().any(|slot| slot.kind == WidgetKind::Media),
+        }
+    }
+
+    /// Layout events may stop currently mounted cards; only rendering can mount new ones.
+    pub fn retain(self, allowed: Self) -> Self {
+        Self { vitals: self.vitals && allowed.vitals, media: self.media && allowed.media }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Rect {
     column: u8,
@@ -1010,5 +1034,46 @@ mod tests {
         assert!(layout.get(WidgetKind::Projects).unwrap().hidden, "kinds the file did not know arrive hidden");
         let round: WidgetLayout = serde_json::from_str(&serde_json::to_string(&layout).unwrap()).unwrap();
         assert_eq!(round, layout);
+    }
+
+    #[test]
+    fn live_widget_work_follows_actual_slots_not_configured_visibility() {
+        let mut layout = WidgetLayout::default();
+        for kind in [WidgetKind::Telemetry, WidgetKind::Media] {
+            assert!(layout.get(kind).is_some_and(|widget| !widget.hidden));
+        }
+        // Both manual and automatic packers leave the medium cards out of a one-column canvas.
+        for automatic in [false, true] {
+            layout.set_automatic(automatic);
+            assert_eq!(LiveWidgets::from_slots(&layout.arrange(1, 4), false, false), LiveWidgets::default());
+        }
+        // A crowded two-column manual canvas also drops them even though each card would fit alone.
+        layout.set_automatic(false);
+        assert_eq!(LiveWidgets::from_slots(&layout.arrange(2, 1), false, false), LiveWidgets::default());
+        let slots = layout.arrange(3, 5);
+        let both = LiveWidgets { vitals: true, media: true };
+        assert_eq!(LiveWidgets::from_slots(&slots, false, false), both);
+        assert_eq!(LiveWidgets::from_slots(&slots, true, false), LiveWidgets::default());
+        assert_eq!(LiveWidgets::from_slots(&slots, false, true), LiveWidgets::default());
+        let island = layout.visible_desktop(true, true, false);
+        assert_eq!(
+            LiveWidgets::from_slots(&island.arrange(3, 5), false, false),
+            LiveWidgets { vitals: true, media: false }
+        );
+    }
+
+    #[test]
+    fn layout_events_can_unmount_but_only_render_can_remount_live_cards() {
+        let both = LiveWidgets { vitals: true, media: true };
+        let vitals = LiveWidgets { vitals: true, media: false };
+        let mut mounted = both;
+        mounted = mounted.retain(vitals);
+        assert_eq!(mounted, vitals);
+        // Rapid hide/show cannot start another ticker from the layout event before render.
+        mounted = mounted.retain(both);
+        assert_eq!(mounted, vitals);
+        mounted = mounted.retain(LiveWidgets::default());
+        assert_eq!(mounted, LiveWidgets::default());
+        assert_eq!(mounted.retain(both), LiveWidgets::default());
     }
 }

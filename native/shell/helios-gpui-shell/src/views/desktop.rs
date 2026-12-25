@@ -17,6 +17,7 @@ use helios_ipc::shell::ShellMode;
 use helios_theme::Theme;
 
 use super::cards::{ProjectsCard, SleepCard, VitalsCard};
+use super::media::MediaCard;
 use super::widgets::{MenuItem, MenuState, icon_button, render_menu, tab_key, tooltip};
 use super::{now_minute, until_next_minute};
 use crate::clock::{self, Minute};
@@ -26,7 +27,7 @@ use crate::theme::{
     popover_surface, theme,
 };
 use crate::wallpaper::WallpaperSource;
-use crate::widget_grid::{Footprint, Slot, WidgetKind};
+use crate::widget_grid::{Footprint, LiveWidgets, Slot, WidgetKind};
 use crate::win32;
 
 /// Height of the Stage Editor toolbar.
@@ -167,6 +168,9 @@ fn add_widget_items(store: &Entity<Store>, cx: &App) -> Vec<MenuItem> {
 pub struct DesktopCanvas {
     store: Entity<Store>,
     views: Vec<(WidgetKind, AnyView)>,
+    vitals: Entity<VitalsCard>,
+    media: Entity<MediaCard>,
+    live_widgets: LiveWidgets,
     menu: Option<(MenuState, Option<WidgetKind>)>,
     /// The top-left cell a dragged widget would land on, while one is dragged over the grid.
     drop_cell: Option<(WidgetKind, u8, u8)>,
@@ -175,25 +179,38 @@ pub struct DesktopCanvas {
 
 impl DesktopCanvas {
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let vitals = cx.new(VitalsCard::new);
+        let media = cx.new(|cx| MediaCard::new(store.clone(), window, cx));
         let views = vec![
             (WidgetKind::Clock, AnyView::from(cx.new(|cx| ClockWidget::new(store.clone(), cx)))),
             (WidgetKind::Workspace, AnyView::from(cx.new(|cx| WorkspaceWidget::new(store.clone(), cx)))),
             (WidgetKind::Power, AnyView::from(cx.new(|cx| PowerWidget::new(store.clone(), cx)))),
-            (WidgetKind::Telemetry, AnyView::from(cx.new(|cx| VitalsCard::new(store.clone(), window, cx)))),
+            (WidgetKind::Telemetry, AnyView::from(vitals.clone())),
             (WidgetKind::Night, AnyView::from(cx.new(|cx| SleepCard::new(store.clone(), cx)))),
             (WidgetKind::Projects, AnyView::from(cx.new(|cx| ProjectsCard::new(store.clone(), cx)))),
             (WidgetKind::QuickLaunch, AnyView::from(cx.new(|cx| QuickLaunchWidget::new(store.clone(), cx)))),
-            (WidgetKind::Media, AnyView::from(cx.new(|cx| super::media::MediaCard::new(store.clone(), window, cx)))),
+            (WidgetKind::Media, AnyView::from(media.clone())),
         ];
         let subscriptions = vec![
-            cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
-            cx.observe_global::<crate::pixelperch::PerchGlobal>(|_, cx| cx.notify()),
+            cx.observe_global::<ThemeGlobal>(|this, cx| {
+                this.stop_dropped_live_widgets(cx);
+                cx.notify();
+            }),
+            cx.observe_global::<crate::pixelperch::PerchGlobal>(|this, cx| {
+                this.stop_dropped_live_widgets(cx);
+                cx.notify();
+            }),
             cx.subscribe(&store, |this, _, event, cx| match event {
                 StoreEvent::Widgets | StoreEvent::Mode => {
+                    this.stop_dropped_live_widgets(cx);
                     if !this.store.read(cx).editing_widgets {
                         this.drop_cell = None;
                         this.menu = None;
                     }
+                    cx.notify();
+                }
+                StoreEvent::WidgetVisibility => {
+                    this.stop_dropped_live_widgets(cx);
                     cx.notify();
                 }
                 StoreEvent::ResetView => {
@@ -203,7 +220,56 @@ impl DesktopCanvas {
                 _ => {}
             }),
         ];
-        Self { store, views, menu: None, drop_cell: None, _subscriptions: subscriptions }
+        Self {
+            store,
+            views,
+            vitals,
+            media,
+            live_widgets: LiveWidgets::default(),
+            menu: None,
+            drop_cell: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn stop_live_widgets_not_in(&mut self, allowed: LiveWidgets, cx: &mut Context<Self>) {
+        let retained = self.live_widgets.retain(allowed);
+        if self.live_widgets.vitals && !retained.vitals {
+            self.vitals.update(cx, |card, _| card.stop_sampling());
+        }
+        if self.live_widgets.media && !retained.media {
+            self.media.update(cx, |card, _| card.unmount());
+        }
+        self.live_widgets = retained;
+    }
+
+    /// Stop obsolete tasks immediately on a layout/collapse change, even if the cached canvas is no longer drawn.
+    /// Only start newly eligible tasks in render, using the exact slots that get live bodies.
+    fn stop_dropped_live_widgets(&mut self, cx: &mut Context<Self>) {
+        if self.live_widgets == LiveWidgets::default() {
+            return;
+        }
+        let allowed = {
+            let state = self.store.read(cx);
+            if state.widgets_collapsed || state.editing_widgets {
+                LiveWidgets::default()
+            } else {
+                let (columns, rows) = state.widget_canvas;
+                LiveWidgets::from_slots(&state.desktop_widgets(cx).arrange(columns, rows), false, false)
+            }
+        };
+        self.stop_live_widgets_not_in(allowed, cx);
+    }
+
+    fn mount_live_widgets(&mut self, live: LiveWidgets, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_live_widgets_not_in(live, cx);
+        if live.vitals && !self.live_widgets.vitals {
+            self.vitals.update(cx, |card, cx| card.start_sampling(window, cx));
+        }
+        if live.media && !self.live_widgets.media {
+            self.media.update(cx, |card, cx| card.mount(window, cx));
+        }
+        self.live_widgets = live;
     }
 
     fn open_menu(
@@ -397,11 +463,12 @@ impl Render for DesktopCanvas {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let m = t.metrics.clone();
-        let (editing, (columns, rows), layout) = {
+        let (editing, collapsed, (columns, rows), layout) = {
             let store = self.store.read(cx);
-            (store.editing_widgets, store.widget_canvas, store.desktop_widgets(cx))
+            (store.editing_widgets, store.widgets_collapsed, store.widget_canvas, store.desktop_widgets(cx))
         };
         let slots = layout.arrange(columns, rows);
+        self.mount_live_widgets(LiveWidgets::from_slots(&slots, collapsed, editing), window, cx);
         let step = m.widget_cell + m.card_gap;
         let used_rows = if editing { rows } else { slots.iter().map(|s| s.row + s.size.span().1).max().unwrap_or(0) };
         let grid_height = f32::from(used_rows) * m.widget_cell + f32::from(used_rows.saturating_sub(1)) * m.card_gap;

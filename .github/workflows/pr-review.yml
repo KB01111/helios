@@ -5,27 +5,32 @@ on:
   issue_comment:
     types: [created]
 
-concurrency:
-  # Keyed by PR number so a fresh push (or a fresh /command) cancels an
-  # in-flight run for the same PR instead of racing it -- otherwise rapid
-  # pushes burn through the user's own LLM quota on runs whose diff is
-  # already stale before the review is even posted.
-  group: ai-pr-review-${{ github.event.pull_request.number || github.event.issue.number }}
-  cancel-in-progress: true
-
 jobs:
   review:
-    # For issue_comment: only PR comments (not plain issues) starting with a
-    # recognized command, from someone with at least collaborator-level
-    # access -- otherwise any commenter on a public repo could trigger paid
-    # LLM calls against the repo owner's key.
+    # Only the reviewer's documented commands on PRs, from a human with at
+    # least collaborator-level access. An unrelated comment (even from the
+    # owner), an issue comment, or another bot must not start a paid review.
     if: >
       github.event_name == 'pull_request' ||
       (
+        github.event_name == 'issue_comment' &&
         github.event.issue.pull_request != null &&
-        startsWith(github.event.comment.body, '/') &&
-        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)
+        github.event.comment.user.type == 'User' &&
+        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) &&
+        (
+          github.event.comment.body == '/review' ||
+          startsWith(github.event.comment.body, '/ask ') ||
+          github.event.comment.body == '/model' ||
+          startsWith(github.event.comment.body, '/model ')
+        )
       )
+    # Scope cancellation to admitted jobs, not whole workflow runs. Every
+    # issue_comment creates a run before the job condition is evaluated;
+    # workflow-level concurrency would let a skipped job cancel a live review.
+    # A new push or authorized command for the same PR still supersedes it.
+    concurrency:
+      group: ai-pr-review-${{ github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     permissions:
       pull-requests: write

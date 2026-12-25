@@ -101,9 +101,10 @@ impl AiDrawer {
         if text.is_empty() {
             return;
         }
-        self.prompt.clear();
-        self.ai.update(cx, |ai, cx| ai.start_run(text, cx));
-        cx.notify();
+        if self.ai.update(cx, |ai, cx| ai.start_run(text, cx)) {
+            self.prompt.clear();
+            cx.notify();
+        }
     }
 
     fn save_model_settings(&mut self, cx: &mut Context<Self>) {
@@ -147,7 +148,7 @@ impl AiDrawer {
         }
         let settings_open = state.settings_open;
         let enabled = state.is_enabled();
-        let running = state.active_run_id.is_some();
+        let can_start = state.can_start_run();
         let keystroke = &event.keystroke;
         let mods = keystroke.modifiers;
 
@@ -193,7 +194,7 @@ impl AiDrawer {
                 cx.notify();
             }
             "enter" => match self.active_field {
-                ActiveField::Prompt if !running => self.submit_prompt(cx),
+                ActiveField::Prompt if can_start => self.submit_prompt(cx),
                 ActiveField::ProviderModel | ActiveField::BaseUrl => self.save_model_settings(cx),
                 ActiveField::ApiKey => self.submit_api_key(cx),
                 _ => {}
@@ -379,8 +380,16 @@ impl AiDrawer {
             RiskLevel::ReadOnly => ("READ ONLY", hsla(t.color.good)),
         };
 
+        // Each consent control is keyed to the exact rendered card. A new approval
+        // must not inherit the previous button's pressed/hover interaction state.
+        let card_id = |part| SharedString::from(format!("ai-{part}-{}-{}", approval.run_id, approval.approval_id));
+        let deny_run_id = approval.run_id.clone();
+        let deny_approval_id = approval.approval_id.clone();
+        let allow_run_id = approval.run_id.clone();
+        let allow_approval_id = approval.approval_id.clone();
+
         div()
-            .id("ai-consent-card")
+            .id(card_id("consent-card"))
             .role(Role::AlertDialog)
             .aria_label(format!("Approval required: {}", approval.title))
             .flex_none()
@@ -438,7 +447,7 @@ impl AiDrawer {
             )
             .child(
                 mono(t)
-                    .id("ai-consent-preview")
+                    .id(card_id("consent-preview"))
                     .max_h(px(120.))
                     .overflow_y_scroll()
                     .p(px(8.))
@@ -459,7 +468,7 @@ impl AiDrawer {
                     .pt(px(2.))
                     .child(
                         chip(t)
-                            .id("ai-approval-deny")
+                            .id(card_id("approval-deny"))
                             .role(Role::Button)
                             .aria_label("Deny")
                             .tab_index(0)
@@ -467,14 +476,16 @@ impl AiDrawer {
                             .px(px(12.))
                             .cursor_pointer()
                             .hover(chip_hover(t))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.ai.update(cx, |ai, cx| ai.resolve_approval(ApprovalDecision::Deny, cx));
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.ai.update(cx, |ai, cx| {
+                                    ai.resolve_approval(&deny_run_id, &deny_approval_id, ApprovalDecision::Deny, cx);
+                                });
                             }))
                             .child("Deny"),
                     )
                     .child(
                         active_pill(t)
-                            .id("ai-approval-allow")
+                            .id(card_id("approval-allow"))
                             .role(Role::Button)
                             .aria_label("Allow Once")
                             .tab_index(0)
@@ -486,8 +497,15 @@ impl AiDrawer {
                             .text_size(px(t.type_scale.label))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(hsla(t.color.text_primary))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.ai.update(cx, |ai, cx| ai.resolve_approval(ApprovalDecision::AllowOnce, cx));
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.ai.update(cx, |ai, cx| {
+                                    ai.resolve_approval(
+                                        &allow_run_id,
+                                        &allow_approval_id,
+                                        ApprovalDecision::AllowOnce,
+                                        cx,
+                                    );
+                                });
                             }))
                             .child("Allow Once"),
                     ),
@@ -1032,12 +1050,14 @@ impl AiDrawer {
                             .px(px(12.))
                             .flex()
                             .items_center()
-                            .cursor_pointer()
                             .text_size(px(t.type_scale.label))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(hsla(t.color.text_primary))
-                            .on_click(cx.listener(|this, _, _, cx| this.submit_prompt(cx)))
-                            .child("Send")
+                            .when(state.can_start_run, |btn| {
+                                btn.cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.submit_prompt(cx)))
+                            })
+                            .when(!state.can_start_run, |btn| btn.opacity(0.5))
+                            .child(if state.can_start_run { "Send" } else { "Starting…" })
                             .into_any_element()
                     }),
             )
@@ -1237,6 +1257,7 @@ struct AiViewSnapshot {
     config: Option<helios_ipc::ai::AiConfigView>,
     mode: AiMode,
     active_run_id: Option<String>,
+    can_start_run: bool,
     messages: Vec<UiMessage>,
     steps: Vec<UiStep>,
     pending_approval: Option<PendingApproval>,
@@ -1266,6 +1287,7 @@ impl SnapshotExt for AiState {
             config: self.config.clone(),
             mode: self.mode,
             active_run_id: self.active_run_id.clone(),
+            can_start_run: self.can_start_run(),
             messages: self.messages.clone(),
             steps: self.steps.clone(),
             pending_approval: self.pending_approval.clone(),

@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Helios.Library;
 using Microsoft.UI.Dispatching;
 
 namespace Helios_Launcher.Windows;
@@ -48,7 +49,7 @@ internal sealed partial class AltTabHook : IDisposable
     /// A tiling shortcut, raised on the UI thread with the window that was in front when it was pressed. Key repeat
     /// repeats it, so holding a resize keeps resizing.
     /// </summary>
-    internal event Action<TilingAction, nint>? TilingKeyPressed;
+    internal event Action<TilingAction, TilingWindowIdentity>? TilingKeyPressed;
 
     /// <summary>Alt+Tab opens the Helios switcher (Xbox mode with the setting on).</summary>
     internal bool AltTab { get => _altTabKeys; set => _altTabKeys = value; }
@@ -172,7 +173,9 @@ internal sealed partial class AltTabHook : IDisposable
         if (down && session == 0 && TilingKeys && IsWinDown() && !IsDown(VkMenu) && Tiling(vk) is { } tiling)
         {
             run.Consumed.Add(vk);
-            Post(run, tiling, GetForegroundWindow());
+            nint window = GetForegroundWindow();
+            uint thread = GetWindowThreadProcessId(window, out uint process);
+            Post(run, tiling, new TilingWindowIdentity(window, process, thread));
             PostThreadMessage(run.ThreadId, WmMaskWin, 0, 0);
             return 1; // Swallowed, so Windows does not snap or open Task View too.
         }
@@ -226,7 +229,7 @@ internal sealed partial class AltTabHook : IDisposable
             KeyPressed?.Invoke(key, session);
     });
 
-    private void Post(HookRun run, TilingAction action, nint target) => _queue.TryEnqueue(() =>
+    private void Post(HookRun run, TilingAction action, TilingWindowIdentity target) => _queue.TryEnqueue(() =>
     {
         if (ReferenceEquals(Volatile.Read(ref _run), run))
             TilingKeyPressed?.Invoke(action, target);
@@ -320,5 +323,6 @@ internal sealed partial class AltTabHook : IDisposable
     [DllImport("user32.dll")] private static extern uint SendInput(uint count, Input[] inputs, int size);
     [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint window, out uint processId);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern nint GetModuleHandle(string? name);
 }

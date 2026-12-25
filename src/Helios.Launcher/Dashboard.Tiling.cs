@@ -89,7 +89,7 @@ public sealed partial class Dashboard
         _tiler?.RefreshFocus(); // Helios's own windows send no events to the tiler; the border still moves off the app.
     }
 
-    private void TilingKeyPressed(TilingAction action, nint target)
+    private void TilingKeyPressed(TilingAction action, TilingWindowIdentity target)
     {
         if (action == TilingAction.Switcher)
         {

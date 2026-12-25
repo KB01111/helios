@@ -545,10 +545,16 @@ impl AiState {
         .detach();
     }
 
-    pub fn start_run(&mut self, prompt: String, cx: &mut Context<Self>) {
+    /// The start handshake is busy too, even before a RunStarted event or RPC reply arrives.
+    pub fn can_start_run(&self) -> bool {
+        self.is_enabled() && !self.starting && self.active_run_id.is_none()
+    }
+
+    /// Returns whether the prompt was accepted locally so callers do not discard an unsent draft.
+    pub fn start_run(&mut self, prompt: String, cx: &mut Context<Self>) -> bool {
         let prompt = prompt.trim().to_owned();
-        if prompt.is_empty() || self.starting || self.active_run_id.is_some() {
-            return;
+        if prompt.is_empty() || !self.can_start_run() {
+            return false;
         }
         self.last_error = None;
         self.status_message = None;
@@ -595,6 +601,7 @@ impl AiState {
             });
         })
         .detach();
+        true
     }
 
     pub fn stop_run(&mut self, cx: &mut Context<Self>) {
@@ -612,8 +619,25 @@ impl AiState {
         .detach();
     }
 
-    pub fn resolve_approval(&mut self, decision: ApprovalDecision, cx: &mut Context<Self>) {
-        let Some(approval) = self.pending_approval.take() else { return };
+    // A rendered card may outlive its approval: events can replace the pending
+    // approval before the click callback executes. Never consume a different card.
+    fn take_rendered_approval(&mut self, run_id: &str, approval_id: &str) -> Option<PendingApproval> {
+        if self.active_run_id.as_deref() != Some(run_id)
+            || !self.pending_approval.as_ref().is_some_and(|p| p.run_id == run_id && p.approval_id == approval_id)
+        {
+            return None;
+        }
+        self.pending_approval.take()
+    }
+
+    pub fn resolve_approval(
+        &mut self,
+        run_id: &str,
+        approval_id: &str,
+        decision: ApprovalDecision,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(approval) = self.take_rendered_approval(run_id, approval_id) else { return };
         cx.notify();
         let req =
             self.send_request(AiRequest::ResolveApproval { approval_id: approval.approval_id.clone(), decision }, cx);
@@ -1222,6 +1246,64 @@ mod tests {
         assert!(!state.is_active_or_open());
         assert!(!state.should_subscribe());
         assert!(!state.needs_frame_ticks());
+    }
+
+    #[test]
+    fn cannot_submit_during_start_handshake_or_active_run() {
+        let mut state = AiState::new();
+        assert!(!state.can_start_run());
+        state.status = Some(AiStatus {
+            enabled: true,
+            running: true,
+            safe_mode: false,
+            binary_available: true,
+            active_run_id: None,
+            provider_model: None,
+            mcp_servers: 0,
+            error: None,
+        });
+        assert!(state.can_start_run());
+        state.starting = true;
+        assert!(!state.can_start_run());
+        state.starting = false;
+        state.active_run_id = Some("run-1".into());
+        assert!(!state.can_start_run());
+        state.active_run_id = None;
+        assert!(state.can_start_run());
+    }
+
+    #[test]
+    fn rendered_approval_identity_is_required_and_consumed_only_once() {
+        let mut state = AiState::new();
+        let card = |run_id: &str, approval_id: &str| PendingApproval {
+            run_id: run_id.into(),
+            approval_id: approval_id.into(),
+            risk: RiskLevel::Mutating,
+            tool_name: "tool".into(),
+            title: "Confirm".into(),
+            preview: "Displayed arguments".into(),
+        };
+        let old = card("run-1", "approval-a");
+        let current = card("run-1", "approval-b");
+        state.active_run_id = Some("run-1".into());
+        state.pending_approval = Some(current.clone());
+
+        // Both Deny and Allow use this identity gate before sending an IPC request.
+        for _ in [ApprovalDecision::AllowOnce, ApprovalDecision::Deny] {
+            assert_eq!(state.take_rendered_approval(&old.run_id, &old.approval_id), None);
+            assert_eq!(state.pending_approval, Some(current.clone()));
+        }
+        // A stale card from a previous run cannot consume another run's consent.
+        assert_eq!(state.take_rendered_approval("run-0", &current.approval_id), None);
+        assert_eq!(state.pending_approval, Some(current.clone()));
+        assert_eq!(state.take_rendered_approval(&current.run_id, &current.approval_id), Some(current.clone()));
+        assert_eq!(state.take_rendered_approval(&current.run_id, &current.approval_id), None);
+
+        // Even a matching card is invalid if its run is no longer active.
+        state.pending_approval = Some(current.clone());
+        state.active_run_id = Some("run-2".into());
+        assert_eq!(state.take_rendered_approval(&current.run_id, &current.approval_id), None);
+        assert_eq!(state.pending_approval, Some(current));
     }
 
     #[test]
