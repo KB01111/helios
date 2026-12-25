@@ -676,7 +676,7 @@ impl Host {
     }
 
     fn publish_ready(&self) -> bool {
-        self.bars.len() == 1 && self.bars.first().is_some_and(|b| b.monitor.primary && b.has_painted() && crate::helios::publish_dock_ready(b.hwnd))
+        self.bars.len() == 1 && self.bars.first().is_some_and(Bar::publish_native_ready)
     }
 
     /// Starts receiving tray icons, then asks running apps to add theirs
@@ -868,20 +868,29 @@ impl Host {
 
     /// Draws dock `i`; one that is tucked away is drawn when it comes out.
     pub(super) fn redraw(&mut self, i: usize) {
-        if self.bars[i].hiding.place() != Place::Out {
+        self.redraw_bar(i, false);
+    }
+
+    fn redraw_bar(&mut self, i: usize, display_reconfigure: bool) {
+        if self.bars[i].hiding.place() != Place::Out && !display_reconfigure {
             return;
         }
         let scene = self.scene(i);
         self.bars[i].draw(&self.dev, &self.text, &self.theme, scene);
+        self.refresh_native_selections(i);
+        if self.main_bar() == Some(i) {
+            self.publish_tray_rects_for(Some(i));
+        }
+    }
+
+    fn refresh_native_selections(&mut self, i: usize) {
         if self.mode == Mode::Helios {
             self.native_selections = if self.bars[i].has_painted() {
                 self.bar_groups(i).iter().map(|g| self.tasks.selection(g)).collect()
             } else {
+                self.native_pressed = None;
                 Vec::new()
             };
-        }
-        if self.main_bar() == Some(i) {
-            self.publish_tray_rects_for(Some(i));
         }
     }
 
@@ -1028,6 +1037,7 @@ impl Host {
 
     fn on_displays_changed(&mut self) {
         if self.mode == Mode::Helios {
+            self.bars.iter().for_each(Bar::await_host_ready);
             crate::helios::clear_dock_ready();
             self.native_pressed = None;
             self.native_selections.clear();
@@ -1053,7 +1063,14 @@ impl Host {
         self.flyout = None;
         self.peek = None;
         self.fading.clear();
-        self.redraw_all();
+        if self.mode == Mode::Helios {
+            // Refresh a hidden native bar's compositor surface once after a
+            // display change. Its placement preserves Gone/Tucked visibility;
+            // this is not ordinary hidden redraw or polling.
+            for i in 0..self.bars.len() { self.redraw_bar(i, true); }
+        } else {
+            self.redraw_all();
+        }
         self.refresh_hiding();
         self.arm_clock();
         // The first bar may be a new one.
@@ -1189,7 +1206,17 @@ impl Host {
             }
         } else if next.step(self.cfg.speed.pace()).is_none() {
             // Still coming in, the timer paints it.
-            self.bars[i].repaint(&self.dev, &self.text, &self.theme);
+            let was_painted = self.bars[i].has_painted();
+            if self.bars[i].native_layout_needs_repair() {
+                // In the settled lens path, retry the actual layout instead
+                // of attempting to repaint an invalid rectangle indefinitely.
+                self.bars[i].draw_lens(&self.dev, &self.text, &self.theme);
+            } else {
+                self.bars[i].repaint(&self.dev, &self.text, &self.theme);
+            }
+            if self.mode == Mode::Helios && was_painted != self.bars[i].has_painted() {
+                self.refresh_native_selections(i);
+            }
         }
     }
 
@@ -1198,7 +1225,11 @@ impl Host {
         match self.bars[i].lens.step(self.cfg.speed.pace()).filter(|_| out) {
             Some(l) => {
                 self.bars[i].lens = l;
+                let was_painted = self.bars[i].has_painted();
                 self.bars[i].draw_lens(&self.dev, &self.text, &self.theme);
+                if self.mode == Mode::Helios && was_painted != self.bars[i].has_painted() {
+                    self.refresh_native_selections(i);
+                }
             }
             None => unsafe {
                 let _ = KillTimer(Some(self.bars[i].hwnd), TIMER_LENS);
@@ -1306,7 +1337,10 @@ impl Host {
         match self.bars[i].finish_shrink() {
             Ok(true) => self.redraw(i),
             Ok(false) => {}
-            Err(e) => log::debug(&format!("taskbar resize failed: {e}")),
+            Err(e) => {
+                self.bars[i].invalidate_native_layout();
+                log::debug(&format!("taskbar resize failed: {e}"));
+            }
         }
     }
 

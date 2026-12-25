@@ -228,7 +228,18 @@ impl Host {
             // Drawn before it slides in: it may be out of date.
             let ready = self.bars[i].open_up();
             self.redraw(i);
-            ready.and_then(|_| self.bars[i].slide_in())
+            if self.mode == super::Mode::Helios {
+                if self.bars[i].has_painted() {
+                    // A complete redraw may have repaired open_up's transient
+                    // geometry failure. Slide only the verified render out.
+                    self.bars[i].slide_in()
+                } else {
+                    self.bars[i].defer_native_show_retry();
+                    ready
+                }
+            } else {
+                ready.and_then(|_| self.bars[i].slide_in())
+            }
         } else {
             self.tip.hide();
             self.close_peek();
@@ -239,6 +250,8 @@ impl Host {
             self.bars[i].put_away(was.place())
         };
         if let Err(e) = done {
+            self.bars[i].defer_native_show_retry();
+            self.bars[i].invalidate_native_layout();
             log::debug(&format!("taskbar hide failed: {e}"));
         }
     }

@@ -20,7 +20,7 @@ use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_HOSTBACKDROPBRUSH, DwmSetWindowAttribute};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, IDC_ARROW, LoadCursorW, MA_NOACTIVATE,
+    CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, IDC_ARROW, IsWindowVisible, LoadCursorW, MA_NOACTIVATE,
     RegisterClassExW, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos, WM_MOUSEACTIVATE, WNDCLASSEXW, WS_EX_NOACTIVATE,
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
@@ -270,6 +270,12 @@ pub struct Bar {
     /// Where the dock is (physical px); `None` until the first draw.
     dock: Option<RectI>,
     painted: std::cell::Cell<bool>,
+    /// Native readiness requires a real layout success, not just a repaint of
+    /// cached geometry that may have been left inconsistent by a resize error.
+    native_placement_valid: bool,
+    native_layout_valid: bool,
+    native_readiness: std::cell::Cell<NativeReadiness>,
+    native_show: std::cell::Cell<NativeShow>,
     /// The same while it isn't swollen under the pointer.
     rest: Option<RectI>,
     /// A shrink is animating; the window follows when it ends.
@@ -401,6 +407,44 @@ fn region_in(dock: RectI, window: RectI) -> RectI {
     RectI { left: dock.left - window.left, top: dock.top - window.top, right: dock.right - window.left, bottom: dock.bottom - window.top }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NativeReadiness {
+    HostPending,
+    Published,
+    Revoked,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NativeShow {
+    Settled,
+    Opening,
+    Retry,
+}
+
+/// A normal open draws before sliding in; only a deferred or failed open
+/// may retry its slide during a later successful paint.
+fn retry_native_show(show: &std::cell::Cell<NativeShow>, out: bool, slide: impl FnOnce() -> bool) -> bool {
+    if show.get() != NativeShow::Retry || !out { return true; }
+    if slide() {
+        show.set(NativeShow::Settled);
+        true
+    } else {
+        false
+    }
+}
+
+fn native_render_valid(placement: bool, layout: bool, paint: bool) -> bool {
+    placement && layout && paint
+}
+
+/// Only a bar already published by the Host may recover a revoked marker.
+/// A failed publish remains pending; healthy animation frames do no I/O.
+fn recover_native_readiness(ready: &std::cell::Cell<NativeReadiness>, render_valid: bool, visible: bool, publish: impl FnOnce() -> bool) {
+    if ready.get() == NativeReadiness::Revoked && render_valid && visible && publish() {
+        ready.set(NativeReadiness::Published);
+    }
+}
+
 fn record_paint_outcome(painted: &std::cell::Cell<bool>, success: bool, on_failure: impl FnOnce()) {
     painted.set(success);
     if !success {
@@ -446,6 +490,10 @@ impl Bar {
             laid: first,
             dock: None,
             painted: std::cell::Cell::new(false),
+            native_placement_valid: false,
+            native_layout_valid: false,
+            native_readiness: std::cell::Cell::new(NativeReadiness::HostPending),
+            native_show: std::cell::Cell::new(NativeShow::Settled),
             rest: None,
             shrinking: false,
             clipped: None,
@@ -467,6 +515,16 @@ impl Bar {
     /// Takes the dock's strip on its monitor's edge (again after a monitor
     /// change) and puts a drawn dock back in the middle of it.
     pub fn place(&mut self, dev: &RenderDevice) -> Result<()> {
+        let placed = self.place_inner(dev);
+        if crate::helios::native_dock() {
+            self.native_placement_valid = placed.is_ok();
+            self.native_layout_valid = false;
+            if placed.is_err() { self.set_painted(false); }
+        }
+        placed
+    }
+
+    fn place_inner(&mut self, dev: &RenderDevice) -> Result<()> {
         let s = self.monitor.scale;
         self.area = geometry::reserve_rect(self.monitor.rect, s, self.thick + rest_swell(), self.edge_gap(), self.side);
         // One surface big enough for any size the dock can take.
@@ -597,12 +655,31 @@ impl Bar {
     /// Back to its full window, the dock itself still past the edge. Draw
     /// it, then `slide_in`.
     pub fn open_up(&mut self) -> Result<()> {
+        if crate::helios::native_dock() { self.native_show.set(NativeShow::Opening); }
         self.tucking = false;
-        self.dock.map_or(Ok(()), |d| self.jump_to(d))
+        let opened = self.dock.map_or(Ok(()), |d| self.jump_to(d));
+        if opened.is_err() { self.invalidate_native_layout(); }
+        opened
     }
 
     pub fn slide_in(&self) -> Result<()> {
-        self.visual.slide(ZERO, 1.0, false)
+        let slid = self.visual.slide(ZERO, 1.0, false);
+        if crate::helios::native_dock() {
+            if slid.is_ok() {
+                self.native_show.set(NativeShow::Settled);
+                self.maybe_recover_native_ready();
+            } else {
+                self.native_show.set(NativeShow::Retry);
+            }
+        }
+        slid
+    }
+
+    pub(super) fn defer_native_show_retry(&self) {
+        if crate::helios::native_dock() && self.hiding.place() == Place::Out
+            && self.native_show.get() != NativeShow::Settled {
+            self.native_show.set(NativeShow::Retry);
+        }
     }
 
     /// Off to where `hiding` says, coming from `was`.
@@ -677,7 +754,11 @@ impl Bar {
     pub fn draw(&mut self, dev: &RenderDevice, text: &TextCache, theme: &Theme, scene: BarScene) {
         let hover = scene.hover;
         self.scene = Some(scene);
-        let laid = self.lay_out();
+        let laid = self.lay_out(dev);
+        if !laid && crate::helios::native_dock() {
+            self.set_painted(false);
+            return;
+        }
         self.repaint(dev, text, theme);
         if !laid { self.set_painted(false); }
         self.show_hover(hover, theme);
@@ -685,7 +766,11 @@ impl Bar {
 
     /// The next frame of the effect under the pointer.
     pub fn draw_lens(&mut self, dev: &RenderDevice, text: &TextCache, theme: &Theme) {
-        let laid = self.lay_out();
+        let laid = self.lay_out(dev);
+        if !laid && crate::helios::native_dock() {
+            self.set_painted(false);
+            return;
+        }
         self.repaint(dev, text, theme);
         if !laid { self.set_painted(false); }
         // The icons moved as they grew: the highlight goes with its own,
@@ -694,7 +779,15 @@ impl Bar {
     }
 
     /// Puts the dock and its parts where the scene and the lens want them.
-    fn lay_out(&mut self) -> bool {
+    fn lay_out(&mut self, dev: &RenderDevice) -> bool {
+        let native = crate::helios::native_dock();
+        // A failed surface resize must also be retried, not mistaken for a
+        // working surface merely because the requested dock rect is cached.
+        if native && !self.native_placement_valid && let Err(e) = self.place(dev) {
+            log::debug(&format!("taskbar placement retry failed: {e}"));
+            return false;
+        }
+        let repair = native && !self.native_layout_valid;
         let Some(scene) = &self.scene else { return false };
         let s = self.monitor.scale;
         let vertical = self.side.is_vertical();
@@ -722,8 +815,12 @@ impl Bar {
         let rest = self.dock_for(parts.len, rest_swell());
         self.rest = Some(rest);
         let swollen = !self.lens.at_rest() || self.dock.is_some_and(|d| across(d, vertical) != across(rest, vertical));
-        let res = if swollen { self.swell_to(dock, parts.len) } else { self.spring_to(dock) };
+        // The cached dock/window rectangles may have been changed before a
+        // failing Win32 or compositor call. Force placement on recovery.
+        let res = if swollen { self.swell_to(dock, parts.len, repair) }
+            else if repair { self.jump_to(dock) } else { self.spring_to(dock) };
         let laid = res.is_ok();
+        if native { self.native_layout_valid = laid; }
         if let Err(e) = res {
             log::debug(&format!("taskbar resize failed: {e}"));
         }
@@ -738,14 +835,14 @@ impl Bar {
 
     /// Puts the dock on `dock` at once, in a window with room for all it
     /// may still swell; back to its own size once it has gone down.
-    fn swell_to(&mut self, dock: RectI, len: f32) -> Result<()> {
+    fn swell_to(&mut self, dock: RectI, len: f32, repair: bool) -> Result<()> {
         if self.lens.at_rest() {
-            return self.settle(dock);
+            return if repair { self.jump_to(dock) } else { self.settle(dock) };
         }
         let window = self.dock_for(len, rest_swell() + BUMP);
         self.dock = Some(dock);
         self.shrinking = false;
-        if self.rect != window {
+        if repair || self.rect != window {
             self.set_window(window)?;
         } else {
             self.clip(None);
@@ -755,15 +852,75 @@ impl Bar {
     }
 
     /// Paints the last scene again, where everything already is.
-    pub fn has_painted(&self) -> bool { self.painted.get() }
+    pub fn has_painted(&self) -> bool {
+        self.painted.get() && (!crate::helios::native_dock()
+            || native_render_valid(self.native_placement_valid, self.native_layout_valid, true))
+    }
 
-    // Centralize failure handling so direct repaint paths (e.g. moving an
-    // already-expanded lens) also revoke the supervised dock marker.
+    // Startup and display replacement are published only by the Host.
+    pub(super) fn await_host_ready(&self) {
+        self.native_readiness.set(NativeReadiness::HostPending);
+    }
+
+    pub(super) fn publish_native_ready(&self) -> bool {
+        let visible = unsafe { IsWindowVisible(self.hwnd) }.as_bool();
+        let visibility_ok = match self.hiding.place() {
+            Place::Out => visible && self.native_show.get() == NativeShow::Settled,
+            Place::Tucked => visible,
+            Place::Gone => !visible,
+        };
+        if !self.monitor.primary || !self.has_painted() || !visibility_ok
+            || !crate::helios::publish_dock_ready(self.hwnd) { return false; }
+        self.native_readiness.set(NativeReadiness::Published);
+        true
+    }
+
+    fn maybe_recover_native_ready(&self) {
+        if self.native_readiness.get() != NativeReadiness::Revoked { return; }
+        let visible_out = self.hiding.place() == Place::Out && self.native_show.get() == NativeShow::Settled
+            && unsafe { IsWindowVisible(self.hwnd) }.as_bool();
+        recover_native_readiness(&self.native_readiness, self.has_painted(), visible_out, || self.publish_native_ready());
+    }
+
+    pub(super) fn native_layout_needs_repair(&self) -> bool {
+        crate::helios::native_dock() && (!self.native_placement_valid || !self.native_layout_valid)
+    }
+
+    pub(super) fn invalidate_native_layout(&mut self) {
+        if crate::helios::native_dock() {
+            self.native_layout_valid = false;
+            self.set_painted(false);
+        }
+    }
+
+    // A direct repaint cannot validate stale geometry. Failures revoke once
+    // and only a later verified render can restore readiness.
     fn set_painted(&self, painted: bool) {
-        record_paint_outcome(&self.painted, painted, crate::helios::clear_dock_ready);
+        let native = crate::helios::native_dock();
+        let success = if native { native_render_valid(self.native_placement_valid, self.native_layout_valid, painted) } else { painted };
+        record_paint_outcome(&self.painted, success, || {
+            if self.native_readiness.get() == NativeReadiness::Published {
+                self.native_readiness.set(NativeReadiness::Revoked);
+            }
+            crate::helios::clear_dock_ready();
+        });
+        if success && native {
+            let shown = retry_native_show(&self.native_show, self.hiding.place() == Place::Out, || {
+                self.slide_in().map_err(|e| log::debug(&format!("taskbar slide retry failed: {e}"))).is_ok()
+            });
+            if !shown {
+                self.set_painted(false);
+                return;
+            }
+            self.maybe_recover_native_ready();
+        }
     }
 
     pub fn repaint(&self, dev: &RenderDevice, text: &TextCache, theme: &Theme) {
+        if crate::helios::native_dock() && !native_render_valid(self.native_placement_valid, self.native_layout_valid, true) {
+            self.set_painted(false);
+            return;
+        }
         let (Some(scene), Some(dock)) = (&self.scene, self.dock) else { self.set_painted(false); return };
         let s = self.monitor.scale;
         let at = offset_in(dock, self.rect);
@@ -1274,6 +1431,52 @@ mod tests {
         record_paint_outcome(&painted, true, || revoked.set(true));
         assert!(painted.get());
         assert!(!revoked.get(), "successful paint must not revoke readiness");
+    }
+
+    #[test]
+    fn native_recovery_requires_valid_placement_layout_paint_and_visible_surface() {
+        let state = std::cell::Cell::new(NativeReadiness::Revoked);
+        let attempts = std::cell::Cell::new(0);
+        let publish = || { attempts.set(attempts.get() + 1); true };
+        assert!(!native_render_valid(true, false, true), "paint-only success cannot repair layout");
+        assert!(!native_render_valid(false, true, true), "failed placement cannot be skipped");
+        assert!(!native_render_valid(true, true, false), "failed paint stays invalid");
+        recover_native_readiness(&state, false, true, publish);
+        recover_native_readiness(&state, true, false, publish);
+        assert_eq!(attempts.get(), 0);
+        assert_eq!(state.get(), NativeReadiness::Revoked);
+        recover_native_readiness(&state, native_render_valid(true, true, true), true, publish);
+        assert_eq!(attempts.get(), 1);
+        assert_eq!(state.get(), NativeReadiness::Published);
+        recover_native_readiness(&state, true, true, publish);
+        assert_eq!(attempts.get(), 1, "do not write on every paint");
+    }
+
+    #[test]
+    fn native_recovery_cannot_publish_before_host_authorization_or_after_failed_write() {
+        let state = std::cell::Cell::new(NativeReadiness::HostPending);
+        recover_native_readiness(&state, true, true, || panic!("host owns initial/display publication"));
+        assert_eq!(state.get(), NativeReadiness::HostPending);
+        state.set(NativeReadiness::Revoked);
+        recover_native_readiness(&state, true, true, || false);
+        assert_eq!(state.get(), NativeReadiness::Revoked);
+        recover_native_readiness(&state, true, true, || true);
+        assert_eq!(state.get(), NativeReadiness::Published);
+    }
+
+    #[test]
+    fn native_show_retry_only_completes_after_a_successful_slide() {
+        let show = std::cell::Cell::new(NativeShow::Opening);
+        assert!(retry_native_show(&show, true, || panic!("ordinary opening draws before slide")));
+        assert_eq!(show.get(), NativeShow::Opening);
+        show.set(NativeShow::Retry);
+        assert!(retry_native_show(&show, false, || panic!("hidden bar must not slide out")));
+        assert_eq!(show.get(), NativeShow::Retry);
+        assert!(!retry_native_show(&show, true, || false));
+        assert_eq!(show.get(), NativeShow::Retry);
+        assert!(retry_native_show(&show, true, || true));
+        assert_eq!(show.get(), NativeShow::Settled);
+        assert!(retry_native_show(&show, true, || panic!("no repeated slide")));
     }
 
     const MIC_TEST_ACCENT: Rgba = Rgba(1, 2, 3, 0xFF);

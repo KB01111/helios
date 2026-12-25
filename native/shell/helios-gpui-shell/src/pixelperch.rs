@@ -21,7 +21,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use futures::channel::mpsc::UnboundedSender;
@@ -494,7 +494,7 @@ pub enum Event {
     NativeBlockedByStandalone {
         run: u64,
     },
-    /// The child is still exiting, but no native presentation surface remains.
+    /// The child no longer has a native presentation surface (or has exited).
     NativeDockGone,
 }
 
@@ -551,29 +551,42 @@ pub fn retry_native_dock(cx: &mut App) {
     }
 }
 
-/// The fallback dock is removed only for the current supervised, live native window.
+/// The fallback dock is removed for the current supervised, live native window.
+/// During its bounded graceful stop, do not draw a competing dock until the
+/// supervisor observes process exit. This is separate from the requested backend.
 /// A hidden native window (e.g. intentional fullscreen suppression) is not a failure.
 pub fn native_dock_active(cx: &App) -> bool {
     cx.try_global::<PerchGlobal>().is_some_and(|global| {
-        global.native_requested
-            && global.presented
-            && global.phase == Phase::Ready
-            && global.host.as_ref().is_some_and(|host| {
-                host.native_dock
-                    && native_window_valid(host.pid.load(Ordering::Acquire), host.dock_hwnd.load(Ordering::Acquire))
-            })
+        global.presented
+            && (global.ending.iter().any(|ending| ending.completion.native_stopping())
+                || (global.native_requested
+                    && global.phase == Phase::Ready
+                    && global.host.as_ref().is_some_and(|host| {
+                        host.native_dock
+                            && native_window_valid(
+                                host.pid.load(Ordering::Acquire),
+                                host.dock_hwnd.load(Ordering::Acquire),
+                            )
+                    })))
     })
 }
 
 /// Guard is no longer confirmed; do not allow a native surface to compete with
 /// Explorer while it is being restored. This includes any earlier graceful stop.
-pub fn guard_released(cx: &App) {
+pub fn guard_released(cx: &mut App) {
     let Some(global) = cx.try_global::<PerchGlobal>() else { return };
+    let mut changed = false;
     if let Some(host) = global.host.as_ref().filter(|host| host.native_dock) {
-        host.end_now();
+        changed |= host.end_now();
     }
     for ending in global.ending.iter().filter(|ending| ending.native_dock) {
         ending.job.terminate();
+        changed |= ending.completion.clear_native_stopping();
+    }
+    // Guard loss can happen after the requested backend is already GPUI,
+    // so the normal backend switch may not touch the global again.
+    if changed {
+        let _ = cx.global_mut::<PerchGlobal>();
     }
 }
 
@@ -1403,19 +1416,55 @@ fn spawn_with_job_handle(launch: &Launch, job: windows::Win32::Foundation::HANDL
     }
 }
 
+/// A single atomic lifecycle: a completed supervisor can never be marked as
+/// stopping again, even if it exits concurrently with the UI backend switch.
+struct Completion(AtomicU8);
+
+impl Completion {
+    const RUNNING: u8 = 0;
+    const NATIVE_STOPPING: u8 = 1;
+    const DONE: u8 = 2;
+
+    fn new() -> Self {
+        Self(AtomicU8::new(Self::RUNNING))
+    }
+
+    fn mark_native_stopping(&self) {
+        let _ = self.0.compare_exchange(Self::RUNNING, Self::NATIVE_STOPPING, Ordering::AcqRel, Ordering::Acquire);
+    }
+
+    fn native_stopping(&self) -> bool {
+        self.0.load(Ordering::Acquire) == Self::NATIVE_STOPPING
+    }
+
+    fn clear_native_stopping(&self) -> bool {
+        self.0.compare_exchange(Self::NATIVE_STOPPING, Self::RUNNING, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    }
+
+    /// Reports whether presentation consumers need waking after the old
+    /// process has exited. The Done state prevents stale marks.
+    fn finish(&self) -> bool {
+        self.0.swap(Self::DONE, Ordering::AcqRel) == Self::NATIVE_STOPPING
+    }
+
+    fn done(&self) -> bool {
+        self.0.load(Ordering::Acquire) == Self::DONE
+    }
+}
+
 /// An island that was switched off: its job, and whether its supervisor thread has finished (which happens only after
 /// its process has ended or been given up on).
 #[derive(Clone)]
 struct Ending {
     job: Arc<Job>,
-    done: Arc<AtomicBool>,
+    completion: Arc<Completion>,
     native_dock: bool,
 }
 
 impl Ending {
     /// Its supervisor is done and nothing is left in its job.
     fn gone(&self) -> bool {
-        self.done.load(Ordering::SeqCst) && self.job.idle()
+        self.completion.done() && self.job.idle()
     }
 }
 
@@ -1428,8 +1477,8 @@ struct Host {
     pid: Arc<AtomicU32>,
     dock_hwnd: Arc<AtomicIsize>,
     native_dock: bool,
-    /// Set when the supervisor's thread is done.
-    done: Arc<AtomicBool>,
+    /// Also records native presentation ownership during its bounded stop.
+    completion: Arc<Completion>,
     platform: Arc<dyn Platform>,
     quit_wait: Duration,
 }
@@ -1477,18 +1526,23 @@ impl Host {
             pid: supervisor.pid.clone(),
             dock_hwnd: supervisor.dock_hwnd.clone(),
             native_dock: supervisor.launch.native_dock,
-            done: Arc::new(AtomicBool::new(false)),
+            completion: Arc::new(Completion::new()),
             platform: supervisor.platform.clone(),
             quit_wait: timing.quit_wait,
         };
         /// Says the supervisor is done however it returns: its process has ended by then.
-        struct Done(Arc<AtomicBool>);
+        struct Done {
+            completion: Arc<Completion>,
+            events: UnboundedSender<Event>,
+        }
         impl Drop for Done {
             fn drop(&mut self) {
-                self.0.store(true, Ordering::SeqCst);
+                if self.completion.finish() {
+                    let _ = self.events.unbounded_send(Event::NativeDockGone);
+                }
             }
         }
-        let done = Done(host.done.clone());
+        let done = Done { completion: host.completion.clone(), events: supervisor.events.clone() };
         std::thread::Builder::new()
             .name("helios-pixelperch".into())
             .spawn(move || {
@@ -1501,16 +1555,25 @@ impl Host {
 
     /// What is remembered of this island once it is switched off.
     fn ending(&self) -> Ending {
-        Ending { job: self.job.clone(), done: self.done.clone(), native_dock: self.native_dock }
+        if self.native_dock && !self.stop.load(Ordering::Acquire) {
+            let pid = self.pid.load(Ordering::Acquire);
+            // Do not suppress a GPUI dock that never ceded presentation when
+            // the child has no native surfaces (e.g. failed startup).
+            if pid != 0 && (self.dock_hwnd.load(Ordering::Acquire) != 0 || self.platform.native_surface_up(pid)) {
+                self.completion.mark_native_stopping();
+            }
+        }
+        Ending { job: self.job.clone(), completion: self.completion.clone(), native_dock: self.native_dock }
     }
 
     /// The guard has been released or a native surface is unsafe; do not
     /// leave a presentation backend running during Explorer recovery.
-    fn end_now(&self) {
+    fn end_now(&self) -> bool {
         self.stop.store(true, Ordering::SeqCst);
         self.pid.store(0, Ordering::SeqCst);
         self.dock_hwnd.store(0, Ordering::Release);
         self.job.terminate();
+        self.completion.clear_native_stopping()
     }
 
     /// Asks process `pid` to quit, waits up to `wait` for it, then ends whatever is left in the job.
@@ -1840,6 +1903,46 @@ mod tests {
         assert_eq!(global.phase, Phase::Fallback(Reason::Missing));
         assert!(global.host.is_none());
         assert_eq!(global.native_fallback_notice(), NATIVE_AND_ISLAND_FALLBACK_NOTICE);
+    }
+
+    #[test]
+    fn native_completion_keeps_presentation_until_observed_exit() {
+        let completion = Completion::new();
+        assert!(!completion.native_stopping());
+        assert!(!completion.done());
+        completion.mark_native_stopping();
+        assert!(completion.native_stopping());
+        assert!(completion.finish(), "completion must wake presentation consumers");
+        assert!(completion.done());
+        assert!(!completion.native_stopping());
+        completion.mark_native_stopping();
+        assert!(!completion.native_stopping(), "an already-ended host must not suppress the fallback");
+        assert!(!completion.finish(), "a repeated completion cannot notify as a stopping host");
+    }
+
+    #[test]
+    fn native_completion_mark_racing_exit_cannot_resurrect_stopping() {
+        for _ in 0..64 {
+            let completion = Completion::new();
+            std::thread::scope(|scope| {
+                scope.spawn(|| completion.mark_native_stopping());
+                scope.spawn(|| completion.finish());
+            });
+            assert!(completion.done());
+            assert!(!completion.native_stopping());
+        }
+    }
+
+    #[test]
+    fn native_completion_guard_loss_releases_presentation_immediately() {
+        let completion = Completion::new();
+        completion.mark_native_stopping();
+        assert!(completion.clear_native_stopping());
+        assert!(!completion.native_stopping());
+        assert!(!completion.done());
+        assert!(!completion.clear_native_stopping());
+        assert!(!completion.finish(), "guard loss already notified presentation consumers");
+        assert!(completion.done());
     }
 
     #[test]
@@ -2445,6 +2548,38 @@ mod tests {
     }
 
     #[test]
+    fn stopping_native_host_notifies_dock_consumers_without_a_replacement_host() {
+        let fake = Arc::new(Fake {
+            ready: true.into(),
+            window: true.into(),
+            native_hwnd: 77.into(),
+            slow_quit: true,
+            ..Fake::default()
+        });
+        let (events, mut inbox) = futures::channel::mpsc::unbounded();
+        let host = Host::spawn(
+            Launch { native_dock: true, ..sleeper() },
+            fake.clone(),
+            Timing { ready_within: Timing::LIVE.ready_within, ..SLOW_QUIT },
+            7,
+            events,
+            Vec::new(),
+        )
+        .unwrap();
+        assert!(until(|| matches!(inbox.try_recv(), Ok(Event::Island { run: 7, report: Report::Ready }))));
+        let ending = host.ending();
+        assert!(ending.completion.native_stopping());
+        let pid = fake.pids()[0];
+        let held = Instant::now();
+        drop(host);
+        assert!(held.elapsed() < HELD, "waiting for native exit must not block presentation");
+        assert!(until(|| matches!(inbox.try_recv(), Ok(Event::NativeDockGone))));
+        assert!(!ending.completion.native_stopping());
+        assert!(ending.completion.done());
+        assert!(gone(pid), "presentation must wait for the supervised process to exit");
+    }
+
+    #[test]
     fn guard_loss_ends_native_job_without_waiting_for_graceful_quit() {
         let fake = Arc::new(Fake {
             ready: true.into(),
@@ -2466,6 +2601,8 @@ mod tests {
         assert!(until(|| reports.seen(Report::Ready)));
         let pid = fake.pids()[0];
         host.end_now();
+        let ending = host.ending();
+        assert!(!ending.completion.native_stopping(), "forced Guard loss must not re-latch suppression");
         drop(host);
         assert!(until(|| gone(pid)));
         assert_eq!(fake.quit_requests.load(Ordering::Acquire), 0);
