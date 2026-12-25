@@ -141,4 +141,45 @@ public sealed class UpdatePolicyTests
         Assert.Throws<InvalidDataException>(() => UpdatePolicy.CurrentIsPreview(Release("v0.5.33", false), Installed, xbox: true));
         Assert.Throws<InvalidDataException>(() => UpdatePolicy.CurrentIsPreview(Release("v0.5.32", false, draft:true), Installed, xbox: true));
     }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("[]")]
+    [InlineData("{")]
+    [InlineData("{\"prerelease\":true,\"tag_name\":\"v0.5.32\"}")]
+    [InlineData("{\"draft\":\"false\",\"prerelease\":true,\"tag_name\":\"v0.5.32\"}")]
+    [InlineData("{\"draft\":false,\"tag_name\":\"v0.5.32\"}")]
+    [InlineData("{\"draft\":false,\"prerelease\":null,\"tag_name\":\"v0.5.32\"}")]
+    [InlineData("{\"draft\":false,\"prerelease\":true}")]
+    [InlineData("{\"draft\":false,\"prerelease\":true,\"tag_name\":32}")]
+    [InlineData("{\"draft\":true,\"draft\":false,\"prerelease\":true,\"tag_name\":\"v0.5.32\"}")]
+    public void Malformed_current_release_has_a_policy_error_even_for_xbox(string json)
+    {
+        Assert.Throws<InvalidDataException>(() => UpdatePolicy.CurrentIsPreview(json, Installed, xbox: false));
+        Assert.Throws<InvalidDataException>(() => UpdatePolicy.CurrentIsPreview(json, Installed, xbox: true));
+    }
+
+    [Theory]
+    [InlineData("false")]
+    [InlineData("[null]")]
+    [InlineData("[{\"draft\":false,\"prerelease\":true}]")]
+    [InlineData("{\"draft\":false,\"prerelease\":true,\"tag_name\":null}")]
+    [InlineData("[{\"draft\":false,\"prerelease\":true,\"tag_name\":\"v0.5.33\",\"assets\":{}}]")]
+    [InlineData("[{\"draft\":false,\"prerelease\":true,\"tag_name\":\"v0.5.33\",\"assets\":[{\"name\":null}]}]")]
+    [InlineData("[{\"draft\":false,\"prerelease\":true,\"tag_name\":\"v0.5.33\",\"assets\":[{\"name\":\"Helios-Desktop-0.5.33-x64.msix\"}]}]")]
+    public void Malformed_release_list_or_asset_has_a_policy_error(string json)
+    {
+        Assert.Throws<InvalidDataException>(() => UpdatePolicy.Latest(json, Installed, preview: true, xbox: false));
+    }
+
+    [Theory]
+    [InlineData("{")]
+    [InlineData("{}")]
+    [InlineData("{\"version\":\"0.5.33\",\"signer\":null}")]
+    [InlineData("{\"version\":\"0.5.33\",\"signer\":{\"thumbprint\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"throwaway\":\"false\",\"subject\":\"CN=Helios Launcher\"}}")]
+    public void Malformed_build_info_has_a_policy_error(string json)
+    {
+        var offer = UpdatePolicy.Latest(Release("v0.5.33", true), Installed, true, false)!;
+        Assert.Throws<InvalidDataException>(() => UpdatePolicy.VerifyMetadata(offer, json, Publisher, Thumb));
+    }
 }

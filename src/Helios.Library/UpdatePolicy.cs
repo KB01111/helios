@@ -22,38 +22,43 @@ public static class UpdatePolicy
     /// Xbox is Preview-only even if the Desktop counterpart of its installed tag has since been promoted.</summary>
     public static bool CurrentIsPreview(string json, Version installed, bool xbox)
     {
-        using var document = JsonDocument.Parse(json);
-        var release = document.RootElement;
-        if (release.GetProperty("draft").GetBoolean() || ReadVersion(release) != installed)
+        using var document = ParseJson(json);
+        var (draft, preview, version) = ReadReleaseHeader(document.RootElement);
+        if (draft || version != installed)
             throw Invalid("The installed version is not a published Helios release.");
-        return xbox || release.GetProperty("prerelease").GetBoolean();
+        return xbox || preview;
     }
 
     /// <summary>Only a newer exact three-part tag in the current release stream; drafts and other streams never win.</summary>
     public static UpdateOffer? Latest(string json, Version installed, bool preview, bool xbox)
     {
-        using var document = JsonDocument.Parse(json);
+        using var document = ParseJson(json);
         var root = document.RootElement;
-        if (root.ValueKind == JsonValueKind.Object && (root.GetProperty("draft").GetBoolean()
-            || root.GetProperty("prerelease").GetBoolean() != preview || ReadVersion(root) is null))
-            throw Invalid("The latest release is not a published release in the installed stream.");
-        IEnumerable<JsonElement> releases = root.ValueKind == JsonValueKind.Array ? root.EnumerateArray() : [root];
+        bool single = root.ValueKind == JsonValueKind.Object;
+        if (!single && root.ValueKind != JsonValueKind.Array)
+            throw Invalid("The release response is not a release object or array.");
+        IEnumerable<JsonElement> releases = single ? [root] : root.EnumerateArray();
         JsonElement? best = null;
         Version version = installed;
         foreach (var release in releases)
         {
-            if (release.GetProperty("draft").GetBoolean() || release.GetProperty("prerelease").GetBoolean() != preview)
+            var (draft, candidatePreview, candidateVersion) = ReadReleaseHeader(release);
+            if (single && (draft || candidatePreview != preview || candidateVersion is null))
+                throw Invalid("The latest release is not a published release in the installed stream.");
+            if (draft || candidatePreview != preview)
                 continue;
-            if (ReadVersion(release) is { } candidate && candidate > version)
+            if (candidateVersion is { } candidate && candidate > version)
                 (best, version) = (release, candidate);
         }
         return best is { } found ? ReadOffer(found, version, preview, xbox) : null;
     }
 
-    private static Version? ReadVersion(JsonElement release)
+    private static (bool Draft, bool Preview, Version? Version) ReadReleaseHeader(JsonElement release) =>
+        (ReadBoolean(release, "draft"), ReadBoolean(release, "prerelease"), ReadVersion(ReadString(release, "tag_name")));
+
+    private static Version? ReadVersion(string tag)
     {
-        string? tag = release.GetProperty("tag_name").GetString();
-        if (tag is null || !tag.StartsWith('v') || !Version.TryParse(tag[1..], out var version)
+        if (!tag.StartsWith('v') || !Version.TryParse(tag[1..], out var version)
             || version.Build < 0 || version.Revision != -1 || tag != $"v{version.ToString(3)}"
             || version.Major > ushort.MaxValue || version.Minor > ushort.MaxValue || version.Build > ushort.MaxValue)
             return null;
@@ -69,9 +74,9 @@ public static class UpdatePolicy
         string package = $"Helios-{(xbox ? "Launcher" : "Desktop")}-{number}-x64.msix";
         Uri RequireAsset(string name)
         {
-            var matches = release.GetProperty("assets").EnumerateArray()
-                .Where(asset => asset.GetProperty("name").GetString() == name).ToArray();
-            if (matches.Length != 1 || matches[0].GetProperty("browser_download_url").GetString() != download + name)
+            var matches = ReadProperty(release, "assets", JsonValueKind.Array).EnumerateArray()
+                .Where(asset => ReadString(asset, "name") == name).ToArray();
+            if (matches.Length != 1 || ReadString(matches[0], "browser_download_url") != download + name)
                 throw Invalid($"Release asset {name} is missing, duplicated or at an unexpected address.");
             return new Uri(download + name);
         }
@@ -81,27 +86,27 @@ public static class UpdatePolicy
 
     public static UpdateMetadata VerifyMetadata(UpdateOffer offer, string json, string publisher, string? installedThumbprint)
     {
-        using var document = JsonDocument.Parse(json);
+        using var document = ParseJson(json);
         var root = document.RootElement;
-        if (root.GetProperty("version").GetString() != offer.Version.ToString(3))
+        if (ReadString(root, "version") != offer.Version.ToString(3))
             throw Invalid("Build metadata names a different version.");
-        var signer = root.GetProperty("signer");
-        string? thumbprint = signer.GetProperty("thumbprint").GetString();
-        bool throwaway = signer.GetProperty("throwaway").GetBoolean();
-        if (signer.GetProperty("subject").GetString() != publisher || !Hex(thumbprint, 40))
+        var signer = ReadProperty(root, "signer", JsonValueKind.Object);
+        string thumbprint = ReadString(signer, "thumbprint");
+        bool throwaway = ReadBoolean(signer, "throwaway");
+        if (ReadString(signer, "subject") != publisher || !Hex(thumbprint, 40))
             throw Invalid("Build metadata names an unexpected signing identity.");
         string packageName = Path.GetFileName(offer.PackageUri.AbsolutePath);
-        var packages = root.GetProperty("packages").EnumerateArray()
-            .Where(item => item.GetProperty("file").GetString() == packageName).ToArray();
-        if (packages.Length != 1 || packages[0].GetProperty("channel").GetString() != (offer.Xbox ? "Xbox" : "Desktop"))
+        var packages = ReadProperty(root, "packages", JsonValueKind.Array).EnumerateArray()
+            .Where(item => ReadString(item, "file") == packageName).ToArray();
+        if (packages.Length != 1 || ReadString(packages[0], "channel") != (offer.Xbox ? "Xbox" : "Desktop"))
             throw Invalid("Build metadata names a different package channel.");
-        string? hash = packages[0].GetProperty("sha256").GetString();
+        string hash = ReadString(packages[0], "sha256");
         if (!Hex(hash, 64))
             throw Invalid("Build metadata does not contain a valid package SHA-256.");
         // Every direct install needs a durable signer matching the actual installed signature. Metadata is only an admission
         // check; the downloaded CMS footprint and Windows package deployment independently check signature and trust.
         bool install = !throwaway && string.Equals(thumbprint, installedThumbprint, StringComparison.OrdinalIgnoreCase);
-        return new(install, hash!, thumbprint!);
+        return new(install, hash, thumbprint);
     }
 
     public static void VerifyStableFeed(string xml, UpdateOffer offer, string identity, string publisher)
@@ -173,6 +178,29 @@ public static class UpdatePolicy
             cms.CheckSignature(verifySignatureOnly: true);
             return certificate.Thumbprint;
         }
+    }
+
+    private static JsonDocument ParseJson(string json)
+    {
+        try { return JsonDocument.Parse(json, new JsonDocumentOptions { AllowDuplicateProperties = false }); }
+        catch (JsonException error) { throw new InvalidDataException("Update response contains malformed JSON.", error); }
+    }
+
+    private static JsonElement ReadProperty(JsonElement item, string name, JsonValueKind kind)
+    {
+        if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty(name, out var value) || value.ValueKind != kind)
+            throw Invalid($"Update response field '{name}' is missing or is not a {kind}.");
+        return value;
+    }
+
+    private static string ReadString(JsonElement item, string name) => ReadProperty(item, name, JsonValueKind.String).GetString()!;
+
+    private static bool ReadBoolean(JsonElement item, string name)
+    {
+        if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty(name, out var value)
+            || value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            throw Invalid($"Update response field '{name}' is missing or is not a Boolean.");
+        return value.GetBoolean();
     }
 
     private static XElement Parse(string xml)

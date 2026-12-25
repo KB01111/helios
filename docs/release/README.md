@@ -172,7 +172,9 @@ To prepare a promotion:
   feed remains Windows-managed; the app displays the available update but does not bypass the association or pretend
   a mutable App Installer URL is the exact downloaded MSIX. Windows continues the launch/background feed policy.
 - **Automatically check for updates** is opt-in. It checks at hub opening, at most once per 12-hour window even across
-  hub restarts; it adds no always-on GPUI polling and never stages an update by itself. Stable's existing Windows-managed
+  hub restarts; it adds no always-on GPUI polling and never stages an update by itself. An automatic check is skipped
+  before any networking if the timestamp cannot be persisted; a manually requested check can proceed with a visible
+  warning. A backwards wall clock cannot trigger an extra automatic check. Stable's existing Windows-managed
   background feed policy is independent of this preference.
 - **Install update** explicitly stages the verified offer with Windows PackageManager, with unsigned packages, forced
   shutdown and downgrades disabled and registration deferred while the package is in use. Return to Windows, turn off

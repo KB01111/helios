@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using Helios.Library;
 using Helios_Launcher.Windows;
 using Microsoft.UI.Xaml;
 
@@ -59,13 +60,13 @@ public sealed partial class Dashboard
         // hub opens (or its About page opens), and persist the attempt across hub restarts. Manual checks always work.
         DateTimeOffset now = DateTimeOffset.UtcNow;
         if (_autoUpdateCheck && !_updateBusy && _ready && !_closed && !Inspection.Enabled
-            && (now < _lastUpdateCheck || now - _lastUpdateCheck >= TimeSpan.FromHours(12)))
-            _ = CheckUpdatesAsync();
+            && UpdateCheckPolicy.AutomaticCheckDue(now, _lastUpdateCheck))
+            _ = CheckUpdatesAsync(automatic: true);
     }
 
-    private async void CheckUpdateClicked(object sender, RoutedEventArgs args) => await CheckUpdatesAsync();
+    private async void CheckUpdateClicked(object sender, RoutedEventArgs args) => await CheckUpdatesAsync(automatic: false);
 
-    private async Task CheckUpdatesAsync()
+    private async Task CheckUpdatesAsync(bool automatic)
     {
         if (_updateBusy || _closed || Inspection.Enabled || _store is not { } store)
             return;
@@ -73,12 +74,23 @@ public sealed partial class Dashboard
         _update = null;
         UpdateMessage.Text = "Checking your installed release channel…";
         RenderUpdateButtons();
+        string persistenceWarning = string.Empty;
         try
         {
+            // Even a refused reservation suppresses retries in this hub session; across restarts an automatic network
+            // check is permitted only after durable reservation. Manual checks remain explicit and usable.
             _lastUpdateCheck = DateTimeOffset.UtcNow;
-            await SaveSettingAsync(store, LastUpdateCheckSetting, _lastUpdateCheck.ToString("O", CultureInfo.InvariantCulture), "last update check");
+            var admission = await UpdateCheckPolicy.ReserveAsync(_lastUpdateCheck, automatic,
+                timestamp => SaveSettingAsync(store, LastUpdateCheckSetting, timestamp, "last update check"));
             if (_closed)
                 return;
+            if (!admission.MayCheck)
+            {
+                UpdateMessage.Text = "Automatic update check skipped because its timestamp could not be saved. Check manually or reopen Settings after storage recovers.";
+                return;
+            }
+            if (!admission.Persisted)
+                persistenceWarning = " The manual check time could not be saved; automatic checks may retry after Settings reopens.";
             _update = await HeliosUpdates.CheckAsync(_updateCancellation.Token);
             if (_closed)
                 return;
@@ -92,13 +104,14 @@ public sealed partial class Dashboard
                 UpdateMessage.Text = $"Helios {offer.Version.ToString(3)} is available ({stream} · {variant}), but its signing certificate is not eligible for in-place updates. Use the official release instructions. Helios will not import or trust a new certificate.";
             else
                 UpdateMessage.Text = $"Helios {offer.Version.ToString(3)} is available ({stream} · {variant}). Save your work and return to Windows before installing. Windows will verify the signature and defer registration until Helios is no longer in use.";
+            UpdateMessage.Text += persistenceWarning;
         }
         catch (Exception error)
         {
             // WinRT deployment/network/JSON/XML and unpackaged developer builds fail here without leaving an old offer active.
             _update = null;
             if (!_closed)
-                UpdateMessage.Text = $"Could not check for updates: {error.Message}";
+                UpdateMessage.Text = $"Could not check for updates: {error.Message}" + persistenceWarning;
         }
         finally
         {
