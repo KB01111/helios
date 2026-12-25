@@ -217,6 +217,8 @@ public sealed partial class Dashboard
             else
                 StopBluetoothScan();
         }
+        if (page == SettingsPage.About)
+            MaybeCheckUpdates(); // A retained About category can be reopened without an animation.
         if (!changed || !animate)
             return;
         var card = SettingsCard(page);
@@ -227,8 +229,6 @@ public sealed partial class Dashboard
             _ = RefreshStartupAsync();
         if (page == SettingsPage.Plugins)
             _ = RenderPluginsAsync();
-        if (page == SettingsPage.About)
-            MaybeCheckUpdates();
     }
 
     private void OpenSettingsPage(SettingsPage page)

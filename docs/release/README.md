@@ -72,7 +72,9 @@ stop partway (see *Recovery after a failure in step 7* below):
 Step 7 uploads and replaces assets on the public preview release, then removes the Xbox package and any preview
 certificate, then marks the release stable and latest. If it stops between those actions, the release is **partly
 changed but still a preview**: it may already carry the stable feed and MSIX next to the Xbox package. It is not
-latest, so installed copies do not follow it. Fix the cause (the job log names the failing call) and run **Promote to
+latest. The in-app Preview reader skips a release with a Stable App Installer feed or valid Stable-promotion metadata,
+so a partially promoted tag is not distributed as Preview even before its prerelease flag changes. It also skips a tag
+missing the requested package variant, but any malformed metadata or invalid selected asset still fails closed. Fix the cause (the job log names the failing call) and run **Promote to
 stable** again with the same tag and SHA. That is safe because the preview check still passes, the uploads use
 `--clobber`, and the removal of the Xbox package ignores one that is already gone. Do not hand-edit assets unless the
 rerun keeps failing.
@@ -91,7 +93,11 @@ release is already stable and latest, so running the promotion again fails its p
    - **this was the first stable**: there is nothing to fall back to, so make the release a preview again
      (`gh release edit <tag> --prerelease --latest=false`). `releases/latest` then has no release and the feed URL
      stops resolving. Also delete its `Helios-Desktop.appinstaller` asset (`gh release delete-asset <tag>
-     Helios-Desktop.appinstaller --yes`) so a later look at the release does not find an unverified feed.
+     Helios-Desktop.appinstaller --yes`) so a later look at the release does not find an unverified feed. **Keep the
+     Stable-promotion `build-info.json` marker** (`channel: Desktop`, `ci`, one Desktop package) intact: simply relabelling
+     the tag is not permission to re-offer its rebuilt Stable MSIX as Preview. The in-app Preview reader rejects that
+     valid promotion marker even when the feed and Xbox asset have been removed. To withdraw the package bytes too,
+     remove the affected MSIX assets; never leave a withdrawn package paired with Preview-shaped metadata.
 
    Investigate before promoting again.
 
@@ -153,7 +159,9 @@ To prepare a promotion:
   remains Stable Desktop. For a standalone MSIX, its *exact installed version's* published tag determines the stream;
   a Desktop tag that has already been promoted is Stable; Xbox is always Preview, even if its Desktop counterpart was
   promoted. Unpublished/development builds and unknown feeds cannot update in app. A Preview check considers newer
-  published prereleases among the 30 latest releases returned by GitHub and preserves the Desktop/Xbox variant. A standalone Desktop package does not embed an
+  published prereleases among the 30 latest releases returned by GitHub and preserves the Desktop/Xbox variant. Partial
+  promotion markers, valid withdrawn Stable metadata and missing requested variants are skipped; a malformed or untrusted
+  selected candidate is not bypassed in favor of an older version. A standalone Desktop package does not embed an
   immutable release-stream marker, so a change to that tag's promotion status may change the *detected* stream on a
   subsequent check. The UI always labels the detected stream and requires an explicit Install click; it never installs
   automatically, downgrades, promotes a release, imports a certificate, or changes Developer Mode.
@@ -180,8 +188,8 @@ To prepare a promotion:
   available). A backwards wall clock cannot trigger an extra automatic check. Stable's existing Windows-managed
   background feed policy is independent of this preference.
 - **Install update** explicitly stages the verified offer with Windows PackageManager, with unsigned packages, forced
-  shutdown and downgrades disabled and registration deferred while the package is in use. Return to Windows, turn off
-  active desktop replacement/tiling and exit Helios Desktop/guard first, leaving the Settings hub open. The app checks
+  shutdown and downgrades disabled and registration deferred while the package is in use. End any active tracked game
+  session, return to Windows, turn off active desktop replacement/tiling and exit Helios Desktop/guard first, leaving the Settings hub open. The app checks
   again after downloading and never stops another process. Close and reopen Helios normally after Windows reports the
   result; the new installed version is the proof of successful registration. Closing the hub before staging cancels the
   download. No updater executable or downloaded script is run.
@@ -196,7 +204,7 @@ registered Stable Desktop discovery routes where available. Confirm that:
    About displays the current variant/stream, offers the exact newer version, and rejects older, unsigned, mismatched
    signer or wrong-channel artifacts (a throwaway Preview offers only release instructions).
 2. Automatic checking off/on is retained after hub restart and does not install or add background Desktop polling.
-3. Native Desktop takeover, Guard and WinUI tiling block staging without stopping those processes; after Return to Windows
+3. Active tracked game sessions, native Desktop takeover, Guard and WinUI tiling block staging without stopping those processes; after Return to Windows
    and normal shell exit, Install stages the update without abruptly closing the hub or other apps.
 4. After normal close/reopen, the package identity/version and both WinUI/GPUI binaries match the new release; Settings,
    workspaces and startup choices survive. Registered Stable gets an informational Windows-managed update offer, never

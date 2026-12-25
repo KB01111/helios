@@ -135,7 +135,7 @@ public sealed partial class Dashboard
         // This is a snapshot, not an exclusion lock: Windows deferred registration and no forced shutdown protect
         // running package processes if the shell or guard starts after the final check.
         if (_closed || Inspection.Enabled || !_ready || InHeliosMode || _switchingXboxMode || _leavingHeliosMode
-            || _pendingHomeRestore is not null || _replacement.Enabled || _changingReplacement || TilingActive
+            || _pendingHomeRestore is not null || _replacement.Enabled || _changingReplacement || TilingActive || GameRunning
             || _shellLink is { IsConnected: true })
             return false;
         foreach (string processName in new[] { "helios-gpui-shell", "helios-guard" })
@@ -160,7 +160,7 @@ public sealed partial class Dashboard
         {
             if (!SafeToStageUpdate())
             {
-                UpdateMessage.Text = "Return to Windows, turn off desktop replacement and window tiling if enabled, and exit Helios Desktop (including its guard) before installing. Keep this Settings hub open.";
+                UpdateMessage.Text = "End any active game session, return to Windows, turn off desktop replacement and window tiling if enabled, and exit Helios Desktop (including its guard) before installing. Keep this Settings hub open.";
                 return;
             }
             UpdateMessage.Text = $"Preparing Helios {selected.Offer!.Version.ToString(3)}. Windows will verify the package. Do not start a new desktop session while it is being prepared.";

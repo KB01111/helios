@@ -69,11 +69,18 @@ internal static class HeliosUpdates
             preview = UpdatePolicy.CurrentIsPreview(await ReadTextAsync(new Uri($"{UpdatePolicy.Api}/tags/v{current.Version.ToString(3)}"), token), current.Version, current.Xbox);
         }
         var endpoint = new Uri(preview ? $"{UpdatePolicy.Api}?per_page=30" : $"{UpdatePolicy.Api}/latest");
-        UpdateOffer? offer = UpdatePolicy.Latest(await ReadTextAsync(endpoint, token), current.Version, preview, current.Xbox);
+        string releases = await ReadTextAsync(endpoint, token);
+        if (preview)
+        {
+            var selected = await UpdatePolicy.SelectPreviewAsync(releases, current.Version, current.Xbox,
+                current.Publisher, current.SignerThumbprint, uri => ReadTextAsync(uri, token));
+            return new(current, true, selected.Offer, selected.Metadata);
+        }
+        UpdateOffer? offer = UpdatePolicy.Latest(releases, current.Version, preview: false, current.Xbox);
         var info = offer is null ? null : UpdatePolicy.VerifyMetadata(offer, await ReadTextAsync(offer.MetadataUri, token), current.Publisher, current.SignerThumbprint);
-        if (offer is { Preview: false })
+        if (offer is not null)
             UpdatePolicy.VerifyStableFeed(await ReadTextAsync(offer.FeedUri!, token), offer, Identity, current.Publisher);
-        return new(current, preview, offer, info);
+        return new(current, false, offer, info);
     }
 
     /// <summary>Recheck after an explicit Install click, stage only the same offer, then delegate trust and registration to Windows.
@@ -104,7 +111,7 @@ internal static class HeliosUpdates
             var installedAgain = await ReadInstalledAsync(cancellation);
             cancellation.ThrowIfCancellationRequested();
             if (installedAgain != selected.Current || !safeToStage())
-                throw new InvalidOperationException("The desktop or installed version changed. Return to Windows and check again.");
+                throw new InvalidOperationException("The game session, desktop or installed version changed. End any active game, return to Windows and check again.");
             // Windows validates package signature, publisher trust, identity and registration. Deferred registration prevents
             // closing any running Helios process or replacing the package mid-session. In particular, never kill the guard.
             var manager = new PackageManager();
