@@ -100,7 +100,9 @@ public sealed partial class Dashboard
             string stream = _update.Preview ? "Preview" : "Stable";
             string variant = _update.Current.Xbox ? "Xbox" : "Desktop";
             if (_update.Offer is not { } offer)
-                UpdateMessage.Text = $"Helios {_update.Current.Version.ToString(3)} has no newer published release in its stream ({stream} · {variant}).";
+                UpdateMessage.Text = _update.Preview
+                    ? $"No newer matching Preview was found in the 30 latest GitHub releases (installed Helios {_update.Current.Version.ToString(3)} · {variant})."
+                    : $"Helios {_update.Current.Version.ToString(3)} has no newer published release in its stream ({stream} · {variant}).";
             else if (_update.Current.StableFeedRegistered)
                 UpdateMessage.Text = $"Helios {offer.Version.ToString(3)} is available (Stable · Desktop). Windows manages this copy through its registered App Installer feed. Close and reopen Helios after Windows applies the update, or use the official release instructions. Direct installation is disabled to preserve the feed.";
             else if (_update.Current.SignerThumbprint is null)

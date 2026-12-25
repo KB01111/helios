@@ -123,12 +123,10 @@ internal static class HeliosUpdates
             }
             catch (Exception error) when (UpdatePolicy.IsDeploymentSharingViolation(error.HResult))
             {
-                throw SharingFailure(error);
+                throw UpdatePolicy.DeploymentFailure(error, errorText: null)!;
             }
-            if (result.ExtendedErrorCode is { } extended && UpdatePolicy.IsDeploymentSharingViolation(extended.HResult))
-                throw SharingFailure(extended);
-            if (!string.IsNullOrWhiteSpace(result.ErrorText))
-                throw new InvalidOperationException(result.ErrorText);
+            if (UpdatePolicy.DeploymentFailure(result.ExtendedErrorCode, result.ErrorText) is { } failure)
+                throw failure;
             return result.IsRegistered;
         }
         finally
@@ -138,9 +136,6 @@ internal static class HeliosUpdates
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { System.Diagnostics.Debug.WriteLine(error); }
         }
     }
-
-    private static InvalidOperationException SharingFailure(Exception error) => new(
-        $"Windows reported a file sharing or locking conflict while staging the verified update (0x{error.HResult:X8}). Helios kept its package read lock and did not attempt an unlocked retry.", error);
 
     private static async Task DownloadPackageAsync(Uri uri, string path, CancellationToken cancellation)
     {

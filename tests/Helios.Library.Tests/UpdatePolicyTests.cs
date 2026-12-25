@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.Pkcs;
 using System.Security.Cryptography.X509Certificates;
@@ -192,5 +193,55 @@ public sealed class UpdatePolicyTests
     public void Deployment_sharing_diagnostics_do_not_label_other_failures_as_locks(int hresult, bool expected)
     {
         Assert.Equal(expected, UpdatePolicy.IsDeploymentSharingViolation(hresult));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("  ")]
+    public void Nonzero_extended_deployment_error_is_never_reported_as_staged(string? text)
+    {
+        var extended = new COMException("Unable to open package", unchecked((int)0x80073CF0));
+        var failure = Assert.IsType<InvalidOperationException>(UpdatePolicy.DeploymentFailure(extended, text));
+        Assert.Same(extended, failure.InnerException);
+        Assert.Contains("0x80073CF0", failure.Message);
+        Assert.Contains("Unable to open package", failure.Message);
+    }
+
+    [Fact]
+    public void Deployment_error_text_is_preserved_and_success_has_no_failure()
+    {
+        var extended = new COMException("Extended reason", unchecked((int)0x80070005));
+        var failure = Assert.IsType<InvalidOperationException>(UpdatePolicy.DeploymentFailure(extended, "Windows supplied error"));
+        Assert.Equal("Windows supplied error", failure.Message);
+        Assert.Same(extended, failure.InnerException);
+        Assert.Equal("Text-only failure", UpdatePolicy.DeploymentFailure(null, "Text-only failure")!.Message);
+        Assert.Null(UpdatePolicy.DeploymentFailure(null, null));
+        Assert.Null(UpdatePolicy.DeploymentFailure(null, "  "));
+        Assert.Null(UpdatePolicy.DeploymentFailure(new COMException("Success", 0), null));
+        Assert.NotNull(UpdatePolicy.DeploymentFailure(new COMException("Unexpected nonzero result", 1), null));
+    }
+
+    [Theory]
+    [InlineData(unchecked((int)0x80070020))]
+    [InlineData(unchecked((int)0x80070021))]
+    public void Deployment_sharing_error_keeps_locked_package_guidance(int hresult)
+    {
+        var extended = new COMException("Sharing failure", hresult);
+        var failure = Assert.IsType<InvalidOperationException>(UpdatePolicy.DeploymentFailure(extended, "Windows supplied error"));
+        Assert.Same(extended, failure.InnerException);
+        Assert.Contains("read lock", failure.Message);
+        Assert.Contains("did not attempt an unlocked retry", failure.Message);
+    }
+
+    [Fact]
+    public void Xbox_preview_requires_launcher_asset_and_never_uses_desktop_asset()
+    {
+        string release = Release("v0.5.33", true);
+        Assert.Throws<InvalidDataException>(() => UpdatePolicy.Latest(release, Installed, preview: true, xbox: true));
+        var offer = UpdatePolicy.Latest(release.Replace("Helios-Desktop-0.5.33-x64.msix", "Helios-Launcher-0.5.33-x64.msix"), Installed, preview: true, xbox: true)!;
+        Assert.True(offer.Xbox);
+        Assert.EndsWith("/Helios-Launcher-0.5.33-x64.msix", offer.PackageUri.AbsoluteUri);
+        Assert.Null(UpdatePolicy.Latest($"[{Release("v0.6.1", false)}]", Installed, preview: true, xbox: true));
     }
 }

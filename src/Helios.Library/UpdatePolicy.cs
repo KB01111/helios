@@ -185,6 +185,22 @@ public static class UpdatePolicy
     /// <summary>HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION/ERROR_LOCK_VIOLATION), not generic install failures.</summary>
     public static bool IsDeploymentSharingViolation(int hresult) => unchecked((uint)hresult) is 0x80070020u or 0x80070021u;
 
+    /// <summary>A nonzero extended deployment result is a failure even without ErrorText. Never report a failed
+    /// deployment as deferred merely because IsRegistered is false.</summary>
+    public static InvalidOperationException? DeploymentFailure(Exception? extended, string? errorText)
+    {
+        if (extended is { HResult: not 0 })
+        {
+            if (IsDeploymentSharingViolation(extended.HResult))
+                return new($"Windows reported a file sharing or locking conflict while staging the verified update (0x{extended.HResult:X8}). Helios kept its package read lock and did not attempt an unlocked retry.", extended);
+            string message = string.IsNullOrWhiteSpace(errorText)
+                ? $"Windows deployment reported error 0x{extended.HResult:X8}: {extended.Message}"
+                : errorText;
+            return new(message, extended);
+        }
+        return string.IsNullOrWhiteSpace(errorText) ? null : new InvalidOperationException(errorText);
+    }
+
     private static JsonDocument ParseJson(string json)
     {
         try { return JsonDocument.Parse(json, new JsonDocumentOptions { AllowDuplicateProperties = false }); }

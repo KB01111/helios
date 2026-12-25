@@ -153,7 +153,7 @@ To prepare a promotion:
   remains Stable Desktop. For a standalone MSIX, its *exact installed version's* published tag determines the stream;
   a Desktop tag that has already been promoted is Stable; Xbox is always Preview, even if its Desktop counterpart was
   promoted. Unpublished/development builds and unknown feeds cannot update in app. A Preview check considers newer
-  published prereleases only and preserves the Desktop/Xbox variant. A standalone Desktop package does not embed an
+  published prereleases among the 30 latest releases returned by GitHub and preserves the Desktop/Xbox variant. A standalone Desktop package does not embed an
   immutable release-stream marker, so a change to that tag's promotion status may change the *detected* stream on a
   subsequent check. The UI always labels the detected stream and requires an explicit Install click; it never installs
   automatically, downgrades, promotes a release, imports a certificate, or changes Developer Mode.
