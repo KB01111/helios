@@ -16,7 +16,7 @@ use super::flyout::{self, Flyout, FlyoutKind, MenuOf, MenuRowKind, RowHit};
 use super::geometry;
 use super::jumplist::{self, JumpAction};
 use super::pins::{self, PinTarget};
-use super::tasks::{self, Group, TaskClick, TaskWindow, click_action};
+use super::tasks::{self, Group, NativeSelection, TaskClick, TaskIdentity, TaskWindow, click_action};
 use super::tray::host::Icon;
 use super::{Host, LANG_MS, TIMER_FADE, TIMER_LANG, TIMER_TRAY_MENU, WM_MOUSELEAVE, badges, icons, lang, point, winwatch};
 use crate::config::{BarApps, BarHide, Rgba};
@@ -276,7 +276,7 @@ pub(super) enum MenuCmd {
     EndTask(String),
     Launch(String),
     Jump(JumpAction),
-    Open(String),
+    Open(String, Option<NativeSelection>),
     Run(TrayCommand),
     SetAutohide(bool),
     /// Start this program (one already running then shows itself).
@@ -331,10 +331,12 @@ pub(super) struct OpenFlyout {
     pub anchor: RectI,
     /// A windows flyout's windows, one per row.
     pub rows: Vec<isize>,
+    pub row_identities: Vec<Option<TaskIdentity>>,
     /// A menu's lines.
     pub items: Vec<MenuItem>,
     pub menu_width: f32,
     pub hover: Option<RowHit>,
+    pub native_pressed: Option<RowHit>,
     /// Leave tracking is on.
     pub tracking: bool,
     /// The "^" flyout's icons, one per cell.
@@ -344,7 +346,7 @@ pub(super) struct OpenFlyout {
 impl OpenFlyout {
     /// The "^" flyout with `tray`'s icons.
     pub fn tray(flyout: Flyout, bar: usize, anchor: RectI, tray: Vec<Icon>) -> OpenFlyout {
-        OpenFlyout { flyout, bar, anchor, rows: Vec::new(), items: Vec::new(), menu_width: flyout::MENU_W, hover: None, tracking: false, tray }
+        OpenFlyout { flyout, bar, anchor, rows: Vec::new(), row_identities: Vec::new(), items: Vec::new(), menu_width: flyout::MENU_W, hover: None, native_pressed: None, tracking: false, tray }
     }
 
     fn is_menu(&self) -> bool {
@@ -541,16 +543,20 @@ impl Host {
 
     /// A left click on app `g` (anchor: its button on screen, for the
     /// windows flyout).
-    pub(super) fn click_task(&mut self, i: usize, g: usize, anchor: Option<RectI>) {
-        let Some(mut group) = self.bar_groups(i).get(g).cloned() else { return };
+    pub(super) fn click_task(&mut self, i: usize, g: usize, anchor: Option<RectI>, selected: Option<&NativeSelection>) {
+        let Some(group) = self.bar_groups(i).get(g).cloned() else { return };
         if self.mode == super::Mode::Helios {
-            group.windows.retain(|h| winwatch::can_act(*h));
-            if group.windows.is_empty() { return; }
+            let Some(selected) = selected else { return };
+            if self.tasks.selection(&group).as_ref() != Some(selected)
+                || selected.targets.iter().any(|target| !winwatch::can_act(target.hwnd, Some(*target))) {
+                return;
+            }
         }
+        let expected = |h| selected.and_then(|s| s.targets.iter().find(|t| t.hwnd == h)).copied();
         match click_action(&group, self.tasks.active(), winwatch::is_minimised) {
             TaskClick::Launch => self.launch_group(&group),
-            TaskClick::Activate(h) => winwatch::activate(h),
-            TaskClick::Minimize(h) => winwatch::minimize(h),
+            TaskClick::Activate(h) => winwatch::activate_selected(h, expected(h)),
+            TaskClick::Minimize(h) => winwatch::minimize_selected(h, expected(h)),
             TaskClick::Choose => {
                 // More windows than fit as previews are listed instead.
                 if let Some(a) = anchor
@@ -667,7 +673,7 @@ impl Host {
                 None,
                 icon,
                 active.is_some_and(|a| g.windows.contains(&a)),
-                MenuCmd::Open(g.key.clone()),
+                MenuCmd::Open(g.key.clone(), self.tasks.selection(g)),
             ));
         }
         let anchor = self.bars[i].part_on_screen(BarHit::More);
@@ -728,7 +734,7 @@ impl Host {
         let (_, size) = flyout::menu_layout(&kinds, width);
         match Flyout::open(&self.dev, &self.theme, kind, anchor, &self.bars[i].monitor, self.side, size) {
             Ok(f) => {
-                let open = OpenFlyout { flyout: f, bar: i, anchor, rows: Vec::new(), items, menu_width: width, hover: None, tracking: false, tray: Vec::new() };
+                let open = OpenFlyout { flyout: f, bar: i, anchor, rows: Vec::new(), row_identities: Vec::new(), items, menu_width: width, hover: None, native_pressed: None, tracking: false, tray: Vec::new() };
                 self.draw_menu(&open);
                 open.flyout.show();
                 self.replace_flyout(open);
@@ -781,7 +787,7 @@ impl Host {
 
     /// Does what a menu line says.
     fn run_menu(&mut self, i: usize, cmd: MenuCmd) {
-        if self.mode == super::Mode::Helios && !matches!(&cmd, MenuCmd::Open(_)) { return; }
+        if self.mode == super::Mode::Helios && !matches!(&cmd, MenuCmd::Open(..)) { return; }
         let groups = self.bar_groups(i);
         let find = |key: &str| groups.iter().position(|g| g.key == key);
         match cmd {
@@ -809,10 +815,10 @@ impl Host {
             MenuCmd::Jump(action) => {
                 jumplist::launch_item(&action);
             }
-            MenuCmd::Open(key) => {
+            MenuCmd::Open(key, selected) => {
                 if let Some(g) = find(&key) {
                     let anchor = self.bars[i].part_on_screen(BarHit::More);
-                    self.click_task(i, g, anchor);
+                    self.click_task(i, g, anchor, selected.as_ref());
                 }
             }
             MenuCmd::Run(c) => self.tx.send(AppEvent::Run(c)),
@@ -887,7 +893,7 @@ impl Host {
     }
 
     fn group_windows(&self, key: &str) -> Vec<isize> {
-        self.tasks.groups().iter().find(|g| g.key == key).map(|g| g.windows.iter().copied().filter(|h| winwatch::can_act(*h)).take(MAX_ROWS).collect()).unwrap_or_default()
+        self.tasks.groups().iter().find(|g| g.key == key).map(|g| g.windows.iter().copied().filter(|h| winwatch::can_act(*h, self.tasks.identity(*h))).take(MAX_ROWS).collect()).unwrap_or_default()
     }
 
     /// A click on an app with several windows: opens its list, or closes it
@@ -914,11 +920,12 @@ impl Host {
             self.close_flyout();
             return;
         }
+        let row_identities = rows.iter().map(|h| self.tasks.identity(*h)).collect();
         let size = (flyout::LIST_W, flyout::list_height(rows.len()));
         let kind = FlyoutKind::Windows(key.to_string());
         match Flyout::open(&self.dev, &self.theme, kind, anchor, &self.bars[i].monitor, self.side, size) {
             Ok(f) => {
-                let open = OpenFlyout { flyout: f, bar: i, anchor, rows, items: Vec::new(), menu_width: flyout::MENU_W, hover: None, tracking: false, tray: Vec::new() };
+                let open = OpenFlyout { flyout: f, bar: i, anchor, rows, row_identities, items: Vec::new(), menu_width: flyout::MENU_W, hover: None, native_pressed: None, tracking: false, tray: Vec::new() };
                 self.draw_windows_flyout(&open);
                 open.flyout.show();
                 self.replace_flyout(open);
@@ -960,7 +967,7 @@ impl Host {
     pub(super) fn task_tip(&self, i: usize, g: usize) -> String {
         let Some(mut group) = self.bar_groups(i).get(g).cloned() else { return String::new() };
         if self.mode == super::Mode::Helios {
-            group.windows.retain(|h| winwatch::can_act(*h));
+            group.windows.retain(|h| winwatch::can_act(*h, self.tasks.identity(*h)));
             if group.windows.is_empty() { return String::new(); }
         }
         let name = self.group_name(&group);
@@ -976,10 +983,12 @@ impl Host {
         let Some(f) = &self.flyout else { return };
         let FlyoutKind::Windows(key) = &f.flyout.kind else { return };
         let rows = self.group_windows(key);
-        if rows == f.rows {
+        let identities: Vec<_> = rows.iter().map(|h| self.tasks.identity(*h)).collect();
+        if rows == f.rows && identities == f.row_identities {
             self.draw_windows_flyout(f);
-        } else if rows.len() < 2 {
-            // Nothing left to choose between.
+        } else if self.mode == super::Mode::Helios || rows.len() < 2 {
+            // Never replace a native row underneath a held click. A fresh
+            // selection can open a fresh list; standalone keeps its live list.
             self.close_flyout();
         } else {
             let (i, anchor, key) = (f.bar, f.anchor, key.clone());
@@ -1046,6 +1055,12 @@ impl Host {
                 let icon = self.flyout.as_ref().and_then(icon_at);
                 self.flyout_press(icon, point(lp));
             }
+            WM_LBUTTONDOWN if self.mode == super::Mode::Helios => {
+                let f = self.flyout.as_mut()?;
+                let (px, py) = point(lp);
+                let (x, y) = f.flyout.to_dip(px, py);
+                f.native_pressed = f.hit(x, y).map(|(h, _)| h);
+            }
             WM_MOUSEMOVE if overflow && wp.0 & MK_LBUTTON.0 as usize != 0 && self.flyout_press.is_some() => {
                 let f = self.flyout.as_ref()?;
                 let (hwnd, over) = (f.flyout.hwnd, icon_at(f));
@@ -1056,6 +1071,9 @@ impl Host {
             WM_CAPTURECHANGED if overflow => {
                 self.flyout_release();
             }
+            WM_CAPTURECHANGED if self.mode == super::Mode::Helios => {
+                self.flyout.as_mut()?.native_pressed = None;
+            }
             WM_MOUSEMOVE => {
                 self.flyout_press = None;
                 let f = self.flyout.as_mut()?;
@@ -1063,6 +1081,9 @@ impl Host {
                 let (x, y) = f.flyout.to_dip(px, py);
                 let found = f.hit(x, y);
                 let hit = found.map(|(h, _)| h);
+                if wp.0 & MK_LBUTTON.0 as usize == 0 {
+                    f.native_pressed = None;
+                }
                 if !f.tracking {
                     let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: f.flyout.hwnd, dwHoverTime: 0 };
                     unsafe {
@@ -1078,6 +1099,7 @@ impl Host {
             WM_MOUSELEAVE => {
                 let f = self.flyout.as_mut()?;
                 f.tracking = false;
+                f.native_pressed = None;
                 if f.hover.take().is_some() {
                     f.flyout.show_hover(None, &self.theme);
                 }
@@ -1086,10 +1108,13 @@ impl Host {
                 self.overflow_click(msg, lp);
             }
             WM_LBUTTONUP => {
-                let f = self.flyout.as_ref()?;
+                let f = self.flyout.as_mut()?;
                 let (px, py) = point(lp);
                 let (x, y) = f.flyout.to_dip(px, py);
                 let hit = f.hit(x, y).map(|(h, _)| h);
+                if self.mode == super::Mode::Helios {
+                    if !tasks::take_matching_press(&mut f.native_pressed, hit) { return Some(LRESULT(0)); }
+                }
                 if f.is_menu() {
                     if let Some(RowHit::Open(k)) = hit
                         && let Some(cmd) = f.items.get(k).and_then(|it| it.cmd.clone())
@@ -1103,7 +1128,7 @@ impl Host {
                 match hit {
                     Some(RowHit::Open(r)) => {
                         // Activate first, while the flyout still holds the focus.
-                        winwatch::activate(f.rows[r]);
+                        winwatch::activate_selected(f.rows[r], f.row_identities.get(r).copied().flatten());
                         self.close_flyout();
                     }
                     Some(RowHit::Close(r)) => winwatch::close(f.rows[r]),
@@ -1152,7 +1177,7 @@ mod tests {
     #[test]
     fn a_web_app_opens_as_itself_and_not_its_browser() {
         let chrome = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
-        let win = |aumid: Option<&str>| TaskWindow { hwnd: 1, title: String::new(), aumid: aumid.map(String::from), exe: chrome.into() };
+        let win = |aumid: Option<&str>| TaskWindow { hwnd: 1, identity: None, title: String::new(), aumid: aumid.map(String::from), exe: chrome.into() };
         assert_eq!(window_launch(&win(Some("Chrome._crx_abcdefghijklmnop"))), Some(r"shell:AppsFolder\Chrome._crx_abcdefghijklmnop".to_string()));
         assert_eq!(window_launch(&win(Some("Chrome"))), Some(chrome.to_string()));
         assert_eq!(window_launch(&win(None)), Some(chrome.to_string()));

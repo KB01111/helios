@@ -62,9 +62,36 @@ pub fn counts_as_native_task(f: &WinFacts, titled: bool, app_frame: bool) -> boo
         && (titled || f.app_window || app_frame)
 }
 
+/// The actual Win32 top-level HWND owner, not the packaged app identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TaskIdentity {
+    pub hwnd: isize,
+    pub pid: u32,
+    pub tid: u32,
+}
+
+impl TaskIdentity {
+    pub fn matches(self, observed: Option<Self>) -> bool {
+        self.hwnd != 0 && self.pid != 0 && self.tid != 0 && observed == Some(self)
+    }
+}
+
+/// A release without the matching press cannot commit a native popup action.
+pub fn take_matching_press<T: Eq>(pressed: &mut Option<T>, released: Option<T>) -> bool {
+    pressed.take().is_some_and(|p| Some(p) == released)
+}
+
+/// Snapshot of the group the user was shown, retained through the action.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativeSelection {
+    pub key: String,
+    pub targets: Vec<TaskIdentity>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct TaskWindow {
     pub hwnd: isize,
+    pub identity: Option<TaskIdentity>,
     pub title: String,
     pub aumid: Option<String>,
     /// Full path of its program; empty when unknown.
@@ -206,6 +233,10 @@ impl TaskList {
 
     /// Adds or updates a window; whether anything changed.
     pub fn upsert(&mut self, w: TaskWindow) -> bool {
+        // A reused HWND is an arrival, not a metadata update to the old app.
+        if self.window(w.hwnd).is_some_and(|old| old.identity.is_some() && old.identity != w.identity) {
+            self.remove(w.hwnd);
+        }
         match self.windows.iter().position(|x| x.hwnd == w.hwnd) {
             Some(i) if self.windows[i] == w => return false,
             Some(i) => {
@@ -297,6 +328,19 @@ impl TaskList {
 
     pub fn window(&self, hwnd: isize) -> Option<&TaskWindow> {
         self.windows.iter().find(|w| w.hwnd == hwnd)
+    }
+
+    pub fn identity(&self, hwnd: isize) -> Option<TaskIdentity> {
+        self.window(hwnd).and_then(|w| w.identity)
+    }
+
+    pub fn identities(&self) -> Vec<TaskIdentity> {
+        self.windows.iter().filter_map(|w| w.identity).collect()
+    }
+
+    pub fn selection(&self, group: &Group) -> Option<NativeSelection> {
+        let targets = group.windows.iter().map(|h| self.identity(*h)).collect::<Option<Vec<_>>>()?;
+        (!targets.is_empty()).then(|| NativeSelection { key: group.key.clone(), targets })
     }
 
     pub fn active(&self) -> Option<isize> {
@@ -452,7 +496,7 @@ mod tests {
     use super::*;
 
     fn w(h: isize, exe: &str, aumid: Option<&str>) -> TaskWindow {
-        TaskWindow { hwnd: h, title: format!("w{h}"), aumid: aumid.map(String::from), exe: exe.into() }
+        TaskWindow { hwnd: h, identity: None, title: format!("w{h}"), aumid: aumid.map(String::from), exe: exe.into() }
     }
 
     fn pin_exe(exe: &str) -> PinKeys {
@@ -577,6 +621,67 @@ mod tests {
         assert!(!counts_as_task(&WinFacts { no_activate: true, ..base.clone() }));
         assert!(!counts_as_task(&WinFacts { deleted: true, app_window: true, ..base.clone() }));
         assert!(!counts_as_task(&WinFacts { class: "Progman".into(), ..base }));
+    }
+
+    #[test]
+    fn replaced_hwnd_is_a_new_task_and_cannot_reuse_selected_identity() {
+        let old = TaskIdentity { hwnd: 1, pid: 10, tid: 11 };
+        let replacement = TaskIdentity { hwnd: 1, pid: 20, tid: 21 };
+        assert!(old.matches(Some(old)));
+        assert!(!old.matches(Some(replacement)));
+        assert!(!old.matches(Some(TaskIdentity { tid: 12, ..old })));
+        assert!(!old.matches(None));
+        let unknown = TaskIdentity { pid: 0, ..old };
+        assert!(!unknown.matches(Some(unknown)));
+
+        let mut tasks = TaskList::new();
+        let mut window = w(1, "same.exe", None);
+        window.identity = Some(old);
+        tasks.upsert(window.clone());
+        tasks.set_active(Some(1));
+        tasks.flash(1);
+        let selected = tasks.selection(&tasks.groups()[0]).unwrap();
+        assert_eq!(selected.targets, vec![old]);
+        assert_eq!(tasks.identities(), vec![old]);
+        // Even when HWND and displayed group match, owner replacement must
+        // discard the active/flashing state of the earlier window.
+        window.identity = Some(replacement);
+        assert!(tasks.upsert(window));
+        assert_eq!(tasks.window(1).unwrap().identity, Some(replacement));
+        assert_eq!(tasks.identity(1), Some(replacement));
+        assert_eq!(tasks.identities(), vec![replacement]);
+        let current = tasks.selection(&tasks.groups()[0]).unwrap();
+        assert_eq!(selected.key, current.key);
+        assert_ne!(selected, current, "same visible group/handle cannot commit an old selection");
+        assert_eq!(tasks.active(), None);
+        assert!(!tasks.groups()[0].flashing);
+    }
+
+    #[test]
+    fn native_popup_release_requires_the_original_press_and_consumes_it_once() {
+        let mut pressed = None;
+        assert!(!take_matching_press(&mut pressed, Some(1)), "new popup under an old release");
+        pressed = Some(0);
+        assert!(!take_matching_press(&mut pressed, Some(1)), "different row");
+        assert!(!take_matching_press(&mut pressed, Some(0)), "mismatch consumes old press");
+        pressed = Some(1);
+        assert!(take_matching_press(&mut pressed, Some(1)));
+        assert!(!take_matching_press(&mut pressed, Some(1)), "no duplicate commit");
+        assert!(!take_matching_press(&mut pressed, None));
+    }
+
+    #[test]
+    fn native_selection_requires_every_displayed_owner() {
+        let mut tasks = TaskList::new();
+        let mut first = w(1, "same.exe", None);
+        first.identity = Some(TaskIdentity { hwnd: 1, pid: 10, tid: 11 });
+        tasks.upsert(first);
+        let mut second = w(2, "same.exe", None);
+        tasks.upsert(second.clone());
+        assert!(tasks.selection(&tasks.groups()[0]).is_none());
+        second.identity = Some(TaskIdentity { hwnd: 2, pid: 20, tid: 21 });
+        tasks.upsert(second);
+        assert_eq!(tasks.selection(&tasks.groups()[0]).unwrap().targets.len(), 2);
     }
 
     #[test]

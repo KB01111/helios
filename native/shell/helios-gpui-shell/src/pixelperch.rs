@@ -377,6 +377,36 @@ impl PerchGlobal {
         std::mem::replace(&mut self.phase, phase) == Phase::Ready
     }
 
+    /// Enables the requested backend. Synchronous native host creation has no supervisor to
+    /// report failure, so fall back to the ordinary island immediately, just once.
+    fn enable(
+        &mut self,
+        on: bool,
+        mut start: impl FnMut(u64, Vec<Ending>, bool) -> Result<Host, Reason>,
+    ) -> (bool, bool) {
+        self.enabled = on;
+        if !on {
+            self.native_quit = false;
+        }
+        let native = self.native_requested;
+        let mut changed = self.toggle(on, |run, after| start(run, after, native));
+        let failed = on && native && self.host.is_none() && matches!(self.phase, Phase::Fallback(_));
+        if failed {
+            self.native_failed = true;
+            self.native_requested = false;
+            changed |= self.toggle(true, |run, after| start(run, after, false));
+        }
+        (changed, failed)
+    }
+
+    fn native_fallback_notice(&self) -> &'static str {
+        if matches!(self.phase, Phase::Fallback(_)) {
+            NATIVE_AND_ISLAND_FALLBACK_NOTICE
+        } else {
+            NATIVE_FALLBACK_NOTICE
+        }
+    }
+
     pub fn look_path(&self) -> &Path {
         &self.look_path
     }
@@ -427,6 +457,10 @@ pub fn dock_look(cx: &App) -> Option<Dock> {
     cx.try_global::<PerchGlobal>()?.look.as_ref().map(|look| look.dock)
 }
 
+const NATIVE_FALLBACK_NOTICE: &str =
+    "PixelPerch native dock unavailable; the Helios dock is restored. Toggle Preview off and on to retry.";
+const NATIVE_AND_ISLAND_FALLBACK_NOTICE: &str = "PixelPerch native dock and ordinary island unavailable; the Helios dock and clock are restored. Toggle Preview off and on to retry.";
+
 /// What the supervisor and the look file's watcher report to the UI thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
@@ -436,22 +470,23 @@ pub enum Event {
         report: Report,
     },
     Look,
+    /// Host creation itself failed, before any supervisor could send a report.
+    NativeStartFailed {
+        run: u64,
+    },
 }
 
 /// Starts or stops the island. Stopping ends its process (through the job object).
 pub fn set_enabled(on: bool, cx: &mut App) {
     let global = cx.global_mut::<PerchGlobal>();
-    global.enabled = on;
-    if !on {
-        global.native_quit = false;
+    let (dir, reserved, events) = (global.data_dir.clone(), global.reserved.clone(), global.events.clone());
+    let (changed, failed) =
+        global.enable(on, |run, after, native| Host::start(&dir, &reserved, run, events.clone(), after, native));
+    if failed {
+        // Use the ordinary event path for notices; no unrelated store update or layout sync is required.
+        let _ = global.events.unbounded_send(Event::NativeStartFailed { run: global.run });
     }
-    let (dir, reserved, events, native) =
-        (global.data_dir.clone(), global.reserved.clone(), global.events.clone(), global.native_requested);
-    let changed = global.toggle(on, |run, after| Host::start(&dir, &reserved, run, events, after, native));
-    if native && matches!(global.phase, Phase::Fallback(_)) {
-        global.native_failed = true;
-    }
-    if changed {
+    if changed || (failed && matches!(global.phase, Phase::Fallback(_))) {
         crate::views::recompose_theme(cx);
     }
 }
@@ -527,9 +562,11 @@ pub fn shutdown(cx: &mut App) {
 /// Applies what the supervisor or the look file's watcher reported; the theme follows. When the island was given
 /// up, says so for the shell's notice line.
 pub fn apply(event: Event, cx: &mut App) -> Option<&'static str> {
+    // GPUI's global_mut notifies PerchGlobal observers even when Phase remains Ready.
+    // HomeView, Dock and TopBar invalidate on this event, including a replacement dock HWND.
     let global = cx.global_mut::<PerchGlobal>();
     let mut restart_ordinary = false;
-    let (changed, notice) = match event {
+    let (changed, mut notice) = match event {
         Event::Island { run, report } => {
             let before = global.phase;
             restart_ordinary = global.native_report(run, report);
@@ -537,17 +574,9 @@ pub fn apply(event: Event, cx: &mut App) -> Option<&'static str> {
             if run == global.run && before != global.phase {
                 eprintln!("helios-gpui-shell: PixelPerch island: {:?}.", global.phase);
             }
-            (
-                changed,
-                if restart_ordinary {
-                    Some(
-                        "PixelPerch native dock unavailable; the Helios dock is restored. Toggle Preview off and on to retry.",
-                    )
-                } else {
-                    gave_up.map(Reason::notice)
-                },
-            )
+            (changed, if restart_ordinary { None } else { gave_up.map(Reason::notice) })
         }
+        Event::NativeStartFailed { run } => (false, (run == global.run).then(|| global.native_fallback_notice())),
         Event::Look => {
             // A broken or half-written file keeps the last good look.
             let changed = read_look(&global.look_path).map(Arc::new).is_some_and(|look| {
@@ -564,6 +593,7 @@ pub fn apply(event: Event, cx: &mut App) -> Option<&'static str> {
         // The native child has failed; restore the ordinary island once, with the
         // session latch preventing a guard/theme change from re-enabling native mode.
         set_native_dock(false, cx);
+        notice = Some(cx.global::<PerchGlobal>().native_fallback_notice());
     }
     if changed || restart_ordinary {
         crate::views::recompose_theme(cx);
@@ -1690,6 +1720,24 @@ mod tests {
     }
 
     #[test]
+    fn native_synchronous_failure_attempts_ordinary_once_and_reports_its_failure() {
+        let mut global = global(0);
+        global.native_requested = true;
+        let mut attempts = Vec::new();
+        let (_, failed) = global.enable(true, |_, _, native| {
+            attempts.push(native);
+            Err(Reason::Missing)
+        });
+        assert!(failed);
+        assert_eq!(attempts, [true, false]);
+        assert!(!global.native_requested);
+        assert!(global.native_failed);
+        assert_eq!(global.phase, Phase::Fallback(Reason::Missing));
+        assert!(global.host.is_none());
+        assert_eq!(global.native_fallback_notice(), NATIVE_AND_ISLAND_FALLBACK_NOTICE);
+    }
+
+    #[test]
     fn native_health_accepts_a_replacement_after_a_brief_marker_gap() {
         let start = Instant::now();
         let mut missing_since = None;
@@ -2103,7 +2151,7 @@ mod tests {
             loop {
                 match self.0.try_recv() {
                     Ok(Event::Island { run, report }) => self.1.push((run, report)),
-                    Ok(Event::Look) => {}
+                    Ok(Event::Look | Event::NativeStartFailed { .. }) => {}
                     Err(_) => return &self.1,
                 }
             }
@@ -2132,6 +2180,31 @@ mod tests {
         assert_eq!(fake.pids().len(), 3);
         assert!(until(|| fake.pids().iter().all(|pid| gone(*pid))), "a stuck process was left running");
         drop(host);
+    }
+
+    #[test]
+    fn transient_synchronous_native_failure_starts_ordinary_without_an_extra_sync() {
+        let fake = Fake::new(true, true);
+        let (events, mut reports) = bridge();
+        let mut global = global(0);
+        global.native_requested = true;
+        let mut attempts = Vec::new();
+        let (_, failed) = global.enable(true, |run, after, native| {
+            attempts.push(native);
+            if native {
+                Err(Reason::Missing)
+            } else {
+                Host::spawn(sleeper(), fake.clone(), FAST, run, events.clone(), after).ok_or(Reason::Missing)
+            }
+        });
+        assert!(failed);
+        assert_eq!(attempts, [true, false]);
+        assert!(!global.native_requested);
+        assert!(global.native_failed);
+        assert_eq!(global.phase, Phase::Starting);
+        assert_eq!(global.native_fallback_notice(), NATIVE_FALLBACK_NOTICE);
+        assert!(global.host.as_ref().is_some_and(|host| !host.native_dock));
+        assert!(until(|| reports.seen(Report::Ready)));
     }
 
     #[test]
@@ -2167,6 +2240,7 @@ mod tests {
         assert!(until(|| fake.native_misses.load(Ordering::Acquire) > 0));
         fake.native_hwnd.store(88, Ordering::Release);
         assert!(until(|| host.dock_hwnd.load(Ordering::Acquire) == 88));
+        assert!(until(|| reports.drain().iter().filter(|(_, report)| *report == Report::Ready).count() == 2));
         assert!(!reports.seen(Report::Down));
         assert!(!reports.seen(Report::GaveUp(Reason::NotReady)));
         assert_eq!(fake.tries.load(Ordering::Acquire), 1);

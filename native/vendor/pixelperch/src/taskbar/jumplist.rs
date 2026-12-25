@@ -1706,6 +1706,7 @@ mod tests {
 
         let explorer_win = TaskWindow {
             hwnd: 1,
+            identity: None,
             title: String::new(),
             aumid: Some("Microsoft.Windows.Explorer".into()),
             exe: r"C:\Windows\explorer.exe".into(),
@@ -1717,6 +1718,7 @@ mod tests {
 
         let ff_win = TaskWindow {
             hwnd: 2,
+            identity: None,
             title: String::new(),
             aumid: Some("308046B0AF4A39CB".into()),
             exe: String::new(),
@@ -1727,6 +1729,7 @@ mod tests {
 
         let wa_win = TaskWindow {
             hwnd: 3,
+            identity: None,
             title: String::new(),
             aumid: Some("5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App".into()),
             exe: String::new(),
@@ -1739,6 +1742,7 @@ mod tests {
 
         let teams_win = TaskWindow {
             hwnd: 4,
+            identity: None,
             title: String::new(),
             aumid: Some("MSTeams_8wekyb3d8bbwe!MSTeams.Work".into()),
             exe: String::new(),

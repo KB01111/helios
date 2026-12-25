@@ -81,7 +81,7 @@ use crate::ui::painter::TextCache;
 use bar::{Bar, BarHit, BarScene, Mic, Net, Sound};
 use geometry::Side;
 use hide::Place;
-use tasks::{ShellEvent, TaskList};
+use tasks::{NativeSelection, ShellEvent, TaskList};
 use explorer::Marker;
 use watchdog::Watchdog;
 
@@ -376,6 +376,10 @@ struct Host {
     screens: HashMap<isize, String>,
     /// A button held down, or dragged.
     press: Option<drag::Press>,
+    /// The single native bar's last successfully rendered app identities.
+    native_selections: Vec<Option<NativeSelection>>,
+    /// A native task press must commit only the group shown at button-down.
+    native_pressed: Option<(isize, usize, NativeSelection)>,
     /// A press on an icon in the "^" flyout.
     flyout_press: Option<drag::FlyoutPress>,
     /// Something dragged over the dock from elsewhere.
@@ -628,6 +632,8 @@ impl Host {
             badges: badges::Badges::default(),
             screens: HashMap::new(),
             press: None,
+            native_selections: Vec::new(),
+            native_pressed: None,
             flyout_press: None,
             over: drop::DragOver::default(),
             number_keys: None,
@@ -867,6 +873,13 @@ impl Host {
         }
         let scene = self.scene(i);
         self.bars[i].draw(&self.dev, &self.text, &self.theme, scene);
+        if self.mode == Mode::Helios {
+            self.native_selections = if self.bars[i].has_painted() {
+                self.bar_groups(i).iter().map(|g| self.tasks.selection(g)).collect()
+            } else {
+                Vec::new()
+            };
+        }
         if self.main_bar() == Some(i) {
             self.publish_tray_rects_for(Some(i));
         }
@@ -1014,7 +1027,11 @@ impl Host {
     }
 
     fn on_displays_changed(&mut self) {
-        if self.mode == Mode::Helios { crate::helios::clear_dock_ready(); }
+        if self.mode == Mode::Helios {
+            crate::helios::clear_dock_ready();
+            self.native_pressed = None;
+            self.native_selections.clear();
+        }
         let all = monitors::enumerate();
         let wanted = geometry::wanted_monitors(&all, self.cfg.monitors);
         let ids: Vec<String> = self.bars.iter().map(|b| b.monitor.id.clone()).collect();
@@ -1193,7 +1210,9 @@ impl Host {
     /// alone changes nothing on the dock).
     fn update_tasks(&mut self, f: impl FnOnce(&mut TaskList) -> bool) {
         let (groups, active) = (self.tasks.groups().to_vec(), self.tasks.active());
-        if f(&mut self.tasks) && (self.tasks.groups() != groups.as_slice() || self.tasks.active() != active) {
+        let identities = (self.mode == Mode::Helios).then(|| self.tasks.identities());
+        if f(&mut self.tasks) && (self.tasks.groups() != groups.as_slice() || self.tasks.active() != active
+            || identities.is_some_and(|ids| ids != self.tasks.identities())) {
             log::debug(&format!("taskbar: {} buttons", self.tasks.groups().len()));
             self.redraw_all();
             self.refresh_flyout();
@@ -1265,9 +1284,16 @@ impl Host {
     }
 
     fn reconcile_task_handles(&mut self) {
-        let (come, gone) = self.tasks.differences(&winwatch::task_handles());
-        if self.mode == Mode::Helios && (!come.is_empty() || !gone.is_empty()) {
-            self.tip.hide();
+        let handles = winwatch::task_handles();
+        let (mut come, gone) = self.tasks.differences(&handles);
+        if self.mode == Mode::Helios {
+            // A recycled handle can still be present in both lists. A changed
+            // owner requires re-reading metadata as a new task.
+            come.extend(handles.iter().copied().filter(|h| self.tasks.window(*h).is_some()
+                && self.tasks.identity(*h) != winwatch::observe_identity(*h)));
+            if !come.is_empty() || !gone.is_empty() {
+                self.tip.hide();
+            }
         }
         for w in come.into_iter().chain(gone) {
             self.on_window(w);
@@ -1330,6 +1356,7 @@ impl Host {
             // The end of a drag isn't a click.
             WM_LBUTTONUP if self.end_press() => {}
             WM_CAPTURECHANGED => {
+                self.native_pressed = None;
                 self.end_press();
             }
             WM_TIMER if wp.0 == TIMER_LOOK => self.on_look_timer(hwnd),
@@ -1353,7 +1380,14 @@ impl Host {
             WM_MOUSEMOVE if self.bars[i].hiding.place() != Place::Out => self.on_edge_touch(i),
             // Clicks on the edge aren't clicks on the tucked dock's buttons.
             WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_MBUTTONUP | WM_RBUTTONUP if self.bars[i].hiding.place() != Place::Out => {}
-            WM_LBUTTONDOWN if self.mode == Mode::Helios => {}
+            WM_LBUTTONDOWN if self.mode == Mode::Helios => {
+                let (x, y) = point(lp);
+                self.native_pressed = match self.bars[i].hit(x, y) {
+                    Some(BarHit::Task(g)) if self.bars[i].has_painted() => self.native_selections.get(g)
+                        .cloned().flatten().map(|s| (hwnd.0 as isize, g, s)),
+                    _ => None,
+                };
+            }
             WM_LBUTTONDOWN => {
                 let (x, y) = point(lp);
                 self.quick_was_open = matches!(self.bars[i].hit(x, y), Some(BarHit::Battery | BarHit::Quick | BarHit::Sound)) && quick::is_open();
@@ -1368,12 +1402,16 @@ impl Host {
                 self.move_lens(i, Some(if self.side.is_vertical() { y } else { x }));
                 if wp.0 & MK_LBUTTON.0 as usize == 0 {
                     self.press = None;
+                    self.native_pressed = None;
                 } else if self.on_drag(i, x, y) {
                     return Some(LRESULT(0));
                 }
                 self.set_hover(i, self.bars[i].hit(x, y));
             }
-            WM_MOUSELEAVE => self.on_bar_left(i),
+            WM_MOUSELEAVE => {
+                self.native_pressed = None;
+                self.on_bar_left(i);
+            }
             WM_MOUSEHOVER => self.on_bar_hover(i),
             WM_LBUTTONDBLCLK => {
                 let (x, y) = point(lp);
@@ -1385,6 +1423,7 @@ impl Host {
                 self.tip.hide();
                 let (x, y) = point(lp);
                 let hit = self.bars[i].hit(x, y);
+                let native_pressed = self.native_pressed.take();
                 if self.mode == Mode::Helios && !matches!(hit, Some(BarHit::Task(_) | BarHit::More)) {
                     return Some(LRESULT(0));
                 }
@@ -1393,7 +1432,16 @@ impl Host {
                     Some(BarHit::Chevron) => self.toggle_overflow(i),
                     Some(h @ BarHit::Task(g)) => {
                         let anchor = self.bars[i].part_on_screen(h);
-                        self.click_task(i, g, anchor);
+                        if self.mode == Mode::Helios {
+                            let Some((pressed_hwnd, pressed_g, selected)) = native_pressed else { return Some(LRESULT(0)) };
+                            if !self.bars[i].has_painted() || pressed_hwnd != hwnd.0 as isize || pressed_g != g
+                                || self.native_selections.get(g).and_then(Option::as_ref) != Some(&selected) {
+                                return Some(LRESULT(0));
+                            }
+                            self.click_task(i, g, anchor, Some(&selected));
+                        } else {
+                            self.click_task(i, g, anchor, None);
+                        }
                     }
                     Some(BarHit::More) => self.more_menu(i),
                     Some(BarHit::Lang) => self.lang_menu(i),

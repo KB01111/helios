@@ -22,7 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, PWSTR, w};
 
-use super::tasks::{TaskWindow, WinFacts, counts_as_native_task, counts_as_task};
+use super::tasks::{TaskIdentity, TaskWindow, WinFacts, counts_as_native_task, counts_as_task};
 use crate::events::WM_APP_TASKS;
 use crate::layout::RectI;
 use crate::taskmgr::sys::exe_path;
@@ -55,12 +55,24 @@ fn helios_parked(hwnd: HWND) -> bool {
         && parked_for_mode(true, unsafe { GetPropW(hwnd, w!("Helios.Park.Owner.v1")).0 as usize })
 }
 
-/// Recheck at action time: a task may have been parked or become a helper
-/// window since the last redraw.
-pub(super) fn can_act(h: isize) -> bool {
+/// Observe the real top-level window owner, not the app metadata process
+/// (ApplicationFrameHost can describe a child process as the app).
+pub(super) fn observe_identity(h: isize) -> Option<TaskIdentity> {
+    let mut pid = 0;
+    let tid = unsafe { GetWindowThreadProcessId(HWND(h as *mut _), Some(&mut pid)) };
+    (h != 0 && pid != 0 && tid != 0).then_some(TaskIdentity { hwnd: h, pid, tid })
+}
+
+/// Fail closed in native mode if the displayed owner is missing or has
+/// changed. Observe again after eligibility queries, immediately before
+/// the caller commits a window action.
+pub(super) fn can_act(h: isize, expected: Option<TaskIdentity>) -> bool {
+    if !crate::helios::native_dock() {
+        return true;
+    }
+    let Some(expected) = expected.filter(|target| target.hwnd == h) else { return false };
     let hwnd = HWND(h as *mut _);
-    !crate::helios::native_dock()
-        || (unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(hwnd)) }.as_bool() && eligible_task(hwnd))
+    expected.matches(observe_identity(h)) && eligible_task(hwnd) && expected.matches(observe_identity(h))
 }
 
 pub fn facts(hwnd: HWND) -> WinFacts {
@@ -163,9 +175,13 @@ pub fn describe(hwnd: HWND) -> Option<TaskWindow> {
     if hwnd.is_invalid() {
         return None;
     }
+    let h = hwnd.0 as isize;
+    let identity = if crate::helios::native_dock() { Some(observe_identity(h)?) } else { None };
     let (pid, exe) = process_of(hwnd);
     let aumid = aumid_of(hwnd).or_else(|| process_aumid(pid));
-    Some(TaskWindow { hwnd: hwnd.0 as isize, title: title_of(hwnd), aumid, exe })
+    let title = title_of(hwnd);
+    if identity.is_some_and(|owner| !can_act(h, Some(owner))) { return None; }
+    Some(TaskWindow { hwnd: h, identity, title, aumid, exe })
 }
 
 /// The window as a task, or `None` when it shouldn't have a button.
@@ -227,19 +243,25 @@ fn parked_at(left: i32, top: i32) -> bool {
 /// Brings a window forward, restoring it if minimised or left off-screen. The dock just took
 /// the user's click, so Windows lets us set the foreground.
 pub fn activate(h: isize) {
-    if !can_act(h) { return; }
+    activate_selected(h, None);
+}
+
+pub(super) fn activate_selected(h: isize, expected: Option<TaskIdentity>) {
+    if !can_act(h, expected) { return; }
     let hwnd = HWND(h as *mut _);
     unsafe {
         let parked = is_parked(hwnd);
-        if !can_act(h) { return; }
+        if !can_act(h, expected) { return; }
         if IsIconic(hwnd).as_bool() || parked {
             let maximised = parked && IsZoomed(hwnd).as_bool();
+            if !can_act(h, expected) { return; }
             let _ = ShowWindow(hwnd, SW_RESTORE);
             if maximised {
+                if !can_act(h, expected) { return; }
                 let _ = ShowWindow(hwnd, SW_MAXIMIZE);
             }
         }
-        if !can_act(h) { return; }
+        if !can_act(h, expected) { return; }
         if SetForegroundWindow(hwnd).as_bool() {
             return;
         }
@@ -247,7 +269,7 @@ pub fn activate(h: isize) {
         // over (nothing else gets past that), and SwitchToThisWindow then only
         // flashes the button. Closing the panel first lets the switch through.
         if crate::helios::native_dock() {
-            if can_act(h) { SwitchToThisWindow(hwnd, true); }
+            if can_act(h, expected) { SwitchToThisWindow(hwnd, true); }
             return;
         }
         let Some(panel) = shell_panel_in_front() else {
@@ -345,7 +367,11 @@ fn wait_until(mut done: impl FnMut() -> bool) -> bool {
 }
 
 pub fn minimize(h: isize) {
-    if !can_act(h) { return; }
+    minimize_selected(h, None);
+}
+
+pub(super) fn minimize_selected(h: isize, expected: Option<TaskIdentity>) {
+    if !can_act(h, expected) { return; }
     unsafe {
         let _ = ShowWindow(HWND(h as *mut _), SW_MINIMIZE);
     }

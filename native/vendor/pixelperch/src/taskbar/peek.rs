@@ -177,7 +177,9 @@ pub struct Peek {
     /// Where it is (screen px).
     pub rect: RectI,
     pub windows: Vec<isize>,
+    pub identities: Vec<Option<super::tasks::TaskIdentity>>,
     pub hover: Option<PeekHit>,
+    pub native_pressed: Option<PeekHit>,
     pub tracking: bool,
     /// Looks in a row that found the pointer elsewhere.
     pub away: u32,
@@ -196,6 +198,7 @@ pub struct PeekOf<'a> {
     pub monitor: &'a MonitorInfo,
     pub side: Side,
     pub windows: Vec<isize>,
+    pub identities: Vec<Option<super::tasks::TaskIdentity>>,
 }
 
 impl Peek {
@@ -237,7 +240,9 @@ impl Peek {
             anchor: of.anchor,
             rect,
             windows: of.windows,
+            identities: of.identities,
             hover: None,
+            native_pressed: None,
             tracking: false,
             away: 0,
             cards,
