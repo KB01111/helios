@@ -759,6 +759,9 @@ impl Store {
     }
 
     fn sync_native_dock(&self, cx: &mut Context<Self>) {
+        if self.takeover.is_none() || self.takeover_phase != crate::takeover::Phase::Active {
+            crate::pixelperch::guard_released(cx);
+        }
         crate::pixelperch::set_native_dock(self.native_dock_allowed(), cx);
     }
 

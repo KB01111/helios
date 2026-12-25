@@ -2,7 +2,7 @@
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{OnceLock, mpsc};
+use std::sync::{Mutex, mpsc};
 
 use futures::channel::oneshot;
 
@@ -43,15 +43,31 @@ impl PreferenceQueue {
     }
 }
 
+fn submit_preference<T: Send + 'static>(
+    slot: &Mutex<Option<PreferenceQueue>>,
+    create: impl FnOnce() -> io::Result<PreferenceQueue>,
+    work: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> io::Result<oneshot::Receiver<io::Result<T>>> {
+    // Only worker startup and job enqueue take this lock; no file I/O or replies run under it.
+    let mut slot = slot.lock().map_err(|_| io::Error::other("WinRust preference queue unavailable"))?;
+    let queue = match &mut *slot {
+        Some(queue) => queue,
+        None => slot.insert(create()?),
+    };
+    let result = queue.submit(work);
+    if result.is_err() {
+        // This job was never admitted. Surface the failure without replaying it, and let the next request retry.
+        *slot = None;
+    }
+    result
+}
+
 /// Enqueue synchronously before returning the future, preserving UI admission order across panels.
 pub(super) fn preference_io<T: Send + 'static>(
     work: impl FnOnce() -> io::Result<T> + Send + 'static,
 ) -> impl Future<Output = io::Result<T>> {
-    static QUEUE: OnceLock<io::Result<PreferenceQueue>> = OnceLock::new();
-    let result = match QUEUE.get_or_init(PreferenceQueue::new) {
-        Ok(queue) => queue.submit(work),
-        Err(error) => Err(io::Error::new(error.kind(), error.to_string())),
-    };
+    static QUEUE: Mutex<Option<PreferenceQueue>> = Mutex::new(None);
+    let result = submit_preference(&QUEUE, PreferenceQueue::new, work);
     async move { result?.await.map_err(|_| io::Error::other("WinRust preference worker stopped"))? }
 }
 
@@ -172,6 +188,8 @@ fn command_for(exe: &Path, folder: &Path) -> io::Result<Command> {
     let mut command = Command::new(exe);
     // WinRust rust-explorer accepts a folder as its first positional argument. Do not invoke
     // its desktop/shell modes or a command interpreter. Command performs the Windows argument quoting.
+    // Keep canonical paths intact: Rust's Windows Command removes a verbatim current-directory prefix
+    // before CreateProcessW only when GetFullPathNameW confirms the path retains exactly the same meaning.
     command.arg(folder).current_dir(parent);
     Ok(command)
 }
@@ -248,6 +266,28 @@ mod tests {
         let loaded = queue.submit(move || super::load(&config)).unwrap();
         assert_eq!(futures::executor::block_on(loaded).unwrap().unwrap(), None);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn failed_preference_worker_creation_can_retry_on_the_next_request() {
+        let slot = std::sync::Mutex::new(None);
+        let first = submit_preference(&slot, || Err(io::Error::other("temporary thread failure")), || Ok(1));
+        assert_eq!(first.unwrap_err().to_string(), "temporary thread failure");
+        let next = submit_preference(&slot, PreferenceQueue::new, || Ok(2)).unwrap();
+        assert_eq!(futures::executor::block_on(next).unwrap().unwrap(), 2);
+        let third = submit_preference(&slot, || panic!("working queue must be reused"), || Ok(3)).unwrap();
+        assert_eq!(futures::executor::block_on(third).unwrap().unwrap(), 3);
+    }
+
+    #[test]
+    fn disconnected_preference_worker_rejects_the_call_but_can_be_recreated() {
+        let (requests, jobs) = mpsc::channel::<PreferenceJob>();
+        drop(jobs);
+        let slot = std::sync::Mutex::new(Some(PreferenceQueue { requests }));
+        let rejected = submit_preference(&slot, || panic!("old worker still recorded"), || Ok(1));
+        assert_eq!(rejected.unwrap_err().to_string(), "WinRust preference worker stopped");
+        let next = submit_preference(&slot, PreferenceQueue::new, || Ok(2)).unwrap();
+        assert_eq!(futures::executor::block_on(next).unwrap().unwrap(), 2);
     }
 
     #[test]
