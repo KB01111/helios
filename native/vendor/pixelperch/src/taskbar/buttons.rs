@@ -466,7 +466,12 @@ impl Host {
 
     fn pin_entry(&self, g: &Group) -> Option<String> {
         let slot = g.pin?;
-        self.cfg.pinned.as_ref()?.get(slot).cloned()
+        let entries = if self.mode == super::Mode::Helios {
+            self.helios_pins.as_slice()
+        } else {
+            self.cfg.pinned.as_deref()?
+        };
+        entries.get(slot).cloned()
     }
 
     pub(super) fn first_window(&self, g: &Group) -> Option<&TaskWindow> {

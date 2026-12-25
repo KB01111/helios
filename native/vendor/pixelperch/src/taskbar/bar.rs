@@ -401,6 +401,13 @@ fn region_in(dock: RectI, window: RectI) -> RectI {
     RectI { left: dock.left - window.left, top: dock.top - window.top, right: dock.right - window.left, bottom: dock.bottom - window.top }
 }
 
+fn record_paint_outcome(painted: &std::cell::Cell<bool>, success: bool, on_failure: impl FnOnce()) {
+    painted.set(success);
+    if !success {
+        on_failure();
+    }
+}
+
 impl Bar {
     /// A dock on `side` of `mon`. It shows on its first draw.
     pub fn new(dev: &RenderDevice, mon: &MonitorInfo, cfg: &TaskbarCfg, side: Side) -> Result<Bar> {
@@ -672,7 +679,7 @@ impl Bar {
         self.scene = Some(scene);
         let laid = self.lay_out();
         self.repaint(dev, text, theme);
-        if !laid { self.painted.set(false); }
+        if !laid { self.set_painted(false); }
         self.show_hover(hover, theme);
     }
 
@@ -680,7 +687,7 @@ impl Bar {
     pub fn draw_lens(&mut self, dev: &RenderDevice, text: &TextCache, theme: &Theme) {
         let laid = self.lay_out();
         self.repaint(dev, text, theme);
-        if !laid { self.painted.set(false); }
+        if !laid { self.set_painted(false); }
         // The icons moved as they grew: the highlight goes with its own,
         // never staying on the spot it was first put (a fast pointer).
         self.show_hover(self.hovered, theme);
@@ -750,8 +757,14 @@ impl Bar {
     /// Paints the last scene again, where everything already is.
     pub fn has_painted(&self) -> bool { self.painted.get() }
 
+    // Centralize failure handling so direct repaint paths (e.g. moving an
+    // already-expanded lens) also revoke the supervised dock marker.
+    fn set_painted(&self, painted: bool) {
+        record_paint_outcome(&self.painted, painted, crate::helios::clear_dock_ready);
+    }
+
     pub fn repaint(&self, dev: &RenderDevice, text: &TextCache, theme: &Theme) {
-        let (Some(scene), Some(dock)) = (&self.scene, self.dock) else { self.painted.set(false); return };
+        let (Some(scene), Some(dock)) = (&self.scene, self.dock) else { self.set_painted(false); return };
         let s = self.monitor.scale;
         let at = offset_in(dock, self.rect);
         let (dx, dy) = self.body_start();
@@ -763,7 +776,7 @@ impl Bar {
         };
         let look = Look { theme, side: self.side, lens: self.lens, hair: 1.0 / s, icons: self.icons, radius: self.radius_dip() };
         let res = draw_on(self.visual.content_surface(), &dev.dwrite, text, theme, s, |p| paint(p, &self.parts, body, scene, &look));
-        self.painted.set(res.is_ok());
+        self.set_painted(res.is_ok());
         if let Err(e) = res {
             log::debug(&format!("taskbar draw failed: {e}"));
         }
@@ -1249,6 +1262,19 @@ fn clock(p: &mut Painter, cell: RectF, theme: &Theme, (time, date): &(String, St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_paint_revokes_ready_and_success_does_not() {
+        let painted = std::cell::Cell::new(true);
+        let revoked = std::cell::Cell::new(false);
+        record_paint_outcome(&painted, false, || revoked.set(true));
+        assert!(!painted.get());
+        assert!(revoked.get(), "failed direct paint must revoke readiness");
+        revoked.set(false);
+        record_paint_outcome(&painted, true, || revoked.set(true));
+        assert!(painted.get());
+        assert!(!revoked.get(), "successful paint must not revoke readiness");
+    }
 
     const MIC_TEST_ACCENT: Rgba = Rgba(1, 2, 3, 0xFF);
 

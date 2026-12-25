@@ -305,6 +305,8 @@ pub struct PerchGlobal {
     enabled: bool,
     native_requested: bool,
     native_failed: bool,
+    /// A clean native Quit is not a failure, and stays off until an explicit retry.
+    native_quit: bool,
     /// Islands switched off that may still be ending: each start waits for all of them, since one still holds
     /// PixelPerch's single-instance name. Kept until its supervisor and its process are gone.
     ending: Vec<Ending>,
@@ -341,6 +343,7 @@ impl PerchGlobal {
             enabled: false,
             native_requested: false,
             native_failed: false,
+            native_quit: false,
             ending: Vec::new(),
             run: 0,
         }
@@ -383,6 +386,26 @@ impl PerchGlobal {
         if self.preview || (self.phase == Phase::Ready && self.presented) { self.look.as_deref() } else { None }
     }
 
+    /// Classify the current native supervisor's terminal report before the phase is changed.
+    /// Only actual failure should restart the ordinary island; a clean Quit leaves both off.
+    fn native_report(&mut self, run: u64, report: Report) -> bool {
+        if run != self.run || !self.native_requested {
+            return false;
+        }
+        match report {
+            Report::GaveUp(_) => {
+                self.native_failed = true;
+                true
+            }
+            Report::Quit => {
+                self.native_requested = false;
+                self.native_quit = true;
+                false
+            }
+            _ => false,
+        }
+    }
+
     /// A supervisor's report: whether the island is ready now when it was not (or the other way round), and the
     /// reason when it gave up. Only the current run's reports count.
     fn note(&mut self, run: u64, report: Report) -> (bool, Option<Reason>) {
@@ -419,6 +442,9 @@ pub enum Event {
 pub fn set_enabled(on: bool, cx: &mut App) {
     let global = cx.global_mut::<PerchGlobal>();
     global.enabled = on;
+    if !on {
+        global.native_quit = false;
+    }
     let (dir, reserved, events, native) =
         (global.data_dir.clone(), global.reserved.clone(), global.events.clone(), global.native_requested);
     let changed = global.toggle(on, |run, after| Host::start(&dir, &reserved, run, events, after, native));
@@ -436,7 +462,7 @@ pub fn set_native_dock(wanted: bool, cx: &mut App) {
         return;
     }
     let global = cx.global::<PerchGlobal>();
-    let wanted = wanted && !global.native_failed;
+    let wanted = wanted && !global.native_failed && !global.native_quit;
     // Do not put a second native taskbar surface beside a separately installed PixelPerch.
     // Check once at the opt-in boundary; never stop or reconfigure somebody else's process.
     if wanted && !global.native_requested && separate_copy_running() {
@@ -459,7 +485,9 @@ pub fn set_native_dock(wanted: bool, cx: &mut App) {
 
 pub fn retry_native_dock(cx: &mut App) {
     if cx.has_global::<PerchGlobal>() {
-        cx.global_mut::<PerchGlobal>().native_failed = false;
+        let global = cx.global_mut::<PerchGlobal>();
+        global.native_failed = false;
+        global.native_quit = false;
     }
 }
 
@@ -504,13 +532,7 @@ pub fn apply(event: Event, cx: &mut App) -> Option<&'static str> {
     let (changed, notice) = match event {
         Event::Island { run, report } => {
             let before = global.phase;
-            if run == global.run
-                && global.native_requested
-                && matches!(report, Report::Down | Report::Quit | Report::GaveUp(_))
-            {
-                global.native_failed = true;
-                restart_ordinary = true;
-            }
+            restart_ordinary = global.native_report(run, report);
             let (changed, gave_up) = global.note(run, report);
             if run == global.run && before != global.phase {
                 eprintln!("helios-gpui-shell: PixelPerch island: {:?}.", global.phase);
@@ -746,6 +768,30 @@ fn look_is_new(written: Option<SystemTime>, since: SystemTime) -> bool {
     written.is_some_and(|written| written >= since)
 }
 
+/// Display reconfiguration may remove the marker and replace its HWND while the child remains alive.
+/// A missing or invalid marker is tolerated only for a short, bounded transition.
+const NATIVE_RECONFIGURE_GRACE: Duration = Duration::from_secs(1);
+
+#[derive(Debug, PartialEq, Eq)]
+enum NativeHealth {
+    /// This HWND was just validated from the child's marker; the second value indicates recovery.
+    Ready(isize, bool),
+    Waiting,
+    Lost,
+}
+
+fn native_health(now: Instant, validated: Option<isize>, missing_since: &mut Option<Instant>) -> NativeHealth {
+    if let Some(hwnd) = validated {
+        return NativeHealth::Ready(hwnd, missing_since.take().is_some());
+    }
+    let since = *missing_since.get_or_insert(now);
+    if now.saturating_duration_since(since) >= NATIVE_RECONFIGURE_GRACE {
+        NativeHealth::Lost
+    } else {
+        NativeHealth::Waiting
+    }
+}
+
 /// How long things may take. The island is looked for only while it starts (every `ready_step` for up to
 /// `ready_within`); once up, its window is checked every `health_every` and the supervisor sleeps in between.
 #[derive(Clone, Copy)]
@@ -794,6 +840,16 @@ struct Outcome {
     clean_exit: bool,
 }
 
+impl Outcome {
+    fn user_quit(&self) -> bool {
+        self.became_ready && !self.stuck && self.clean_exit && self.ran >= QUIT_AFTER
+    }
+
+    fn native_report(&self) -> Report {
+        if self.user_quit() { Report::Quit } else { Report::GaveUp(Reason::NotReady) }
+    }
+}
+
 /// What the supervisor does next.
 #[derive(Debug, PartialEq, Eq)]
 enum Next {
@@ -817,7 +873,7 @@ impl Tally {
     fn after(&mut self, outcome: &Outcome) -> Next {
         if outcome.became_ready {
             self.unready = 0;
-            if outcome.clean_exit && outcome.ran >= QUIT_AFTER {
+            if outcome.user_quit() {
                 return Next::Quit;
             }
             self.restarts = if outcome.ran >= Duration::from_secs(120) { 1 } else { self.restarts + 1 };
@@ -887,8 +943,9 @@ impl Supervisor {
                 Run::Failed(reason) => return self.report(Report::GaveUp(reason)),
             };
             if self.launch.native_dock {
-                // The GPUI dock is the safe fallback. Do not repeatedly flash a failing native dock.
-                return self.report(Report::GaveUp(Reason::NotReady));
+                // Classify Quit before asking the UI to fall back. The GPUI dock is the safe fallback;
+                // do not repeatedly flash a failing native dock.
+                return self.report(outcome.native_report());
             }
             match tally.after(&outcome) {
                 Next::Quit => return self.report(Report::Quit),
@@ -976,6 +1033,7 @@ impl Supervisor {
         let (mut ready, mut was_ready, mut stuck) = (false, false, false);
         let mut deadline = started + self.timing.ready_within;
         let mut next_check = started;
+        let mut native_missing_since = None;
         let health_every = if self.launch.native_dock { Duration::from_millis(200) } else { self.timing.health_every };
         let status = loop {
             // Not ready: look every step, until the deadline. Ready: sleep until the next check of its window.
@@ -1016,19 +1074,32 @@ impl Supervisor {
                     break child.wait(Duration::MAX);
                 }
             } else if now >= next_check {
-                let native_up = !self.launch.native_dock
-                    || self.platform.dock_ready(id, &self.launch.dir, since)
-                        == Some(self.dock_hwnd.load(Ordering::Acquire));
-                if self.platform.window_up(id) && native_up {
+                if self.launch.native_dock {
+                    let validated = if self.platform.window_up(id) {
+                        self.platform.dock_ready(id, &self.launch.dir, since)
+                    } else {
+                        None
+                    };
+                    match native_health(now, validated, &mut native_missing_since) {
+                        NativeHealth::Ready(hwnd, recovered) => {
+                            let old = self.dock_hwnd.swap(hwnd, Ordering::AcqRel);
+                            if old != hwnd || recovered {
+                                self.report(Report::Ready);
+                            }
+                        }
+                        NativeHealth::Waiting => {}
+                        NativeHealth::Lost => {
+                            // Terminate before fallback so an unconfirmed native surface cannot linger.
+                            stuck = true;
+                            self.job.terminate();
+                            break child.wait(Duration::MAX);
+                        }
+                    }
+                    next_check = now + health_every;
+                } else if self.platform.window_up(id) {
                     next_check = now + health_every;
                 } else {
                     // Gone while the process lives: the clock is back and it has the start's time to return.
-                    self.dock_hwnd.store(0, Ordering::Release);
-                    if self.launch.native_dock {
-                        // Never let an unconfirmed native dock linger while GPUI is coming back.
-                        self.job.terminate();
-                        break child.wait(Duration::MAX);
-                    }
                     ready = false;
                     let _ = ACTION_PID.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire);
                     deadline = now + self.timing.ready_within;
@@ -1039,7 +1110,11 @@ impl Supervisor {
         let _ = ACTION_PID.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire);
         self.pid.store(0, Ordering::SeqCst);
         self.dock_hwnd.store(0, Ordering::Release);
-        self.report(Report::Down);
+        // Native runs are never retried. Sending Down before their terminal reason would race
+        // the UI into starting an ordinary island even on the user's Quit.
+        if !self.launch.native_dock {
+            self.report(Report::Down);
+        }
         if self.stopping() {
             return Run::Stopped;
         }
@@ -1615,6 +1690,49 @@ mod tests {
     }
 
     #[test]
+    fn native_health_accepts_a_replacement_after_a_brief_marker_gap() {
+        let start = Instant::now();
+        let mut missing_since = None;
+        assert_eq!(native_health(start, Some(77), &mut missing_since), NativeHealth::Ready(77, false));
+        assert_eq!(native_health(start, None, &mut missing_since), NativeHealth::Waiting);
+        assert_eq!(
+            native_health(start + Duration::from_millis(200), Some(88), &mut missing_since),
+            NativeHealth::Ready(88, true)
+        );
+        assert_eq!(missing_since, None);
+    }
+
+    #[test]
+    fn native_health_fails_closed_after_a_bounded_marker_gap() {
+        let start = Instant::now();
+        let mut missing_since = None;
+        assert_eq!(native_health(start, None, &mut missing_since), NativeHealth::Waiting);
+        assert_eq!(
+            native_health(start + NATIVE_RECONFIGURE_GRACE - Duration::from_millis(1), None, &mut missing_since),
+            NativeHealth::Waiting
+        );
+        assert_eq!(native_health(start + NATIVE_RECONFIGURE_GRACE, None, &mut missing_since), NativeHealth::Lost);
+    }
+
+    #[test]
+    fn native_quit_is_not_a_failure_or_restart_and_stale_quit_is_ignored() {
+        let mut global = global(3);
+        global.native_requested = true;
+        assert!(!global.native_report(2, Report::Quit));
+        assert!(global.native_requested);
+        assert!(!global.native_quit);
+        assert!(!global.native_report(3, Report::Down));
+        assert!(global.native_requested);
+        assert!(!global.native_report(3, Report::Quit));
+        assert!(!global.native_requested);
+        assert!(global.native_quit);
+        assert!(!global.native_failed);
+        global.native_requested = true;
+        assert!(global.native_report(3, Report::GaveUp(Reason::NotReady)));
+        assert!(global.native_failed);
+    }
+
+    #[test]
     fn an_earlier_runs_report_is_ignored() {
         let mut global = global(2);
         global.phase = Phase::Starting;
@@ -1710,6 +1828,19 @@ mod tests {
         assert_eq!(tally.after(&crashed(11, true, false, true)), Next::Quit);
         // Earlier than that it was ready but short-lived: restarted.
         assert_eq!(Tally::default().after(&crashed(3, true, false, true)), Next::Retry(1));
+    }
+
+    #[test]
+    fn native_supervisor_classifies_a_clean_quit_before_fallback() {
+        assert_eq!(crashed(11, true, false, true).native_report(), Report::Quit);
+        for outcome in [
+            crashed(3, true, false, true),
+            crashed(11, false, false, true),
+            crashed(11, true, true, true),
+            crashed(11, true, false, false),
+        ] {
+            assert_eq!(outcome.native_report(), Report::GaveUp(Reason::NotReady));
+        }
     }
 
     #[test]
@@ -1810,6 +1941,7 @@ mod tests {
         ready: AtomicBool,
         window: AtomicBool,
         native_hwnd: AtomicIsize,
+        native_misses: AtomicU32,
         /// Asked to quit, it says yes and then takes its time.
         slow_quit: bool,
         /// Starts, including refused ones.
@@ -1883,6 +2015,9 @@ mod tests {
 
         fn dock_ready(&self, _: u32, _: &Path, _: SystemTime) -> Option<isize> {
             let hwnd = self.native_hwnd.load(Ordering::Acquire);
+            if hwnd == 0 {
+                self.native_misses.fetch_add(1, Ordering::Release);
+            }
             (hwnd != 0).then_some(hwnd)
         }
     }
@@ -2012,6 +2147,32 @@ mod tests {
     }
 
     #[test]
+    fn native_dock_survives_a_marker_gap_and_adopts_a_replacement() {
+        let fake = Fake::new(true, true);
+        fake.native_hwnd.store(77, Ordering::Release);
+        let (events, mut reports) = bridge();
+        let launch = Launch { native_dock: true, ..sleeper() };
+        let host = Host::spawn(
+            launch,
+            fake.clone(),
+            Timing { ready_within: Timing::LIVE.ready_within, ..FAST },
+            7,
+            events,
+            Vec::new(),
+        )
+        .unwrap();
+        assert!(until(|| reports.seen(Report::Ready)));
+        fake.native_hwnd.store(0, Ordering::Release);
+        // Wait until the supervisor actually sees a missing marker; do not rely on a guessed sleep.
+        assert!(until(|| fake.native_misses.load(Ordering::Acquire) > 0));
+        fake.native_hwnd.store(88, Ordering::Release);
+        assert!(until(|| host.dock_hwnd.load(Ordering::Acquire) == 88));
+        assert!(!reports.seen(Report::Down));
+        assert!(!reports.seen(Report::GaveUp(Reason::NotReady)));
+        assert_eq!(fake.tries.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
     fn native_dock_is_revoked_when_its_ready_window_is_gone() {
         let fake = Fake::new(true, true);
         fake.native_hwnd.store(77, Ordering::Release);
@@ -2029,8 +2190,8 @@ mod tests {
         assert!(until(|| reports.seen(Report::Ready)));
         assert_eq!(host.dock_hwnd.load(Ordering::Acquire), 77);
         fake.native_hwnd.store(0, Ordering::Release);
-        assert!(until(|| reports.seen(Report::Down)));
         assert!(until(|| reports.seen(Report::GaveUp(Reason::NotReady))));
+        assert!(!reports.seen(Report::Down));
         assert_eq!(host.dock_hwnd.load(Ordering::Acquire), 0);
         assert_eq!(fake.tries.load(Ordering::Acquire), 1);
         assert!(until(|| fake.pids().iter().all(|pid| gone(*pid))));

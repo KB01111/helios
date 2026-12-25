@@ -2,9 +2,62 @@
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{OnceLock, mpsc};
+
+use futures::channel::oneshot;
 
 pub(super) const CONFIG_NAME: &str = "winrust-file-manager.txt";
 const MAX_PATH_BYTES: u64 = 128 * 1024;
+
+// Preference operations are admitted on the UI thread, but all disk I/O belongs to one idle worker.
+// A new Files panel must load after any save/forget previously admitted by a now-closed panel.
+type PreferenceJob = Box<dyn FnOnce() + Send>;
+
+struct PreferenceQueue {
+    requests: mpsc::Sender<PreferenceJob>,
+}
+
+impl PreferenceQueue {
+    fn new() -> io::Result<Self> {
+        let (requests, jobs) = mpsc::channel::<PreferenceJob>();
+        std::thread::Builder::new().name("winrust-preferences".into()).spawn(move || {
+            for job in jobs {
+                job();
+            }
+        })?;
+        Ok(Self { requests })
+    }
+
+    fn submit<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> io::Result<T> + Send + 'static,
+    ) -> io::Result<oneshot::Receiver<io::Result<T>>> {
+        let (reply, result) = oneshot::channel();
+        self.requests
+            .send(Box::new(move || {
+                // An admitted user operation finishes even when its former panel goes away.
+                let _ = reply.send(work());
+            }))
+            .map_err(|_| io::Error::other("WinRust preference worker stopped"))?;
+        Ok(result)
+    }
+}
+
+/// Enqueue synchronously before returning the future, preserving UI admission order across panels.
+pub(super) fn preference_io<T: Send + 'static>(
+    work: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> impl Future<Output = io::Result<T>> {
+    static QUEUE: OnceLock<io::Result<PreferenceQueue>> = OnceLock::new();
+    let result = match QUEUE.get_or_init(PreferenceQueue::new) {
+        Ok(queue) => queue.submit(work),
+        Err(error) => Err(io::Error::new(error.kind(), error.to_string())),
+    };
+    async move { result?.await.map_err(|_| io::Error::other("WinRust preference worker stopped"))? }
+}
+
+pub(super) fn selection_label(configured: bool) -> &'static str {
+    if configured { "Change WinRust…" } else { "Choose WinRust…" }
+}
 
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
@@ -159,6 +212,45 @@ mod tests {
     }
 
     #[test]
+    fn reopened_panel_observes_committed_preference_operations_in_submission_order() {
+        let root = temp();
+        let config = root.join(CONFIG_NAME);
+        let exe = root.join("rust-explorer.exe");
+        std::fs::write(&exe, b"test fixture, never executed").unwrap();
+        let canonical = exe.canonicalize().unwrap();
+        let queue = PreferenceQueue::new().unwrap();
+        let save_config = config.clone();
+        let executable = validate(&exe).unwrap();
+        let (release, wait) = mpsc::channel();
+        let save = queue
+            .submit(move || {
+                wait.recv().unwrap();
+                super::save(&save_config, executable)
+            })
+            .unwrap();
+        // A dismissed panel drops its reply, but its already-admitted explicit selection still persists.
+        drop(save);
+        let load_config = config.clone();
+        let (entered, observed) = mpsc::channel();
+        let loaded = queue
+            .submit(move || {
+                entered.send(()).unwrap();
+                super::load(&load_config)
+            })
+            .unwrap();
+        let ordered = observed.recv_timeout(std::time::Duration::from_millis(100)).is_err();
+        release.send(()).unwrap();
+        assert!(ordered, "a reopened panel must not read while an admitted write is pending");
+        assert_eq!(futures::executor::block_on(loaded).unwrap().unwrap(), Some(canonical));
+        let forget_config = config.clone();
+        let forget = queue.submit(move || super::forget(&forget_config)).unwrap();
+        drop(forget);
+        let loaded = queue.submit(move || super::load(&config)).unwrap();
+        assert_eq!(futures::executor::block_on(loaded).unwrap().unwrap(), None);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn command_has_exact_program_and_one_literal_folder_argument() {
         let root = temp();
         let exe = root.join("rust-explorer.exe");
@@ -174,6 +266,12 @@ mod tests {
         std::fs::remove_file(&exe).unwrap();
         assert!(command_for(&exe, &folder).is_err());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn selection_label_identifies_the_actual_action() {
+        assert_eq!(super::selection_label(false), "Choose WinRust…");
+        assert_eq!(super::selection_label(true), "Change WinRust…");
     }
 
     #[test]

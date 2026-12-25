@@ -742,7 +742,7 @@ impl Store {
         self.save();
         self.sync_native_dock(cx);
         if self.state.native_dock && !self.native_dock_allowed() {
-            self.notice = Some("PixelPerch dock preview needs the full-screen Work desktop, top bar above, Islands bottom dock with zero stage margin, island and confirmed taskbar takeover.".into());
+            self.notice = Some("PixelPerch dock preview needs the full-screen Work desktop, top bar above (not Kairos), Islands bottom dock with zero stage margin, island and confirmed taskbar takeover.".into());
             cx.emit(StoreEvent::Hub);
         }
         cx.emit(StoreEvent::Telemetry);
@@ -2076,8 +2076,11 @@ impl Store {
     // Quick Access ------------------------------------------------------------------------------------------------
 
     pub fn clear_summoner(&mut self) {
-        self.summoned_from = None;
-        self.summon_generation = self.summon_generation.wrapping_add(1);
+        self.clear_summoner_if_current(self.summon_generation);
+    }
+
+    pub fn clear_summoner_if_current(&mut self, generation: u64) {
+        crate::focus::clear_summon_if_current(&mut self.summoned_from, &mut self.summon_generation, generation);
     }
 
     pub fn tiler_available(&self) -> bool {
@@ -2620,6 +2623,7 @@ fn native_dock_allowed(
         && !editing
         && guard_confirmed
         && layout.bar_edge == crate::stage::Edge::Top
+        && layout.bar != crate::stage::Bar::Kairos
         && layout.dock_edge == crate::stage::Edge::Bottom
         && layout.dock == crate::stage::Dock::Islands
         && layout.margin == 0
@@ -2635,6 +2639,12 @@ mod tests {
         state.native_dock = true;
         state.replace_taskbar = true;
         assert!(super::native_dock_allowed(&state, layout, false, true));
+        assert!(!super::native_dock_allowed(
+            &state,
+            crate::stage::Layout { bar: crate::stage::Bar::Kairos, ..layout },
+            false,
+            true,
+        ));
         assert!(!super::native_dock_allowed(&state, layout, false, false));
         assert!(!super::native_dock_allowed(&state, layout, true, true));
         assert!(!super::native_dock_allowed(

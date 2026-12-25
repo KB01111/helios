@@ -42,12 +42,24 @@ pub struct WinFacts {
     pub class: String,
 }
 
-pub fn counts_as_task(f: &WinFacts) -> bool {
+fn task_candidate(f: &WinFacts) -> bool {
     f.visible
         && !f.cloaked
         && !f.deleted
         && !IGNORED_CLASSES.contains(&f.class.as_str())
-        && (f.app_window || (!f.owned && !f.tool && !f.no_activate))
+}
+
+pub fn counts_as_task(f: &WinFacts) -> bool {
+    task_candidate(f) && (f.app_window || (!f.owned && !f.tool && !f.no_activate))
+}
+
+/// Match Helios's window_list::listed style/title policy without loosening
+/// PixelPerch's shell, cloaking or parked-window exclusions.
+pub fn counts_as_native_task(f: &WinFacts, titled: bool, app_frame: bool) -> bool {
+    task_candidate(f)
+        && (!f.owned || f.app_window)
+        && (!f.tool || (f.app_window && !f.no_activate))
+        && (titled || f.app_window || app_frame)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -565,6 +577,27 @@ mod tests {
         assert!(!counts_as_task(&WinFacts { no_activate: true, ..base.clone() }));
         assert!(!counts_as_task(&WinFacts { deleted: true, app_window: true, ..base.clone() }));
         assert!(!counts_as_task(&WinFacts { class: "Progman".into(), ..base }));
+    }
+
+    #[test]
+    fn native_policy_uses_helios_owned_tool_and_title_rules() {
+        let base = WinFacts { visible: true, class: "X".into(), ..WinFacts::default() };
+        assert!(!counts_as_native_task(&base, false, false), "untitled helper");
+        assert!(counts_as_native_task(&base, false, true), "titleless app frame");
+        assert!(counts_as_native_task(&base, true, false), "ordinary titled app");
+        let explicit = WinFacts { app_window: true, owned: true, ..base.clone() };
+        assert!(counts_as_native_task(&explicit, false, false), "explicit owned app");
+        let tool = WinFacts { tool: true, ..explicit.clone() };
+        assert!(counts_as_native_task(&tool, false, false), "explicit activatable tool");
+        let overlay = WinFacts { no_activate: true, ..tool };
+        assert!(!counts_as_native_task(&overlay, true, true), "nonactivating tool");
+        assert!(!counts_as_native_task(&WinFacts { owned: true, ..base.clone() }, true, true));
+        assert!(!counts_as_native_task(&WinFacts { deleted: true, ..explicit.clone() }, true, true));
+        assert!(!counts_as_native_task(&WinFacts { cloaked: true, ..explicit.clone() }, true, true));
+        assert!(!counts_as_native_task(&WinFacts { class: "PixelPerchBar".into(), ..explicit }, true, true));
+        // Existing standalone policy is intentionally independent of the native mode.
+        assert!(counts_as_task(&base));
+        assert!(counts_as_task(&overlay));
     }
 
     #[test]

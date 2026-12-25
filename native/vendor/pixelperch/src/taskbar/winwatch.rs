@@ -14,15 +14,15 @@ use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWi
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
     DeregisterShellHookWindow, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED, EnumWindows, FindWindowExW, GA_ROOT,
-    GW_OWNER, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetForegroundWindow, GetPropW, GetWindow, GetWindowLongPtrW,
+    GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW, GetForegroundWindow, GetPropW, GetWindow, GetWindowLongPtrW,
     GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, OBJID_WINDOW, PostMessageW,
     IsIconic, IsZoomed, RegisterShellHookWindow, RegisterWindowMessageW, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SetForegroundWindow, ShowWindow,
     GetWindowRect, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, SwitchToThisWindow, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW,
+    WS_EX_TOOLWINDOW, WS_MINIMIZEBOX, WS_SYSMENU,
 };
 use windows::core::{BOOL, PWSTR, w};
 
-use super::tasks::{TaskWindow, WinFacts, counts_as_task};
+use super::tasks::{TaskWindow, WinFacts, counts_as_native_task, counts_as_task};
 use crate::events::WM_APP_TASKS;
 use crate::layout::RectI;
 use crate::taskmgr::sys::exe_path;
@@ -55,10 +55,12 @@ fn helios_parked(hwnd: HWND) -> bool {
         && parked_for_mode(true, unsafe { GetPropW(hwnd, w!("Helios.Park.Owner.v1")).0 as usize })
 }
 
-/// Recheck at action time: a task may have been parked since the last redraw.
+/// Recheck at action time: a task may have been parked or become a helper
+/// window since the last redraw.
 pub(super) fn can_act(h: isize) -> bool {
     let hwnd = HWND(h as *mut _);
-    !crate::helios::native_dock() || (unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(hwnd)) }.as_bool() && !helios_parked(hwnd))
+    !crate::helios::native_dock()
+        || (unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(hwnd)) }.as_bool() && eligible_task(hwnd))
 }
 
 pub fn facts(hwnd: HWND) -> WinFacts {
@@ -77,6 +79,29 @@ pub fn facts(hwnd: HWND) -> WinFacts {
             class: if crate::helios::native_dock() && crate::helios::is_shell_window(hwnd) { "Progman".to_string() } else { class_of(hwnd) },
         }
     }
+}
+
+/// Both initial enumeration and handle-only reconciliation use this rule;
+/// standalone taskbar filtering remains unchanged.
+fn eligible_task(hwnd: HWND) -> bool {
+    let f = facts(hwnd);
+    if !crate::helios::native_dock() {
+        return counts_as_task(&f);
+    }
+    // Reject excluded classes/styles before asking Windows for the title;
+    // just one UTF-16 unit is sufficient to detect a nonempty title.
+    if !counts_as_native_task(&f, true, false) {
+        return false;
+    }
+    if f.app_window {
+        return true;
+    }
+    let titled = unsafe { GetWindowTextW(hwnd, &mut [0u16; 2]) } > 0;
+    let app_frame = !titled && {
+        let mask = WS_SYSMENU.0 | WS_MINIMIZEBOX.0;
+        unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & mask == mask }
+    };
+    counts_as_native_task(&f, titled, app_frame)
 }
 
 fn title_of(hwnd: HWND) -> String {
@@ -145,7 +170,7 @@ pub fn describe(hwnd: HWND) -> Option<TaskWindow> {
 
 /// The window as a task, or `None` when it shouldn't have a button.
 pub fn task(hwnd: HWND) -> Option<TaskWindow> {
-    counts_as_task(&facts(hwnd)).then(|| describe(hwnd)).flatten()
+    eligible_task(hwnd).then(|| describe(hwnd)).flatten()
 }
 
 /// Every window that has a button right now, in Z order.
@@ -168,7 +193,7 @@ pub fn task_handles() -> Vec<isize> {
     unsafe extern "system" fn each(hwnd: HWND, lp: LPARAM) -> BOOL {
         // SAFETY: lp is the &mut Vec passed below, alive for the call.
         let out = unsafe { &mut *(lp.0 as *mut Vec<isize>) };
-        if counts_as_task(&facts(hwnd)) {
+        if eligible_task(hwnd) {
             out.push(hwnd.0 as isize);
         }
         BOOL(1)

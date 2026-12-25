@@ -190,6 +190,16 @@ fn mode_of(t: &TaskbarCfg) -> Option<Mode> {
     }
 }
 
+/// A failed native display transition clears the bars. Do not retain that
+/// host through a later same-configuration sync; it must start afresh.
+fn reusable_host(mode: Mode, bar_count: usize) -> bool {
+    mode != Mode::Helios || bar_count != 0
+}
+
+fn resolve_native_pins(configured: Option<&[String]>, import: impl FnOnce() -> Vec<String>) -> Vec<String> {
+    configured.map_or_else(import, |entries| entries.to_vec())
+}
+
 /// Whether a config change needs the bars re-created (rather than redrawn).
 fn same_bars(a: &TaskbarCfg, b: &TaskbarCfg) -> bool {
     a.monitors == b.monitors && a.shape == b.shape && a.edge == b.edge && a.height_dip() == b.height_dip() && a.gap_dip() == b.gap_dip() && a.icon_scale() == b.icon_scale()
@@ -331,6 +341,9 @@ struct Host {
     power: Vec<HPOWERNOTIFY>,
     /// Running windows and pins, grouped into buttons.
     tasks: TaskList,
+    /// Native-only resolved pin identities used by running-window groups.
+    /// Keep imports separate from the requested config for same-config syncs.
+    helios_pins: Vec<String>,
     /// The window in front when last looked at.
     front: Option<isize>,
     /// The app a language picked on the dock goes to.
@@ -430,6 +443,7 @@ fn sync_slot(slot: &mut Option<Host>, cfg: &Config, dev: &RenderDevice, tx: &Eve
     } else { cfg };
     if let Some(h) = slot.as_mut()
         && Some(h.mode) == want
+        && reusable_host(h.mode, h.bars.len())
         && same_bars(&h.cfg, &cfg.taskbar)
     {
         let pins_changed = h.cfg.pinned != cfg.taskbar.pinned;
@@ -596,6 +610,7 @@ impl Host {
             live: None,
             power: Vec::new(),
             tasks: TaskList::new(),
+            helios_pins: Vec::new(),
             front: None,
             lang_target: 0,
             watching: None,
@@ -852,7 +867,6 @@ impl Host {
         }
         let scene = self.scene(i);
         self.bars[i].draw(&self.dev, &self.text, &self.theme, scene);
-        if self.mode == Mode::Helios && !self.bars[i].has_painted() { crate::helios::clear_dock_ready(); }
         if self.main_bar() == Some(i) {
             self.publish_tray_rects_for(Some(i));
         }
@@ -1050,9 +1064,8 @@ impl Host {
     fn load_pins(&mut self) {
         use crate::settings::edit::{save_key, toml_array};
         if self.mode == Mode::Helios {
-            let entries = self.cfg.pinned.clone().unwrap_or_else(pins::import_windows_pins);
-            self.tasks.set_pins(entries.iter().map(|e| pins::keys_for(e)).collect());
-            self.cfg.pinned = Some(entries);
+            self.helios_pins = resolve_native_pins(self.cfg.pinned.as_deref(), pins::import_windows_pins);
+            self.tasks.set_pins(self.helios_pins.iter().map(|e| pins::keys_for(e)).collect());
             return;
         }
         let windows = pins::import_windows_pins();
@@ -1169,7 +1182,6 @@ impl Host {
             Some(l) => {
                 self.bars[i].lens = l;
                 self.bars[i].draw_lens(&self.dev, &self.text, &self.theme);
-                if self.mode == Mode::Helios && !self.bars[i].has_painted() { crate::helios::clear_dock_ready(); }
             }
             None => unsafe {
                 let _ = KillTimer(Some(self.bars[i].hwnd), TIMER_LENS);
@@ -1536,6 +1548,27 @@ impl Drop for Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn importing_native_pins_does_not_change_requested_config() {
+        let configured: Option<Vec<String>> = None;
+        let incoming = None;
+        let imported = resolve_native_pins(configured.as_deref(), || vec!["app".to_owned()]);
+        assert_eq!(imported, ["app"]);
+        // A later same-config sync must not re-read imported entries.
+        assert_eq!(configured, incoming);
+        let explicit = resolve_native_pins(Some(&["explicit".to_owned()]), || panic!("explicit pins must not import"));
+        assert_eq!(explicit, ["explicit"]);
+        assert!(resolve_native_pins(Some(&[]), || panic!("explicit empty pins must not import")).is_empty());
+    }
+
+    #[test]
+    fn empty_native_host_must_be_recreated_even_for_same_config() {
+        assert!(!reusable_host(Mode::Helios, 0));
+        assert!(reusable_host(Mode::Helios, 1));
+        assert!(reusable_host(Mode::Real, 0));
+        assert!(reusable_host(Mode::Preview, 0));
+    }
 
     #[test]
     fn helios_dock_is_opt_in_and_never_uses_saved_takeover_settings() {

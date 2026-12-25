@@ -148,10 +148,6 @@ pub(super) struct Files {
 impl Files {
     fn new(store: Entity<Store>, home: gpui::WeakEntity<HomeView>, cx: &mut Context<Self>) -> Self {
         let manager_config = store.read(cx).data_dir().join(manager::CONFIG_NAME);
-        let (manager_exe, manager_notice) = match manager::load(&manager_config) {
-            Ok(path) => (path, None),
-            Err(error) => (None, Some(format!("WinRust configuration unavailable: {error}"))),
-        };
         let mut files = Self {
             page: super::PageMotion::new(0),
             store,
@@ -166,13 +162,34 @@ impl Files {
             drop_check: None,
             menu: None,
             manager_config,
-            manager_exe,
-            manager_busy: false,
-            manager_notice,
+            manager_exe: None,
+            manager_busy: true,
+            manager_notice: Some("Loading WinRust preference…".into()),
         };
         files.page.enter(12.);
         files.refresh(cx);
+        files.load_manager(cx);
         files
+    }
+
+    fn load_manager(&mut self, cx: &mut Context<Self>) {
+        let config = self.manager_config.clone();
+        let worker = manager::preference_io(move || manager::load(&config));
+        cx.spawn(async move |this, cx| {
+            let result = worker.await;
+            let _ = this.update(cx, |this, cx| {
+                this.manager_busy = false;
+                match result {
+                    Ok(path) => {
+                        this.manager_exe = path;
+                        this.manager_notice = None;
+                    }
+                    Err(error) => this.manager_notice = Some(format!("WinRust configuration unavailable: {error}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -259,10 +276,22 @@ impl Files {
             };
             // Canonicalization may involve a slow drive; keep it off the UI thread.
             let validated = cx.background_executor().spawn(async move { manager::validate(&chosen) }).await;
-            // Commit only while the Files panel still exists. No launch occurs on selection.
+            // Admit persistence only while the selecting panel still exists. No launch occurs on selection.
+            // Enqueue synchronously here so a subsequently opened panel reads after the committed operation.
+            let saved = match validated {
+                Ok(exe) => {
+                    let Ok(worker) =
+                        this.update(cx, |_, _| manager::preference_io(move || manager::save(&config, exe)))
+                    else {
+                        return;
+                    };
+                    worker.await
+                }
+                Err(error) => Err(error),
+            };
             let _ = this.update(cx, |this, cx| {
                 this.manager_busy = false;
-                match validated.and_then(|exe| manager::save(&config, exe)) {
+                match saved {
                     Ok(path) => {
                         this.manager_exe = Some(path);
                         this.manager_notice = None;
@@ -279,14 +308,25 @@ impl Files {
         if self.manager_busy {
             return;
         }
-        match manager::forget(&self.manager_config) {
-            Ok(()) => {
-                self.manager_exe = None;
-                self.manager_notice = None;
-            }
-            Err(error) => self.manager_notice = Some(format!("Could not forget WinRust: {error}")),
-        }
+        self.manager_busy = true;
+        let config = self.manager_config.clone();
+        let worker = manager::preference_io(move || manager::forget(&config));
         cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = worker.await;
+            let _ = this.update(cx, |this, cx| {
+                this.manager_busy = false;
+                match result {
+                    Ok(()) => {
+                        this.manager_exe = None;
+                        this.manager_notice = None;
+                    }
+                    Err(error) => this.manager_notice = Some(format!("Could not forget WinRust: {error}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn open_manager(&mut self, cx: &mut Context<Self>) {
@@ -294,6 +334,7 @@ impl Files {
             return;
         }
         let (Some(exe), Some(folder)) = (self.manager_exe.clone(), self.folder.clone()) else { return };
+        let summon_generation = self.store.read(cx).summon_generation;
         self.manager_busy = true;
         self.manager_notice = None;
         cx.notify();
@@ -303,7 +344,7 @@ impl Files {
             let _ = this.update(cx, |this, cx| {
                 this.manager_busy = false;
                 match result {
-                    Ok(()) => this.store.update(cx, |store, _| store.clear_summoner()),
+                    Ok(()) => this.store.update(cx, |store, _| store.clear_summoner_if_current(summon_generation)),
                     Err(error) => {
                         this.manager_notice =
                             Some(format!("WinRust unavailable: {error}. Open in File Explorer instead."));
@@ -401,9 +442,9 @@ impl Render for Files {
         let body = hsla(t.color.text_body);
         let (lift, opacity) = self.page.sample(window, cx);
         let browser = &self.browser;
-        let button = |label: &'static str| {
+        let button_with_id = |id: &'static str, label: &'static str| {
             chip(&t)
-                .id(label)
+                .id(id)
                 .role(Role::Button)
                 .aria_label(label)
                 .tab_index(0)
@@ -413,6 +454,8 @@ impl Render for Files {
                 .focus_visible(move |s| s.border_color(ring))
                 .tooltip(tooltip(label))
         };
+        let button = |label| button_with_id(label, label);
+        let manager_label = manager::selection_label(self.manager_exe.is_some());
         let locations =
             [("Desktop", Location::Desktop), ("Downloads", Location::Downloads), ("Documents", Location::Documents)]
                 .map(|(title, location)| {
@@ -636,8 +679,8 @@ impl Render for Files {
                     .items_center()
                     .gap(px(6.))
                     .child(
-                        button("Choose WinRust executable")
-                            .child(if self.manager_exe.is_some() { "Change WinRust…" } else { "Choose WinRust…" })
+                        button_with_id("winrust-manager-select", manager_label)
+                            .child(manager_label)
                             .when(self.manager_busy, |control| control.opacity(0.5))
                             .on_click(cx.listener(|this, _, _, cx| this.choose_manager(cx))),
                     )
