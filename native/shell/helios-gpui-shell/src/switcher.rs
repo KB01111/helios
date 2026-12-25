@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::ffi::c_void;
-use std::sync::atomic::Ordering::SeqCst;
+use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -24,15 +24,18 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::store::{Store, StoreEvent};
 use crate::switcher_keys::{self, Gate, Gesture, Hook};
+use crate::switcher_layout::{REVEAL_DELAY, SLOT, activation_unconfirmed, should_animate_exit};
 use crate::views::switcher::{Entry, SwitcherView};
 use crate::win32::{self, TaskWindow};
 
-const QUICK_TAP: Duration = Duration::from_millis(60);
 const WATCH_INTERVAL: Duration = Duration::from_millis(65);
+const ACTIVATION_OBSERVATION: Duration = Duration::from_millis(750);
 type WindowId = (isize, u32);
 static FOREGROUND: Mutex<VecDeque<WindowId>> = Mutex::new(VecDeque::new());
+static FOREGROUND_EPOCH: AtomicU64 = AtomicU64::new(0);
 
 pub fn record_foreground(hwnd: HWND) {
+    FOREGROUND_EPOCH.fetch_add(1, SeqCst);
     let mut pid = 0;
     // SAFETY: HWND queries only, including for a window that has since closed.
     let owner = unsafe { GetAncestor(hwnd, GA_ROOTOWNER) };
@@ -84,7 +87,6 @@ struct Session {
     observed_origin: isize,
     windows: Vec<TaskWindow>,
     selected: usize,
-    opening: Instant,
     displayed: bool,
     backward: bool,
 }
@@ -97,16 +99,7 @@ impl Session {
         let recent = FOREGROUND.lock().ok();
         order(&mut windows, recent.as_deref().unwrap_or(&VecDeque::new()));
         let selected = if backward { windows.len() - 1 } else { usize::from(windows[0].focused) };
-        Some(Self {
-            id,
-            origin,
-            observed_origin: origin,
-            windows,
-            selected,
-            opening: Instant::now(),
-            displayed: false,
-            backward,
-        })
+        Some(Self { id, origin, observed_origin: origin, windows, selected, displayed: false, backward })
     }
 
     fn step(&mut self, backward: bool) {
@@ -142,7 +135,8 @@ struct FocusHandoff {
     id: u64,
     observed_origin: isize,
     source: isize,
-    destination: isize,
+    source_owner: Option<WindowId>,
+    destination: WindowId,
 }
 
 impl FocusHandoff {
@@ -150,8 +144,8 @@ impl FocusHandoff {
         self.id.checked_add(1) == Some(id) && (origin == self.observed_origin || origin == self.source)
     }
 
-    fn rebase(self, id: u64, origin: isize, foreground: isize, foreground_owner: isize) -> Option<isize> {
-        (self.follows(id, origin) && foreground_owner == self.destination).then_some(foreground)
+    fn rebase(self, id: u64, origin: isize, foreground: isize, foreground_owner: Option<WindowId>) -> Option<isize> {
+        (self.follows(id, origin) && foreground_owner == Some(self.destination)).then_some(foreground)
     }
 }
 
@@ -236,7 +230,7 @@ fn install(store: &Entity<Store>, cx: &mut App) -> anyhow::Result<()> {
                                 && switcher.handoff.is_some_and(|handoff| {
                                     handoff.follows(id, origin)
                                         && valid_origin(handoff.source)
-                                        && handoff.source != handoff.destination
+                                        && handoff.source_owner != Some(handoff.destination)
                                 })
                         })
                     {
@@ -285,6 +279,16 @@ fn valid_origin(origin: isize) -> bool {
     win32::is_foreground(hwnd(origin))
 }
 
+/// A foreground modal dialog belongs to its root owner. Validate the process
+/// as well as the HWND so a recycled handle cannot confirm the handoff.
+fn root_owner_id(window: HWND) -> Option<WindowId> {
+    // SAFETY: read-only HWND and process queries; stale or invalid handles have no identity.
+    let owner = unsafe { GetAncestor(window, GA_ROOTOWNER) };
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(owner, Some(&mut pid)) };
+    (pid != 0).then_some((owner.0 as isize, pid))
+}
+
 fn hwnd(raw: isize) -> HWND {
     HWND(raw as *mut c_void)
 }
@@ -313,14 +317,14 @@ impl Switcher {
             return;
         }
         if let Gesture::Start { origin: observed_origin, backward } = event {
-            if self.session.is_some() {
-                self.hide(cx);
-            }
+            // The previous gesture may have ended while its cancel fade is still
+            // visible. A new gesture must start with an empty, hidden popup.
+            self.hide(cx);
             let handoff = self.handoff.take();
             // SAFETY: reads the current foreground and its top-level owner without changing either.
             let foreground = unsafe { GetForegroundWindow() };
             let raw = foreground.0 as isize;
-            let owner = unsafe { GetAncestor(foreground, GA_ROOTOWNER) }.0 as isize;
+            let owner = root_owner_id(foreground);
             let origin = if raw == observed_origin {
                 Some(raw)
             } else {
@@ -339,9 +343,11 @@ impl Switcher {
             self.session = Some(session);
             if self.gate.active.load(SeqCst) == id {
                 switcher_keys::suppress_alt_menu();
-                self.draw(cx);
+                // A quick tap commits without ever presenting a dimmed overlay.
+                // Holding Alt or stepping again reveals the picker; commit is
+                // still immediate and independent of this visual delay.
                 cx.spawn(async move |cx| {
-                    cx.background_executor().timer(WATCH_INTERVAL).await;
+                    cx.background_executor().timer(REVEAL_DELAY).await;
                     while cx.update(|cx| cx.update_global::<Switcher, _>(|switcher, cx| switcher.watch(id, cx))) {
                         cx.background_executor().timer(WATCH_INTERVAL).await;
                     }
@@ -377,20 +383,72 @@ impl Switcher {
             }
             Gesture::Commit => {
                 let origin = hwnd(session.origin);
-                if let Some(target) = session.windows.get(session.selected).filter(|target| target.switchable())
-                    && activate(target, origin)
+                let source_owner = root_owner_id(origin);
+                let foreground_epoch = FOREGROUND_EPOCH.load(SeqCst);
+                let activated = if let Some(target) =
+                    session.windows.get(session.selected).filter(|target| target.switchable())
+                    && (source_owner == Some((target.hwnd, target.pid)) || activate(target, origin))
                 {
                     self.handoff = Some(FocusHandoff {
                         id,
                         observed_origin: session.observed_origin,
                         source: session.origin,
-                        destination: target.hwnd,
+                        source_owner,
+                        destination: (target.hwnd, target.pid),
                     });
-                }
+                    true
+                } else {
+                    false
+                };
+                // Do not dim the selected app while handing focus over, including
+                // on a refusal. Never silently activate a different target.
                 self.finish(true, cx);
+                if !activated {
+                    self.report_activation_notice("Windows did not activate the selected window.", cx);
+                } else if let Some(handoff) =
+                    self.handoff.filter(|h| h.source_owner.is_some_and(|source| source != h.destination))
+                {
+                    // SetForegroundWindow can complete asynchronously. Allow a
+                    // busy target time to respond, and never retry activation.
+                    cx.spawn(async move |cx| {
+                        cx.background_executor().timer(ACTIVATION_OBSERVATION).await;
+                        cx.update(|cx| {
+                            cx.update_global::<Switcher, _>(|picker, cx| {
+                                if picker.gate.latest.load(SeqCst) == handoff.id
+                                    && picker.gate.owns_input()
+                                    && picker.session.is_none()
+                                    && picker.handoff.is_some_and(|h| h.id == handoff.id)
+                                    && activation_unconfirmed(
+                                        handoff.source_owner,
+                                        handoff.destination,
+                                        // SAFETY: no arguments; reads only the current foreground HWND.
+                                        root_owner_id(unsafe { GetForegroundWindow() }),
+                                        FOREGROUND_EPOCH.load(SeqCst) != foreground_epoch,
+                                    )
+                                {
+                                    // A timeout is not proof of refusal. The app
+                                    // may finish the accepted request later.
+                                    picker.report_activation_notice(
+                                        "Windows has not confirmed the selected window yet.",
+                                        cx,
+                                    );
+                                }
+                            })
+                        });
+                    })
+                    .detach();
+                }
             }
             Gesture::Cancel => self.finish(false, cx),
         }
+    }
+
+    fn report_activation_notice(&self, message: &str, cx: &mut App) {
+        eprintln!("helios-gpui-shell: {message}");
+        self.store.update(cx, |store, cx| {
+            store.notice = Some(message.into());
+            cx.emit(StoreEvent::Hub);
+        });
     }
 
     fn watch(&mut self, id: u64, cx: &mut App) -> bool {
@@ -405,16 +463,24 @@ impl Switcher {
         if !switcher_keys::down(VK_MENU) {
             // The hook may have queued a commit since the first active check.
             if self.gate.active.load(SeqCst) == id {
+                if self._hook.queue_missed_release(id) {
+                    // Let the hook thread append Commit behind queued Steps;
+                    // a physical release or new gesture invalidates this id.
+                    return true;
+                }
+                // Failed to reach the hook: cancel safely, never guess a target.
                 self.hide(cx);
             }
             return false;
         }
         let (changed, _) = session.prune(false);
+        let details_changed =
+            session.windows.get_mut(session.selected).is_some_and(TaskWindow::refresh_switcher_details);
         if !session.windows.iter().any(|window| !window.focused) {
             self.hide(cx);
             return false;
         }
-        if !session.displayed || changed {
+        if !session.displayed || changed || details_changed {
             self.draw(cx);
         }
         self.session.is_some()
@@ -422,12 +488,15 @@ impl Switcher {
 
     fn draw(&mut self, cx: &mut App) {
         let Some(session) = &mut self.session else { return };
+        if let Some(selected) = session.windows.get_mut(session.selected) {
+            selected.refresh_switcher_details();
+        }
         let Some((scale, work)) = monitor(hwnd(session.origin)) else {
             self.fail_to_open(cx);
             return;
         };
         let width = ((work.right - work.left) as f32 / scale).max(132.);
-        let capacity = ((width - 20.) / 112.).floor() as usize;
+        let capacity = ((width - 20.) / SLOT).floor() as usize;
         let visible = capacity.clamp(1, 8).min(session.windows.len());
         if visible == 0 {
             self.hide(cx);
@@ -503,10 +572,8 @@ impl Switcher {
     fn finish(&mut self, commit: bool, cx: &mut App) {
         let Some(session) = self.session.take() else { return };
         self.gate.abandon(session.id);
-        if session.displayed
-            && session.opening.elapsed() >= QUICK_TAP
-            && win32::animations_enabled()
-            && self.popup.update(cx, |view, _, cx| view.dismiss(session.selected, commit, cx)).is_ok()
+        if should_animate_exit(commit, session.displayed, win32::animations_enabled())
+            && self.popup.update(cx, |view, _, cx| view.dismiss(session.selected, cx)).is_ok()
         {
             pass_through(hwnd(self.gate.picker), true);
             // A minimized or occluded popup may stop receiving frames during handoff.
@@ -628,13 +695,27 @@ mod tests {
 
     #[test]
     fn consecutive_taps_follow_only_the_previous_switchers_foreground_change() {
-        let first = FocusHandoff { id: 1, observed_origin: 100, source: 100, destination: 200 };
-        assert_eq!(first.rebase(2, 100, 201, 200), Some(201));
-        assert_eq!(first.rebase(2, 100, 300, 300), None);
-        assert_eq!(first.rebase(3, 100, 200, 200), None);
-        assert_eq!(first.rebase(2, 300, 200, 200), None);
-        let second = FocusHandoff { id: 2, observed_origin: 100, source: 201, destination: 300 };
-        assert_eq!(second.rebase(3, 100, 300, 300), Some(300));
+        let first = FocusHandoff {
+            id: 1,
+            observed_origin: 100,
+            source: 100,
+            source_owner: Some((100, 1)),
+            destination: (200, 2),
+        };
+        assert_eq!(first.rebase(2, 100, 201, Some((200, 2))), Some(201));
+        assert_eq!(first.rebase(2, 100, 300, Some((300, 3))), None);
+        assert_eq!(first.rebase(2, 100, 201, Some((200, 9))), None);
+        assert_eq!(first.rebase(2, 100, 201, None), None);
+        assert_eq!(first.rebase(3, 100, 200, Some((200, 2))), None);
+        assert_eq!(first.rebase(2, 300, 200, Some((200, 2))), None);
+        let second = FocusHandoff {
+            id: 2,
+            observed_origin: 100,
+            source: 201,
+            source_owner: Some((200, 2)),
+            destination: (300, 3),
+        };
+        assert_eq!(second.rebase(3, 100, 300, Some((300, 3))), Some(300));
     }
 
     fn task(hwnd: isize, focused: bool, minimized: bool) -> TaskWindow {

@@ -39,6 +39,7 @@ mod state;
 mod store;
 mod switcher;
 mod switcher_keys;
+mod switcher_layout;
 mod system_search;
 mod takeover;
 mod theme;
