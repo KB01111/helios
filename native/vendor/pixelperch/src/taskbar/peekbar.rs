@@ -53,6 +53,12 @@ fn pointer_in(r: RectI) -> bool {
     unsafe { GetCursorPos(&mut p) }.is_ok() && r.contains(p.x, p.y)
 }
 
+// Only a left release can consume the stored left press. A middle release
+// in the native dock is ignored, including when a left press is still held.
+fn commit_native_peek_release(pressed: &mut Option<PeekHit>, hit: Option<PeekHit>, left_release: bool) -> bool {
+    left_release && super::tasks::take_matching_press(pressed, hit)
+}
+
 impl Host {
     /// Opens the previews of app `g` beside its button on dock `i`. Whether
     /// it did: an app without windows, or with too many, has none.
@@ -230,9 +236,9 @@ impl Host {
             }
             WM_LBUTTONUP | WM_MBUTTONUP => {
                 let hit = p.hit(x, y);
-                if self.mode == super::Mode::Helios {
-                    let matched = super::tasks::take_matching_press(&mut p.native_pressed, hit);
-                    if msg != WM_LBUTTONUP || !matched { return Some(LRESULT(0)); }
+                if self.mode == super::Mode::Helios
+                    && !commit_native_peek_release(&mut p.native_pressed, hit, msg == WM_LBUTTONUP) {
+                    return Some(LRESULT(0));
                 }
                 match hit {
                     Some(PeekHit::Open(k)) if msg == WM_LBUTTONUP => {
@@ -255,6 +261,28 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_middle_release_preserves_held_left_press_then_left_commits_once() {
+        let row = Some(PeekHit::Open(0));
+        let mut pressed = row;
+        assert!(!commit_native_peek_release(&mut pressed, row, false), "middle release never commits native action");
+        assert_eq!(pressed, row, "middle release must not consume the held left press");
+        assert!(commit_native_peek_release(&mut pressed, row, true));
+        assert_eq!(pressed, None);
+        assert!(!commit_native_peek_release(&mut pressed, row, true), "left release only commits once");
+    }
+
+    #[test]
+    fn native_middle_release_on_different_row_does_not_cancel_left_press() {
+        let row = Some(PeekHit::Open(0));
+        let other = Some(PeekHit::Open(1));
+        let mut pressed = row;
+        assert!(!commit_native_peek_release(&mut pressed, other, false));
+        assert_eq!(pressed, row);
+        assert!(!commit_native_peek_release(&mut pressed, other, true));
+        assert_eq!(pressed, None, "mismatched left release consumes the press");
+    }
 
     /// Previews above a bottom dock: from x 400 to 800, their bottom at y 900.
     const ABOVE: RectI = RectI { left: 400, top: 600, right: 800, bottom: 900 };

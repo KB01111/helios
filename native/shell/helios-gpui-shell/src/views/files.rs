@@ -141,6 +141,7 @@ pub(super) struct Files {
     menu: Option<MenuState>,
     manager_config: PathBuf,
     manager_exe: Option<PathBuf>,
+    manager_loading: bool,
     manager_busy: bool,
     manager_notice: Option<String>,
 }
@@ -163,6 +164,7 @@ impl Files {
             menu: None,
             manager_config,
             manager_exe: None,
+            manager_loading: true,
             manager_busy: true,
             manager_notice: Some("Loading WinRust preference…".into()),
         };
@@ -178,6 +180,7 @@ impl Files {
         cx.spawn(async move |this, cx| {
             let result = worker.await;
             let _ = this.update(cx, |this, cx| {
+                this.manager_loading = false;
                 this.manager_busy = false;
                 match result {
                     Ok(path) => {
@@ -274,21 +277,13 @@ impl Files {
                 });
                 return;
             };
-            // Canonicalization may involve a slow drive; keep it off the UI thread.
-            let validated = cx.background_executor().spawn(async move { manager::validate(&chosen) }).await;
-            // Admit persistence only while the selecting panel still exists. No launch occurs on selection.
-            // Enqueue synchronously here so a subsequently opened panel reads after the committed operation.
-            let saved = match validated {
-                Ok(exe) => {
-                    let Ok(worker) =
-                        this.update(cx, |_, _| manager::preference_io(move || manager::save(&config, exe)))
-                    else {
-                        return;
-                    };
-                    worker.await
-                }
-                Err(error) => Err(error),
+            // Admit the explicit selection only while this panel is still live. The FIFO worker validates
+            // (canonicalization can block on disk) and saves in one job, before any reopened panel loads.
+            // Dismissing the panel after admission does not cancel its selection. No executable is launched.
+            let Ok(worker) = this.update(cx, |_, _| manager::select_executable(config, chosen)) else {
+                return;
             };
+            let saved = worker.await;
             let _ = this.update(cx, |this, cx| {
                 this.manager_busy = false;
                 match saved {
@@ -455,7 +450,7 @@ impl Render for Files {
                 .tooltip(tooltip(label))
         };
         let button = |label| button_with_id(label, label);
-        let manager_label = manager::selection_label(self.manager_exe.is_some());
+        let manager_label = manager::selection_label(self.manager_loading, self.manager_exe.is_some());
         let locations =
             [("Desktop", Location::Desktop), ("Downloads", Location::Downloads), ("Documents", Location::Documents)]
                 .map(|(title, location)| {
@@ -678,12 +673,14 @@ impl Render for Files {
                     .flex_wrap()
                     .items_center()
                     .gap(px(6.))
-                    .child(
-                        button_with_id("winrust-manager-select", manager_label)
-                            .child(manager_label)
-                            .when(self.manager_busy, |control| control.opacity(0.5))
-                            .on_click(cx.listener(|this, _, _, cx| this.choose_manager(cx))),
-                    )
+                    .when_some(manager_label, |row, label| {
+                        row.child(
+                            button_with_id("winrust-manager-select", label)
+                                .child(label)
+                                .when(self.manager_busy, |control| control.opacity(0.5))
+                                .on_click(cx.listener(|this, _, _, cx| this.choose_manager(cx))),
+                        )
+                    })
                     .when(self.manager_exe.is_some(), |row| {
                         row.child(
                             button("Open current folder in WinRust")
@@ -699,7 +696,16 @@ impl Render for Files {
                         )
                     })
                     .when_some(self.manager_notice.clone(), |row, notice| {
-                        row.child(div().flex_1().min_w_0().text_size(px(t.type_scale.label)).child(notice))
+                        row.child(
+                            div()
+                                .id("winrust-manager-notice")
+                                .role(Role::Label)
+                                .aria_label(notice.clone())
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(t.type_scale.label))
+                                .child(notice),
+                        )
                     })
                     .when(self.manager_notice.is_none(), |row| {
                         row.child(

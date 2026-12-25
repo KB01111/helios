@@ -71,8 +71,20 @@ pub(super) fn preference_io<T: Send + 'static>(
     async move { result?.await.map_err(|_| io::Error::other("WinRust preference worker stopped"))? }
 }
 
-pub(super) fn selection_label(configured: bool) -> &'static str {
-    if configured { "Change WinRust…" } else { "Choose WinRust…" }
+pub(super) fn selection_label(loading: bool, configured: bool) -> Option<&'static str> {
+    if loading {
+        None
+    } else if configured {
+        Some("Change WinRust…")
+    } else {
+        Some("Choose WinRust…")
+    }
+}
+
+/// The explicit picker result admits both validation and persistence in one ordered background job.
+/// Dropping the reply on panel dismissal must not discard the already-admitted selection.
+pub(super) fn select_executable(config: PathBuf, chosen: PathBuf) -> impl Future<Output = io::Result<PathBuf>> {
+    preference_io(move || save(&config, validate(&chosen)?))
 }
 
 fn invalid(message: &'static str) -> io::Error {
@@ -100,9 +112,9 @@ fn valid_exe_name(path: &Path) -> bool {
 
 /// The selected path is an explicit user choice, not a publisher/signature verification.
 /// Resolve it to a local, regular file, including its resolved target filename.
-pub(super) struct ValidatedExecutable(PathBuf);
+struct ValidatedExecutable(PathBuf);
 
-pub(super) fn validate(exe: &Path) -> io::Result<ValidatedExecutable> {
+fn validate(exe: &Path) -> io::Result<ValidatedExecutable> {
     if !local_absolute(exe) || !valid_exe_name(exe) {
         return Err(invalid("Choose an absolute local path to rust-explorer.exe"));
     }
@@ -133,7 +145,7 @@ pub(super) fn load(config: &Path) -> io::Result<Option<PathBuf>> {
 }
 
 /// Commit the path only after validation. A failed write does not truncate the existing choice.
-pub(super) fn save(config: &Path, exe: ValidatedExecutable) -> io::Result<PathBuf> {
+fn save(config: &Path, exe: ValidatedExecutable) -> io::Result<PathBuf> {
     let exe = exe.0;
     let path = exe.to_str().ok_or_else(|| invalid("The executable path is not representable as UTF-8"))?;
     if path.len() as u64 > MAX_PATH_BYTES {
@@ -269,6 +281,45 @@ mod tests {
     }
 
     #[test]
+    fn reopened_panel_loads_an_explicit_selection_admitted_before_validation() {
+        let root = temp();
+        let config = root.join(CONFIG_NAME);
+        let old_dir = root.join("old");
+        let new_dir = root.join("new");
+        std::fs::create_dir(&old_dir).unwrap();
+        std::fs::create_dir(&new_dir).unwrap();
+        let old = old_dir.join("rust-explorer.exe");
+        let chosen = new_dir.join("rust-explorer.exe");
+        std::fs::write(&old, b"test fixture, never executed").unwrap();
+        std::fs::write(&chosen, b"test fixture, never executed").unwrap();
+        save(&config, validate(&old).unwrap()).unwrap();
+        let expected = chosen.canonicalize().unwrap();
+        // Block the worker so the chooser closes and a new panel requests a load before
+        // the chosen executable can even be validated. Admission must already have happened.
+        let (entered, observed) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let blocker = preference_io(move || {
+            entered.send(()).unwrap();
+            wait.recv().unwrap();
+            Ok(())
+        });
+        observed.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        let selected = select_executable(config.clone(), chosen);
+        drop(selected);
+        let load_config = config.clone();
+        let reopened = preference_io(move || super::load(&load_config));
+        release.send(()).unwrap();
+        futures::executor::block_on(blocker).unwrap();
+        assert_eq!(futures::executor::block_on(reopened).unwrap(), Some(expected.clone()));
+        // Validation failure leaves the previously saved path untouched, even after reopening.
+        let rejected = select_executable(config.clone(), root.join("notepad.exe"));
+        let reopened = preference_io(move || super::load(&config));
+        assert!(futures::executor::block_on(rejected).is_err());
+        assert_eq!(futures::executor::block_on(reopened).unwrap(), Some(expected));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn failed_preference_worker_creation_can_retry_on_the_next_request() {
         let slot = std::sync::Mutex::new(None);
         let first = submit_preference(&slot, || Err(io::Error::other("temporary thread failure")), || Ok(1));
@@ -309,9 +360,11 @@ mod tests {
     }
 
     #[test]
-    fn selection_label_identifies_the_actual_action() {
-        assert_eq!(super::selection_label(false), "Choose WinRust…");
-        assert_eq!(super::selection_label(true), "Change WinRust…");
+    fn selection_label_identifies_the_actual_action_only_when_loaded() {
+        assert_eq!(super::selection_label(true, false), None);
+        assert_eq!(super::selection_label(true, true), None);
+        assert_eq!(super::selection_label(false, false), Some("Choose WinRust…"));
+        assert_eq!(super::selection_label(false, true), Some("Change WinRust…"));
     }
 
     #[test]
