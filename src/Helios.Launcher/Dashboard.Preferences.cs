@@ -227,6 +227,8 @@ public sealed partial class Dashboard
             _ = RefreshStartupAsync();
         if (page == SettingsPage.Plugins)
             _ = RenderPluginsAsync();
+        if (page == SettingsPage.About)
+            MaybeCheckUpdates();
     }
 
     private void OpenSettingsPage(SettingsPage page)

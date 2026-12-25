@@ -147,6 +147,54 @@ To prepare a promotion:
 
 ## Install, upgrade and rollback
 
+### In-app updates (Settings → About)
+
+- **Check for updates** reads the official GitHub release metadata, not arbitrary package URLs. A registered stable feed
+  remains Stable Desktop. For a standalone MSIX, its *exact installed version's* published tag determines the stream;
+  a Desktop tag that has already been promoted is Stable; Xbox is always Preview, even if its Desktop counterpart was
+  promoted. Unpublished/development builds and unknown feeds cannot update in app. A Preview check considers newer
+  published prereleases only and preserves the Desktop/Xbox variant. A standalone Desktop package does not embed an
+  immutable release-stream marker, so a change to that tag's promotion status may change the *detected* stream on a
+  subsequent check. The UI always labels the detected stream and requires an explicit Install click; it never installs
+  automatically, downgrades, promotes a release, imports a certificate, or changes Developer Mode.
+- A standalone MSIX (Stable or Preview) can be installed from the app only with a non-throwaway release signer matching
+  the actual primary signer in the installed MSIX signature footprint. At Install click, Helios checks again (the offer cannot change silently),
+  downloads the exact versioned MSIX, verifies the SHA-256 from `build-info.json`, manifest identity/publisher/version/
+  architecture/variant, and the actual PKCS#7 signer. Windows PackageManager performs final signature, chain and trust
+  verification for deployment. If the certificate changed, is throwaway, or cannot be read, use the official release
+  instructions; the app does not import it. A maintainer can configure the existing `HELIOS_SIGNING_PFX` and
+  `HELIOS_SIGNING_PASSWORD` to sign successive previews with a durable certificate already trusted on the test PC.
+  This is separate from stable promotion and does not qualify a Preview as stable.
+- Stable checks validate the existing versioned `Helios-Desktop.appinstaller` against the exact release and its canonical
+  stable URI, identity, version, x64 package and no-downgrade update policy. A directly installed Stable MSIX follows the
+  same exact-byte installation policy as Preview, without enrolling in a feed. An existing Windows-registered Stable
+  feed remains Windows-managed; the app displays the available update but does not bypass the association or pretend
+  a mutable App Installer URL is the exact downloaded MSIX. Windows continues the launch/background feed policy.
+- **Automatically check for updates** is opt-in. It checks at hub opening, at most once per 12-hour window even across
+  hub restarts; it adds no always-on GPUI polling and never stages an update by itself. Stable's existing Windows-managed
+  background feed policy is independent of this preference.
+- **Install update** explicitly stages the verified offer with Windows PackageManager, with unsigned packages, forced
+  shutdown and downgrades disabled and registration deferred while the package is in use. Return to Windows, turn off
+  active desktop replacement/tiling and exit Helios Desktop/guard first, leaving the Settings hub open. The app checks
+  again after downloading and never stops another process. Close and reopen Helios normally after Windows reports the
+  result; the new installed version is the proof of successful registration. Closing the hub before staging cancels the
+  download. No updater executable or downloaded script is run.
+
+**Installed Windows acceptance (not implied by CI or the policy tests):** use a disposable Windows 11 standard-user
+session with two sequential MSIX releases signed by the same trusted certificate. Check standalone Preview/Stable and
+registered Stable Desktop discovery routes where available. Confirm that:
+
+1. About displays the current variant/stream, offers the exact newer version, and rejects older, unsigned, mismatched
+   signer or wrong-channel artifacts (a throwaway Preview offers only release instructions).
+2. Automatic checking off/on is retained after hub restart and does not install or add background Desktop polling.
+3. Native Desktop takeover, Guard and WinUI tiling block staging without stopping those processes; after Return to Windows
+   and normal shell exit, Install stages the update without abruptly closing the hub or other apps.
+4. After normal close/reopen, the package identity/version and both WinUI/GPUI binaries match the new release; Settings,
+   workspaces and startup choices survive. Registered Stable gets an informational Windows-managed update offer, never
+   an in-app bypass; its App Installer association remains unchanged. A failed/interrupted download or
+   Windows trust refusal leaves the existing version and taskbar intact; no success is claimed before reopening.
+
+
 - **Install (stable):** open `Helios-Desktop.appinstaller` from the latest release, or run
   `.\Install-Helios.ps1 -AppInstaller https://github.com/KB01111/helios/releases/latest/download/Helios-Desktop.appinstaller`
   in an ordinary PowerShell window. Windows then checks the feed at launch (at most every 12 hours) and in the

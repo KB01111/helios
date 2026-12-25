@@ -79,6 +79,7 @@ public sealed partial class Dashboard : Page
         {
             _closed = true;
             _scanCancellation?.Cancel();
+            _updateCancellation.Cancel();
             StopBluetoothScan();
             _controller.SetActive(false);
             _clock.Stop();
