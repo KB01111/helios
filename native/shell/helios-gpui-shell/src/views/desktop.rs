@@ -235,7 +235,11 @@ impl DesktopCanvas {
     fn stop_live_widgets_not_in(&mut self, allowed: LiveWidgets, cx: &mut Context<Self>) {
         let retained = self.live_widgets.retain(allowed);
         if self.live_widgets.vitals && !retained.vitals {
-            self.vitals.update(cx, |card, _| card.stop_sampling());
+            self.vitals.update(cx, |card, cx| {
+                if card.stop_sampling() {
+                    cx.notify();
+                }
+            });
         }
         if self.live_widgets.media && !retained.media {
             self.media.update(cx, |card, _| card.unmount());

@@ -228,6 +228,7 @@ impl AiDrawer {
         let offline = state.core_unavailable;
         let busy = state.busy;
         let pending_prompt = state.pending_prompt.clone();
+        let pending_count = state.pending_count;
         let error = state.last_error.clone().or_else(|| state.status.as_ref().and_then(|s| s.error.clone()));
 
         div()
@@ -296,7 +297,7 @@ impl AiDrawer {
                         .border_color(hsla(t.color.hairline))
                         .text_size(px(t.type_scale.label))
                         .text_color(hsla(t.color.text_secondary))
-                        .child(format!("Ready to ask once enabled: \"{prompt}\"")),
+                        .child(format!("Queued ({pending_count}) · Ready to ask once enabled: \"{prompt}\"")),
                 )
             })
             .when_some(error, |body, msg| {
@@ -1056,7 +1057,7 @@ impl AiDrawer {
                             .when(state.can_start_run, |btn| {
                                 btn.cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.submit_prompt(cx)))
                             })
-                            .when(!state.can_start_run, |btn| btn.opacity(0.5))
+                            .when(!state.can_start_run, |btn| btn.opacity(0.5).aria_description("Unavailable"))
                             .child(if state.can_start_run { "Send" } else { "Starting…" })
                             .into_any_element()
                     }),
@@ -1235,7 +1236,10 @@ impl Render for AiDrawer {
                                     .py(px(8.))
                                     .text_size(px(t.type_scale.label))
                                     .text_color(hsla(t.color.text_secondary))
-                                    .child(format!("Queued: \"{prompt}\" (close drawer to cancel)")),
+                                    .child(format!(
+                                        "Queued ({}): \"{prompt}\" (close drawer to cancel queued prompts)",
+                                        state.pending_count
+                                    )),
                             )
                         })
                         .child(self.render_input_bar(&t, &state, focused, cx))
@@ -1277,6 +1281,7 @@ struct AiViewSnapshot {
     core_unavailable: bool,
     busy: bool,
     pending_prompt: Option<String>,
+    pending_count: usize,
 }
 
 impl AiViewSnapshot {
@@ -1306,7 +1311,24 @@ impl SnapshotExt for AiState {
             status_message: self.status_message.clone(),
             core_unavailable: self.core_unavailable,
             busy: self.busy,
-            pending_prompt: self.pending_prompt.clone(),
+            pending_prompt: self.pending_prompts.front().cloned(),
+            pending_count: self.pending_prompts.len(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn unavailable_send_button_has_accessible_description() {
+        // GPUI does not expose a disabled accessibility state yet; keep the existing
+        // transport/menu convention and the click gate together on the actual button.
+        let source = include_str!("ai.rs");
+        let (_, button) = source.split_once(".id(\"ai-send-btn\")").unwrap();
+        let (button, _) = button.split_once(".into_any_element()").unwrap();
+        let compact: String = button.split_whitespace().collect();
+        assert!(
+            compact.contains(".when(!state.can_start_run,|btn|btn.opacity(0.5).aria_description(\"Unavailable\"))")
+        );
     }
 }

@@ -103,7 +103,14 @@ class PrReviewWorkflowTests(unittest.TestCase):
                 with self.subTest(body=body):
                     event.write_text(json.dumps({"comment": {"body": body}}), encoding="utf-8")
                     output.write_text("", encoding="utf-8")
-                    subprocess.run(["node", "-"], input=script, text=True, env=env, check=True)
+                    result = subprocess.run(
+                        ["node", "-"], input=script, text=True, env=env, check=True, capture_output=True
+                    )
+                    expected_log = (
+                        "Documented review command admitted." if admitted
+                        else "No documented slash command; review skipped."
+                    )
+                    self.assertEqual(result.stdout.strip(), expected_log)
                     self.assertEqual(output.read_text(encoding="utf-8"), f"admitted={str(admitted).lower()}\n")
 
 

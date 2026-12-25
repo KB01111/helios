@@ -40,6 +40,27 @@ public sealed class TilingRestorationJournal<TPlacement> where TPlacement : stru
         return true;
     }
 
+    /// <summary>
+    /// Capture then revalidate an admission before the caller moves or manages the window.
+    /// On failure, roll back a new capture or a definitively stale owner, but keep a previously
+    /// valid restore point if the same live handle's owner is temporarily unreadable.
+    /// The observer returns an empty identity for a destroyed window.
+    /// </summary>
+    public bool TryRememberForAdmission(nint window, uint process, uint thread, Func<TPlacement?> capture,
+        Func<TilingWindowIdentity> observeOwner)
+    {
+        bool retained = MatchesOwner(window, process, thread);
+        if (!TryRemember(window, process, thread, capture))
+            return false;
+        var expected = new TilingWindowIdentity(window, process, thread);
+        var observed = observeOwner();
+        if (expected.Matches(observed))
+            return true;
+        if (!retained || observed.Window != window || observed.IsValid)
+            Remove(window);
+        return false;
+    }
+
     /// <summary>Used before moving a window or resetting its attributes.</summary>
     public bool MatchesOwner(nint window, uint process, uint thread) =>
         process != 0 && thread != 0 && _originals.TryGetValue(window, out var saved)

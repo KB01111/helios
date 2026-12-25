@@ -69,6 +69,52 @@ public sealed class TilingRestorationJournalTests
         Assert.Equal(current, recovered);
     }
 
+    [Theory]
+    [InlineData(1, 101, 200)]
+    [InlineData(1, 100, 201)]
+    [InlineData(1, 0, 0)]
+    [InlineData(0, 0, 0)]
+    public void FailedFreshAdmissionDoesNotLeaveAnOrphanedRestorePoint(int window, uint process, uint thread)
+    {
+        var journal = new TilingRestorationJournal<TileRect>();
+        var original = new TileRect(20, 40, 800, 600);
+        var observed = new TilingWindowIdentity(window, process, thread);
+        // Current Consider captures then validates after capture. A failed validation
+        // should not leave a restore point for a window we never admitted.
+        Assert.False(journal.TryRememberForAdmission(1, 100, 200, () => original, () => observed));
+        Assert.Empty(journal.Windows);
+    }
+
+    [Fact]
+    public void AdmissionRecheckKeepsPreviouslyMovedWindowsRestorePointWhenOwnerIsTemporarilyUnreadable()
+    {
+        var journal = new TilingRestorationJournal<TileRect>();
+        var original = new TileRect(20, 40, 800, 600);
+        Assert.True(journal.TryRememberForAdmission(1, 100, 200, () => original,
+            () => new TilingWindowIdentity(1, 100, 200)));
+        Assert.False(journal.TryRememberForAdmission(1, 100, 200,
+            () => throw new InvalidOperationException("do not recapture"),
+            () => new TilingWindowIdentity(1, 0, 0)));
+        Assert.True(journal.TryTake(1, 100, 200, out var recovered));
+        Assert.Equal(original, recovered);
+    }
+
+    [Theory]
+    [InlineData(1, 101, 200)]
+    [InlineData(0, 0, 0)]
+    public void AdmissionRecheckEvictsPreviouslyMovedWindowsOnDefinitiveOwnershipLoss(int window, uint process, uint thread)
+    {
+        var journal = new TilingRestorationJournal<TileRect>();
+        var original = new TileRect(20, 40, 800, 600);
+        Assert.True(journal.TryRemember(1, 100, 200, () => original));
+        Assert.False(journal.TryRememberForAdmission(1, 100, 200,
+            () => throw new InvalidOperationException("do not recapture"),
+            () => new TilingWindowIdentity(window, process, thread)));
+        Assert.Empty(journal.Windows);
+        Assert.True(journal.TryRememberForAdmission(1, 101, 201, () => original,
+            () => new TilingWindowIdentity(1, 101, 201)));
+    }
+
     [Fact]
     public void DestroyNotificationEndsOwnershipEvenIfSameThreadReusesHandle()
     {

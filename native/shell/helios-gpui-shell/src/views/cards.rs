@@ -654,9 +654,12 @@ impl VitalsCard {
         }));
     }
 
-    pub(super) fn stop_sampling(&mut self) {
+    /// Returns whether the displayed reading was invalidated, so the retained view can be refreshed.
+    pub(super) fn stop_sampling(&mut self) -> bool {
         // Dropping the foreground task cancels its pending timer; a missing slot costs no polling.
         self._sampler = None;
+        // The entity outlives its arranged slot. Do not display a pre-unmount sample as current on remount.
+        self.sample.take().is_some()
     }
 }
 
@@ -793,6 +796,24 @@ mod tests {
         assert_eq!(found.as_deref(), Some(exe.as_path()));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stopped_vitals_card_invalidates_current_reading_but_keeps_history() {
+        let sample = super::win32::VitalsSample { cpu: 0.4, memory: 0.6, memory_used_gb: 6., memory_total_gb: 10. };
+        let mut card = super::VitalsCard {
+            history: super::UsageHistory::default(),
+            show_history: false,
+            sample: Some(sample),
+            _sampler: None,
+            _subscriptions: Vec::new(),
+        };
+        card.history.push(sample.cpu, sample.memory);
+        assert!(card.stop_sampling());
+        assert!(!card.stop_sampling());
+        // The retained entity renders "Reading counters…" on remount until a fresh reading.
+        assert_eq!(card.sample, None);
+        assert_eq!(card.history.0.back(), Some(&[0.4, 0.6]));
     }
 
     #[test]

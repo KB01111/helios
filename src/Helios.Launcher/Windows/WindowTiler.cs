@@ -567,9 +567,8 @@ internal sealed partial class WindowTiler : IDisposable
             return;
         // Never move a window whose original placement cannot be recovered. An
         // inaccessible or just-created window can be considered again on its next event.
-        if (!_originals.TryRemember(window, process, thread, () => ReadPlacement(window)))
-            return;
-        if (!OwnsPlacement(window))
+        if (!_originals.TryRememberForAdmission(window, process, thread, () => ReadPlacement(window),
+            () => ObservePlacementOwner(window)))
             return;
         _managed[window] = new Managed(monitor);
         Workspace(monitor).Add(window);
@@ -647,7 +646,8 @@ internal sealed partial class WindowTiler : IDisposable
 
     /// <summary>
     /// Arranges every monitor marked dirty. Arranging can mark more (a window that vanished mid-pass, windows moving
-    /// off a monitor that is gone), so it takes a snapshot each pass and runs again until nothing is left.
+    /// off a monitor that is gone). Each pass snapshots/clears the set, with at most four passes per call; the
+    /// verification timer retries unresolved monitors later, rather than spinning through a transient display change.
     /// </summary>
     private void DrainDirty()
     {
@@ -831,6 +831,14 @@ internal sealed partial class WindowTiler : IDisposable
         if (tile.X < bounds.X && MonitorFromRect(new Rect(tile.X, tile.Y, bounds.X, tile.Bottom), 0) != 0)
             return true;
         return tile.Right > bounds.Right && MonitorFromRect(new Rect(bounds.Right, tile.Y, tile.Right, tile.Bottom), 0) != 0;
+    }
+
+    private static TilingWindowIdentity ObservePlacementOwner(nint window)
+    {
+        if (!IsWindow(window))
+            return default;
+        uint thread = GetWindowThreadProcessId(window, out uint process);
+        return new TilingWindowIdentity(window, process, thread);
     }
 
     private bool OwnsPlacement(nint window)

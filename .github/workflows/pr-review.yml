@@ -8,6 +8,9 @@ on:
 jobs:
   # An issue_comment is untrusted data. Only a trusted human on a PR can
   # enter the preflight, and it has no permissions, checkout, or secrets.
+  # The substring test is deliberately a cheap overinclusive prefilter:
+  # expressions cannot trim leading whitespace or match the exact grammar.
+  # Non-command mentions may reach this small job, never the cancellation group.
   command:
     if: >
       github.event_name == 'issue_comment' &&
@@ -35,6 +38,7 @@ jobs:
           const event = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
           const command = typeof event.comment?.body === 'string' ? event.comment.body.trim() : '';
           const admitted = command === '/review' || command === '/model' || /^\/(?:ask|model)\s+\S/.test(command);
+          console.log(admitted ? 'Documented review command admitted.' : 'No documented slash command; review skipped.');
           fs.appendFileSync(process.env.GITHUB_OUTPUT, `admitted=${admitted}\n`);
           NODE
 

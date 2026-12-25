@@ -159,6 +159,7 @@ impl<T: PartialEq> Lookup<T> {
     }
 
     /// Accept only the current answer. Returns whether the visible choices changed.
+    /// Equal current results and stale answers both return false: callers need no redraw.
     pub fn complete(&mut self, generation: u64, items: Vec<T>) -> bool {
         if !self.is_current(generation) || self.items == items {
             return false;
