@@ -1,8 +1,9 @@
 //! Passive, non-activating Alt+Tab window. Only the owner commits a selection.
 use super::dock_preview::LiveThumbnail;
-use crate::glide::{Glide, RectSpring, SNAPPY_SPRING, SPATIAL_SPRING, exit_duration};
+use crate::glide::{Glide, RectSpring, exit_duration};
 use crate::switcher::pointer;
 use crate::switcher_keys::Gesture;
+use crate::switcher_layout::{ENTER, REMOVE, SCROLL, SELECTION, SLOT, layout};
 use crate::theme::{glyph, hsla, icon, popover_surface, theme, ui_fallbacks};
 use crate::win32::{self, TaskWindow};
 use gpui::{
@@ -10,12 +11,9 @@ use gpui::{
     prelude::*, px, size,
 };
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
 
-const SLOT: f32 = 112.;
-const ENTER: Duration = Duration::from_millis(120);
-const REMOVE: Duration = Duration::from_millis(110);
 type Key = (isize, u32);
 pub struct Entry {
     pub task: TaskWindow,
@@ -43,8 +41,8 @@ pub struct SwitcherView {
     entrance: Glide,
     ring: RectSpring,
     track: crate::glide::SpringChannel,
-    exiting: Option<bool>,
-    preview: Option<(Key, Option<LiveThumbnail>, Glide)>,
+    exiting: bool,
+    preview: Option<(Key, Option<LiveThumbnail>)>,
 }
 fn track_center(count: usize, visible: usize, selected: usize) -> f32 {
     let half = visible as f32 / 2.;
@@ -62,7 +60,7 @@ impl SwitcherView {
             entrance: Glide::at(0., now),
             ring: RectSpring::at([0.; 4], now),
             track: crate::glide::SpringChannel::at(0., now),
-            exiting: None,
+            exiting: false,
             preview: None,
         }
     }
@@ -76,15 +74,28 @@ impl SwitcherView {
     ) {
         let now = Instant::now();
         let animate = win32::animations_enabled();
+        if self.token != token {
+            // A new gesture cannot inherit the previous gesture's thumbnails,
+            // retiring cards or spring velocities.
+            *self = Self::new();
+        }
         let first = self.cards.is_empty();
+        if self
+            .cards
+            .get(self.selected)
+            .zip(entries.get(selected))
+            .is_some_and(|(old, new)| old.entry.key() == new.key() && old.entry.task.minimized != new.task.minimized)
+        {
+            self.preview = None;
+        }
         self.token = token;
-        self.exiting = None;
+        self.exiting = false;
         self.selected = selected;
         self.count = entries.len();
         self.entrance.retarget(1., ENTER, animate, now);
-        self.width.spring_to(visible as f32 * SLOT + 20., SPATIAL_SPRING, animate && !first, now);
-        self.track.retarget(track_center(entries.len(), visible, selected), SPATIAL_SPRING, animate && !first, now);
-        self.ring.retarget([selected as f32 * SLOT + 3., 8., SLOT - 6., 84.], SNAPPY_SPRING, animate && !first, now);
+        self.width.spring_to(visible as f32 * SLOT + 20., SCROLL, animate && !first, now);
+        self.track.retarget(track_center(entries.len(), visible, selected), SCROLL, animate && !first, now);
+        self.ring.retarget([selected as f32 * SLOT + 3., 8., SLOT - 6., 84.], SELECTION, animate && !first, now);
         let mut old = std::mem::take(&mut self.cards)
             .into_iter()
             .map(|card| (card.entry.key(), card))
@@ -98,10 +109,19 @@ impl SwitcherView {
             } else {
                 Card { entry, x: Glide::at(x, now), focus: Glide::at(focus, now), opacity: Glide::at(1., now) }
             };
-            card.x.spring_to(x, SPATIAL_SPRING, animate, now);
-            card.focus.spring_to(focus, SNAPPY_SPRING, animate, now);
+            card.x.spring_to(x, SCROLL, animate, now);
+            card.focus.spring_to(focus, SELECTION, animate, now);
             card.opacity.retarget(1., ENTER, animate, now);
             self.cards.push(card);
+        }
+        // Drop the previous selection's native thumbnail immediately, even
+        // before the next GPUI frame, so it cannot cover new selection content.
+        if self
+            .preview
+            .as_ref()
+            .is_some_and(|(key, _)| self.cards.get(selected).is_none_or(|card| card.entry.key() != *key))
+        {
+            self.preview = None;
         }
         for mut card in old.into_values() {
             card.opacity.retarget(0., REMOVE, animate, now);
@@ -111,9 +131,10 @@ impl SwitcherView {
         }
         cx.notify();
     }
-    pub fn dismiss(&mut self, selected: usize, commit: bool, cx: &mut Context<Self>) {
+    pub fn dismiss(&mut self, selected: usize, cx: &mut Context<Self>) {
         self.selected = selected.min(self.count.saturating_sub(1));
-        self.exiting = Some(commit);
+        self.preview = None;
+        self.exiting = true;
         self.entrance.retarget(0., exit_duration(ENTER), true, Instant::now());
         cx.notify();
     }
@@ -130,8 +151,7 @@ impl Render for SwitcherView {
         let now = Instant::now();
         let animate = win32::animations_enabled();
         let token = self.token;
-        let exiting = self.exiting;
-        let interactive = exiting.is_none();
+        let interactive = !self.exiting;
         if !animate {
             self.entrance.settle(now);
             self.width.settle(now);
@@ -141,9 +161,6 @@ impl Render for SwitcherView {
                 card.x.settle(now);
                 card.focus.settle(now);
                 card.opacity.settle(now);
-            }
-            if let Some((_, _, fade)) = &mut self.preview {
-                fade.settle(now);
             }
         }
         let (progress, mut moving) = self.entrance.sample(now);
@@ -164,8 +181,11 @@ impl Render for SwitcherView {
         let label = t.type_scale.label;
         let accent = hsla(t.color.accent);
         let height = 100. + (label - 13.).max(0.) * 1.3;
-        let top = (f32::from(viewport.height) - height) / 2.;
-        let scale = 1. - if exiting == Some(false) { 0.03 } else { 0.05 } * (1. - progress);
+        let geometry = layout(f32::from(viewport.width), f32::from(viewport.height), height, label + 1.);
+        // Move both glass panels as a single composition, not the background
+        // independently of the selection ring and icons.
+        let shift = 8. * (1. - progress);
+        let top = geometry.row_top + shift;
         let (width, resizing) = self.width.sample(now);
         let (track, scrolling) = self.track.sample(now);
         let ([x, y, w, h], sliding) = self.ring.sample(now);
@@ -173,34 +193,95 @@ impl Render for SwitcherView {
         let left = center - width / 2.;
         let selected = self.selected;
         let count = self.count;
-        let task = &self.cards[selected].entry;
-        // Keep a single DWM registration while stepping. Do not churn HWNDs
-        // for intermediate selections. A protected or minimized window uses its icon.
-        if interactive
-            && !sliding
-            && !scrolling
-            && top > 150.
-            && !task.task.minimized
-            && self.preview.as_ref().is_none_or(|(key, _, _)| *key != task.key())
-        {
-            let mut fade = Glide::at(0., now);
-            let image = LiveThumbnail::open(window, &task.task);
-            fade.retarget(1., Duration::from_millis(90), animate && image.is_some(), now);
-            self.preview = Some((task.key(), image, fade));
+        let Some(card) = self.cards.get(selected) else { return root };
+        let task = &card.entry;
+        let key = task.key();
+
+        // Never create/reposition a native thumbnail during entry or a
+        // selection spring. Show the stable icon/title fallback immediately.
+        let stable = interactive && !moving;
+        let can_preview = stable && geometry.preview.is_some() && !task.task.minimized;
+        if can_preview && self.preview.as_ref().is_none_or(|(current, _)| *current != key) {
+            self.preview = Some((key, LiveThumbnail::open(window, &task.task)));
         }
-        if let Some((key, Some(image), fade)) = &mut self.preview {
-            if *key != task.key() || !interactive || task.task.minimized || top <= 150. {
+        let mut live_visible = false;
+        let mut preview_failed = false;
+        if let Some((current, Some(image))) = &mut self.preview {
+            if can_preview && *current == key {
+                if let Some(slot) = geometry.preview {
+                    live_visible = image.present(
+                        Bounds::new(
+                            point(px(slot.left + 12.), px(slot.top + 10.)),
+                            size(px(slot.width - 24.), px(slot.image_height() - 18.)),
+                        ),
+                        window.scale_factor(),
+                        1.,
+                    );
+                    preview_failed = !live_visible;
+                }
+            }
+            if !live_visible {
                 image.hide();
-            } else {
-                let (alpha, fading) = fade.sample(now);
-                moving |= fading;
-                image.present(
-                    Bounds::new(point(px(center - 110.), px(top - 144.)), size(px(220.), px(128.))),
-                    window.scale_factor(),
-                    if translucent { alpha } else { 1. },
-                );
             }
         }
+
+        if preview_failed {
+            // Destroy the native host, even if a partial placement failed.
+            // Keep the fallback for this selection rather than retrying each frame.
+            self.preview = Some((key, None));
+        }
+
+        // Stable preview frame: the title always belongs to the selected card,
+        // and protected/minimized/unavailable thumbnails retain the icon fallback.
+        let preview_panel = geometry.preview.map(|slot| {
+            let foreground = hsla(t.color.text_primary);
+            let artwork = match &task.icon {
+                Some(image) => img(ImageSource::Render(image.clone())).size(px(72.)).into_any_element(),
+                None => icon(glyph::WINDOWED, 64., foreground).into_any_element(),
+            };
+            let title = task.task.title.clone();
+            popover_surface(&t)
+                .absolute()
+                .left(px(slot.left))
+                .top(px(slot.top + shift))
+                .w(px(slot.width))
+                .h(px(slot.height))
+                .overflow_hidden()
+                .when(translucent, |s| s.opacity(progress))
+                .when(interactive, |s| {
+                    s.cursor_pointer().on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        cx.stop_propagation();
+                        pointer(token, Some(key), Gesture::Commit, cx);
+                    })
+                })
+                .when(!live_visible, |s| {
+                    s.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .top_0()
+                            .h(px(slot.image_height()))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(artwork),
+                    )
+                })
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(14.))
+                        .right(px(14.))
+                        .bottom(px(9.))
+                        .text_center()
+                        .text_size(px(label + 1.))
+                        .line_height(px(((label + 1.) * 1.3).ceil()))
+                        .text_color(foreground)
+                        .truncate()
+                        .child(title),
+                )
+        });
         self.cards.retain(|card| card.opacity.sample(now) != (0., false));
         let mut row = div()
             .absolute()
@@ -210,14 +291,7 @@ impl Render for SwitcherView {
             .h(px(height))
             .overflow_hidden()
             .when(translucent, |s| s.opacity(progress))
-            .child(
-                popover_surface(&t)
-                    .absolute()
-                    .left(px(width * (1. - scale) / 2.))
-                    .right(px(width * (1. - scale) / 2.))
-                    .top(px(height * (1. - scale)))
-                    .bottom_0(),
-            )
+            .child(popover_surface(&t).absolute().left_0().right_0().top_0().bottom_0())
             .child(
                 div()
                     .absolute()
@@ -226,7 +300,6 @@ impl Render for SwitcherView {
                     .w(px(w))
                     .h(px(h + height - 100.))
                     .rounded(px(12.))
-                    .when(translucent, |ring| ring.shadow(crate::theme::glow(&t)))
                     .bg(accent.opacity(0.13))
                     .border_2()
                     .border_color(accent),
@@ -244,10 +317,9 @@ impl Render for SwitcherView {
             let key = entry.key();
             let selected = index == selected;
             let glow = focus.clamp(0., 1.);
-            let pulse = if selected && exiting == Some(true) { 0.03 * (1. - progress) } else { 0. };
-            let zoom = (1. + 0.045 * glow + pulse) * (0.9 + 0.1 * alpha);
+            let zoom = (1. + 0.035 * glow) * (0.94 + 0.06 * alpha);
             let color = hsla(if selected { t.color.text_primary } else { t.color.text_secondary });
-            let side = 36. * zoom * if exiting == Some(true) { 1. } else { scale };
+            let side = 36. * zoom;
             let image = match &entry.icon {
                 Some(image) => img(ImageSource::Render(image.clone())).size(px(side)).into_any_element(),
                 None => icon(glyph::WINDOWED, side, color).into_any_element(),
@@ -329,7 +401,7 @@ impl Render for SwitcherView {
         let mut root =
             root.role(Role::ListBox).aria_label("Open windows").font_family(SharedString::from(t.font.ui.clone()));
         root.text_style().font_fallbacks = Some(ui_fallbacks());
-        root.when(translucent, |s| s.bg(gpui::black().opacity(0.28 * progress)))
+        root.when(translucent, |s| s.bg(gpui::black().opacity(0.12 * progress)))
             .when(interactive, |s| {
                 s.on_mouse_down(MouseButton::Left, move |_, _, cx| pointer(token, None, Gesture::Cancel, cx)).on_scroll(
                     move |event, _, cx| {
@@ -340,6 +412,7 @@ impl Render for SwitcherView {
                     },
                 )
             })
+            .when_some(preview_panel, |root, panel| root.child(panel))
             .child(row)
     }
 }

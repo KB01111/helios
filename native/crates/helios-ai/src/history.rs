@@ -1,4 +1,5 @@
-//! Atomic bounded JSON session history persistence (`%LOCALAPPDATA%\Helios\ai\sessions.json`).
+//! Atomic bounded JSON session history persistence (`%LOCALAPPDATA%\Helios\ai\sessions-v2.json`).
+//! Keep protected history separate from legacy workers that replay every saved turn.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,7 +12,9 @@ use crate::config::{self, ConfigError, atomic_write};
 pub const MAX_SESSIONS: usize = 50;
 pub const MAX_MESSAGES_PER_SESSION: usize = 200;
 const MAX_TITLE_CHARS: usize = 80;
-const HISTORY_SCHEMA_VERSION: u32 = 1;
+const LEGACY_SESSIONS_FILE_NAME: &str = "sessions.json";
+const LEGACY_SCHEMA_VERSION: u32 = 1;
+const HISTORY_SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, thiserror::Error)]
 pub enum HistoryError {
@@ -19,6 +22,8 @@ pub enum HistoryError {
     Config(#[from] ConfigError),
     #[error("invalid session id")]
     InvalidSessionId,
+    #[error("unsupported session history version {found} (expected {expected})")]
+    UnsupportedVersion { found: u32, expected: u32 },
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
     #[error("JSON error: {0}")]
@@ -65,14 +70,14 @@ impl From<&SessionRecord> for SessionSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SessionFile {
-    #[serde(default = "default_version")]
+    #[serde(default = "legacy_version")]
     version: u32,
     #[serde(default)]
     sessions: Vec<SessionRecord>,
 }
 
-fn default_version() -> u32 {
-    HISTORY_SCHEMA_VERSION
+fn legacy_version() -> u32 {
+    LEGACY_SCHEMA_VERSION
 }
 
 impl Default for SessionFile {
@@ -104,7 +109,7 @@ pub struct HistoryStore {
 
 impl HistoryStore {
     pub fn in_dir(dir: &Path) -> Self {
-        Self { path: dir.join("sessions.json") }
+        Self { path: dir.join(config::SESSIONS_FILE_NAME) }
     }
 
     pub fn default_location() -> Result<Self, HistoryError> {
@@ -115,9 +120,13 @@ impl HistoryStore {
         &self.path
     }
 
+    fn legacy_path(&self) -> PathBuf {
+        self.path.with_file_name(LEGACY_SESSIONS_FILE_NAME)
+    }
+
     // Lock a stable sibling because atomic replacement changes the data file's identity.
-    fn lock_transaction(&self) -> Result<fs::File, HistoryError> {
-        if let Some(parent) = self.path.parent() {
+    fn lock_path(path: &Path) -> Result<fs::File, HistoryError> {
+        if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
         let lock = fs::OpenOptions::new()
@@ -125,17 +134,53 @@ impl HistoryStore {
             .write(true)
             .create(true)
             .truncate(false)
-            .open(self.path.with_extension("lock"))?;
+            .open(path.with_extension("lock"))?;
         lock.lock()?;
         Ok(lock)
     }
 
-    fn load_file(&self) -> Result<SessionFile, HistoryError> {
-        match fs::read(&self.path) {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(SessionFile::default()),
+    fn lock_transaction(&self) -> Result<fs::File, HistoryError> {
+        Self::lock_path(&self.path)
+    }
+
+    fn read_version(path: &Path, expected: u32) -> Result<Option<SessionFile>, HistoryError> {
+        match fs::read(path) {
+            Ok(bytes) => {
+                let file: SessionFile = serde_json::from_slice(&bytes)?;
+                if file.version != expected {
+                    return Err(HistoryError::UnsupportedVersion { found: file.version, expected });
+                }
+                Ok(Some(file))
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(err) => Err(HistoryError::Io(err)),
         }
+    }
+
+    // Call only under the v2 transaction lock. Import the old file once, including
+    // an empty snapshot, and never trust legacy scope metadata. Taking the old
+    // writer's stable lock prevents a concurrent old write during the snapshot.
+    fn load_file(&self) -> Result<SessionFile, HistoryError> {
+        if let Some(file) = Self::read_version(&self.path, HISTORY_SCHEMA_VERSION)? {
+            return Ok(file);
+        }
+        let legacy = self.legacy_path();
+        let _legacy_lock = Self::lock_path(&legacy)?;
+        let mut file = Self::read_version(&legacy, LEGACY_SCHEMA_VERSION)?.unwrap_or_default();
+        file.version = HISTORY_SCHEMA_VERSION;
+        for session in &mut file.sessions {
+            let drop_count = session.messages.len().saturating_sub(MAX_MESSAGES_PER_SESSION);
+            session.messages.drain(0..drop_count);
+            for message in &mut session.messages {
+                message.context_scope = None;
+            }
+        }
+        file.sessions.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms).then_with(|| a.id.cmp(&b.id)));
+        file.sessions.truncate(MAX_SESSIONS);
+        // Existing legacy history stays intact for downgrade. A malformed source
+        // or failed write returns an error; neither file is silently overwritten.
+        self.save_file(&file)?;
+        Ok(file)
     }
 
     fn save_file(&self, file: &SessionFile) -> Result<(), HistoryError> {
@@ -146,6 +191,7 @@ impl HistoryStore {
 
     /// Lists all sessions ordered most-recently-updated first.
     pub fn list_sessions(&self) -> Result<Vec<SessionSummary>, HistoryError> {
+        let _transaction = self.lock_transaction()?;
         let mut file = self.load_file()?;
         file.sessions.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms).then_with(|| a.id.cmp(&b.id)));
         Ok(file.sessions.iter().map(SessionSummary::from).collect())
@@ -153,6 +199,7 @@ impl HistoryStore {
 
     /// Fetches a full session by ID, if it exists.
     pub fn get_session(&self, session_id: &str) -> Result<Option<SessionRecord>, HistoryError> {
+        let _transaction = self.lock_transaction()?;
         let file = self.load_file()?;
         Ok(file.sessions.into_iter().find(|s| s.id == session_id))
     }
@@ -225,14 +272,23 @@ impl HistoryStore {
         Ok(record)
     }
 
-    /// Atomically clears all stored sessions.
+    /// Clears both protected sessions and the retained legacy history.
     pub fn clear_all(&self) -> Result<(), HistoryError> {
         let _transaction = self.lock_transaction()?;
-        self.save_file(&SessionFile::default())
+        let legacy = self.legacy_path();
+        let _legacy_lock = Self::lock_path(&legacy)?;
+        // Persist an empty v2 file first, so even if deletion fails or a rollback
+        // creates a new legacy file, protected history is never reimported.
+        self.save_file(&SessionFile::default())?;
+        match fs::remove_file(legacy) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(HistoryError::Io(err)),
+        }
     }
 }
 
-/// Top-level convenience wrappers backed by `%LOCALAPPDATA%\Helios\ai\sessions.json`.
+/// Top-level convenience wrappers backed by `%LOCALAPPDATA%\Helios\ai\sessions-v2.json`.
 pub fn list_sessions() -> Result<Vec<SessionSummary>, HistoryError> {
     HistoryStore::default_location()?.list_sessions()
 }
@@ -335,5 +391,152 @@ mod tests {
         assert_eq!(rec.messages.len(), MAX_MESSAGES_PER_SESSION);
         assert_eq!(rec.messages[0].content, "msg-25");
         assert_eq!(rec.messages.last().unwrap().content, format!("msg-{}", MAX_MESSAGES_PER_SESSION + 24));
+    }
+
+    fn legacy_snapshot() -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+            "version": 1,
+            "sessions": [{
+                "id": "legacy", "title": "Old prompt", "updated_at_ms": 1,
+                "messages": [{
+                    "role": "user", "content": "Old prompt", "timestamp_ms": 1,
+                    "context_scope": "untrusted-old-scope"
+                }]
+            }]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn protected_history_isolated_from_legacy_worker_after_upgrade_and_rollback() {
+        let dir = tempdir().unwrap();
+        let legacy = dir.path().join("sessions.json");
+        let original = legacy_snapshot();
+        fs::write(&legacy, &original).unwrap();
+        let store = HistoryStore::in_dir(dir.path());
+        let migrated = store.get_session("legacy").unwrap().unwrap();
+        assert_eq!(migrated.messages[0].content, "Old prompt");
+        assert_eq!(migrated.messages[0].context_scope, None);
+        assert!(dir.path().join("sessions-v2.json").is_file());
+        assert_eq!(fs::read(&legacy).unwrap(), original);
+
+        store
+            .append_messages(
+                "legacy",
+                &[
+                    SessionMessage {
+                        role: "user".into(),
+                        content: "private unsent prompt".into(),
+                        timestamp_ms: 2,
+                        context_scope: None,
+                    },
+                    SessionMessage {
+                        role: "assistant".into(),
+                        content: "scoped reply".into(),
+                        timestamp_ms: 3,
+                        context_scope: Some("current-model".into()),
+                    },
+                ],
+            )
+            .unwrap();
+        // An older worker only reads/writes sessions.json. It cannot see either new turn,
+        // and overwriting its own file after rollback cannot erase the new scope metadata.
+        assert_eq!(fs::read(&legacy).unwrap(), original);
+        fs::write(&legacy, br#"{"version":1,"sessions":[]}"#).unwrap();
+
+        let reupgraded = HistoryStore::in_dir(dir.path());
+        let record = reupgraded.get_session("legacy").unwrap().unwrap();
+        assert_eq!(record.messages.len(), 3);
+        assert_eq!(record.messages[1].content, "private unsent prompt");
+        assert_eq!(record.messages[2].context_scope.as_deref(), Some("current-model"));
+    }
+
+    #[test]
+    fn concurrent_migration_preserves_imported_history_and_new_appends() {
+        let dir = tempdir().unwrap();
+        let legacy = dir.path().join("sessions.json");
+        let original = legacy_snapshot();
+        fs::write(&legacy, &original).unwrap();
+        let store = HistoryStore::in_dir(dir.path());
+        std::thread::scope(|scope| {
+            let start = std::sync::Arc::new(std::sync::Barrier::new(8));
+            for i in 0..8 {
+                let store = store.clone();
+                let start = start.clone();
+                scope.spawn(move || {
+                    start.wait();
+                    store.create_or_append("legacy", "user", &format!("new {i}"), 2 + i).unwrap();
+                });
+            }
+        });
+        let record = store.get_session("legacy").unwrap().unwrap();
+        assert_eq!(record.messages.len(), 9);
+        assert_eq!(record.messages[0].context_scope, None);
+        assert_eq!(fs::read(&legacy).unwrap(), original);
+    }
+
+    #[test]
+    fn clear_history_does_not_restore_a_legacy_snapshot() {
+        let dir = tempdir().unwrap();
+        let legacy = dir.path().join("sessions.json");
+        fs::write(&legacy, legacy_snapshot()).unwrap();
+        let store = HistoryStore::in_dir(dir.path());
+        assert_eq!(store.list_sessions().unwrap().len(), 1);
+        store.clear_all().unwrap();
+        assert!(!legacy.exists());
+        // A rollback worker may create its own new history. Do not silently import
+        // it or resurrect deleted history once the protected store was initialized.
+        fs::write(&legacy, legacy_snapshot()).unwrap();
+        assert!(HistoryStore::in_dir(dir.path()).list_sessions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn invalid_protected_file_never_falls_back_to_legacy_history() {
+        let dir = tempdir().unwrap();
+        let legacy = dir.path().join("sessions.json");
+        let original = legacy_snapshot();
+        fs::write(&legacy, &original).unwrap();
+        let store = HistoryStore::in_dir(dir.path());
+        let protected = dir.path().join("sessions-v2.json");
+        for invalid in [b"invalid".as_slice(), br#"{"version":1,"sessions":[]}"#, br#"{"sessions":[]}"#] {
+            fs::write(&protected, invalid).unwrap();
+            assert!(store.get_session("legacy").is_err());
+            assert!(store.create_or_append("new", "user", "new", 2).is_err());
+            assert_eq!(fs::read(&protected).unwrap(), invalid);
+            assert_eq!(fs::read(&legacy).unwrap(), original);
+        }
+    }
+
+    #[test]
+    fn first_empty_access_is_a_persistent_migration_boundary() {
+        let dir = tempdir().unwrap();
+        let store = HistoryStore::in_dir(dir.path());
+        assert!(store.list_sessions().unwrap().is_empty());
+        assert!(dir.path().join("sessions-v2.json").is_file());
+        fs::write(dir.path().join("sessions.json"), legacy_snapshot()).unwrap();
+        assert!(HistoryStore::in_dir(dir.path()).list_sessions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn unreadable_legacy_history_is_preserved_until_explicit_clear() {
+        let dir = tempdir().unwrap();
+        let legacy = dir.path().join("sessions.json");
+        let protected = dir.path().join("sessions-v2.json");
+        fs::write(&legacy, b"invalid").unwrap();
+        let store = HistoryStore::in_dir(dir.path());
+        assert!(store.list_sessions().is_err());
+        assert!(store.create_or_append("new", "user", "new", 2).is_err());
+        assert!(!protected.exists());
+        assert_eq!(fs::read(&legacy).unwrap(), b"invalid");
+
+        store.clear_all().unwrap();
+        assert!(!legacy.exists());
+        assert!(store.list_sessions().unwrap().is_empty());
+
+        // A deletion error must never be reported as a successful clear.
+        fs::create_dir(&legacy).unwrap();
+        assert!(store.clear_all().is_err());
+        assert!(store.list_sessions().unwrap().is_empty());
+        assert!(legacy.is_dir());
     }
 }

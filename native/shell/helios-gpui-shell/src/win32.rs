@@ -470,7 +470,7 @@ pub struct TaskWindow {
 }
 
 /// Cheap eligibility check shared by the dock's scan and the input hook's preflight.
-fn task_slot(hwnd: HWND, own_pid: u32) -> Option<(u32, String)> {
+fn task_slot(hwnd: HWND, own_pid: u32, title: &mut [u16; 256]) -> Option<(u32, usize)> {
     // SAFETY: all queries accept a stale handle; no application messages are sent to the candidate.
     unsafe {
         if crate::tiler_win32::parking::owner(hwnd) != 0
@@ -493,9 +493,8 @@ fn task_slot(hwnd: HWND, own_pid: u32) -> Option<(u32, String)> {
         if pid == 0 || pid == own_pid {
             return None;
         }
-        let mut title = [0u16; 256];
-        let length = GetWindowTextW(hwnd, &mut title);
-        (length > 0).then(|| (pid, String::from_utf16_lossy(&title[..length as usize])))
+        let length = GetWindowTextW(hwnd, title);
+        (length > 0).then(|| (pid, length as usize))
     }
 }
 
@@ -509,7 +508,7 @@ pub fn has_switch_target(origin: HWND) -> bool {
     unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> BOOL {
         // SAFETY: EnumWindows runs synchronously with a pointer to this probe.
         let probe = unsafe { &mut *(data.0 as *mut Probe) };
-        probe.found = hwnd != probe.origin && task_slot(hwnd, probe.own_pid).is_some();
+        probe.found = hwnd != probe.origin && task_slot(hwnd, probe.own_pid, &mut [0u16; 256]).is_some();
         BOOL(i32::from(!probe.found))
     }
     // SAFETY: the stack probe outlives the callback. Use the root owner if a dialog has keyboard focus.
@@ -535,7 +534,9 @@ pub fn task_windows() -> Vec<TaskWindow> {
         let scan = unsafe { &mut *(lparam.0 as *mut Scan) };
         // SAFETY: read-only queries on a window handle Windows just gave us; a stale handle only fails them.
         unsafe {
-            let Some((pid, title)) = task_slot(hwnd, scan.own_pid) else { return BOOL(1) };
+            let mut title = [0u16; 256];
+            let Some((pid, length)) = task_slot(hwnd, scan.own_pid, &mut title) else { return BOOL(1) };
+            let title = String::from_utf16_lossy(&title[..length]);
             let Some((exe, app_id)) = process_identity(pid) else { return BOOL(1) };
             let app_id = app_id.or_else(|| {
                 if std::path::Path::new(&exe).file_name()?.eq_ignore_ascii_case("ApplicationFrameHost.exe") {
@@ -565,11 +566,41 @@ pub fn task_windows() -> Vec<TaskWindow> {
     }
 }
 
+fn update_switcher_title(title: &mut String, observed: &[u16]) -> bool {
+    // Compare the displayed lossy text without allocating; an unpaired surrogate
+    // must compare equal to the replacement character already stored.
+    let changed = !char::decode_utf16(observed.iter().copied())
+        .map(|unit| unit.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .eq(title.chars());
+    if changed {
+        *title = String::from_utf16_lossy(observed);
+    }
+    changed
+}
+
 impl TaskWindow {
     pub fn switchable(&self) -> bool {
         let hwnd = HWND(self.hwnd as *mut c_void);
         // SAFETY: no arguments or a window handle. Match the process as HWNDs can be reused.
-        task_slot(hwnd, unsafe { GetCurrentProcessId() }).is_some_and(|(pid, _)| pid == self.pid)
+        task_slot(hwnd, unsafe { GetCurrentProcessId() }, &mut [0u16; 256]).is_some_and(|(pid, _)| pid == self.pid)
+    }
+
+    /// Refresh only the selected switcher window. Eligibility probes for the
+    /// other windows continue to avoid title allocations.
+    pub fn refresh_switcher_details(&mut self) -> bool {
+        let hwnd = HWND(self.hwnd as *mut c_void);
+        let mut title = [0u16; 256];
+        // SAFETY: GetCurrentProcessId has no arguments; task_slot validates this HWND and PID.
+        let Some((pid, length)) = task_slot(hwnd, unsafe { GetCurrentProcessId() }, &mut title) else { return false };
+        if pid != self.pid {
+            return false;
+        }
+        // SAFETY: IsIconic queries only a window handle and accepts stale handles.
+        let minimized = unsafe { IsIconic(hwnd).as_bool() };
+        let changed_title = update_switcher_title(&mut self.title, &title[..length]);
+        let changed = changed_title || self.minimized != minimized;
+        self.minimized = minimized;
+        changed
     }
 
     /// Ask just this top-level window to close. The application can prompt,
@@ -1217,6 +1248,20 @@ pub fn shell_icon(parsing_name: &str, size: i32) -> Option<IconPixels> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn switcher_title_only_redraws_when_displayed_lossy_text_changes() {
+        let malformed = [0x0041, 0xD800, 0x0042];
+        let mut title = String::from_utf16_lossy(&malformed);
+        assert!(!super::update_switcher_title(&mut title, &malformed));
+        assert!(!super::update_switcher_title(&mut title, &[0x0041, 0xDC00, 0x0042]));
+        assert!(!super::update_switcher_title(&mut title, &[0x0041, 0xFFFD, 0x0042]));
+        assert!(super::update_switcher_title(&mut title, &[0x0041, 0xD83D, 0xDE80, 0x0042]));
+        assert_eq!(title, "A🚀B");
+        assert!(!super::update_switcher_title(&mut title, &[0x0041, 0xD83D, 0xDE80, 0x0042]));
+        assert!(super::update_switcher_title(&mut title, &[0x0041, 0x0042]));
+        assert_eq!(title, "AB");
+        assert!(!super::update_switcher_title(&mut title, &[0x0041, 0x0042]));
+    }
 
     #[test]
     fn reads_this_process_integrity_level() {

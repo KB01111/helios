@@ -41,14 +41,22 @@ The compact ring (`SwitcherWindow`, `Graphics/AppRing.cs`) and the frames row (`
 
 ### Desktop Alt+Tab
 
-The GPUI Work desktop owns a passive Alt+Tab row. The first held keypress presents the picker immediately.
-Alt release, Enter and click activate the selection before dismissal. Taps under 60 ms skip dismissal motion.
-Escape and an outside click cancel. The keyboard hook leaves preview windows, fullscreen apps, Gaming Mode and
-other desktops to Windows or the hub. A close request waits for the window to disappear before retiring its card.
+The GPUI Work desktop owns a passive Alt+Tab picker. A held key reveals the
+picker after 48 ms; the second step can reveal it immediately. Releasing Alt
+before the reveal commits without flashing a popup. Alt release, Enter and click
+activate the chosen window and hide the overlay immediately; Escape or an
+outside click cancels with a short exit. A missed Alt key-up is handled once by
+the existing watcher, retaining the keyboard hook's fullscreen/game/system
+fallback rules.
 
-The work-area popup has a 120 ms dim and entrance and a 90 ms exit. Card positions use HWND and PID together
-to survive list reordering. The selected card can show one DWM preview once the row settles. Protected windows
-and minimized apps fall back to their icons. Switching selection never waits on the preview.
+The selected app has a larger, centered glass preview above the compact row
+when the usable display has room; small displays get the row only. Both panels
+slide/fade together on entry, the dim is restrained, and the selection spring
+and scrolling retarget from their current positions. Only a settled selection
+creates one DWM image. Minimized, protected or unavailable windows show the
+selected icon/title; stale images are dropped on selection or session changes.
+Commit never animates above the new foreground app. Motion-off snaps directly.
+The physical Windows focus and frame-pacing acceptance checklist still applies.
 
 ### GPUI motion and verification
 
