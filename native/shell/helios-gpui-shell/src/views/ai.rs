@@ -1228,6 +1228,16 @@ impl Render for AiDrawer {
                             p.child(self.render_consent_card(&t, approval, cx))
                         })
                         .child(self.render_messages(&t, &state, cx))
+                        .when_some(state.pending_prompt.as_ref(), |p, prompt| {
+                            p.child(
+                                div()
+                                    .px(px(14.))
+                                    .py(px(8.))
+                                    .text_size(px(t.type_scale.label))
+                                    .text_color(hsla(t.color.text_secondary))
+                                    .child(format!("Queued: \"{prompt}\" (close drawer to cancel)")),
+                            )
+                        })
                         .child(self.render_input_bar(&t, &state, focused, cx))
                 }
             });

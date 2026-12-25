@@ -380,7 +380,7 @@ impl AiState {
         }
     }
 
-    /// Opens the drawer and immediately submits `prompt` (or queues it until status confirms enabled).
+    /// Opens the drawer and immediately submits `prompt` (or retains it until AI can start).
     pub fn open_and_ask(&mut self, prompt: String, cx: &mut Context<Self>) {
         let prompt = prompt.trim().to_owned();
         self.open = true;
@@ -393,11 +393,10 @@ impl AiState {
             cx.notify();
             return;
         }
+        self.pending_prompt = Some(prompt);
         if self.is_enabled() {
-            self.pending_prompt = None;
-            self.start_run(prompt, cx);
+            self.start_pending_prompt(cx);
         } else {
-            self.pending_prompt = Some(prompt);
             self.refresh_status(cx);
         }
         cx.notify();
@@ -417,6 +416,8 @@ impl AiState {
         self.status_message = None;
         if self.settings_open && self.config.is_none() && self.is_enabled() {
             self.refresh_config(cx);
+        } else if !self.settings_open {
+            self.start_pending_prompt(cx);
         }
         cx.notify();
     }
@@ -437,11 +438,8 @@ impl AiState {
                 match result {
                     Ok(value) => match serde_json::from_value::<AiStatus>(value) {
                         Ok(mut status) => {
-                            status.active_run_id = status.active_run_id.filter(|id| !this.finished_runs.contains(id));
                             let enabled = status.enabled && !status.safe_mode;
-                            if this.active_run_id.is_none() {
-                                this.active_run_id = status.active_run_id.clone();
-                            }
+                            this.observe_status_run(&mut status);
                             this.core_unavailable = false;
                             this.status = Some(status);
                             if enabled {
@@ -449,9 +447,7 @@ impl AiState {
                                 if this.config.is_none() {
                                     this.refresh_config(cx);
                                 }
-                                if let Some(prompt) = this.pending_prompt.take() {
-                                    this.start_run(prompt, cx);
-                                }
+                                this.start_pending_prompt(cx);
                             } else {
                                 this.config = None;
                                 this.sync_subscription(cx);
@@ -509,16 +505,17 @@ impl AiState {
                 this.busy = false;
                 match result {
                     Ok(value) => match serde_json::from_value::<AiStatus>(value) {
-                        Ok(status) => {
+                        Ok(mut status) => {
                             let now_enabled = status.enabled && !status.safe_mode;
+                            if now_enabled {
+                                this.observe_status_run(&mut status);
+                            }
                             this.core_unavailable = false;
                             this.status = Some(status);
                             if now_enabled {
                                 this.sync_subscription(cx);
                                 this.refresh_config(cx);
-                                if let Some(prompt) = this.pending_prompt.take() {
-                                    this.start_run(prompt, cx);
-                                }
+                                this.start_pending_prompt(cx);
                             } else {
                                 this.active_run_id = None;
                                 this.pending_approval = None;
@@ -543,6 +540,30 @@ impl AiState {
             });
         })
         .detach();
+    }
+
+    fn observe_status_run(&mut self, status: &mut AiStatus) {
+        status.active_run_id = status.active_run_id.take().filter(|id| !self.finished_runs.contains(id));
+        if self.active_run_id.is_none() {
+            self.active_run_id = status.active_run_id.clone();
+        }
+    }
+
+    /// Retain the queued Quick Access prompt until the local start handshake accepts it.
+    fn try_pending_prompt(&mut self, submit: impl FnOnce(&mut Self, String) -> bool) {
+        // Do not dispatch behind closed/hidden chat or during an enable/disable or settings change.
+        if self.open
+            && !self.settings_open
+            && !self.busy
+            && let Some(prompt) = self.pending_prompt.clone()
+            && submit(self, prompt)
+        {
+            self.pending_prompt = None;
+        }
+    }
+
+    fn start_pending_prompt(&mut self, cx: &mut Context<Self>) {
+        self.try_pending_prompt(|state, prompt| state.start_run(prompt, cx));
     }
 
     /// The start handshake is busy too, even before a RunStarted event or RPC reply arrives.
@@ -580,6 +601,8 @@ impl AiState {
                             if !this.finished_runs.iter().any(|id| id == &started.run_id) {
                                 this.active_run_id = Some(started.run_id);
                             }
+                            // The run can finish on the event stream before its StartRun reply.
+                            this.start_pending_prompt(cx);
                             this.sync_subscription(cx);
                         }
                         Err(err) => {
@@ -690,6 +713,7 @@ impl AiState {
                     },
                     Err(err) => this.last_error = Some(err.to_string()),
                 }
+                this.start_pending_prompt(cx);
                 cx.notify();
             });
         })
@@ -726,6 +750,7 @@ impl AiState {
                     }
                     Err(err) => this.last_error = Some(err.to_string()),
                 }
+                this.start_pending_prompt(cx);
                 cx.notify();
             });
         })
@@ -755,6 +780,7 @@ impl AiState {
                     }
                     Err(err) => this.last_error = Some(err.to_string()),
                 }
+                this.start_pending_prompt(cx);
                 cx.notify();
             });
         })
@@ -800,6 +826,7 @@ impl AiState {
                     },
                     Err(err) => this.last_error = Some(err.to_string()),
                 }
+                this.start_pending_prompt(cx);
                 cx.notify();
             });
         })
@@ -829,6 +856,7 @@ impl AiState {
                     }
                     Err(err) => this.last_error = Some(err.to_string()),
                 }
+                this.start_pending_prompt(cx);
                 cx.notify();
             });
         })
@@ -897,7 +925,15 @@ impl AiState {
                     }
                     match msg {
                         StreamMsg::Event(ev) => {
+                            let active_finished = matches!(
+                                &ev,
+                                AiEvent::RunFinished { run_id, .. }
+                                    if this.active_run_id.as_deref() == Some(run_id.as_str())
+                            );
                             if this.apply_event(ev) {
+                                if active_finished {
+                                    this.start_pending_prompt(cx);
+                                }
                                 this.sync_subscription(cx);
                                 cx.notify();
                             }
@@ -1269,6 +1305,82 @@ mod tests {
         state.active_run_id = Some("run-1".into());
         assert!(!state.can_start_run());
         state.active_run_id = None;
+        assert!(state.can_start_run());
+    }
+
+    #[test]
+    fn pending_prompt_survives_rejected_starts_and_is_consumed_once() {
+        let mut state = AiState::new();
+        state.open = true;
+        state.pending_prompt = Some("queued prompt".into());
+        let submit = |state: &mut AiState, prompt: String| {
+            assert_eq!(prompt, "queued prompt");
+            state.can_start_run()
+        };
+
+        // Status/enable callbacks may race a start handshake or discover an existing run.
+        state.status = Some(AiStatus {
+            enabled: true,
+            running: true,
+            safe_mode: false,
+            binary_available: true,
+            active_run_id: None,
+            provider_model: None,
+            mcp_servers: 0,
+            error: None,
+        });
+        state.starting = true;
+        state.try_pending_prompt(submit);
+        assert_eq!(state.pending_prompt.as_deref(), Some("queued prompt"));
+
+        state.starting = false;
+        state.active_run_id = Some("run-1".into());
+        state.try_pending_prompt(submit);
+        assert_eq!(state.pending_prompt.as_deref(), Some("queued prompt"));
+
+        state.active_run_id = None;
+        state.status.as_mut().unwrap().enabled = false;
+        state.try_pending_prompt(submit);
+        assert_eq!(state.pending_prompt.as_deref(), Some("queued prompt"));
+        state.status.as_mut().unwrap().enabled = true;
+        state.busy = true;
+        state.try_pending_prompt(|_, _| panic!("settings request still in flight"));
+        assert_eq!(state.pending_prompt.as_deref(), Some("queued prompt"));
+        state.busy = false;
+        state.settings_open = true;
+        state.try_pending_prompt(|_, _| panic!("settings still open"));
+        assert_eq!(state.pending_prompt.as_deref(), Some("queued prompt"));
+        state.settings_open = false;
+        state.try_pending_prompt(|_, _| false);
+        assert_eq!(state.pending_prompt.as_deref(), Some("queued prompt"));
+        state.try_pending_prompt(submit);
+        assert_eq!(state.pending_prompt, None);
+        state.try_pending_prompt(|_, _| panic!("already accepted prompt dispatched again"));
+    }
+
+    #[test]
+    fn enable_status_adopts_active_run_and_ignores_finished_run_snapshots() {
+        let mut state = AiState::new();
+        let mut status = AiStatus {
+            enabled: true,
+            running: true,
+            safe_mode: false,
+            binary_available: true,
+            active_run_id: Some("run-1".into()),
+            provider_model: None,
+            mcp_servers: 0,
+            error: None,
+        };
+        state.observe_status_run(&mut status);
+        state.status = Some(status.clone());
+        assert_eq!(state.active_run_id.as_deref(), Some("run-1"));
+        assert!(!state.can_start_run());
+
+        state.record_finished_run("run-1");
+        state.active_run_id = None;
+        state.observe_status_run(&mut status);
+        assert_eq!(state.active_run_id, None);
+        assert_eq!(status.active_run_id, None);
         assert!(state.can_start_run());
     }
 

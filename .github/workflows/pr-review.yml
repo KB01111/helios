@@ -6,23 +6,47 @@ on:
     types: [created]
 
 jobs:
-  review:
-    # Only the reviewer's documented commands on PRs, from a human with at
-    # least collaborator-level access. An unrelated comment (even from the
-    # owner), an issue comment, or another bot must not start a paid review.
+  # An issue_comment is untrusted data. Only a trusted human on a PR can
+  # enter the preflight, and it has no permissions, checkout, or secrets.
+  command:
     if: >
-      github.event_name == 'pull_request' ||
+      github.event_name == 'issue_comment' &&
+      github.event.issue.pull_request != null &&
+      github.event.comment.user.type == 'User' &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) &&
       (
-        github.event_name == 'issue_comment' &&
-        github.event.issue.pull_request != null &&
-        github.event.comment.user.type == 'User' &&
-        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) &&
-        (
-          github.event.comment.body == '/review' ||
-          startsWith(github.event.comment.body, '/ask ') ||
-          github.event.comment.body == '/model' ||
-          startsWith(github.event.comment.body, '/model ')
-        )
+        contains(github.event.comment.body, '/review') ||
+        contains(github.event.comment.body, '/ask') ||
+        contains(github.event.comment.body, '/model')
+      )
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      admitted: ${{ steps.gate.outputs.admitted }}
+    steps:
+      - id: gate
+        # The reviewer's parser trims comment bodies. GitHub expressions have
+        # no trim/regex, so normalize here before the review cancellation group.
+        # Admit documented commands only, including whitespace variants, not
+        # arbitrary slash-prefix messages. Read the payload as data, never code.
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const event = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+          const command = typeof event.comment?.body === 'string' ? event.comment.body.trim() : '';
+          const admitted = command === '/review' || command === '/model' || /^\/(?:ask|model)\s+\S/.test(command);
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `admitted=${admitted}\n`);
+          NODE
+
+  review:
+    needs: command
+    # The explicit status check also permits PR-triggered reviews when the
+    # comment-only admission job is skipped; a failed gate is fail-closed.
+    if: >
+      !cancelled() &&
+      (
+        github.event_name == 'pull_request' ||
+        (needs.command.result == 'success' && needs.command.outputs.admitted == 'true')
       )
     # Scope cancellation to admitted jobs, not whole workflow runs. Every
     # issue_comment creates a run before the job condition is evaluated;
