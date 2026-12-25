@@ -38,6 +38,8 @@ internal static class HeliosUpdates
         if (associated is not null && (associated.AbsoluteUri != UpdatePolicy.StableFeed || xbox))
             throw new InvalidOperationException("This installation uses a different update feed. Update through that feed instead.");
         // An unavailable or unreadable installed signature does not prevent detection, but blocks direct installation.
+        // Package.SignatureKind is only a certificate category, not proof of the installed certificate's thumbprint.
+        // The About page distinguishes this fail-closed state from a nonmatching release signer.
         string? thumbprint = null;
         if (associated is null)
         {
@@ -114,7 +116,17 @@ internal static class HeliosUpdates
                 ForceUpdateFromAnyVersion = false,
                 AllowUnsigned = false,
             };
-            var result = await manager.AddPackageByUriAsync(package.SourceUri, options);
+            DeploymentResult result;
+            try
+            {
+                result = await manager.AddPackageByUriAsync(package.SourceUri, options);
+            }
+            catch (Exception error) when (UpdatePolicy.IsDeploymentSharingViolation(error.HResult))
+            {
+                throw SharingFailure(error);
+            }
+            if (result.ExtendedErrorCode is { } extended && UpdatePolicy.IsDeploymentSharingViolation(extended.HResult))
+                throw SharingFailure(extended);
             if (!string.IsNullOrWhiteSpace(result.ErrorText))
                 throw new InvalidOperationException(result.ErrorText);
             return result.IsRegistered;
@@ -126,6 +138,9 @@ internal static class HeliosUpdates
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { System.Diagnostics.Debug.WriteLine(error); }
         }
     }
+
+    private static InvalidOperationException SharingFailure(Exception error) => new(
+        $"Windows reported a file sharing or locking conflict while staging the verified update (0x{error.HResult:X8}). Helios kept its package read lock and did not attempt an unlocked retry.", error);
 
     private static async Task DownloadPackageAsync(Uri uri, string path, CancellationToken cancellation)
     {

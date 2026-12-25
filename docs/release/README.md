@@ -162,9 +162,11 @@ To prepare a promotion:
   downloads the exact versioned MSIX, verifies the SHA-256 from `build-info.json`, manifest identity/publisher/version/
   architecture/variant, and the actual PKCS#7 signer using the same read-only locked local file handle. The lease
   denies writes/deletion/rename while Windows PackageManager opens the source and stages it; incompatible file sharing
-  fails closed rather than unlocking and retrying. Windows performs final signature, chain and trust verification. If the certificate changed, is throwaway, or cannot be read, use the official release
-  instructions; the app does not import it. A maintainer can configure the existing `HELIOS_SIGNING_PFX` and
-  `HELIOS_SIGNING_PASSWORD` to sign successive previews with a durable certificate already trusted on the test PC.
+  fails closed rather than unlocking and retrying. Windows performs final signature, chain and trust verification. If
+  the release certificate changed or is throwaway, or if the installed signature footprint cannot be read/verified, use
+  the official release instructions; the app distinguishes these reasons and does not import a certificate. A maintainer
+  can configure the existing `HELIOS_SIGNING_PFX` and `HELIOS_SIGNING_PASSWORD` to sign successive previews with a
+  durable certificate already trusted on the test PC.
   This is separate from stable promotion and does not qualify a Preview as stable.
 - Stable checks validate the existing versioned `Helios-Desktop.appinstaller` against the exact release and its canonical
   stable URI, identity, version, x64 package and no-downgrade update policy. A directly installed Stable MSIX follows the
@@ -174,7 +176,8 @@ To prepare a promotion:
 - **Automatically check for updates** is opt-in. It checks at hub opening, at most once per 12-hour window even across
   hub restarts; it adds no always-on GPUI polling and never stages an update by itself. An automatic check is skipped
   before any networking if the timestamp cannot be persisted; a manually requested check can proceed with a visible
-  warning. A backwards wall clock cannot trigger an extra automatic check. Stable's existing Windows-managed
+  warning. A reserved attempt consumes the automatic 12-hour window even on network failure (manual retry is always
+  available). A backwards wall clock cannot trigger an extra automatic check. Stable's existing Windows-managed
   background feed policy is independent of this preference.
 - **Install update** explicitly stages the verified offer with Windows PackageManager, with unsigned packages, forced
   shutdown and downgrades disabled and registration deferred while the package is in use. Return to Windows, turn off
@@ -187,7 +190,10 @@ To prepare a promotion:
 session with two sequential MSIX releases signed by the same trusted certificate. Check standalone Preview/Stable and
 registered Stable Desktop discovery routes where available. Confirm that:
 
-1. About displays the current variant/stream, offers the exact newer version, and rejects older, unsigned, mismatched
+1. **Hard gate for direct in-app installation:** the installed package identity, as a standard user, can read its own
+   `InstalledLocation/AppxSignature.p7x` and verify the actual primary signer. If the footprint is absent or unreadable,
+   the app reports that explicitly and refuses direct installation; `Package.SignatureKind` alone is not a thumbprint.
+   About displays the current variant/stream, offers the exact newer version, and rejects older, unsigned, mismatched
    signer or wrong-channel artifacts (a throwaway Preview offers only release instructions).
 2. Automatic checking off/on is retained after hub restart and does not install or add background Desktop polling.
 3. Native Desktop takeover, Guard and WinUI tiling block staging without stopping those processes; after Return to Windows

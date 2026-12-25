@@ -71,6 +71,8 @@ public static class UpdatePolicy
             throw Invalid("Stable releases never contain the Xbox package.");
         string number = version.ToString(3);
         string download = $"{Releases}/download/v{number}/";
+        // Match the exact MSIX names produced by .github/workflows/release.yml and promote-stable.yml;
+        // any release naming change must be made in lockstep. Do not silently accept an arbitrary asset instead.
         string package = $"Helios-{(xbox ? "Launcher" : "Desktop")}-{number}-x64.msix";
         Uri RequireAsset(string name)
         {
@@ -179,6 +181,9 @@ public static class UpdatePolicy
             return certificate.Thumbprint;
         }
     }
+
+    /// <summary>HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION/ERROR_LOCK_VIOLATION), not generic install failures.</summary>
+    public static bool IsDeploymentSharingViolation(int hresult) => unchecked((uint)hresult) is 0x80070020u or 0x80070021u;
 
     private static JsonDocument ParseJson(string json)
     {

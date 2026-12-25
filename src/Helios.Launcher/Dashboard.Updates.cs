@@ -57,7 +57,8 @@ public sealed partial class Dashboard
     private void MaybeCheckUpdates()
     {
         // No resident updater, background timer, download or installation. Check once per 12-hour window only when the
-        // hub opens (or its About page opens), and persist the attempt across hub restarts. Manual checks always work.
+        // hub opens (or its About page opens), and persist the attempt across hub restarts. Reserved attempts consume
+        // the window even on network failure, preventing retry storms. Manual checks bypass this timing gate.
         DateTimeOffset now = DateTimeOffset.UtcNow;
         if (_autoUpdateCheck && !_updateBusy && _ready && !_closed && !Inspection.Enabled
             && UpdateCheckPolicy.AutomaticCheckDue(now, _lastUpdateCheck))
@@ -75,6 +76,7 @@ public sealed partial class Dashboard
         UpdateMessage.Text = "Checking your installed release channel…";
         RenderUpdateButtons();
         string persistenceWarning = string.Empty;
+        bool reserved = false;
         try
         {
             // Even a refused reservation suppresses retries in this hub session; across restarts an automatic network
@@ -89,6 +91,7 @@ public sealed partial class Dashboard
                 UpdateMessage.Text = "Automatic update check skipped because its timestamp could not be saved. Check manually or reopen Settings after storage recovers.";
                 return;
             }
+            reserved = admission.Persisted;
             if (!admission.Persisted)
                 persistenceWarning = " The manual check time could not be saved; automatic checks may retry after Settings reopens.";
             _update = await HeliosUpdates.CheckAsync(_updateCancellation.Token);
@@ -100,6 +103,8 @@ public sealed partial class Dashboard
                 UpdateMessage.Text = $"Helios {_update.Current.Version.ToString(3)} has no newer published release in its stream ({stream} · {variant}).";
             else if (_update.Current.StableFeedRegistered)
                 UpdateMessage.Text = $"Helios {offer.Version.ToString(3)} is available (Stable · Desktop). Windows manages this copy through its registered App Installer feed. Close and reopen Helios after Windows applies the update, or use the official release instructions. Direct installation is disabled to preserve the feed.";
+            else if (_update.Current.SignerThumbprint is null)
+                UpdateMessage.Text = $"Helios {offer.Version.ToString(3)} is available ({stream} · {variant}), but the installed package's signing certificate could not be read or verified. Direct installation is disabled. Use the official release instructions; Helios will not import or trust a new certificate.";
             else if (_update.Metadata is not { CanInstall: true })
                 UpdateMessage.Text = $"Helios {offer.Version.ToString(3)} is available ({stream} · {variant}), but its signing certificate is not eligible for in-place updates. Use the official release instructions. Helios will not import or trust a new certificate.";
             else
@@ -111,7 +116,8 @@ public sealed partial class Dashboard
             // WinRT deployment/network/JSON/XML and unpackaged developer builds fail here without leaving an old offer active.
             _update = null;
             if (!_closed)
-                UpdateMessage.Text = $"Could not check for updates: {error.Message}" + persistenceWarning;
+                UpdateMessage.Text = $"Could not check for updates: {error.Message}" + persistenceWarning
+                    + (automatic && reserved ? " The reserved automatic check consumes the 12-hour window even after failure. Select Check for updates to retry now." : string.Empty);
         }
         finally
         {
@@ -124,6 +130,8 @@ public sealed partial class Dashboard
     private bool SafeToStageUpdate()
     {
         // Only stage on a normal desktop; a disconnect from the shell IPC is not enough to prove the shell exited.
+        // This is a snapshot, not an exclusion lock: Windows deferred registration and no forced shutdown protect
+        // running package processes if the shell or guard starts after the final check.
         if (_closed || Inspection.Enabled || !_ready || InHeliosMode || _switchingXboxMode || _leavingHeliosMode
             || _pendingHomeRestore is not null || _replacement.Enabled || _changingReplacement || TilingActive
             || _shellLink is { IsConnected: true })

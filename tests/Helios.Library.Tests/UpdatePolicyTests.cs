@@ -182,4 +182,15 @@ public sealed class UpdatePolicyTests
         var offer = UpdatePolicy.Latest(Release("v0.5.33", true), Installed, true, false)!;
         Assert.Throws<InvalidDataException>(() => UpdatePolicy.VerifyMetadata(offer, json, Publisher, Thumb));
     }
+
+    [Theory]
+    [InlineData(unchecked((int)0x80070020), true)] // ERROR_SHARING_VIOLATION
+    [InlineData(unchecked((int)0x80070021), true)] // ERROR_LOCK_VIOLATION
+    [InlineData(unchecked((int)0x80073CF0), false)] // generic package-open failure
+    [InlineData(unchecked((int)0x80070005), false)] // access denied
+    [InlineData(0, false)]
+    public void Deployment_sharing_diagnostics_do_not_label_other_failures_as_locks(int hresult, bool expected)
+    {
+        Assert.Equal(expected, UpdatePolicy.IsDeploymentSharingViolation(hresult));
+    }
 }
