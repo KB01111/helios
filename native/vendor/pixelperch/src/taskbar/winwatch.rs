@@ -43,6 +43,24 @@ pub fn class_of(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
 }
 
+/// Helios tags windows before parking them offscreen. The owner property
+/// remains present during recovery, so any nonzero value is excluded,
+/// regardless of the owner PID. Standalone PixelPerch is unaffected.
+fn parked_for_mode(supervised: bool, owner: usize) -> bool {
+    supervised && owner != 0
+}
+
+fn helios_parked(hwnd: HWND) -> bool {
+    crate::helios::native_dock()
+        && parked_for_mode(true, unsafe { GetPropW(hwnd, w!("Helios.Park.Owner.v1")).0 as usize })
+}
+
+/// Recheck at action time: a task may have been parked since the last redraw.
+pub(super) fn can_act(h: isize) -> bool {
+    let hwnd = HWND(h as *mut _);
+    !crate::helios::native_dock() || (unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(hwnd)) }.as_bool() && !helios_parked(hwnd))
+}
+
 pub fn facts(hwnd: HWND) -> WinFacts {
     unsafe {
         let mut cloaked = 0u32;
@@ -55,8 +73,8 @@ pub fn facts(hwnd: HWND) -> WinFacts {
             tool: ex & WS_EX_TOOLWINDOW.0 != 0,
             app_window: ex & WS_EX_APPWINDOW.0 != 0,
             no_activate: ex & WS_EX_NOACTIVATE.0 != 0,
-            deleted: !GetPropW(hwnd, w!("ITaskList_Deleted")).is_invalid(),
-            class: class_of(hwnd),
+            deleted: !GetPropW(hwnd, w!("ITaskList_Deleted")).is_invalid() || helios_parked(hwnd),
+            class: if crate::helios::native_dock() && crate::helios::is_shell_window(hwnd) { "Progman".to_string() } else { class_of(hwnd) },
         }
     }
 }
@@ -184,9 +202,11 @@ fn parked_at(left: i32, top: i32) -> bool {
 /// Brings a window forward, restoring it if minimised or left off-screen. The dock just took
 /// the user's click, so Windows lets us set the foreground.
 pub fn activate(h: isize) {
+    if !can_act(h) { return; }
     let hwnd = HWND(h as *mut _);
     unsafe {
         let parked = is_parked(hwnd);
+        if !can_act(h) { return; }
         if IsIconic(hwnd).as_bool() || parked {
             let maximised = parked && IsZoomed(hwnd).as_bool();
             let _ = ShowWindow(hwnd, SW_RESTORE);
@@ -194,12 +214,17 @@ pub fn activate(h: isize) {
                 let _ = ShowWindow(hwnd, SW_MAXIMIZE);
             }
         }
+        if !can_act(h) { return; }
         if SetForegroundWindow(hwnd).as_bool() {
             return;
         }
         // With Start or Search open Windows refuses to hand the foreground
         // over (nothing else gets past that), and SwitchToThisWindow then only
         // flashes the button. Closing the panel first lets the switch through.
+        if crate::helios::native_dock() {
+            if can_act(h) { SwitchToThisWindow(hwnd, true); }
+            return;
+        }
         let Some(panel) = shell_panel_in_front() else {
             SwitchToThisWindow(hwnd, true);
             return;
@@ -295,6 +320,7 @@ fn wait_until(mut done: impl FnMut() -> bool) -> bool {
 }
 
 pub fn minimize(h: isize) {
+    if !can_act(h) { return; }
     unsafe {
         let _ = ShowWindow(HWND(h as *mut _), SW_MINIMIZE);
     }
@@ -302,6 +328,7 @@ pub fn minimize(h: isize) {
 
 /// Asks a window to close, as its own close button would.
 pub fn close(h: isize) {
+    if crate::helios::native_dock() { return; }
     unsafe {
         let _ = PostMessageW(Some(HWND(h as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
     }
@@ -363,6 +390,15 @@ pub fn stop(hwnd: HWND) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn supervised_workspace_excludes_any_park_owner_but_standalone_does_not() {
+        assert!(!parked_for_mode(false, 91));
+        assert!(!parked_for_mode(true, 0));
+        assert!(parked_for_mode(true, 91));
+        assert!(parked_for_mode(true, usize::MAX));
+    }
+
     use crate::taskbar::tasks::TaskList;
 
     #[test]

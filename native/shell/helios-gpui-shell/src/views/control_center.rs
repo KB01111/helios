@@ -61,6 +61,7 @@ enum Slot {
     Hdr,
     /// Windows 11's power mode (shown when this Windows has power modes).
     PowerMode,
+    AdvancedDisplay,
 }
 
 const LINKS: u8 = 9;
@@ -112,12 +113,15 @@ impl Slot {
             Self::PowerMode => {
                 16 + networks + devices + usize::from(LINKS) + 2 * usize::from(APPS) + usize::from(BT_DEVICES)
             }
+            Self::AdvancedDisplay => {
+                17 + networks + devices + usize::from(LINKS) + 2 * usize::from(APPS) + usize::from(BT_DEVICES)
+            }
         }
     }
 }
 
 const SLOTS: usize =
-    17 + NETWORKS as usize + DEVICES as usize + LINKS as usize + 2 * APPS as usize + BT_DEVICES as usize;
+    18 + NETWORKS as usize + DEVICES as usize + LINKS as usize + 2 * APPS as usize + BT_DEVICES as usize;
 
 /// The stops that are on screen for the current audio and brightness state, in Tab order. `outputs`: the output row
 /// is shown (`Some`), with this many outputs listed under it.
@@ -161,6 +165,7 @@ fn slots(
     if has_brightness {
         order.push(Slot::Brightness);
     }
+    order.push(Slot::AdvancedDisplay);
     order.extend((0..LINKS).map(Slot::Link));
     order
 }
@@ -336,6 +341,9 @@ pub struct ControlCenter {
     power_mode: Option<crate::power_mode::Mode>,
     power_mode_busy: bool,
     power_mode_generation: Generations,
+    /// A snapshot of active desktop-source modes, read only on opening the panel (None while reading).
+    display_modes: Option<Vec<quick::DisplayMode>>,
+    display_generation: Generations,
     /// The outputs Windows can play to, default first.
     outputs: Vec<quick::OutputDevice>,
     outputs_open: bool,
@@ -468,6 +476,8 @@ impl ControlCenter {
             power_mode: None,
             power_mode_busy: false,
             power_mode_generation: Generations::default(),
+            display_modes: None,
+            display_generation: Generations::default(),
             outputs: Vec::new(),
             outputs_open: false,
             output_busy: false,
@@ -632,6 +642,10 @@ impl ControlCenter {
     /// The one place the open state changes, so the store (and with it the volume OSD) always knows.
     fn set_open(&mut self, open: bool, cx: &mut Context<Self>) {
         self.open = open;
+        if !open {
+            // Never publish a worker completion after this opening has closed.
+            self.display_generation.refresh = self.display_generation.refresh.wrapping_add(1);
+        }
         if open
             && !self.audio_writes.active
             && let Some(change) = self.store.read(cx).last_volume
@@ -697,6 +711,7 @@ impl ControlCenter {
         }
         self.refresh_microphone(cx);
         self.refresh_display_and_power(cx);
+        self.refresh_display_modes(cx);
         self.refresh_outputs(cx);
         self.refresh_apps(cx);
         self.refresh_wifi(false, cx);
@@ -1012,6 +1027,23 @@ impl ControlCenter {
                     this.power_mode = mode;
                 }
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The WinRust-inspired display snapshot never changes display modes and has no recurring work.
+    fn refresh_display_modes(&mut self, cx: &mut Context<Self>) {
+        self.display_modes = None;
+        let Some(generation) = self.display_generation.begin_refresh(false) else { return };
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let modes = executor.spawn(async { quick::display_modes() }).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.open && this.display_generation == generation {
+                    this.display_modes = Some(modes);
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -2393,6 +2425,93 @@ impl super::bar_popup::Panel for ControlCenter {
         }
         let has_sliders = self.audio.is_some() || self.brightness.is_some();
 
+        let mut displays = section(&t)
+            .child(div().text_size(px(t.type_scale.label)).text_color(hsla(t.color.text_body)).child("Display modes"));
+        match &self.display_modes {
+            None => {
+                displays = displays.child(
+                    div().text_size(px(11.)).text_color(hsla(t.color.text_secondary)).child("Reading displays…"),
+                );
+            }
+            Some(modes) if modes.is_empty() => {
+                displays = displays.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(hsla(t.color.text_secondary))
+                        .child("Display modes unavailable"),
+                );
+            }
+            Some(modes) => {
+                for (i, mode) in modes.iter().take(4).enumerate() {
+                    let label = mode.label();
+                    let details = mode.description();
+                    displays = displays.child(
+                        div()
+                            .id(ElementId::NamedInteger("cc-display-mode".into(), i as u64))
+                            .role(Role::Label)
+                            .aria_label(format!("{label}, {details}"))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(11.))
+                                    .text_color(hsla(t.color.text_body))
+                                    .child(label),
+                            )
+                            .child(
+                                mono(&t)
+                                    .flex_none()
+                                    .text_size(px(11.))
+                                    .text_color(hsla(t.color.text_secondary))
+                                    .child(details),
+                            ),
+                    );
+                }
+                if modes.len() > 4 {
+                    displays = displays.child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(hsla(t.color.text_secondary))
+                            .child(format!("{} more sources in Windows Settings", modes.len() - 4)),
+                    );
+                }
+            }
+        }
+        let display_store = self.store.clone();
+        displays = displays.child(
+            div()
+                .id("cc-advanced-display")
+                .role(Role::Link)
+                .aria_label("Advanced display settings")
+                .track_focus(self.handle(Slot::AdvancedDisplay))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .focus_visible(move |s| s.border_color(ring))
+                .rounded(px(t.metrics.control_radius))
+                .px(px(6.))
+                .h(px(30.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .cursor_pointer()
+                .hover(|s| s.bg(gpui::white().opacity(0.06)))
+                .on_click(move |_, _, cx| {
+                    super::open_windows(&display_store, "ms-settings:display-advanced", cx);
+                })
+                .child(
+                    div()
+                        .text_size(px(t.type_scale.label))
+                        .text_color(hsla(t.color.text_body))
+                        .child("Advanced display settings"),
+                )
+                .child(icon(glyph::CHEVRON, 12., hsla(t.color.text_secondary))),
+        );
+
         let hub_store = self.store.clone();
         let links = div()
             .flex()
@@ -2543,6 +2662,7 @@ impl super::bar_popup::Panel for ControlCenter {
                         .children(wifi_panel)
                         .children(bt_panel)
                         .when(has_sliders, |this| this.child(sliders))
+                        .child(displays)
                         .child(div().h(px(1.)).bg(hsla(t.color.divider)))
                         .child(links), // Drops in from the status cluster: a short fade and an 8 px slide, once per opening. Focus
                                        // and keys work from the first frame; only the panel's paint is eased.

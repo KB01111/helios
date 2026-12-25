@@ -1037,6 +1037,42 @@ impl Render for Dock {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
         }
 
+        if !popup && crate::pixelperch::native_dock_active(cx) {
+            // Keep the same launcher/workspace focus handles in a compact Helios navigation strip.
+            // PixelPerch supplies the application rail; it does not own Helios workspaces or settings.
+            self.dismiss(cx);
+            if let Some((_menu, _)) = self.menu.take() {
+                window.focus(&self.launcher_focus, cx);
+            }
+            if self.app_focus.values().any(|handle| handle.is_focused(window)) {
+                window.focus(&self.launcher_focus, cx);
+            }
+            return div().size_full().flex().justify_start().child(
+                div()
+                    .id("helios-native-dock-navigation")
+                    .role(Role::Toolbar)
+                    .aria_label("Helios desktop navigation")
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .px(px(8.))
+                    .bg(dock_fill(&t))
+                    .rounded(px(dock_radius(&t)))
+                    .border_1()
+                    .border_color(hsla(t.color.catchlight))
+                    .child(launcher)
+                    .children(desktops)
+                    .child(super::widgets::icon_button(&t, "dock-controls", glyph::CONTROLS, "Controls", {
+                        let store = self.store.clone();
+                        move |_, cx| store.update(cx, |s, cx| s.open_control_center(cx))
+                    }))
+                    .child(super::widgets::icon_button(&t, "dock-settings", glyph::SETTINGS, "Settings", {
+                        let store = self.store.clone();
+                        move |_, cx| store.update(cx, |s, cx| s.open_settings(None, cx))
+                    })),
+            );
+        }
+
         for entry in entries.iter() {
             if !self.app_focus.contains_key(entry.id()) {
                 self.app_focus.insert(entry.id().to_owned(), cx.focus_handle().tab_stop(true));

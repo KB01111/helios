@@ -114,6 +114,8 @@ const NET_MS: u32 = 1000;
 const TIMER_NET_LIVE: usize = 16;
 /// On the "^" flyout: looks whether an icon's menu is still open.
 const TIMER_TRAY_MENU: usize = 17;
+const TIMER_HELIOS_VISIBILITY: usize = 18;
+const TIMER_HELIOS_TASKS: usize = 19;
 const LANG_MS: u32 = 300;
 const DEAD_MS: u32 = 1000;
 /// How many looks: a big app can take a few seconds to end.
@@ -131,6 +133,8 @@ enum Mode {
     Real,
     /// Drawn over Windows' taskbar for a look; changes nothing in Windows.
     Preview,
+    /// A supervised presentation only; Helios Guard owns every system effect.
+    Helios,
 }
 
 /// `preview` wins over `enabled`, so a look never hides Windows' bar.
@@ -138,6 +142,42 @@ enum Mode {
 /// hidden by the last run stays hidden for it, instead of blinking back first.
 pub fn takes_over(t: &TaskbarCfg) -> bool {
     mode_of(t) == Some(Mode::Real)
+}
+
+fn mode_for(t: &TaskbarCfg, helios: bool, native: bool) -> Option<Mode> {
+    if helios { return native.then_some(Mode::Helios); }
+    mode_of(t)
+}
+
+/// Transient rendering settings, never written back to the user's config.
+fn helios_dock_cfg(t: &TaskbarCfg) -> TaskbarCfg {
+    use crate::config::{BarEdge, BarMonitors, BarShape, BarWidth, QuickButton};
+    let mut t = t.clone();
+    t.enabled = false;
+    t.preview = false;
+    t.monitors = BarMonitors::Primary;
+    t.edge = BarEdge::Bottom;
+    t.shape = BarShape::Island;
+    t.width = BarWidth::Fit;
+    t.autohide = false;
+    t.under = true;
+    t.start = false;
+    t.search = false;
+    t.desktop = false;
+    t.clock = false;
+    t.mic = false;
+    t.network = false;
+    t.net_speed = false;
+    t.sound = false;
+    t.language = false;
+    t.wheel_volume = false;
+    t.badges = false;
+    t.quick = QuickButton::Never;
+    // Keep the native rendering and lens inside the primary dock strip.
+    t.height = 48.0;
+    t.gap = 8.0;
+    t.icons = 100.0;
+    t
 }
 
 fn mode_of(t: &TaskbarCfg) -> Option<Mode> {
@@ -257,6 +297,7 @@ struct Host {
     /// Windows' main taskbar window as last hidden: another one means
     /// Explorer restarted.
     explorer: Option<isize>,
+    helios_explorer_visible: bool,
     /// Looks left at a restarted Explorer (see `TIMER_EXPLORER`).
     explorer_looks: u32,
     /// Looks left for tray icons of an app End task ended.
@@ -374,14 +415,19 @@ fn run(job: Deferred) {
 
 /// Starts, changes or stops the taskbar to match `cfg.taskbar`.
 pub fn sync(cfg: &Config, dev: &RenderDevice, tx: &EventSender) {
-    if crate::helios::HELIOS {
-        return; // Helios owns the dock, AppBars, and Explorer recovery.
+    if crate::helios::HELIOS && !crate::helios::native_dock() {
+        return; // Normal island mode never owns a dock.
     }
     run(Deferred::Sync(Box::new(cfg.clone()), dev.clone(), tx.clone()));
 }
 
 fn sync_slot(slot: &mut Option<Host>, cfg: &Config, dev: &RenderDevice, tx: &EventSender) {
-    let want = mode_of(&cfg.taskbar);
+    let want = mode_for(&cfg.taskbar, crate::helios::HELIOS, crate::helios::native_dock());
+    let effective;
+    let cfg = if want == Some(Mode::Helios) {
+        effective = Config { taskbar: helios_dock_cfg(&cfg.taskbar), ..cfg.clone() };
+        &effective
+    } else { cfg };
     if let Some(h) = slot.as_mut()
         && Some(h.mode) == want
         && same_bars(&h.cfg, &cfg.taskbar)
@@ -532,6 +578,7 @@ impl Host {
             keeper: None,
             watchdog: None,
             explorer: None,
+            helios_explorer_visible: false,
             explorer_looks: 0,
             dead_looks: 0,
             work_guard: workarea::Guard::default(),
@@ -594,14 +641,21 @@ impl Host {
         log::debug(&format!("taskbar: watching windows, {} buttons", h.tasks.groups().len()));
         // A preview shows the real icons too: everything still reaches
         // Windows' own bar.
-        h.start_tray();
+        if mode != Mode::Helios { h.start_tray(); }
         NOTES.with_borrow(|n| h.badges.update(n));
         h.redraw_all();
+        if mode == Mode::Helios && !h.publish_ready() {
+            return None;
+        }
         h.refresh_hiding();
         h.arm_clock();
         h.arm_live_speed();
         h.watch_power();
         Some(h)
+    }
+
+    fn publish_ready(&self) -> bool {
+        self.bars.len() == 1 && self.bars.first().is_some_and(|b| b.monitor.primary && b.has_painted() && crate::helios::publish_dock_ready(b.hwnd))
     }
 
     /// Starts receiving tray icons, then asks running apps to add theirs
@@ -691,6 +745,7 @@ impl Host {
     /// Hides Explorer's taskbar again when it restarted (it then made a new
     /// one), and keeps the space it held free.
     fn check_explorer(&mut self) {
+        if self.mode == Mode::Helios { return; }
         let now = explorer::explorer_main_tray().map(|t| t.0 as isize);
         if now.is_some() && now != self.explorer {
             log::debug("taskbar: Explorer restarted");
@@ -777,7 +832,7 @@ impl Host {
             lang: self.lang.clone(),
             start_logo: self.cfg.start_logo,
             start: self.cfg.start,
-            battery: self.battery,
+            battery: if self.mode == Mode::Helios { None } else { self.battery },
             net: self.cfg.network.then_some(self.net),
             net_rates: self.live.as_ref().map(|l| l.rates),
             sound: self.sound.filter(|_| self.cfg.sound),
@@ -797,6 +852,7 @@ impl Host {
         }
         let scene = self.scene(i);
         self.bars[i].draw(&self.dev, &self.text, &self.theme, scene);
+        if self.mode == Mode::Helios && !self.bars[i].has_painted() { crate::helios::clear_dock_ready(); }
         if self.main_bar() == Some(i) {
             self.publish_tray_rects_for(Some(i));
         }
@@ -810,6 +866,17 @@ impl Host {
 
     /// One-shot timer for the next minute; re-armed on every tick.
     fn arm_clock(&self) {
+        if self.mode == Mode::Helios {
+            if let Some(b) = self.bars.first() {
+                unsafe {
+                    SetTimer(Some(b.hwnd), TIMER_HELIOS_VISIBILITY, 250, None);
+                    // Workspace parking is a window property, not a shell task event.
+                    // Reconcile handles only, with details queried only for differences.
+                    SetTimer(Some(b.hwnd), TIMER_HELIOS_TASKS, 750, None);
+                }
+            }
+            return;
+        }
         if let Some(b) = self.bars.first() {
             unsafe {
                 SetTimer(Some(b.hwnd), TIMER_CLOCK, clock::delay_now(), None);
@@ -821,6 +888,7 @@ impl Host {
     /// Battery and power source changes, reported to the first bar.
     fn watch_power(&mut self) {
         self.unwatch_power();
+        if self.mode == Mode::Helios { return; }
         let Some(b) = self.bars.first() else { return };
         for guid in [&GUID_BATTERY_PERCENTAGE_REMAINING, &GUID_ACDC_POWER_SOURCE] {
             match unsafe { RegisterPowerSettingNotification(HANDLE(b.hwnd.0), guid, DEVICE_NOTIFY_WINDOW_HANDLE) } {
@@ -920,6 +988,7 @@ impl Host {
     /// Windows' Search, placed for Windows' hidden taskbar, would cover the
     /// dock on its screen: it goes just clear of it.
     fn keep_search_clear(&self) {
+        if self.mode == Mode::Helios { return; }
         winwatch::move_search(|panel| {
             let bar = self.bars.iter().find(|b| {
                 let m = b.monitor.rect;
@@ -931,6 +1000,7 @@ impl Host {
     }
 
     fn on_displays_changed(&mut self) {
+        if self.mode == Mode::Helios { crate::helios::clear_dock_ready(); }
         let all = monitors::enumerate();
         let wanted = geometry::wanted_monitors(&all, self.cfg.monitors);
         let ids: Vec<String> = self.bars.iter().map(|b| b.monitor.id.clone()).collect();
@@ -960,6 +1030,10 @@ impl Host {
         self.watch_power();
         self.watch_tasks();
         self.place_tray();
+        if self.mode == Mode::Helios && !self.publish_ready() {
+            crate::helios::clear_dock_ready();
+            self.bars.clear();
+        }
     }
 
     /// Windows' own pins changed: picks up new ones, drops unpinned ones.
@@ -975,6 +1049,12 @@ impl Host {
     /// it (#38). Both are saved to the config.
     fn load_pins(&mut self) {
         use crate::settings::edit::{save_key, toml_array};
+        if self.mode == Mode::Helios {
+            let entries = self.cfg.pinned.clone().unwrap_or_else(pins::import_windows_pins);
+            self.tasks.set_pins(entries.iter().map(|e| pins::keys_for(e)).collect());
+            self.cfg.pinned = Some(entries);
+            return;
+        }
         let windows = pins::import_windows_pins();
         let entries = match &self.cfg.pinned {
             None => windows.clone(),
@@ -1027,8 +1107,10 @@ impl Host {
         }
         if let Some(f) = first {
             SHELL_MSG.set(winwatch::start(HWND(f as *mut _)));
-            pins::watch_windows_pins(f);
-            net::watch(f);
+            if self.mode != Mode::Helios {
+                pins::watch_windows_pins(f);
+                net::watch(f);
+            }
             self.watching = first;
         }
         self.watch_numbers();
@@ -1087,6 +1169,7 @@ impl Host {
             Some(l) => {
                 self.bars[i].lens = l;
                 self.bars[i].draw_lens(&self.dev, &self.text, &self.theme);
+                if self.mode == Mode::Helios && !self.bars[i].has_painted() { crate::helios::clear_dock_ready(); }
             }
             None => unsafe {
                 let _ = KillTimer(Some(self.bars[i].hwnd), TIMER_LENS);
@@ -1166,7 +1249,14 @@ impl Host {
         unsafe {
             let _ = KillTimer(Some(hwnd), TIMER_LOOK);
         }
+        self.reconcile_task_handles();
+    }
+
+    fn reconcile_task_handles(&mut self) {
         let (come, gone) = self.tasks.differences(&winwatch::task_handles());
+        if self.mode == Mode::Helios && (!come.is_empty() || !gone.is_empty()) {
+            self.tip.hide();
+        }
         for w in come.into_iter().chain(gone) {
             self.on_window(w);
         }
@@ -1203,7 +1293,7 @@ impl Host {
         let i = self.bar_index(hwnd)?;
         if msg != 0 && msg == SHELL_MSG.get() {
             if wp.0 as u32 == HSHELL_GETMINRECT {
-                return Some(self.min_rect(lp.0));
+                return Some(if self.mode == Mode::Helios { LRESULT(0) } else { self.min_rect(lp.0) });
             }
             self.on_shell(wp.0, lp.0);
             return Some(LRESULT(0));
@@ -1251,6 +1341,7 @@ impl Host {
             WM_MOUSEMOVE if self.bars[i].hiding.place() != Place::Out => self.on_edge_touch(i),
             // Clicks on the edge aren't clicks on the tucked dock's buttons.
             WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_MBUTTONUP | WM_RBUTTONUP if self.bars[i].hiding.place() != Place::Out => {}
+            WM_LBUTTONDOWN if self.mode == Mode::Helios => {}
             WM_LBUTTONDOWN => {
                 let (x, y) = point(lp);
                 self.quick_was_open = matches!(self.bars[i].hit(x, y), Some(BarHit::Battery | BarHit::Quick | BarHit::Sound)) && quick::is_open();
@@ -1281,7 +1372,11 @@ impl Host {
             WM_LBUTTONUP => {
                 self.tip.hide();
                 let (x, y) = point(lp);
-                match self.bars[i].hit(x, y) {
+                let hit = self.bars[i].hit(x, y);
+                if self.mode == Mode::Helios && !matches!(hit, Some(BarHit::Task(_) | BarHit::More)) {
+                    return Some(LRESULT(0));
+                }
+                match hit {
                     Some(BarHit::Tray(k)) => self.click_tray(i, k, msg),
                     Some(BarHit::Chevron) => self.toggle_overflow(i),
                     Some(h @ BarHit::Task(g)) => {
@@ -1296,6 +1391,7 @@ impl Host {
                     None => {}
                 }
             }
+            WM_MBUTTONUP if self.mode == Mode::Helios => {}
             WM_MBUTTONUP => {
                 let (x, y) = point(lp);
                 if let Some(BarHit::Task(g)) = self.bars[i].hit(x, y)
@@ -1306,6 +1402,7 @@ impl Host {
             }
             // Over the speaker the wheel always turns the volume, as on Windows' bar.
             WM_MOUSEWHEEL if self.cfg.wheel_volume || self.hover.is_some_and(|(_, p)| p == BarHit::Sound) => turn_volume((wp.0 >> 16) as u16 as i16),
+            WM_RBUTTONUP if self.mode == Mode::Helios => {}
             WM_RBUTTONUP => {
                 self.tip.hide();
                 let (x, y) = point(lp);
@@ -1317,6 +1414,10 @@ impl Host {
                     RightMenu::Dock => self.dock_menu(i, x, y),
                 }
             }
+            WM_TIMER if wp.0 == TIMER_HELIOS_VISIBILITY => {
+                if self.helios_explorer_visible != self.explorer_visible_for_helios() { self.refresh_hiding(); }
+            }
+            WM_TIMER if wp.0 == TIMER_HELIOS_TASKS => self.reconcile_task_handles(),
             WM_TIMER if wp.0 == TIMER_CLOCK => self.tick(),
             WM_TIMER if wp.0 == TIMER_FADE => self.drop_faded(),
             WM_APP_ANIM_DONE => self.on_anim_done(hwnd.0 as isize),
@@ -1407,6 +1508,7 @@ impl Drop for Host {
     /// Takes the bars down; in Real mode gives Windows' bar back, then
     /// ends the watchdog.
     fn drop(&mut self) {
+        if self.mode == Mode::Helios { crate::helios::clear_dock_ready(); }
         self.number_keys = None;
         // Apps' icons go back to Windows' bar alone before it returns.
         self.tray = None;
@@ -1434,6 +1536,22 @@ impl Drop for Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn helios_dock_is_opt_in_and_never_uses_saved_takeover_settings() {
+        let mut original = TaskbarCfg::default();
+        original.enabled = true;
+        original.preview = true;
+        assert_eq!(mode_for(&original, false, false), Some(Mode::Preview));
+        assert_eq!(mode_for(&original, true, false), None);
+        assert_eq!(mode_for(&original, true, true), Some(Mode::Helios));
+        let effective = helios_dock_cfg(&original);
+        assert!(original.enabled && original.preview && original.search);
+        assert!(!takes_over(&effective) && !effective.preview && !effective.keeps_room());
+        assert!(!effective.search && !effective.start && !effective.wheel_volume);
+        assert_eq!(effective.edge, crate::config::BarEdge::Bottom);
+        assert_eq!(effective.monitors, crate::config::BarMonitors::Primary);
+    }
 
     /// A preview dock goes from edge to edge in every shape (#108). A crash
     /// ends the test run. Run: cargo test live_the_dock_changes_edges -- --ignored

@@ -603,7 +603,7 @@ impl App {
         } else {
             self.wifi = None;
         }
-        if p.volume {
+        if p.volume && !crate::helios::native_dock() {
             if self.volume_keys.is_none() {
                 self.volume_keys = VolumeKeys::start().inspect_err(|e| log::debug(e)).ok();
             }
@@ -635,7 +635,9 @@ impl App {
             };
             // With Helios, its keys stay its own, whatever the settings (or an older config.toml) say: the key is
             // left unregistered, and the file is left as the user wrote it.
-            let key = if crate::helios::owns(key) {
+            let key = if crate::helios::native_dock() {
+                Default::default()
+            } else if crate::helios::owns(key) {
                 owned.push(key);
                 Default::default()
             } else {
@@ -957,11 +959,12 @@ impl App {
     fn island_area(&self) -> RectI {
         let screen = self.monitor.rect;
         let clear = (BAR_CLEAR_DIP * self.monitor.scale).round() as i32;
-        crate::layout::island_space(screen, crate::monitors::work_area(screen), clear, self.cfg.current.island.reserve)
+        crate::layout::island_space(screen, crate::monitors::work_area(screen), clear, !crate::helios::HELIOS && self.cfg.current.island.reserve)
     }
 
     /// Has Windows keep the strip above the closed island free, or stop (#28).
     fn keep_room(&mut self) {
+        if crate::helios::HELIOS { return; }
         let island = &self.cfg.current.island;
         let want = island.reserve.then(|| crate::layout::reserved_strip(self.monitor.rect, self.monitor.scale, island));
         self.reserved = taskbar::appbar::apply(self.hwnd(), taskbar::geometry::Side::Top, self.reserved, want);
@@ -1743,7 +1746,7 @@ impl App {
     /// Foreground hooks run only when something depends on them.
     fn update_foreground_watch(&self) {
         let i = &self.cfg.current.island;
-        if i.hide_in_fullscreen || i.dodge != Dodge::Off || taskbar::enabled() {
+        if i.hide_in_fullscreen || i.dodge != Dodge::Off || taskbar::enabled() || crate::helios::native_dock() {
             foreground::start(self.hwnd());
         } else {
             foreground::stop();

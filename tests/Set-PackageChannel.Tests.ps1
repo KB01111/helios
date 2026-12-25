@@ -63,6 +63,7 @@ try {
         'HeliosDesktop/helios-guard.exe' = 'native/shell/target/release/helios-guard.exe'
         'HeliosDesktop/pixelperch.exe' = 'native/shell/target/release/pixelperch.exe'
         'HeliosDesktop/PixelPerch-LICENSE.txt' = 'native/vendor/pixelperch/LICENSE'
+        'HeliosDesktop/WinRust-LICENSE.txt' = 'native/shell/helios-gpui-shell/assets/WinRust-LICENSE.txt'
         'Plugins/focus/helios-plugin.toml' = 'plugins/focus/helios-plugin.toml'
         'Plugins/focus/plugin.wasm' = 'plugins/focus/plugin.wasm'
     }

@@ -269,6 +269,7 @@ pub struct Bar {
     laid: RectI,
     /// Where the dock is (physical px); `None` until the first draw.
     dock: Option<RectI>,
+    painted: std::cell::Cell<bool>,
     /// The same while it isn't swollen under the pointer.
     rest: Option<RectI>,
     /// A shrink is animating; the window follows when it ends.
@@ -437,6 +438,7 @@ impl Bar {
             rect: first,
             laid: first,
             dock: None,
+            painted: std::cell::Cell::new(false),
             rest: None,
             shrinking: false,
             clipped: None,
@@ -451,7 +453,7 @@ impl Bar {
             full,
         };
         bar.place(dev)?;
-        drop::accept(hwnd);
+        if !crate::helios::native_dock() { drop::accept(hwnd); }
         Ok(bar)
     }
 
@@ -668,23 +670,25 @@ impl Bar {
     pub fn draw(&mut self, dev: &RenderDevice, text: &TextCache, theme: &Theme, scene: BarScene) {
         let hover = scene.hover;
         self.scene = Some(scene);
-        self.lay_out();
+        let laid = self.lay_out();
         self.repaint(dev, text, theme);
+        if !laid { self.painted.set(false); }
         self.show_hover(hover, theme);
     }
 
     /// The next frame of the effect under the pointer.
     pub fn draw_lens(&mut self, dev: &RenderDevice, text: &TextCache, theme: &Theme) {
-        self.lay_out();
+        let laid = self.lay_out();
         self.repaint(dev, text, theme);
+        if !laid { self.painted.set(false); }
         // The icons moved as they grew: the highlight goes with its own,
         // never staying on the spot it was first put (a fast pointer).
         self.show_hover(self.hovered, theme);
     }
 
     /// Puts the dock and its parts where the scene and the lens want them.
-    fn lay_out(&mut self) {
-        let Some(scene) = &self.scene else { return };
+    fn lay_out(&mut self) -> bool {
+        let Some(scene) = &self.scene else { return false };
         let s = self.monitor.scale;
         let vertical = self.side.is_vertical();
         let span = if vertical { self.area.height() } else { self.area.width() } as f32 / s - 2.0 * self.shoulder();
@@ -712,6 +716,7 @@ impl Bar {
         self.rest = Some(rest);
         let swollen = !self.lens.at_rest() || self.dock.is_some_and(|d| across(d, vertical) != across(rest, vertical));
         let res = if swollen { self.swell_to(dock, parts.len) } else { self.spring_to(dock) };
+        let laid = res.is_ok();
         if let Err(e) = res {
             log::debug(&format!("taskbar resize failed: {e}"));
         }
@@ -721,6 +726,7 @@ impl Bar {
         let (dx, dy) = self.body_start();
         self.parts = parts.moved(at.x / s + dx, at.y / s + dy);
         self.hits = hits_of(&self.parts);
+        laid
     }
 
     /// Puts the dock on `dock` at once, in a window with room for all it
@@ -742,8 +748,10 @@ impl Bar {
     }
 
     /// Paints the last scene again, where everything already is.
+    pub fn has_painted(&self) -> bool { self.painted.get() }
+
     pub fn repaint(&self, dev: &RenderDevice, text: &TextCache, theme: &Theme) {
-        let (Some(scene), Some(dock)) = (&self.scene, self.dock) else { return };
+        let (Some(scene), Some(dock)) = (&self.scene, self.dock) else { self.painted.set(false); return };
         let s = self.monitor.scale;
         let at = offset_in(dock, self.rect);
         let (dx, dy) = self.body_start();
@@ -755,6 +763,7 @@ impl Bar {
         };
         let look = Look { theme, side: self.side, lens: self.lens, hair: 1.0 / s, icons: self.icons, radius: self.radius_dip() };
         let res = draw_on(self.visual.content_surface(), &dev.dwrite, text, theme, s, |p| paint(p, &self.parts, body, scene, &look));
+        self.painted.set(res.is_ok());
         if let Err(e) = res {
             log::debug(&format!("taskbar draw failed: {e}"));
         }
@@ -867,7 +876,7 @@ impl Drop for Bar {
         if self.appbar.take().is_some() {
             super::appbar::remove(self.hwnd);
         }
-        drop::refuse(self.hwnd);
+        if !crate::helios::native_dock() { drop::refuse(self.hwnd); }
         unsafe {
             let _ = DestroyWindow(self.hwnd);
         }

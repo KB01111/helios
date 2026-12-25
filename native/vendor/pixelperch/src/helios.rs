@@ -43,6 +43,55 @@ fn shell_pid() -> Option<u32> {
     *PID.get_or_init(|| if HELIOS { std::env::var("HELIOS_SHELL_PID").ok()?.trim().parse().ok().filter(|p| *p != 0) } else { None })
 }
 
+/// Native dock presentation is deliberately distinct from standalone taskbar
+/// replacement and from the normal Helios island. Require a supervised launch.
+fn dock_opt_in(helios: bool, flag: Option<&str>, shell: Option<u32>, has_dir: bool) -> bool {
+    helios && flag == Some("1") && shell.is_some_and(|p| p != 0) && has_dir
+}
+
+pub fn native_dock() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| dock_opt_in(HELIOS, std::env::var("HELIOS_NATIVE_DOCK").ok().as_deref(), shell_pid(), data_dir().is_some()))
+}
+
+const DOCK_READY: &str = "helios-dock-ready.json";
+
+fn dock_ready_json(pid: u32, hwnd: isize) -> String {
+    serde_json::json!({"version": 1, "pid": pid, "hwnd": hwnd}).to_string()
+}
+
+/// Publish only after the actual compositor has drawn a dock window.
+pub fn publish_dock_ready(hwnd: HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::IsWindow;
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    if !native_dock() || pid != std::process::id() || !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+        return false;
+    }
+    let Some(dir) = data_dir() else { return false };
+    let tmp = dir.join(format!("{DOCK_READY}.{pid}.tmp"));
+    let path = dir.join(DOCK_READY);
+    let ok = std::fs::write(&tmp, dock_ready_json(pid, hwnd.0 as isize))
+        .and_then(|_| std::fs::rename(&tmp, path)).is_ok();
+    if !ok {
+        let _ = std::fs::remove_file(tmp);
+    }
+    ok
+}
+
+/// Only remove our own marker (a newer supervised instance may have replaced it).
+pub fn clear_dock_ready() {
+    if !native_dock() { return; }
+    let Some(dir) = data_dir() else { return };
+    let path = dir.join(DOCK_READY);
+    if std::fs::read_to_string(&path).ok()
+        .and_then(|v| serde_json::from_str::<serde_json::Value>(&v).ok())
+        .is_some_and(|v| v["pid"].as_u64() == Some(u64::from(std::process::id())))
+    {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 /// Whether `hwnd` is one of the Helios desktop's windows.
 pub fn is_shell_window(hwnd: HWND) -> bool {
     let Some(shell) = shell_pid() else { return false };
@@ -135,6 +184,16 @@ pub fn publish(theme: &Theme, cfg: &Config) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_dock_requires_explicit_supervised_opt_in() {
+        assert!(dock_opt_in(true, Some("1"), Some(42), true));
+        assert!(!dock_opt_in(false, Some("1"), Some(42), true));
+        assert!(!dock_opt_in(true, Some("true"), Some(42), true));
+        assert!(!dock_opt_in(true, Some("1"), None, true));
+        assert!(!dock_opt_in(true, Some("1"), Some(42), false));
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&dock_ready_json(42, 123)).unwrap(), serde_json::json!({"version":1,"pid":42,"hwnd":123}));
+    }
 
     #[test]
     fn the_look_says_colours_as_hex_and_the_shapes_by_name() {

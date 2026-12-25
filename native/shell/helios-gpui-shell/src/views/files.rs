@@ -1,11 +1,12 @@
 //! An on-demand folder browser in the space normally occupied by desktop shortcuts.
+mod manager;
 use std::path::PathBuf;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AppContext, ClipboardItem, Context, ElementId, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, Role, ScrollHandle, StatefulInteractiveElement,
-    Styled, Task, Window, div, px,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement, PathPromptOptions, Render, Role, ScrollHandle,
+    StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads};
 
@@ -138,10 +139,19 @@ pub(super) struct Files {
     load: Option<Task<()>>,
     drop_check: Option<Task<()>>,
     menu: Option<MenuState>,
+    manager_config: PathBuf,
+    manager_exe: Option<PathBuf>,
+    manager_busy: bool,
+    manager_notice: Option<String>,
 }
 
 impl Files {
     fn new(store: Entity<Store>, home: gpui::WeakEntity<HomeView>, cx: &mut Context<Self>) -> Self {
+        let manager_config = store.read(cx).data_dir().join(manager::CONFIG_NAME);
+        let (manager_exe, manager_notice) = match manager::load(&manager_config) {
+            Ok(path) => (path, None),
+            Err(error) => (None, Some(format!("WinRust configuration unavailable: {error}"))),
+        };
         let mut files = Self {
             page: super::PageMotion::new(0),
             store,
@@ -155,6 +165,10 @@ impl Files {
             load: None,
             drop_check: None,
             menu: None,
+            manager_config,
+            manager_exe,
+            manager_busy: false,
+            manager_notice,
         };
         files.page.enter(12.);
         files.refresh(cx);
@@ -208,6 +222,97 @@ impl Files {
         self.store.update(cx, |store, _| store.clear_summoner());
         self.message = win32::shell_open(path, None, None, None).err().map(|e| format!("Could not open item: {e}"));
         cx.notify();
+    }
+
+    fn choose_manager(&mut self, cx: &mut Context<Self>) {
+        if self.manager_busy {
+            return;
+        }
+        self.manager_busy = true;
+        let config = self.manager_config.clone();
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose your trusted WinRust rust-explorer.exe (standalone installation)".into()),
+        });
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let chosen = match paths.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                Ok(Ok(None)) => None,
+                _ => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.manager_busy = false;
+                        this.manager_notice = Some("WinRust executable picker failed".into());
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+            let Some(chosen) = chosen else {
+                let _ = this.update(cx, |this, cx| {
+                    this.manager_busy = false;
+                    cx.notify();
+                });
+                return;
+            };
+            // Canonicalization may involve a slow drive; keep it off the UI thread.
+            let validated = cx.background_executor().spawn(async move { manager::validate(&chosen) }).await;
+            // Commit only while the Files panel still exists. No launch occurs on selection.
+            let _ = this.update(cx, |this, cx| {
+                this.manager_busy = false;
+                match validated.and_then(|exe| manager::save(&config, exe)) {
+                    Ok(path) => {
+                        this.manager_exe = Some(path);
+                        this.manager_notice = None;
+                    }
+                    Err(error) => this.manager_notice = Some(format!("Could not select WinRust: {error}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn forget_manager(&mut self, cx: &mut Context<Self>) {
+        if self.manager_busy {
+            return;
+        }
+        match manager::forget(&self.manager_config) {
+            Ok(()) => {
+                self.manager_exe = None;
+                self.manager_notice = None;
+            }
+            Err(error) => self.manager_notice = Some(format!("Could not forget WinRust: {error}")),
+        }
+        cx.notify();
+    }
+
+    fn open_manager(&mut self, cx: &mut Context<Self>) {
+        if self.manager_busy {
+            return;
+        }
+        let (Some(exe), Some(folder)) = (self.manager_exe.clone(), self.folder.clone()) else { return };
+        self.manager_busy = true;
+        self.manager_notice = None;
+        cx.notify();
+        let worker = cx.background_spawn(async move { manager::launch(&exe, &folder) });
+        cx.spawn(async move |this, cx| {
+            let result = worker.await;
+            let _ = this.update(cx, |this, cx| {
+                this.manager_busy = false;
+                match result {
+                    Ok(()) => this.store.update(cx, |store, _| store.clear_summoner()),
+                    Err(error) => {
+                        this.manager_notice =
+                            Some(format!("WinRust unavailable: {error}. Open in File Explorer instead."));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -523,6 +628,45 @@ impl Render for Files {
                     .border_color(gpui::transparent_black())
                     .focus_visible(move |s| s.border_color(ring))
                     .children(rows),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        button("Choose WinRust executable")
+                            .child(if self.manager_exe.is_some() { "Change WinRust…" } else { "Choose WinRust…" })
+                            .when(self.manager_busy, |control| control.opacity(0.5))
+                            .on_click(cx.listener(|this, _, _, cx| this.choose_manager(cx))),
+                    )
+                    .when(self.manager_exe.is_some(), |row| {
+                        row.child(
+                            button("Open current folder in WinRust")
+                                .child("Open in WinRust")
+                                .when(self.manager_busy || self.folder.is_none(), |control| control.opacity(0.5))
+                                .on_click(cx.listener(|this, _, _, cx| this.open_manager(cx))),
+                        )
+                        .child(
+                            button("Forget WinRust executable")
+                                .child("Forget")
+                                .when(self.manager_busy, |control| control.opacity(0.5))
+                                .on_click(cx.listener(|this, _, _, cx| this.forget_manager(cx))),
+                        )
+                    })
+                    .when_some(self.manager_notice.clone(), |row, notice| {
+                        row.child(div().flex_1().min_w_0().text_size(px(t.type_scale.label)).child(notice))
+                    })
+                    .when(self.manager_notice.is_none(), |row| {
+                        row.child(
+                            div().flex_1().min_w_0().truncate().text_size(px(t.type_scale.label)).child(
+                                self.manager_exe.as_ref().map(|path| path.display().to_string()).unwrap_or_else(|| {
+                                    "Optional standalone file manager; Explorer stays available".into()
+                                }),
+                            ),
+                        )
+                    }),
             )
             .child(div().text_size(px(t.type_scale.label)).text_color(body).child(status))
             .children(menu)

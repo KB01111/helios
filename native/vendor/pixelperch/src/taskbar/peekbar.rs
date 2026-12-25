@@ -58,7 +58,9 @@ impl Host {
     /// it did: an app without windows, or with too many, has none.
     pub(super) fn show_peek(&mut self, i: usize, g: usize) -> bool {
         let Some(group) = self.bar_groups(i).get(g).cloned() else { return false };
-        let (key, windows) = (group.key, group.windows);
+        let (key, mut windows) = (group.key, group.windows);
+        windows.retain(|h| winwatch::can_act(*h));
+        if windows.is_empty() { self.close_peek(); return false; }
         let Some(anchor) = self.bars[i].part_on_screen(BarHit::Task(g)) else { return false };
         if self.peek.as_ref().is_some_and(|p| p.key == key && p.bar == i && p.windows == windows) {
             return true;
@@ -127,7 +129,8 @@ impl Host {
     /// Keeps open previews in step with the app's windows.
     pub(super) fn refresh_peek(&mut self) {
         let Some(p) = &self.peek else { return };
-        let now = self.bar_groups(p.bar).into_iter().find(|g| g.key == p.key).map(|g| g.windows).unwrap_or_default();
+        let mut now = self.bar_groups(p.bar).into_iter().find(|g| g.key == p.key).map(|g| g.windows).unwrap_or_default();
+        now.retain(|h| winwatch::can_act(*h));
         if now == p.windows {
             self.draw_peek(p);
         } else if now.is_empty() {

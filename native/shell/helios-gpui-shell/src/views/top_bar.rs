@@ -558,6 +558,8 @@ impl TopBar {
                     (state.windowed, state.telemetry_visible, state.island, state.desktop_alt_tab)
                 };
                 let perch = store.clone();
+                let native_dock = store.clone();
+                let native_requested = store.read(cx).state.native_dock;
                 let switcher = store.clone();
                 let dock_shape = store.clone();
                 let dock_zoom = store.clone();
@@ -589,6 +591,28 @@ impl TopBar {
                     }),
                     MenuItem::new("Home", move |_, cx| home.update(cx, |store, cx| store.reset_view(cx))),
                 ];
+                if pixelperch::native_dock_active(cx) {
+                    // The compact desktop navigation strip can be behind a maximized window;
+                    // retain access from the guard's top bar without another reserved surface.
+                    let all_apps = store.clone();
+                    items.push(MenuItem::new("All apps", move |_, cx| {
+                        all_apps.update(cx, |s, cx| s.summon_overlay(origin, true, cx))
+                    }));
+                    let workspaces = store.read(cx).workspaces.clone();
+                    if !workspaces.is_empty() {
+                        let desktop = store.clone();
+                        items.push(MenuItem::new("Work desktop", move |_, cx| {
+                            desktop.update(cx, |s, cx| s.set_workspace(None, cx))
+                        }));
+                        for workspace in workspaces.iter() {
+                            let select = store.clone();
+                            let id = workspace.id.clone();
+                            items.push(MenuItem::new(format!("Workspace: {}", workspace.name), move |_, cx| {
+                                select.update(cx, |s, cx| s.set_workspace(Some(id.clone()), cx))
+                            }));
+                        }
+                    }
+                }
                 let state = &store.read(cx).state;
                 if state.mode == ShellMode::Work {
                     let shortcuts = store.clone();
@@ -648,6 +672,10 @@ impl TopBar {
                     MenuItem::new(
                         if island { "Hide the dynamic island" } else { "Show the dynamic island" },
                         move |_, cx| perch.update(cx, |store, cx| store.toggle_island(cx)),
+                    ),
+                    MenuItem::new(
+                        if native_requested { "Use Helios GPUI dock" } else { "Use PixelPerch native dock (Preview)" },
+                        move |_, cx| native_dock.update(cx, |store, cx| store.toggle_native_dock(cx)),
                     ),
                     MenuItem::new(
                         if desktop_alt_tab {

@@ -690,6 +690,7 @@ impl Store {
             crate::switcher::suspend(cx);
         }
         self.state.mode = mode;
+        self.sync_native_dock(cx);
         self.save();
         self.send(ShellMessage::Mode { mode });
         cx.emit(StoreEvent::Mode);
@@ -719,8 +720,46 @@ impl Store {
     pub fn toggle_island(&mut self, cx: &mut Context<Self>) {
         self.state.island = !self.state.island;
         self.save();
-        crate::pixelperch::set_enabled(self.state.island, cx);
+        if !self.state.island {
+            crate::pixelperch::set_enabled(false, cx);
+        }
+        self.sync_native_dock(cx);
+        if self.state.island {
+            crate::pixelperch::set_enabled(true, cx);
+        }
         cx.emit(StoreEvent::Telemetry);
+    }
+
+    pub fn toggle_native_dock(&mut self, cx: &mut Context<Self>) {
+        if !self.state.native_dock && crate::pixelperch::separate_copy_running() {
+            self.notice =
+                Some("Close the separately running PixelPerch before using Helios's native dock preview.".into());
+            cx.emit(StoreEvent::Hub);
+            return;
+        }
+        self.state.native_dock = !self.state.native_dock;
+        crate::pixelperch::retry_native_dock(cx);
+        self.save();
+        self.sync_native_dock(cx);
+        if self.state.native_dock && !self.native_dock_allowed() {
+            self.notice = Some("PixelPerch dock preview needs the full-screen Work desktop, top bar above, Islands bottom dock with zero stage margin, island and confirmed taskbar takeover.".into());
+            cx.emit(StoreEvent::Hub);
+        }
+        cx.emit(StoreEvent::Telemetry);
+    }
+
+    fn native_dock_allowed(&self) -> bool {
+        let layout = self.state.stage.layout(&self.stage_display);
+        native_dock_allowed(
+            &self.state,
+            layout,
+            self.editing_widgets,
+            self.takeover.is_some() && self.takeover_phase == crate::takeover::Phase::Active,
+        )
+    }
+
+    fn sync_native_dock(&self, cx: &mut Context<Self>) {
+        crate::pixelperch::set_native_dock(self.native_dock_allowed(), cx);
     }
 
     pub fn toggle_desktop_alt_tab(&mut self, cx: &mut Context<Self>) {
@@ -783,7 +822,7 @@ impl Store {
         cx.emit(StoreEvent::Windowed);
     }
 
-    fn data_dir(&self) -> PathBuf {
+    pub(crate) fn data_dir(&self) -> PathBuf {
         self.state_path.parent().map(Path::to_path_buf).unwrap_or_default()
     }
 
@@ -798,6 +837,7 @@ impl Store {
                 tiler.send(crate::tiler_win32::Request::TaskbarGuard(phase == crate::takeover::Phase::Active));
             }
             self.takeover_phase = phase;
+            self.sync_native_dock(cx);
             cx.emit(StoreEvent::Takeover);
         }
     }
@@ -833,6 +873,7 @@ impl Store {
     /// Releases the running guard (it restores Windows and exits; its exit is expected).
     fn release_takeover(&mut self, cx: &mut Context<Self>) {
         if let Some(takeover) = self.takeover.take() {
+            self.sync_native_dock(cx);
             self.takeover_released.push((takeover.generation, takeover.guard_pid));
             if let Some(tiler) = &self.tiler {
                 tiler.send(crate::tiler_win32::Request::GuardDraining(true));
@@ -846,6 +887,7 @@ impl Store {
     pub fn apply_takeover(&mut self, scale: f32, cx: &mut Context<Self>) {
         use crate::takeover::Phase;
         self.takeover_scale = scale;
+        self.sync_native_dock(cx);
         let wanted = self.state.replace_taskbar && !self.state.windowed;
         let reserve = crate::takeover::reserve(
             &crate::theme::theme(cx).metrics,
@@ -920,6 +962,7 @@ impl Store {
             // An earlier unrecovered guard stays on record beside this one.
             if let Some(takeover) = self.takeover.take() {
                 self.remember_unrecovered(takeover.guard_pid);
+                self.sync_native_dock(cx);
             }
         }
         match reaction {
@@ -2270,6 +2313,7 @@ impl Store {
             }
             self.stage_target = None;
             self.editing_widgets = editing;
+            self.sync_native_dock(cx);
             cx.emit(StoreEvent::Widgets);
         }
     }
@@ -2562,8 +2606,49 @@ pub fn workspace_entries(items: &[SharedItem], apps: &[AppEntry]) -> Vec<AppEntr
         .collect()
 }
 
+fn native_dock_allowed(
+    state: &state::ShellState,
+    layout: crate::stage::Layout,
+    editing: bool,
+    guard_confirmed: bool,
+) -> bool {
+    state.native_dock
+        && state.island
+        && state.replace_taskbar
+        && !state.windowed
+        && state.mode == ShellMode::Work
+        && !editing
+        && guard_confirmed
+        && layout.bar_edge == crate::stage::Edge::Top
+        && layout.dock_edge == crate::stage::Edge::Bottom
+        && layout.dock == crate::stage::Dock::Islands
+        && layout.margin == 0
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn native_dock_is_opt_in_and_requires_compatible_confirmed_desktop() {
+        let mut state = crate::state::ShellState::default();
+        let layout = crate::stage::Layout::default();
+        assert!(!super::native_dock_allowed(&state, layout, false, true));
+        state.native_dock = true;
+        state.replace_taskbar = true;
+        assert!(super::native_dock_allowed(&state, layout, false, true));
+        assert!(!super::native_dock_allowed(&state, layout, false, false));
+        assert!(!super::native_dock_allowed(&state, layout, true, true));
+        assert!(!super::native_dock_allowed(
+            &state,
+            crate::stage::Layout { dock_edge: crate::stage::Edge::Left, ..layout },
+            false,
+            true
+        ));
+        state.windowed = true;
+        assert!(!super::native_dock_allowed(&state, layout, false, true));
+        state.windowed = false;
+        state.island = false;
+        assert!(!super::native_dock_allowed(&state, layout, false, true));
+    }
     #[test]
     fn packaged_icons_do_not_depend_on_app_enumeration() {
         let id = "Example_abc!App";

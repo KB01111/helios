@@ -1,5 +1,7 @@
 # Helios architecture
 
+See [Native integrations: PixelPerch and WinRust](native-integrations.md) for the opt-in dock, selected Windows modules, and their ownership boundaries.
+
 Helios is a productivity-first Windows workspace that also serves as the Windows 11 Xbox mode gaming home. This document records the audit of the existing launcher, the decisions behind the transformation, the platform constraints that remain open, and what is still to do. It describes the code as it is, not as planned.
 
 ## 1. Audit of the starting point (v0.4.0)

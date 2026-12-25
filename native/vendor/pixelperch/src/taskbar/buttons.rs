@@ -370,8 +370,22 @@ impl OpenFlyout {
         }
         let rows = flyout::row_rects(self.rows.len(), flyout::LIST_W);
         let h = flyout::row_hit(&rows, x, y)?;
+        if crate::helios::native_dock() {
+            let i = match h { RowHit::Open(i) | RowHit::Close(i) => i };
+            return Some((RowHit::Open(i), *rows.get(i)?));
+        }
         Some((h, flyout::hit_rect(&rows, h)?))
     }
+}
+
+/// A supervised dock cannot create external processes: closing its Job Object
+/// would also terminate any application that inherited the job. Keep only the
+/// running task buttons; Helios itself owns app launching and pin management.
+fn present_groups(mut groups: Vec<Group>, supervised: bool) -> Vec<Group> {
+    if supervised {
+        groups.retain(|group| !group.windows.is_empty());
+    }
+    groups
 }
 
 impl Host {
@@ -407,12 +421,14 @@ impl Host {
 
     /// The apps dock `i` shows, in order (a button's number is its index).
     pub(super) fn bar_groups(&self, i: usize) -> Vec<Group> {
-        if !self.apart() {
-            return self.tasks.groups().to_vec();
-        }
-        let id = &self.bars[i].monitor.id;
-        // A window not placed yet shows everywhere rather than nowhere.
-        tasks::on_screen(self.tasks.groups(), |w| self.screens.get(&w).is_none_or(|s| s == id))
+        let groups = if !self.apart() {
+            self.tasks.groups().to_vec()
+        } else {
+            let id = &self.bars[i].monitor.id;
+            // A window not placed yet shows everywhere rather than nowhere.
+            tasks::on_screen(self.tasks.groups(), |w| self.screens.get(&w).is_none_or(|s| s == id))
+        };
+        present_groups(groups, self.mode == super::Mode::Helios)
     }
 
     /// The ids (lower case) an app's notifications can carry.
@@ -436,6 +452,7 @@ impl Host {
 
     /// Win and a digit: app `n`, on the main dock.
     pub(super) fn on_number(&mut self, n: usize, new_window: bool) {
+        if self.mode == super::Mode::Helios { return; }
         let Some(i) = self.main_bar() else { return };
         let Some(g) = self.bar_groups(i).get(n).cloned() else { return };
         self.close_peek();
@@ -520,7 +537,11 @@ impl Host {
     /// A left click on app `g` (anchor: its button on screen, for the
     /// windows flyout).
     pub(super) fn click_task(&mut self, i: usize, g: usize, anchor: Option<RectI>) {
-        let Some(group) = self.bar_groups(i).get(g).cloned() else { return };
+        let Some(mut group) = self.bar_groups(i).get(g).cloned() else { return };
+        if self.mode == super::Mode::Helios {
+            group.windows.retain(|h| winwatch::can_act(*h));
+            if group.windows.is_empty() { return; }
+        }
         match click_action(&group, self.tasks.active(), winwatch::is_minimised) {
             TaskClick::Launch => self.launch_group(&group),
             TaskClick::Activate(h) => winwatch::activate(h),
@@ -538,6 +559,7 @@ impl Host {
 
     /// Opens the app (a new window when it's running).
     pub(super) fn launch_group(&self, g: &Group) {
+        if self.mode == super::Mode::Helios { return; }
         let Some(e) = self.launch_entry(g) else { return };
         if !pins::launch(&e)
             && let Some(w) = self.first_window(g)
@@ -551,6 +573,7 @@ impl Host {
     /// Right click on app `g`: Jump List (if any), launch new window, pin or
     /// unpin, and close its windows.
     pub(super) fn task_menu(&mut self, i: usize, g: usize) {
+        if self.mode == super::Mode::Helios { return; }
         let Some(group) = self.bar_groups(i).get(g).cloned() else { return };
         let key = group.key.clone();
         let jl = jumplist::load_for_group(self.first_window(&group), self.pin_entry(&group).as_deref());
@@ -745,6 +768,7 @@ impl Host {
 
     /// Saves one of the dock's settings; the change arrives with the config.
     pub(super) fn save(&self, key: &str, value: &str) {
+        if self.mode == super::Mode::Helios { return; }
         if let Err(e) = save_key("taskbar", key, value) {
             log::debug(&format!("taskbar: {e}"));
         }
@@ -752,6 +776,7 @@ impl Host {
 
     /// Does what a menu line says.
     fn run_menu(&mut self, i: usize, cmd: MenuCmd) {
+        if self.mode == super::Mode::Helios && !matches!(&cmd, MenuCmd::Open(_)) { return; }
         let groups = self.bar_groups(i);
         let find = |key: &str| groups.iter().position(|g| g.key == key);
         match cmd {
@@ -825,6 +850,7 @@ impl Host {
     }
 
     fn toggle_pin(&mut self, g: &Group) {
+        if self.mode == super::Mode::Helios { return; }
         let list = self.cfg.pinned.clone().unwrap_or_default();
         let unpinned = g.pin.and_then(|slot| list.get(slot).cloned());
         let new = match g.pin {
@@ -845,6 +871,7 @@ impl Host {
     /// Saves the pins and shows them at once (the config reload that
     /// follows then changes nothing).
     pub(super) fn set_pinned(&mut self, list: Vec<String>) {
+        if self.mode == super::Mode::Helios { return; }
         if let Err(e) = save_key("taskbar", "pinned", &toml_array(&list)) {
             log::debug(&format!("taskbar: {e}"));
             return;
@@ -855,7 +882,7 @@ impl Host {
     }
 
     fn group_windows(&self, key: &str) -> Vec<isize> {
-        self.tasks.groups().iter().find(|g| g.key == key).map(|g| g.windows.iter().take(MAX_ROWS).copied().collect()).unwrap_or_default()
+        self.tasks.groups().iter().find(|g| g.key == key).map(|g| g.windows.iter().copied().filter(|h| winwatch::can_act(*h)).take(MAX_ROWS).collect()).unwrap_or_default()
     }
 
     /// A click on an app with several windows: opens its list, or closes it
@@ -910,10 +937,13 @@ impl Host {
                     align: Align::Left,
                     ..TextStyle::default()
                 };
-                let text = RectF { x: r.x + ROW_INDENT, w: r.w - ROW_INDENT - flyout::CLOSE_W, ..*r };
+                let close_w = if crate::helios::native_dock() { ROW_INDENT } else { flyout::CLOSE_W };
+                let text = RectF { x: r.x + ROW_INDENT, w: r.w - ROW_INDENT - close_w, ..*r };
                 p.text(if title.is_empty() { tr("Untitled window") } else { title }, text, &st);
-                let close = RectF { x: r.x + r.w - flyout::CLOSE_W, w: flyout::CLOSE_W, ..*r };
-                p.icon(GLYPH_CLOSE, close, CLOSE_SIZE, theme.subtext);
+                if !crate::helios::native_dock() {
+                    let close = RectF { x: r.x + r.w - flyout::CLOSE_W, w: flyout::CLOSE_W, ..*r };
+                    p.icon(GLYPH_CLOSE, close, CLOSE_SIZE, theme.subtext);
+                }
             }
         });
         if let Err(e) = res {
@@ -923,7 +953,11 @@ impl Host {
 
     /// The tip of app button `g`: its window's title, or how many it has.
     pub(super) fn task_tip(&self, i: usize, g: usize) -> String {
-        let Some(group) = self.bar_groups(i).get(g).cloned() else { return String::new() };
+        let Some(mut group) = self.bar_groups(i).get(g).cloned() else { return String::new() };
+        if self.mode == super::Mode::Helios {
+            group.windows.retain(|h| winwatch::can_act(*h));
+            if group.windows.is_empty() { return String::new(); }
+        }
         let name = self.group_name(&group);
         match group.windows.as_slice() {
             [] => name,
@@ -1120,6 +1154,17 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn supervised_dock_keeps_running_groups_but_omits_inactive_launchers() {
+        let pinned = Group { key: "pin".into(), pin: Some(0), windows: Vec::new(), flashing: false };
+        let running = Group { key: "running".into(), pin: Some(1), windows: vec![7], flashing: false };
+        let open = Group { key: "open".into(), pin: None, windows: vec![8], flashing: false };
+        let all = vec![pinned, running, open];
+        assert_eq!(present_groups(all.clone(), false), all);
+        assert_eq!(present_groups(all.clone(), true), all[1..]);
+    }
+
 
     #[test]
     fn our_own_windows_take_the_icon_from_our_program() {

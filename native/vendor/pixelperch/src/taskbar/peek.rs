@@ -268,7 +268,7 @@ impl Peek {
             for ((c, (title, front)), thumb) in self.cards.iter().zip(titles).zip(&self.thumbs) {
                 let st = TextStyle { size: TITLE, weight: if *front { 600 } else { 400 }, color: theme.text, align: Align::Left, ellipsis: true, ..TextStyle::default() };
                 p.text(if title.is_empty() { tr("Untitled window") } else { title }, c.title, &st);
-                p.icon(CLOSE_GLYPH, c.close, 10.0, theme.subtext);
+                if !crate::helios::native_dock() { p.icon(CLOSE_GLYPH, c.close, 10.0, theme.subtext); }
                 if thumb.is_none() {
                     p.icon(APP_GLYPH, c.picture, 32.0, theme.subtext);
                 }
@@ -287,7 +287,11 @@ impl Peek {
 
     /// What is under a client point (physical px).
     pub fn hit(&self, x: i32, y: i32) -> Option<PeekHit> {
-        hit(&self.cards, x as f32 / self.scale, y as f32 / self.scale)
+        let found = hit(&self.cards, x as f32 / self.scale, y as f32 / self.scale);
+        if crate::helios::native_dock() {
+            return found.map(|h| match h { PeekHit::Close(i) => PeekHit::Open(i), h => h });
+        }
+        found
     }
 
     /// Lights up the card, or its close button, under the pointer.

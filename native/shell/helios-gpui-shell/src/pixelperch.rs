@@ -21,7 +21,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use futures::channel::mpsc::UnboundedSender;
@@ -302,6 +302,9 @@ pub struct PerchGlobal {
     reserved: String,
     events: UnboundedSender<Event>,
     host: Option<Host>,
+    enabled: bool,
+    native_requested: bool,
+    native_failed: bool,
     /// Islands switched off that may still be ending: each start waits for all of them, since one still holds
     /// PixelPerch's single-instance name. Kept until its supervisor and its process are gone.
     ending: Vec<Ending>,
@@ -335,6 +338,9 @@ impl PerchGlobal {
             reserved,
             events,
             host: None,
+            enabled: false,
+            native_requested: false,
+            native_failed: false,
             ending: Vec::new(),
             run: 0,
         }
@@ -412,10 +418,63 @@ pub enum Event {
 /// Starts or stops the island. Stopping ends its process (through the job object).
 pub fn set_enabled(on: bool, cx: &mut App) {
     let global = cx.global_mut::<PerchGlobal>();
-    let (dir, reserved, events) = (global.data_dir.clone(), global.reserved.clone(), global.events.clone());
-    if global.toggle(on, |run, after| Host::start(&dir, &reserved, run, events, after)) {
+    global.enabled = on;
+    let (dir, reserved, events, native) =
+        (global.data_dir.clone(), global.reserved.clone(), global.events.clone(), global.native_requested);
+    let changed = global.toggle(on, |run, after| Host::start(&dir, &reserved, run, events, after, native));
+    if native && matches!(global.phase, Phase::Fallback(_)) {
+        global.native_failed = true;
+    }
+    if changed {
         crate::views::recompose_theme(cx);
     }
+}
+
+/// Only the Store requests this mode; it has to confirm its own guard first.
+pub fn set_native_dock(wanted: bool, cx: &mut App) {
+    if !cx.has_global::<PerchGlobal>() {
+        return;
+    }
+    let global = cx.global::<PerchGlobal>();
+    let wanted = wanted && !global.native_failed;
+    // Do not put a second native taskbar surface beside a separately installed PixelPerch.
+    // Check once at the opt-in boundary; never stop or reconfigure somebody else's process.
+    if wanted && !global.native_requested && separate_copy_running() {
+        cx.global_mut::<PerchGlobal>().native_failed = true;
+        return;
+    }
+    if global.native_requested == wanted {
+        return;
+    }
+    let enabled = {
+        let global = cx.global_mut::<PerchGlobal>();
+        global.native_requested = wanted;
+        global.toggle(false, |_, _| unreachable!());
+        global.enabled
+    };
+    // Keep the last bar geometry through a backend handover. Resetting it between Ready events
+    // would release the guard, which would stop the native dock, triggering another guard cycle.
+    set_enabled(enabled, cx);
+}
+
+pub fn retry_native_dock(cx: &mut App) {
+    if cx.has_global::<PerchGlobal>() {
+        cx.global_mut::<PerchGlobal>().native_failed = false;
+    }
+}
+
+/// The fallback dock is removed only for the current supervised, live native window.
+/// A hidden native window (e.g. intentional fullscreen suppression) is not a failure.
+pub fn native_dock_active(cx: &App) -> bool {
+    cx.try_global::<PerchGlobal>().is_some_and(|global| {
+        global.native_requested
+            && global.presented
+            && global.phase == Phase::Ready
+            && global.host.as_ref().is_some_and(|host| {
+                host.native_dock
+                    && native_window_valid(host.pid.load(Ordering::Acquire), host.dock_hwnd.load(Ordering::Acquire))
+            })
+    })
 }
 
 /// The shell is quitting: the island quits too, as its own Quit does (it takes its tray icon away and keeps its
@@ -430,21 +489,42 @@ pub fn shutdown(cx: &mut App) {
     }
     let Some(host) = global.host.take() else { return };
     host.stop.store(true, Ordering::SeqCst);
-    Host::end(&*host.platform, &host.job, host.pid.swap(0, Ordering::SeqCst), EXIT_WAIT);
+    if host.native_dock {
+        host.job.terminate();
+    } else {
+        Host::end(&*host.platform, &host.job, host.pid.swap(0, Ordering::SeqCst), EXIT_WAIT);
+    }
 }
 
 /// Applies what the supervisor or the look file's watcher reported; the theme follows. When the island was given
 /// up, says so for the shell's notice line.
 pub fn apply(event: Event, cx: &mut App) -> Option<&'static str> {
     let global = cx.global_mut::<PerchGlobal>();
+    let mut restart_ordinary = false;
     let (changed, notice) = match event {
         Event::Island { run, report } => {
             let before = global.phase;
+            if run == global.run
+                && global.native_requested
+                && matches!(report, Report::Down | Report::Quit | Report::GaveUp(_))
+            {
+                global.native_failed = true;
+                restart_ordinary = true;
+            }
             let (changed, gave_up) = global.note(run, report);
             if run == global.run && before != global.phase {
                 eprintln!("helios-gpui-shell: PixelPerch island: {:?}.", global.phase);
             }
-            (changed, gave_up.map(Reason::notice))
+            (
+                changed,
+                if restart_ordinary {
+                    Some(
+                        "PixelPerch native dock unavailable; the Helios dock is restored. Toggle Preview off and on to retry.",
+                    )
+                } else {
+                    gave_up.map(Reason::notice)
+                },
+            )
         }
         Event::Look => {
             // A broken or half-written file keeps the last good look.
@@ -458,7 +538,12 @@ pub fn apply(event: Event, cx: &mut App) -> Option<&'static str> {
             (changed, None)
         }
     };
-    if changed {
+    if restart_ordinary {
+        // The native child has failed; restore the ordinary island once, with the
+        // session latch preventing a guard/theme change from re-enabling native mode.
+        set_native_dock(false, cx);
+    }
+    if changed || restart_ordinary {
         crate::views::recompose_theme(cx);
     }
     notice
@@ -590,6 +675,9 @@ trait Platform: Send + Sync {
     fn ready(&self, pid: u32, dir: &Path, since: SystemTime) -> bool;
     /// Its window still exists.
     fn window_up(&self, pid: u32) -> bool;
+    fn dock_ready(&self, _pid: u32, _dir: &Path, _since: SystemTime) -> Option<isize> {
+        None
+    }
 }
 
 struct Live;
@@ -610,6 +698,46 @@ impl Platform for Live {
 
     fn window_up(&self, pid: u32) -> bool {
         overlay_of(pid).is_some()
+    }
+
+    fn dock_ready(&self, pid: u32, dir: &Path, since: SystemTime) -> Option<isize> {
+        let path = dir.join("helios-dock-ready.json");
+        let written = std::fs::metadata(&path).ok()?.modified().ok()?;
+        if !look_is_new(Some(written), since) {
+            return None;
+        }
+        let hwnd = ready_dock_marker(&std::fs::read_to_string(path).ok()?, pid)?;
+        native_window_valid(pid, hwnd).then_some(hwnd)
+    }
+}
+
+#[derive(Deserialize)]
+struct DockReady {
+    version: u32,
+    pid: u32,
+    hwnd: isize,
+}
+
+fn ready_dock_marker(text: &str, pid: u32) -> Option<isize> {
+    let marker: DockReady = serde_json::from_str(text).ok()?;
+    (marker.version == 1 && pid != 0 && marker.pid == pid && marker.hwnd != 0).then_some(marker.hwnd)
+}
+
+fn native_window_valid(pid: u32, window: isize) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindowThreadProcessId};
+    if pid == 0 || window == 0 {
+        return false;
+    }
+    let hwnd = HWND(window as _);
+    let mut owner = 0;
+    let mut name = [0u16; 64];
+    // SAFETY: HWND is a borrowed identifier; these queries fail for a destroyed window.
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut owner)) != 0 && owner == pid && {
+            let len = GetClassNameW(hwnd, &mut name);
+            len > 0 && String::from_utf16_lossy(&name[..len as usize]) == "PixelPerchBar"
+        }
     }
 }
 
@@ -652,6 +780,7 @@ struct Launch {
     dir: PathBuf,
     /// `HELIOS_RESERVED_KEYS`.
     reserved: String,
+    native_dock: bool,
 }
 
 /// How one process ran.
@@ -724,6 +853,7 @@ struct Supervisor {
     stop: Arc<AtomicBool>,
     /// The running process, 0 between runs.
     pid: Arc<AtomicU32>,
+    dock_hwnd: Arc<AtomicIsize>,
     run: u64,
     events: UnboundedSender<Event>,
     /// The islands switched off before this one, which may still be ending.
@@ -756,6 +886,10 @@ impl Supervisor {
                 Run::Stopped => return,
                 Run::Failed(reason) => return self.report(Report::GaveUp(reason)),
             };
+            if self.launch.native_dock {
+                // The GPUI dock is the safe fallback. Do not repeatedly flash a failing native dock.
+                return self.report(Report::GaveUp(Reason::NotReady));
+            }
             match tally.after(&outcome) {
                 Next::Quit => return self.report(Report::Quit),
                 Next::GiveUp(reason) => {
@@ -814,6 +948,9 @@ impl Supervisor {
             eprintln!("helios-gpui-shell: no job object for PixelPerch; the bar keeps its clock.");
             return Run::Failed(Reason::NotTied);
         }
+        if self.stopping() {
+            return Run::Stopped;
+        }
         // Created inside the job, or not at all: a process outside it could outlive a shell crash.
         let child = match self.platform.start(&self.launch, &self.job) {
             Ok(child) => child,
@@ -839,6 +976,7 @@ impl Supervisor {
         let (mut ready, mut was_ready, mut stuck) = (false, false, false);
         let mut deadline = started + self.timing.ready_within;
         let mut next_check = started;
+        let health_every = if self.launch.native_dock { Duration::from_millis(200) } else { self.timing.health_every };
         let status = loop {
             // Not ready: look every step, until the deadline. Ready: sleep until the next check of its window.
             let wait = if ready && !self.stopping() {
@@ -854,22 +992,43 @@ impl Supervisor {
             }
             let now = Instant::now();
             if !ready {
-                if self.platform.ready(id, &self.launch.dir, since) {
+                let native_ready = if self.launch.native_dock {
+                    self.platform.dock_ready(id, &self.launch.dir, since)
+                } else {
+                    Some(0)
+                };
+                if self.platform.ready(id, &self.launch.dir, since)
+                    && let Some(hwnd) = native_ready
+                {
+                    self.dock_hwnd.store(hwnd, Ordering::Release);
                     (ready, was_ready) = (true, true);
-                    next_check = now + self.timing.health_every;
+                    next_check = now + health_every;
                     ACTION_PID.store(id, Ordering::Release);
                     self.report(Report::Ready);
                 } else if now >= deadline {
                     // Stuck, or its island went away and did not come back: ask it to quit, then end it.
                     stuck = true;
-                    Host::end(&*self.platform, &self.job, id, STUCK_QUIT_WAIT);
+                    if self.launch.native_dock {
+                        self.job.terminate();
+                    } else {
+                        Host::end(&*self.platform, &self.job, id, STUCK_QUIT_WAIT);
+                    }
                     break child.wait(Duration::MAX);
                 }
             } else if now >= next_check {
-                if self.platform.window_up(id) {
-                    next_check = now + self.timing.health_every;
+                let native_up = !self.launch.native_dock
+                    || self.platform.dock_ready(id, &self.launch.dir, since)
+                        == Some(self.dock_hwnd.load(Ordering::Acquire));
+                if self.platform.window_up(id) && native_up {
+                    next_check = now + health_every;
                 } else {
                     // Gone while the process lives: the clock is back and it has the start's time to return.
+                    self.dock_hwnd.store(0, Ordering::Release);
+                    if self.launch.native_dock {
+                        // Never let an unconfirmed native dock linger while GPUI is coming back.
+                        self.job.terminate();
+                        break child.wait(Duration::MAX);
+                    }
                     ready = false;
                     let _ = ACTION_PID.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire);
                     deadline = now + self.timing.ready_within;
@@ -879,6 +1038,7 @@ impl Supervisor {
         };
         let _ = ACTION_PID.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire);
         self.pid.store(0, Ordering::SeqCst);
+        self.dock_hwnd.store(0, Ordering::Release);
         self.report(Report::Down);
         if self.stopping() {
             return Run::Stopped;
@@ -1019,6 +1179,7 @@ fn spawn_with_job_handle(launch: &Launch, job: windows::Win32::Foundation::HANDL
         ("PIXELPERCH_DATA_DIR", launch.dir.as_os_str()),
         ("HELIOS_SHELL_PID", shell.as_ref()),
         ("HELIOS_RESERVED_KEYS", launch.reserved.as_ref()),
+        ("HELIOS_NATIVE_DOCK", if launch.native_dock { "1".as_ref() } else { "0".as_ref() }),
     ]);
     let mut line = command_line(launch);
     let jobs = [job];
@@ -1088,6 +1249,8 @@ struct Host {
     job: Arc<Job>,
     /// The running process, 0 between runs.
     pid: Arc<AtomicU32>,
+    dock_hwnd: Arc<AtomicIsize>,
+    native_dock: bool,
     /// Set when the supervisor's thread is done.
     done: Arc<AtomicBool>,
     platform: Arc<dyn Platform>,
@@ -1101,12 +1264,13 @@ impl Host {
         run: u64,
         events: UnboundedSender<Event>,
         after: Vec<Ending>,
+        native_dock: bool,
     ) -> Result<Self, Reason> {
         let exe = exe_path().ok_or(Reason::Missing)?;
         let dir = data_dir.join(FOLDER);
         std::fs::create_dir_all(&dir).map_err(|_| Reason::Missing)?;
         seed_config(&dir);
-        let launch = Launch { exe, args: Vec::new(), dir, reserved: reserved.to_string() };
+        let launch = Launch { exe, args: Vec::new(), dir, reserved: reserved.to_string(), native_dock };
         Self::spawn(launch, Arc::new(Live), Timing::LIVE, run, events, after).ok_or(Reason::Missing)
     }
 
@@ -1125,6 +1289,7 @@ impl Host {
             job: Arc::new(Job::new()?),
             stop: Arc::new(AtomicBool::new(false)),
             pid: Arc::new(AtomicU32::new(0)),
+            dock_hwnd: Arc::new(AtomicIsize::new(0)),
             run,
             events,
             after,
@@ -1133,6 +1298,8 @@ impl Host {
             stop: supervisor.stop.clone(),
             job: supervisor.job.clone(),
             pid: supervisor.pid.clone(),
+            dock_hwnd: supervisor.dock_hwnd.clone(),
+            native_dock: supervisor.launch.native_dock,
             done: Arc::new(AtomicBool::new(false)),
             platform: supervisor.platform.clone(),
             quit_wait: timing.quit_wait,
@@ -1174,7 +1341,8 @@ impl Drop for Host {
         // Set before the process ends, so the supervisor sees a stop and not a crash.
         self.stop.store(true, Ordering::SeqCst);
         let pid = self.pid.swap(0, Ordering::SeqCst);
-        if pid == 0 {
+        if pid == 0 || self.native_dock {
+            self.dock_hwnd.store(0, Ordering::Release);
             self.job.terminate();
             return;
         }
@@ -1437,6 +1605,16 @@ mod tests {
     }
 
     #[test]
+    fn native_marker_must_name_current_child_and_nonzero_window() {
+        assert_eq!(ready_dock_marker(r#"{"version":1,"pid":42,"hwnd":77}"#, 42), Some(77));
+        assert_eq!(ready_dock_marker(r#"{"version":1,"pid":41,"hwnd":77}"#, 42), None);
+        assert_eq!(ready_dock_marker(r#"{"version":2,"pid":42,"hwnd":77}"#, 42), None);
+        assert_eq!(ready_dock_marker(r#"{"version":1,"pid":42,"hwnd":0}"#, 42), None);
+        assert_eq!(ready_dock_marker(r#"{"version":1,"pid":0,"hwnd":77}"#, 0), None);
+        assert_eq!(ready_dock_marker("partial", 42), None);
+    }
+
+    #[test]
     fn an_earlier_runs_report_is_ignored() {
         let mut global = global(2);
         global.phase = Phase::Starting;
@@ -1587,6 +1765,7 @@ mod tests {
             args,
             dir: PathBuf::new(),
             reserved: String::new(),
+            native_dock: false,
         };
         let line = String::from_utf16(&command_line(&launch)).unwrap();
         assert_eq!(
@@ -1630,6 +1809,7 @@ mod tests {
         refused: bool,
         ready: AtomicBool,
         window: AtomicBool,
+        native_hwnd: AtomicIsize,
         /// Asked to quit, it says yes and then takes its time.
         slow_quit: bool,
         /// Starts, including refused ones.
@@ -1700,16 +1880,21 @@ mod tests {
         fn window_up(&self, _: u32) -> bool {
             self.window.load(Ordering::SeqCst)
         }
+
+        fn dock_ready(&self, _: u32, _: &Path, _: SystemTime) -> Option<isize> {
+            let hwnd = self.native_hwnd.load(Ordering::Acquire);
+            (hwnd != 0).then_some(hwnd)
+        }
     }
 
     fn sleeper() -> Launch {
         let args = ["-n", "60", "127.0.0.1"].map(String::from).to_vec();
-        Launch { exe: "ping.exe".into(), args, dir: std::env::temp_dir(), reserved: String::new() }
+        Launch { exe: "ping.exe".into(), args, dir: std::env::temp_dir(), reserved: String::new(), native_dock: false }
     }
 
     fn crasher() -> Launch {
         let args = ["/d", "/c", "exit", "1"].map(String::from).to_vec();
-        Launch { exe: "cmd.exe".into(), args, dir: std::env::temp_dir(), reserved: String::new() }
+        Launch { exe: "cmd.exe".into(), args, dir: std::env::temp_dir(), reserved: String::new(), native_dock: false }
     }
 
     /// Whether process `pid` has ended (or never was).
@@ -1815,6 +2000,43 @@ mod tests {
     }
 
     #[test]
+    fn native_dock_does_not_replace_gpui_when_only_the_island_is_ready() {
+        let fake = Fake::new(true, true);
+        let (events, mut reports) = bridge();
+        let launch = Launch { native_dock: true, ..sleeper() };
+        let host = Host::spawn(launch, fake.clone(), FAST, 7, events, Vec::new()).unwrap();
+        assert!(until(|| reports.seen(Report::GaveUp(Reason::NotReady))));
+        assert!(!reports.seen(Report::Ready));
+        assert_eq!(host.dock_hwnd.load(Ordering::Acquire), 0);
+        assert_eq!(fake.tries.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn native_dock_is_revoked_when_its_ready_window_is_gone() {
+        let fake = Fake::new(true, true);
+        fake.native_hwnd.store(77, Ordering::Release);
+        let (events, mut reports) = bridge();
+        let launch = Launch { native_dock: true, ..sleeper() };
+        let host = Host::spawn(
+            launch,
+            fake.clone(),
+            Timing { ready_within: Timing::LIVE.ready_within, ..FAST },
+            7,
+            events,
+            Vec::new(),
+        )
+        .unwrap();
+        assert!(until(|| reports.seen(Report::Ready)));
+        assert_eq!(host.dock_hwnd.load(Ordering::Acquire), 77);
+        fake.native_hwnd.store(0, Ordering::Release);
+        assert!(until(|| reports.seen(Report::Down)));
+        assert!(until(|| reports.seen(Report::GaveUp(Reason::NotReady))));
+        assert_eq!(host.dock_hwnd.load(Ordering::Acquire), 0);
+        assert_eq!(fake.tries.load(Ordering::Acquire), 1);
+        assert!(until(|| fake.pids().iter().all(|pid| gone(*pid))));
+    }
+
+    #[test]
     fn a_crash_while_it_starts_is_tried_three_times_then_left_to_the_clock() {
         let fake = Fake::new(true, false);
         let (events, mut reports) = bridge();
@@ -1835,7 +2057,13 @@ mod tests {
         let (events, mut reports) = bridge();
         // A launch no other test uses, so its processes can be counted.
         let args = ["/T", "60", "/D", "Y"].map(String::from).to_vec();
-        let launch = Launch { exe: "choice.exe".into(), args, dir: std::env::temp_dir(), reserved: String::new() };
+        let launch = Launch {
+            exe: "choice.exe".into(),
+            args,
+            dir: std::env::temp_dir(),
+            reserved: String::new(),
+            native_dock: false,
+        };
         let host = Host::spawn(launch, fake.clone(), FAST, 7, events, Vec::new()).unwrap();
         assert!(until(|| reports.seen(Report::GaveUp(Reason::NotTied))));
         // Refused at creation: no process ever existed, it was not retried, and it was never Ready.

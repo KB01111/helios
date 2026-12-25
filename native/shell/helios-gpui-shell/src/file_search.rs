@@ -3,7 +3,7 @@
 //! - **Paths:** typing `C:\src\`, `~\Documents\re` or `%USERPROFILE%\Downloads` lists that one folder's entries
 //!   matching what follows the last separator (at most 200 read, never a crawl), as the hub's palette does.
 //! - **Windows Search:** any other query of three characters or more asks the Windows Search index for files under the
-//!   user's profile whose name or content matches (`Windows.Storage.Search`, indexer only, so it never walks the disk;
+//!   user's profile whose name matches (`Windows.Storage.Search`, indexer only, so it never walks the disk;
 //!   with the indexer off it finds nothing).
 
 use std::path::{Path, PathBuf};
@@ -165,6 +165,30 @@ pub fn searchable(query: &str) -> bool {
         && !(crate::calc::looks_like_math(query) && crate::calc::evaluate(query).is_some())
 }
 
+// WinRust's common/src/search/mod.rs prioritizes good filename matches before returning a fixed-size list
+// (HuhDept/WinRust add12935, MIT OR Apache-2.0). Use Helios's existing pure scorer on the user's own Windows
+// Search results; never contact WinRust's privileged MFT service or walk another profile.
+#[cfg(any(windows, test))]
+fn index_candidate_limit(limit: u32) -> u32 {
+    limit.saturating_mul(4).min(64)
+}
+
+#[cfg(any(windows, test))]
+fn rank_index_results(mut found: Vec<Found>, query: &str, limit: u32) -> Vec<Found> {
+    let mut seen = std::collections::HashSet::new();
+    found.retain(|file| seen.insert(file.path.clone()));
+    // Stable sort preserves Windows Search's newest-first order for equally relevant filenames.
+    found.sort_by_cached_key(|file| {
+        let name = file.name();
+        let stem = file.path.file_stem().map(|name| name.to_string_lossy());
+        let score =
+            crate::palette::score(query, &name).max(stem.as_deref().and_then(|s| crate::palette::score(query, s)));
+        std::cmp::Reverse(score)
+    });
+    found.truncate(limit.min(64) as usize);
+    found
+}
+
 #[cfg(windows)]
 pub use imp::*;
 
@@ -178,8 +202,11 @@ mod imp {
 
     use super::Found;
 
-    /// The files under `root` that Windows Search matches for `query` (name or content), at most `limit`.
+    /// The files under `root` that Windows Search matches by name, at most `limit` (bounded to 64).
     pub fn indexed(root: &Path, query: &str, limit: u32) -> Vec<Found> {
+        if limit == 0 {
+            return Vec::new();
+        }
         let read = || -> windows::core::Result<Vec<Found>> {
             let folder = StorageFolder::GetFolderFromPathAsync(&HSTRING::from(root.as_os_str()))?.join()?;
             let options = QueryOptions::new()?;
@@ -190,12 +217,16 @@ mod imp {
             options
                 .SortOrder()?
                 .Append(&SortEntry { PropertyName: HSTRING::from("System.DateModified"), AscendingOrder: false })?;
-            let results = folder.CreateFileQueryWithOptions(&options)?.GetFilesAsync(0, limit)?.join()?;
-            Ok(results
+            let results = folder
+                .CreateFileQueryWithOptions(&options)?
+                .GetFilesAsync(0, super::index_candidate_limit(limit))?
+                .join()?;
+            let found = results
                 .into_iter()
                 .filter_map(|file| file.Path().ok())
                 .map(|path| Found { path: PathBuf::from(path.to_string()), folder: false })
-                .collect())
+                .collect();
+            Ok(super::rank_index_results(found, query, limit))
         };
         read().unwrap_or_else(|error| {
             // Indexer off, no access or a broken index: the search shows nothing, and the log says why.
@@ -282,6 +313,32 @@ mod tests {
                 assert!(items.is_empty() && truncated);
             }
         }
+    }
+
+    #[test]
+    fn index_candidate_limit_is_bounded_even_for_large_requests() {
+        assert_eq!(index_candidate_limit(0), 0);
+        assert_eq!(index_candidate_limit(8), 32);
+        assert_eq!(index_candidate_limit(u32::MAX), 64);
+    }
+
+    #[test]
+    fn index_ranking_keeps_exact_name_matches_beyond_newest_results() {
+        let mut candidates: Vec<Found> =
+            (0..12).map(|n| Found { path: PathBuf::from(format!("budget-draft-{n}.txt")), folder: false }).collect();
+        let exact = Found { path: PathBuf::from("Budget.txt"), folder: false };
+        candidates.push(exact.clone());
+        let ranked = rank_index_results(candidates, "budget", 8);
+        assert_eq!(ranked.len(), 8);
+        assert_eq!(ranked[0], exact);
+    }
+
+    #[test]
+    fn index_ranking_preserves_recency_for_ties_and_removes_duplicate_paths() {
+        let first = Found { path: PathBuf::from("a").join("budget.txt"), folder: false };
+        let second = Found { path: PathBuf::from("b").join("budget.txt"), folder: false };
+        let ranked = rank_index_results(vec![second.clone(), first.clone(), second.clone()], "BUDGET", 3);
+        assert_eq!(ranked, [second, first]);
     }
 
     #[test]
