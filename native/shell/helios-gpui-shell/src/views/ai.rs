@@ -297,7 +297,11 @@ impl AiDrawer {
                         .border_color(hsla(t.color.hairline))
                         .text_size(px(t.type_scale.label))
                         .text_color(hsla(t.color.text_secondary))
-                        .child(format!("Queued ({pending_count}) · Ready to ask once enabled: \"{prompt}\"")),
+                        .child(if state.reconciling_start {
+                            format!("Queued ({pending_count}) · Waiting to verify the previous run: \"{prompt}\"")
+                        } else {
+                            format!("Queued ({pending_count}) · Ready to ask once enabled: \"{prompt}\"")
+                        }),
                 )
             })
             .when_some(error, |body, msg| {
@@ -342,19 +346,20 @@ impl AiDrawer {
                             .child(icon(glyph::BOLT, 14., hsla(t.color.accent_bright)))
                             .child(if busy { "Enabling…" } else { "Enable Helios AI Plugin" }),
                     )
-                    .when(offline, |row| {
+                    .when(offline || state.reconciling_start, |row| {
                         row.child(
                             chip(t)
                                 .id("ai-retry-btn")
                                 .role(Role::Button)
-                                .aria_label("Retry connection")
+                                .aria_label("Retry AI status")
                                 .h(px(32.))
-                                .cursor_pointer()
-                                .hover(chip_hover(t))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.ai.update(cx, |ai, cx| ai.refresh_status(cx));
-                                }))
-                                .child("Retry"),
+                                .when(!state.refreshing_status, |btn| {
+                                    btn.cursor_pointer().hover(chip_hover(t)).on_click(cx.listener(|this, _, _, cx| {
+                                        this.ai.update(cx, |ai, cx| ai.refresh_status(cx));
+                                    }))
+                                })
+                                .when(state.refreshing_status, |btn| btn.opacity(0.5).aria_description("Unavailable"))
+                                .child(if state.refreshing_status { "Checking…" } else { "Retry" }),
                         )
                     })
                     .child(
@@ -1042,6 +1047,20 @@ impl AiDrawer {
                             }))
                             .child("Stop (Esc)")
                             .into_any_element()
+                    } else if state.reconciling_start && !state.refreshing_status {
+                        chip(t)
+                            .id("ai-reconcile-retry-btn")
+                            .role(Role::Button)
+                            .aria_label("Retry AI status")
+                            .h(px(26.))
+                            .px(px(12.))
+                            .cursor_pointer()
+                            .hover(chip_hover(t))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.ai.update(cx, |ai, cx| ai.refresh_status(cx));
+                            }))
+                            .child("Retry status")
+                            .into_any_element()
                     } else {
                         active_pill(t)
                             .id("ai-send-btn")
@@ -1058,7 +1077,13 @@ impl AiDrawer {
                                 btn.cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.submit_prompt(cx)))
                             })
                             .when(!state.can_start_run, |btn| btn.opacity(0.5).aria_description("Unavailable"))
-                            .child(if state.can_start_run { "Send" } else { "Starting…" })
+                            .child(if state.can_start_run {
+                                "Send"
+                            } else if state.reconciling_start {
+                                "Checking status…"
+                            } else {
+                                "Starting…"
+                            })
                             .into_any_element()
                     }),
             )
@@ -1272,6 +1297,8 @@ struct AiViewSnapshot {
     mode: AiMode,
     active_run_id: Option<String>,
     can_start_run: bool,
+    reconciling_start: bool,
+    refreshing_status: bool,
     messages: Vec<UiMessage>,
     steps: Vec<UiStep>,
     pending_approval: Option<PendingApproval>,
@@ -1303,6 +1330,8 @@ impl SnapshotExt for AiState {
             mode: self.mode,
             active_run_id: self.active_run_id.clone(),
             can_start_run: self.can_start_run(),
+            reconciling_start: self.reconciling_start(),
+            refreshing_status: self.refreshing_status(),
             messages: self.messages.clone(),
             steps: self.steps.clone(),
             pending_approval: self.pending_approval.clone(),

@@ -101,6 +101,47 @@ struct EventSubscriber {
     _task: Task<()>,
 }
 
+/// A failed StartRun reply can mean the server accepted the prompt. Keep all starts gated until a
+/// fresh, authoritative status snapshot settles the uncertainty, not a pre-failure response.
+#[derive(Default)]
+struct StatusRefresh {
+    generation: u64,
+    in_flight: Option<u64>,
+    reconciling_start: bool,
+}
+
+impl StatusRefresh {
+    fn begin(&mut self) -> Option<u64> {
+        if self.in_flight.is_some() {
+            return None;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        self.in_flight = Some(self.generation);
+        self.in_flight
+    }
+
+    fn require_reconciliation(&mut self) {
+        self.in_flight = None;
+        self.reconciling_start = true;
+    }
+
+    fn finish(&mut self, generation: u64, status: Option<&AiStatus>) -> bool {
+        if self.in_flight != Some(generation) {
+            return false;
+        }
+        self.in_flight = None;
+        // A running worker's real status includes the provider/model. Core can synthesize
+        // a running status with no active run and no provider when the worker query failed;
+        // that is not evidence that the worker is idle.
+        if status.is_some_and(|s| {
+            !s.enabled || s.safe_mode || !s.running || (s.provider_model.is_some() && s.error.is_none())
+        }) {
+            self.reconciling_start = false;
+        }
+        true
+    }
+}
+
 /// Standalone UI state for the Helios AI drawer and top-bar status pill.
 pub struct AiState {
     pub open: bool,
@@ -109,6 +150,7 @@ pub struct AiState {
     pub mode: AiMode,
     pub active_run_id: Option<String>,
     starting: bool,
+    status_refresh: StatusRefresh,
     pub session_id: Option<String>,
     pub messages: Vec<UiMessage>,
     pub steps: Vec<UiStep>,
@@ -139,6 +181,7 @@ impl AiState {
             mode: AiMode::Auto,
             active_run_id: None,
             starting: false,
+            status_refresh: StatusRefresh::default(),
             session_id: None,
             messages: Vec::new(),
             steps: Vec::new(),
@@ -396,7 +439,7 @@ impl AiState {
             cx.notify();
             return;
         }
-        if self.is_enabled() {
+        if self.is_enabled() || self.reconciling_start() {
             self.start_pending_prompt(cx);
         } else {
             self.refresh_status(cx);
@@ -433,32 +476,47 @@ impl AiState {
 
     /// Queries `helios-core` for current `helios.ai` status on a background task.
     pub fn refresh_status(&mut self, cx: &mut Context<Self>) {
+        let Some(generation) = self.status_refresh.begin() else { return };
+        // Reconnect and subscribe before the reconciliation query so a short remote run
+        // can finish without losing its event after the connection failed.
+        if self.open && self.reconciling_start() {
+            self.ensure_subscriber(cx);
+        }
         let req = self.send_request(AiRequest::GetStatus, cx);
+        cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = req.await;
+            let result = req.await.and_then(|value| {
+                serde_json::from_value::<AiStatus>(value)
+                    .map_err(|err| CoreError::Refused(format!("Invalid AI status response: {err}")))
+            });
             let _ = this.update(cx, |this, cx| {
+                if !this.status_refresh.finish(generation, result.as_ref().ok()) {
+                    return;
+                }
                 match result {
-                    Ok(value) => match serde_json::from_value::<AiStatus>(value) {
-                        Ok(mut status) => {
-                            let enabled = status.enabled && !status.safe_mode;
-                            this.observe_status_run(&mut status);
-                            this.core_unavailable = false;
-                            this.status = Some(status);
-                            if enabled {
-                                this.sync_subscription(cx);
-                                if this.config.is_none() {
-                                    this.refresh_config(cx);
-                                }
-                                this.start_pending_prompt(cx);
-                            } else {
-                                this.config = None;
-                                this.sync_subscription(cx);
+                    Ok(mut status) => {
+                        let enabled = status.enabled && !status.safe_mode;
+                        this.observe_status_run(&mut status);
+                        this.core_unavailable = false;
+                        if this.reconciling_start() {
+                            this.last_error = status.error.clone().or_else(|| {
+                                Some("Could not verify the previous AI run. Retry status before sending.".into())
+                            });
+                        }
+                        this.status = Some(status);
+                        if enabled {
+                            this.sync_subscription(cx);
+                            if this.config.is_none() {
+                                this.refresh_config(cx);
                             }
+                            if !this.reconciling_start() {
+                                this.start_pending_prompt(cx);
+                            }
+                        } else {
+                            this.config = None;
+                            this.sync_subscription(cx);
                         }
-                        Err(err) => {
-                            this.last_error = Some(format!("Invalid AI status response: {err}"));
-                        }
-                    },
+                    }
                     Err(CoreError::Unavailable) => {
                         this.core_unavailable = true;
                         this.status = None;
@@ -576,12 +634,26 @@ impl AiState {
     }
 
     fn start_pending_prompt(&mut self, cx: &mut Context<Self>) {
+        if self.reconciling_start() {
+            if self.open && !self.refreshing_status() {
+                self.refresh_status(cx);
+            }
+            return;
+        }
         self.try_pending_prompt(|state, prompt| state.start_run(prompt, cx));
     }
 
-    /// The start handshake is busy too, even before a RunStarted event or RPC reply arrives.
+    pub fn reconciling_start(&self) -> bool {
+        self.status_refresh.reconciling_start
+    }
+
+    pub fn refreshing_status(&self) -> bool {
+        self.status_refresh.in_flight.is_some()
+    }
+
+    /// No new start during an in-flight handshake, uncertain remote run, settings transition, or active run.
     pub fn can_start_run(&self) -> bool {
-        self.is_enabled() && !self.starting && self.active_run_id.is_none()
+        self.is_enabled() && !self.starting && !self.busy && !self.reconciling_start() && self.active_run_id.is_none()
     }
 
     /// Returns whether the prompt was accepted locally so callers do not discard an unsent draft.
@@ -631,13 +703,16 @@ impl AiState {
                         false
                     }
                 };
+                // A failed reply can leave an accepted remote run whose events have not arrived.
+                // Invalidate all pre-failure status replies before any local submission can resume.
+                if !start_confirmed {
+                    this.status_refresh.require_reconciliation();
+                }
                 this.sync_subscription(cx);
                 // A successful run can finish on the event stream before its StartRun reply.
-                // A failed reply can instead leave server state uncertain; refresh status before dispatching
-                // a different pending prompt, rather than retrying against the stale local status.
                 if start_confirmed {
                     this.start_pending_prompt(cx);
-                } else if this.open && !this.pending_prompts.is_empty() {
+                } else if this.open {
                     this.refresh_status(cx);
                 }
                 cx.notify();
@@ -960,10 +1035,14 @@ impl AiState {
                         }
                         StreamMsg::Disconnected => {
                             this.subscriber = None;
-                            if this.active_run_id.is_some() {
-                                this.active_run_id = None;
+                            if this.active_run_id.take().is_some() {
                                 this.pending_approval = None;
                                 this.last_error = Some("Lost connection to Helios Core.".into());
+                                // A disconnected stream is not proof that the remote run finished.
+                                this.status_refresh.require_reconciliation();
+                                if this.open && !this.starting {
+                                    this.refresh_status(cx);
+                                }
                             }
                             cx.notify();
                         }
@@ -1379,6 +1458,60 @@ mod tests {
     }
 
     #[test]
+    fn failed_start_keeps_manual_and_queued_dispatch_blocked_until_status_reconciles() {
+        let mut state = AiState::new();
+        state.open = true;
+        state.status = Some(AiStatus {
+            enabled: true,
+            running: true,
+            safe_mode: false,
+            binary_available: true,
+            active_run_id: None,
+            provider_model: Some("openai:test".into()),
+            mcp_servers: 0,
+            error: None,
+        });
+        assert!(state.enqueue_pending_prompt("next prompt".into()));
+        state.starting = true;
+        let pre_failure = state.status_refresh.begin().unwrap();
+        state.starting = false;
+        state.status_refresh.require_reconciliation();
+        let refresh = state.status_refresh.begin().unwrap();
+        assert!(!state.can_start_run(), "manual send must remain gated after a lost reply");
+        state.try_pending_prompt(|_, _| panic!("queued start escaped the reconciliation gate"));
+
+        let mut status = state.status.clone().unwrap();
+        assert!(!state.status_refresh.finish(pre_failure, Some(&status)));
+        assert!(state.reconciling_start());
+        // A valid typed Core fallback is not a worker status when the provider is missing.
+        status.provider_model = None;
+        assert!(state.status_refresh.finish(refresh, Some(&status)));
+        assert!(!state.can_start_run());
+        state.try_pending_prompt(|_, _| panic!("fallback status opened the gate"));
+        assert_eq!(state.pending_prompts.front().map(String::as_str), Some("next prompt"));
+
+        let failed_retry = state.status_refresh.begin().unwrap();
+        assert!(state.status_refresh.finish(failed_retry, None));
+        assert!(state.reconciling_start());
+        assert!(!state.refreshing_status());
+        let retry = state.status_refresh.begin().unwrap();
+        status.provider_model = Some("openai:test".into());
+        status.active_run_id = Some("remote-run".into());
+        assert!(state.status_refresh.finish(retry, Some(&status)));
+        state.observe_status_run(&mut status);
+        assert!(!state.reconciling_start());
+        assert!(!state.can_start_run(), "the previous run was accepted remotely");
+        state.try_pending_prompt(|_, _| panic!("remote run still active"));
+
+        state.active_run_id = None;
+        state.try_pending_prompt(|_, prompt| {
+            assert_eq!(prompt, "next prompt");
+            true
+        });
+        assert!(state.pending_prompts.is_empty());
+    }
+
+    #[test]
     fn multiple_quick_access_prompts_are_bounded_and_dispatched_in_order() {
         let mut state = AiState::new();
         state.open = true;
@@ -1439,7 +1572,8 @@ mod tests {
         let (start, _) = start.split_once("pub fn stop_run(").unwrap();
         let compact: String = start.split_whitespace().collect();
         assert!(compact.contains("ifstart_confirmed{this.start_pending_prompt(cx);}"));
-        assert!(compact.contains("elseifthis.open&&!this.pending_prompts.is_empty(){this.refresh_status(cx);}"));
+        assert!(compact.contains("if!start_confirmed{this.status_refresh.require_reconciliation();}"));
+        assert!(compact.contains("elseifthis.open{this.refresh_status(cx);}"));
     }
 
     #[test]
