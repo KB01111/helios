@@ -43,41 +43,65 @@ pub enum Verdict {
 /// Tracks whether the Win key went down and up with nothing else in between.
 #[derive(Debug, Default)]
 pub struct TapDetector {
-    win_down: Option<u32>,
+    /// Both physical Win keys are tracked independently, including simultaneous presses.
+    win_down: u8,
     chorded: bool,
+    /// A two-Win chord stays owned by Windows until both keys have been released.
+    multi_win: bool,
     /// Other keys that are down right now, so Shift held before Win makes Win+Shift a chord even when no repeat of
     /// Shift arrives while Win is down.
     held: Vec<u32>,
 }
 
 impl TapDetector {
+    fn win_bit(vk: u32) -> u8 {
+        match vk {
+            VK_LWIN => 1,
+            VK_RWIN => 2,
+            _ => 0,
+        }
+    }
+
+    fn single_win_held(&self) -> bool {
+        self.win_down.count_ones() == 1 && !self.multi_win
+    }
+
+    fn finish_if_released(&mut self) {
+        if self.win_down == 0 {
+            self.chorded = false;
+            self.multi_win = false;
+        }
+    }
+
     /// Feeds one physical key event. Injected input (including Helios's own) never reaches this.
     pub fn key(&mut self, vk: u32, down: bool) -> Verdict {
-        let is_win = vk == VK_LWIN || vk == VK_RWIN;
-        match (is_win, down) {
+        let win = Self::win_bit(vk);
+        match (win != 0, down) {
             (true, true) => {
-                match self.win_down {
-                    None => {
-                        self.win_down = Some(vk);
-                        self.chorded = !self.held.is_empty();
-                    }
-                    // The other Win key going down while one is held is a chord.
-                    Some(held) if held != vk => self.chorded = true,
-                    // Auto-repeat of a held Win is not a new press.
-                    Some(_) => {}
+                if self.win_down == 0 {
+                    self.chorded = !self.held.is_empty();
+                } else if self.win_down & !win != 0 {
+                    self.chorded = true;
+                    self.multi_win = true;
                 }
+                // Auto-repeat of a held Win leaves its bit and the gesture unchanged.
+                self.win_down |= win;
                 Verdict::Pass
             }
             (true, false) => {
-                let lone = self.win_down == Some(vk) && !self.chorded;
-                // Releasing either Win key ends the gesture; a held other Win key makes it a chord.
-                let other_win_held = self.win_down.is_some_and(|held| held != vk);
-                self.win_down = None;
-                self.chorded = false;
-                if lone && !other_win_held { Verdict::Tap } else { Verdict::Pass }
+                let lone = self.win_down == win && !self.chorded;
+                // Even an unobserved press of the other Win key can produce a release. Treat the
+                // simultaneous gesture as a chord rather than inventing a later lone tap.
+                if self.win_down != 0 && self.win_down & win == 0 {
+                    self.chorded = true;
+                    self.multi_win = true;
+                }
+                self.win_down &= !win;
+                self.finish_if_released();
+                if lone { Verdict::Tap } else { Verdict::Pass }
             }
             (false, true) => {
-                if self.win_down.is_some() {
+                if self.win_down != 0 {
                     self.chorded = true;
                 }
                 if !self.held.contains(&vk) {
@@ -96,10 +120,13 @@ impl TapDetector {
     /// example after Ctrl+Alt+Del) would otherwise turn every later Win tap into a chord.
     pub fn forget_released(&mut self, still_down: impl Fn(u32) -> bool) {
         self.held.retain(|&key| still_down(key));
-        if self.win_down.is_some_and(|vk| !still_down(vk)) {
-            self.win_down = None;
-            self.chorded = false;
+        for vk in [VK_LWIN, VK_RWIN] {
+            let win = Self::win_bit(vk);
+            if self.win_down & win != 0 && !still_down(vk) {
+                self.win_down &= !win;
+            }
         }
+        self.finish_if_released();
     }
 }
 
@@ -222,7 +249,7 @@ mod hook {
                         // SAFETY: reads the asynchronous key state, which already reflects every earlier event.
                         let held = |vk: u32| unsafe { GetAsyncKeyState(vk as i32) } < 0;
                         state.detector.forget_released(held);
-                        let win_held = state.detector.win_down.is_some();
+                        let win_held = state.detector.win_down != 0;
                         for (flag, vk) in
                             state.actions.iter_mut().zip([0x56, 0x53]).chain(state.digits.iter_mut().zip(0x31..))
                         {
@@ -234,10 +261,10 @@ mod hook {
                     }
                     // Taking the tap swallows Win's release and sends it again afterwards; when the window in front is
                     // elevated, Windows silently drops that input and Win would stay held, so Start keeps the tap there.
-                    let plain_win = state.detector.win_down.is_some() && state.detector.held.is_empty();
-                    let workspace = state.detector.win_down.is_some()
+                    let plain_win = state.detector.single_win_held() && state.detector.held.is_empty();
+                    let workspace = state.detector.single_win_held()
                         && matches!(state.detector.held.as_slice(), [0x11 | 0xA2 | 0xA3]);
-                    let shift_win = state.detector.win_down.is_some()
+                    let shift_win = state.detector.single_win_held()
                         && matches!(state.detector.held.as_slice(), [0x10 | 0xA0 | 0xA1]);
                     let verdict = state.detector.key(event.vkCode, down);
                     if matches!(event.vkCode, 0x56 | 0x53) {
@@ -399,7 +426,7 @@ mod tests {
         let mut keys = TapDetector::default();
         keys.key(VK_RWIN, true);
         keys.forget_released(|_| false);
-        assert_eq!(keys.win_down, None);
+        assert_eq!(keys.win_down, 0);
         assert_eq!(keys.key(0x56, true), Verdict::Pass);
     }
 
@@ -413,6 +440,66 @@ mod tests {
         keys.key(VK_LWIN, true);
         keys.key(VK_RWIN, true);
         assert_eq!(keys.key(VK_LWIN, false), Verdict::Pass);
+    }
+
+    #[test]
+    fn repeated_remaining_win_after_a_two_win_chord_is_not_a_lone_tap() {
+        for (first, second) in [(VK_LWIN, VK_RWIN), (VK_RWIN, VK_LWIN)] {
+            let mut keys = TapDetector::default();
+            keys.key(first, true);
+            keys.key(second, true);
+            assert_eq!(keys.key(first, false), Verdict::Pass);
+            // Releasing either key must not turn a repeat of the remaining held key into a new gesture.
+            assert_eq!(keys.key(second, true), Verdict::Pass);
+            assert_eq!(keys.key(second, false), Verdict::Pass);
+            keys.key(first, true);
+            assert_eq!(keys.key(first, false), Verdict::Tap, "a genuinely new tap still works");
+        }
+    }
+
+    #[test]
+    fn missing_one_release_does_not_forget_the_other_win_key() {
+        for (first, second) in [(VK_LWIN, VK_RWIN), (VK_RWIN, VK_LWIN)] {
+            let mut keys = TapDetector::default();
+            keys.key(first, true);
+            keys.key(second, true);
+            // One release was never delivered, but the other physical Win key is still held.
+            keys.forget_released(|vk| vk == second);
+            assert_eq!(keys.key(second, true), Verdict::Pass);
+            assert_eq!(keys.key(second, false), Verdict::Pass);
+            keys.key(first, true);
+            assert_eq!(keys.key(first, false), Verdict::Tap);
+        }
+    }
+
+    #[test]
+    fn two_win_chord_never_qualifies_for_custom_shortcuts() {
+        let mut keys = TapDetector::default();
+        keys.key(VK_LWIN, true);
+        assert!(keys.single_win_held());
+        keys.key(VK_RWIN, true);
+        assert!(!keys.single_win_held());
+        keys.key(VK_LWIN, false);
+        assert!(!keys.single_win_held(), "not even after one Win key is released");
+        keys.key(VK_RWIN, true);
+        assert!(!keys.single_win_held(), "auto-repeat cannot re-arm interception");
+        keys.key(VK_RWIN, false);
+        assert!(!keys.single_win_held());
+        keys.key(VK_LWIN, true);
+        assert!(keys.single_win_held(), "a new gesture can own dock shortcuts");
+    }
+
+    #[test]
+    fn unexpected_other_win_release_invalidates_a_lone_tap() {
+        let mut keys = TapDetector::default();
+        keys.key(VK_LWIN, true);
+        // The hook may see a release without the original press, e.g. after installing.
+        assert_eq!(keys.key(VK_RWIN, false), Verdict::Pass);
+        assert!(!keys.single_win_held());
+        keys.key(VK_LWIN, true);
+        assert_eq!(keys.key(VK_LWIN, false), Verdict::Pass);
+        keys.key(VK_LWIN, true);
+        assert_eq!(keys.key(VK_LWIN, false), Verdict::Tap);
     }
 
     #[test]

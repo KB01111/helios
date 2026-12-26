@@ -129,6 +129,46 @@ pub fn rank<T>(entries: Vec<Entry<T>>, query: &str, limit: usize) -> Vec<Entry<T
     scored.into_iter().take(limit).map(|(_, _, entry)| entry).collect()
 }
 
+/// Results of an asynchronous lookup, scoped to one request generation. Invalidating a query or closing
+/// the palette immediately removes the old choices, even when the next query has identical text.
+pub struct Lookup<T> {
+    generation: u64,
+    items: Vec<T>,
+}
+
+impl<T> Default for Lookup<T> {
+    fn default() -> Self {
+        Self { generation: 0, items: Vec::new() }
+    }
+}
+
+impl<T: PartialEq> Lookup<T> {
+    /// Clear the visible results and invalidate every prior request.
+    pub fn reset(&mut self) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.items.clear();
+        self.generation
+    }
+
+    pub fn is_current(&self, generation: u64) -> bool {
+        self.generation == generation
+    }
+
+    pub fn items(&self) -> &[T] {
+        &self.items
+    }
+
+    /// Accept only the current answer. Returns whether the visible choices changed.
+    /// Equal current results and stale answers both return false: callers need no redraw.
+    pub fn complete(&mut self, generation: u64, items: Vec<T>) -> bool {
+        if !self.is_current(generation) || self.items == items {
+            return false;
+        }
+        self.items = items;
+        true
+    }
+}
+
 /// Moves a list selection by `key` (`up`, `down`, `pageup`, `pagedown`, `home`, `end`), wrapping at the ends for
 /// single steps so the palette never feels stuck.
 pub fn step(selected: usize, count: usize, key: &str, page: usize) -> usize {
@@ -238,6 +278,43 @@ mod tests {
     fn empty_query_keeps_the_given_order() {
         let entries = vec![entry(Kind::Window, "b", ""), entry(Kind::App, "a", ""), entry(Kind::Command, "c", "")];
         assert_eq!(titles(&rank(entries, " ", 2)), ["b", "a"]);
+    }
+
+    #[test]
+    fn a_repeated_query_does_not_show_cached_or_late_file_choices() {
+        let mut lookup = Lookup::default();
+        let first = lookup.reset(); // User searched for a file and selected its result.
+        assert!(lookup.complete(first, vec!["old report.txt"]));
+        assert_eq!(lookup.items(), ["old report.txt"]);
+
+        let other = lookup.reset(); // Another query, then the original query again.
+        assert!(lookup.items().is_empty());
+        let repeated = lookup.reset();
+        assert!(lookup.items().is_empty());
+        assert!(!lookup.is_current(first));
+        assert!(!lookup.complete(first, vec!["old report.txt"]));
+        assert!(!lookup.complete(other, vec!["different file.txt"]));
+        assert!(lookup.items().is_empty());
+        assert!(lookup.complete(repeated, vec!["new report.txt"]));
+        assert_eq!(lookup.items(), ["new report.txt"]);
+        assert!(!lookup.complete(first, vec!["old report.txt"]));
+        assert_eq!(lookup.items(), ["new report.txt"]);
+    }
+
+    #[test]
+    fn a_closed_palette_cannot_be_repopulated_by_an_old_lookup() {
+        let mut lookup = Lookup::default();
+        let opening = lookup.reset();
+        assert!(lookup.complete(opening, vec!["Enabled plugin command"]));
+        lookup.reset(); // Close while an old result is still in flight.
+        assert!(lookup.items().is_empty());
+        assert!(!lookup.complete(opening, vec!["Late plugin command"]));
+        let reopened = lookup.reset();
+        assert!(lookup.items().is_empty());
+        assert!(!lookup.complete(opening, vec!["Disabled plugin command"]));
+        // No command is enabled now; the empty response needs no extra redraw.
+        assert!(!lookup.complete(reopened, Vec::new()));
+        assert!(lookup.items().is_empty());
     }
 
     #[test]

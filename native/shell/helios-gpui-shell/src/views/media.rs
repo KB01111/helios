@@ -3,7 +3,7 @@
 //! art, so the card changes color with the music while every other card stays neutral.
 //!
 //! It repaints when the session changes and, while something plays and the desktop can be seen, once a second for
-//! the progress line. Paused, hidden or covered, it draws nothing.
+//! the progress line. An unmounted or paused card has no progress timer; a covered card skips repainting.
 
 use std::time::{Duration, Instant};
 
@@ -23,26 +23,71 @@ use crate::win32;
 
 pub struct MediaCard {
     store: Entity<Store>,
-    _ticker: Task<()>,
+    mounted: bool,
+    _ticker: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl MediaCard {
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let ticker_store = store.clone();
-        let ticker = cx.spawn_in(window, async move |this, cx| {
+        Self {
+            _subscriptions: vec![
+                cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
+                cx.subscribe_in(&store, window, |this, _, event, window, cx| {
+                    if !this.mounted {
+                        return;
+                    }
+                    match event {
+                        StoreEvent::Media => {
+                            this.sync_ticker(window, cx);
+                            cx.notify();
+                        }
+                        StoreEvent::Widgets | StoreEvent::Apps => cx.notify(),
+                        _ => {}
+                    }
+                }),
+            ],
+            store,
+            mounted: false,
+            _ticker: None,
+        }
+    }
+
+    pub(super) fn mount(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mounted {
+            return;
+        }
+        self.mounted = true;
+        self.sync_ticker(window, cx);
+        // Hidden-session events were not forwarded to the cached body. Invalidate once on remount.
+        cx.notify();
+    }
+
+    pub(super) fn unmount(&mut self) {
+        self.mounted = false;
+        self._ticker = None;
+    }
+
+    fn advancing(&self, cx: &App) -> bool {
+        self.store.read(cx).now_playing.as_ref().is_some_and(|playing| playing.playing && playing.timeline.is_some())
+    }
+
+    fn sync_ticker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !should_poll(self.mounted, self.advancing(cx)) {
+            self._ticker = None;
+            return;
+        }
+        if self._ticker.is_some() {
+            return;
+        }
+        self._ticker = Some(cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
-                let alive = this.update_in(cx, |_, window, cx| {
-                    let state = ticker_store.read(cx);
-                    let visible = win32::hwnd_of(window).is_none_or(|hwnd| !win32::desktop_occluded(hwnd));
-                    if should_tick(
-                        state.widgets_collapsed,
-                        state.editing_widgets,
-                        state.desktop_widgets(cx).get(WidgetKind::Media).is_some_and(|w| !w.hidden),
-                        state.now_playing.as_ref().is_some_and(|playing| playing.playing && playing.timeline.is_some()),
-                        visible,
-                    ) {
+                let alive = this.update_in(cx, |this, window, cx| {
+                    // The current session may have changed before its notification is processed.
+                    if should_poll(this.mounted, this.advancing(cx))
+                        && win32::hwnd_of(window).is_none_or(|hwnd| !win32::desktop_occluded(hwnd))
+                    {
                         cx.notify();
                     }
                 });
@@ -50,23 +95,7 @@ impl MediaCard {
                     break;
                 }
             }
-        });
-        Self {
-            _subscriptions: vec![
-                cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
-                cx.subscribe(&store, |_, source, event, cx| {
-                    if matches!(event, StoreEvent::Widgets | StoreEvent::Apps)
-                        || (matches!(event, StoreEvent::Media)
-                            && !source.read(cx).widgets_collapsed
-                            && source.read(cx).desktop_widgets(cx).get(WidgetKind::Media).is_some_and(|w| !w.hidden))
-                    {
-                        cx.notify();
-                    }
-                }),
-            ],
-            store,
-            _ticker: ticker,
-        }
+        }));
     }
 }
 
@@ -388,21 +417,19 @@ impl Render for MediaCard {
     }
 }
 
-fn should_tick(collapsed: bool, editing: bool, widget_shown: bool, advancing: bool, window_visible: bool) -> bool {
-    !collapsed && !editing && widget_shown && advancing && window_visible
+fn should_poll(mounted: bool, advancing: bool) -> bool {
+    mounted && advancing
 }
 
 #[cfg(test)]
 mod tests {
-    use super::should_tick;
+    use super::should_poll;
 
     #[test]
-    fn media_card_only_ticks_when_shown_visible_and_advancing() {
-        assert!(should_tick(false, false, true, true, true));
-        assert!(!should_tick(true, false, true, true, true));
-        assert!(!should_tick(false, true, true, true, true));
-        assert!(!should_tick(false, false, false, true, true));
-        assert!(!should_tick(false, false, true, false, true));
-        assert!(!should_tick(false, false, true, true, false));
+    fn media_card_only_polls_when_mounted_and_advancing() {
+        assert!(should_poll(true, true));
+        assert!(!should_poll(true, false));
+        assert!(!should_poll(false, true));
+        assert!(!should_poll(false, false));
     }
 }

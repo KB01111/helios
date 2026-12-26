@@ -583,16 +583,12 @@ pub struct Palette {
     query: String,
     selected: usize,
     results: Vec<Entry<Row>>,
-    /// Files found for a query in the background (a typed path's folder, or Windows Search), with that query.
-    found: Option<(String, Vec<crate::file_search::Found>)>,
-    /// Counts queries, so a late background answer for an older one is dropped.
-    generation: u64,
+    /// Files found for the current query, never retained across edits or openings.
+    found: palette::Lookup<crate::file_search::Found>,
     /// Counts openings, so each plays the entrance once.
     opened: u64,
     /// The enabled plugins' commands, read from Helios Core when Quick Access opens (none without Core).
-    plugin_commands: Vec<crate::plugins::PluginCommand>,
-    /// Counts reads of the plugin commands, so an older answer never replaces a newer one.
-    plugin_reads: u64,
+    plugin_commands: palette::Lookup<crate::plugins::PluginCommand>,
     /// Configure Code workspace, while it is open in place of the results.
     pub(super) code: Option<super::code_setup::CodeSetup>,
     _subscriptions: Vec<Subscription>,
@@ -605,9 +601,15 @@ impl Palette {
             cx.subscribe(&store, |this, store, event, cx| {
                 let open = store.read(cx).palette_open;
                 match event {
-                    StoreEvent::Palette if !open => {this.code = None;
-                        this.overview=Default::default();
-                        cx.notify();},
+                    StoreEvent::Palette if !open => {
+                        this.code = None;
+                        this.overview = Default::default();
+                        this.found.reset();
+                        this.plugin_commands.reset();
+                        this.results.clear();
+                        this.selected = 0;
+                        cx.notify();
+                    },
                     StoreEvent::Palette if open => {
                         this.code = None;
                         this.opened += 1;
@@ -616,8 +618,10 @@ impl Palette {
                         this.query.clear();
                         this.results.clear();
                         this.selected = 0;
+                        this.found.reset();
+                        let plugins = this.plugin_commands.reset();
                         this.refresh(cx);
-                        this.read_plugin_commands(cx);
+                        this.read_plugin_commands(plugins, cx);
                         // `HELIOS_SHELL_QUERY` types a query into the first opening, for screenshots and checks.
                         if this.opened == 1
                             && let Ok(query) = std::env::var("HELIOS_SHELL_QUERY")
@@ -659,11 +663,9 @@ impl Palette {
             query: String::new(),
             selected: 0,
             results: Vec::new(),
-            found: None,
-            generation: 0,
+            found: Default::default(),
             opened: 0,
-            plugin_commands: Vec::new(),
-            plugin_reads: 0,
+            plugin_commands: Default::default(),
             code: None,
             _subscriptions: subscriptions,
         }
@@ -734,11 +736,11 @@ impl Palette {
             };
         }
         if let Some(q) = overview::agent_query(&self.query) {
-            return palette::rank(self.plugin_commands.iter().map(plugin_entry).collect(), q, LIMIT);
+            return palette::rank(self.plugin_commands.items().iter().map(plugin_entry).collect(), q, LIMIT);
         }
-        let found = self.found.as_ref().filter(|(query, _)| *query == self.query).map(|(_, found)| found.as_slice());
+        let found = self.found.items();
         if self.path_query().is_some() {
-            return found.unwrap_or_default().iter().take(LIMIT).map(|f| found_entry(f, "")).collect();
+            return found.iter().take(LIMIT).map(|f| found_entry(f, "")).collect();
         }
         if store.overview && !self.overview.list {
             let windows = palette::rank(window_entries(store), &self.query, usize::MAX);
@@ -747,10 +749,10 @@ impl Palette {
             }
         }
         let mut entries = candidates(store, &self.query);
-        entries.extend(self.plugin_commands.iter().map(plugin_entry));
+        entries.extend(self.plugin_commands.items().iter().map(plugin_entry));
         // Indexed files come after everything else (a file named like the query must not push an app or a
         // command out of sight), with room kept for a few of them.
-        let files: Vec<_> = found.unwrap_or_default().iter().map(|f| found_entry(f, &self.query)).collect();
+        let files: Vec<_> = found.iter().map(|f| found_entry(f, &self.query)).collect();
         let files = palette::rank(files, &self.query, LIMIT);
         let mut ranked = palette::rank(entries, &self.query, LIMIT - files.len().min(FILES_KEPT));
         let room = LIMIT - ranked.len();
@@ -767,9 +769,7 @@ impl Palette {
     }
 
     /// Lists a typed path's folder, or asks Windows Search (after a short pause in typing), in the background.
-    fn look_up(&mut self, cx: &mut Context<Self>) {
-        self.generation += 1;
-        let generation = self.generation;
+    fn look_up(&mut self, generation: u64, cx: &mut Context<Self>) {
         if parse_ai_prefix(&self.query).is_some() || overview::agent_query(&self.query).is_some() {
             return;
         }
@@ -784,10 +784,9 @@ impl Palette {
                 Some(path) => executor.spawn(async move { crate::file_search::list(&path) }).await,
                 None => {
                     executor.timer(std::time::Duration::from_millis(200)).await;
-                    if this.update(cx, |this, _| this.generation != generation).unwrap_or(true) {
+                    if this.update(cx, |this, _| !this.found.is_current(generation)).unwrap_or(true) {
                         return;
                     }
-                    let query = query.clone();
                     executor
                         .spawn(async move {
                             let home = std::env::var("USERPROFILE").map(PathBuf::from).unwrap_or_default();
@@ -797,8 +796,7 @@ impl Palette {
                 }
             };
             let _ = this.update(cx, |this, cx| {
-                if this.generation == generation {
-                    this.found = Some((query, found));
+                if this.store.read(cx).palette_open && this.found.complete(generation, found) {
                     this.refresh(cx);
                 }
             });
@@ -807,15 +805,12 @@ impl Palette {
     }
 
     /// Reads the plugins' commands in the background; Quick Access re-ranks when they arrive.
-    fn read_plugin_commands(&mut self, cx: &mut Context<Self>) {
-        self.plugin_reads += 1;
-        let generation = self.plugin_reads;
+    fn read_plugin_commands(&mut self, generation: u64, cx: &mut Context<Self>) {
         let read = cx.background_spawn(async { crate::plugins::commands() });
         cx.spawn(async move |this, cx| {
             let commands = read.await;
             let _ = this.update(cx, |this, cx| {
-                if this.plugin_reads == generation && this.plugin_commands != commands {
-                    this.plugin_commands = commands;
+                if this.store.read(cx).palette_open && this.plugin_commands.complete(generation, commands) {
                     this.refresh(cx);
                 }
             });
@@ -837,8 +832,9 @@ impl Palette {
         self.query = query;
         self.selected = 0;
         self.scroll.set_offset(point(px(0.), px(0.)));
+        let generation = self.found.reset();
         self.results = self.compute(self.store.read(cx));
-        self.look_up(cx);
+        self.look_up(generation, cx);
         cx.notify();
     }
 

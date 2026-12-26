@@ -23,6 +23,7 @@ use crate::plugins::CoreError;
 const RPC_TIMEOUT: Duration = Duration::from_secs(10);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(4);
 const MAX_FINISHED_RUN_CACHE: usize = 16;
+const MAX_PENDING_PROMPTS: usize = 8;
 
 struct AiGlobal(Entity<AiState>);
 impl Global for AiGlobal {}
@@ -100,6 +101,65 @@ struct EventSubscriber {
     _task: Task<()>,
 }
 
+/// A failed StartRun reply can mean the server accepted the prompt. Keep all starts gated until a
+/// fresh, authoritative status snapshot settles the uncertainty, not a pre-failure response.
+#[derive(Default)]
+struct StatusRefresh {
+    generation: u64,
+    in_flight: Option<u64>,
+    requested_again: bool,
+    reconciling_start: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum RefreshAction {
+    Ignore,
+    Retry,
+    Apply,
+}
+
+impl StatusRefresh {
+    fn begin(&mut self) -> Option<u64> {
+        if self.in_flight.is_some() {
+            // Fold a burst of refreshes into one newer snapshot without applying the stale one.
+            self.requested_again = true;
+            return None;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        self.in_flight = Some(self.generation);
+        self.in_flight
+    }
+
+    fn invalidate(&mut self) {
+        self.in_flight = None;
+        self.requested_again = false;
+    }
+
+    fn require_reconciliation(&mut self) {
+        self.invalidate();
+        self.reconciling_start = true;
+    }
+
+    fn finish(&mut self, generation: u64, status: Option<&AiStatus>) -> RefreshAction {
+        if self.in_flight != Some(generation) {
+            return RefreshAction::Ignore;
+        }
+        self.in_flight = None;
+        if std::mem::take(&mut self.requested_again) {
+            return RefreshAction::Retry;
+        }
+        // A running worker's real status includes the provider/model. Core can synthesize
+        // a running status with no active run and no provider when the worker query failed;
+        // that is not evidence that the worker is idle.
+        if status.is_some_and(|s| {
+            !s.enabled || s.safe_mode || !s.running || (s.provider_model.is_some() && s.error.is_none())
+        }) {
+            self.reconciling_start = false;
+        }
+        RefreshAction::Apply
+    }
+}
+
 /// Standalone UI state for the Helios AI drawer and top-bar status pill.
 pub struct AiState {
     pub open: bool,
@@ -108,6 +168,7 @@ pub struct AiState {
     pub mode: AiMode,
     pub active_run_id: Option<String>,
     starting: bool,
+    status_refresh: StatusRefresh,
     pub session_id: Option<String>,
     pub messages: Vec<UiMessage>,
     pub steps: Vec<UiStep>,
@@ -117,7 +178,7 @@ pub struct AiState {
     pub status_message: Option<String>,
     pub core_unavailable: bool,
     pub busy: bool,
-    pub pending_prompt: Option<String>,
+    pub pending_prompts: VecDeque<gpui::SharedString>,
     finished_runs: VecDeque<String>,
     subscriber: Option<EventSubscriber>,
     subscriber_gen: u64,
@@ -138,6 +199,7 @@ impl AiState {
             mode: AiMode::Auto,
             active_run_id: None,
             starting: false,
+            status_refresh: StatusRefresh::default(),
             session_id: None,
             messages: Vec::new(),
             steps: Vec::new(),
@@ -147,7 +209,7 @@ impl AiState {
             status_message: None,
             core_unavailable: false,
             busy: false,
-            pending_prompt: None,
+            pending_prompts: VecDeque::new(),
             finished_runs: VecDeque::new(),
             subscriber: None,
             subscriber_gen: 0,
@@ -353,26 +415,27 @@ impl AiState {
             }
             return;
         }
-        self.open = open;
+        self.set_drawer_state(open);
         if open {
-            self.status_message = None;
             self.refresh_status(cx);
-            self.sync_subscription(cx);
-        } else {
-            self.settings_open = false;
-            self.status_message = None;
-            self.pending_prompt = None;
-            self.sync_subscription(cx);
         }
+        self.sync_subscription(cx);
         cx.notify();
+    }
+
+    fn set_drawer_state(&mut self, open: bool) {
+        self.open = open;
+        self.status_message = None;
+        if !open {
+            self.settings_open = false;
+            self.pending_prompts.clear();
+        }
     }
 
     /// Escape key behavior: closes settings first, stops an active run second, or closes the drawer.
     pub fn handle_escape(&mut self, cx: &mut Context<Self>) {
         if self.settings_open {
-            self.settings_open = false;
-            self.status_message = None;
-            cx.notify();
+            self.toggle_settings(cx);
         } else if self.active_run_id.is_some() {
             self.stop_run(cx);
         } else if self.open {
@@ -380,7 +443,7 @@ impl AiState {
         }
     }
 
-    /// Opens the drawer and immediately submits `prompt` (or queues it until status confirms enabled).
+    /// Opens the drawer and immediately submits `prompt` (or retains it until AI can start).
     pub fn open_and_ask(&mut self, prompt: String, cx: &mut Context<Self>) {
         let prompt = prompt.trim().to_owned();
         self.open = true;
@@ -393,11 +456,13 @@ impl AiState {
             cx.notify();
             return;
         }
-        if self.is_enabled() {
-            self.pending_prompt = None;
-            self.start_run(prompt, cx);
+        if !self.enqueue_pending_prompt(prompt) {
+            cx.notify();
+            return;
+        }
+        if self.is_enabled() || self.reconciling_start() {
+            self.start_pending_prompt(cx);
         } else {
-            self.pending_prompt = Some(prompt);
             self.refresh_status(cx);
         }
         cx.notify();
@@ -413,12 +478,18 @@ impl AiState {
     }
 
     pub fn toggle_settings(&mut self, cx: &mut Context<Self>) {
-        self.settings_open = !self.settings_open;
-        self.status_message = None;
+        self.toggle_settings_state();
         if self.settings_open && self.config.is_none() && self.is_enabled() {
             self.refresh_config(cx);
+        } else if !self.settings_open {
+            self.start_pending_prompt(cx);
         }
         cx.notify();
+    }
+
+    fn toggle_settings_state(&mut self) {
+        self.settings_open = !self.settings_open;
+        self.status_message = None;
     }
 
     pub fn toggle_step(&mut self, step_id: &str, cx: &mut Context<Self>) {
@@ -430,37 +501,49 @@ impl AiState {
 
     /// Queries `helios-core` for current `helios.ai` status on a background task.
     pub fn refresh_status(&mut self, cx: &mut Context<Self>) {
+        let Some(generation) = self.status_refresh.begin() else { return };
+        // Reconnect and subscribe before the reconciliation query so a short remote run
+        // can finish without losing its event after the connection failed.
+        if self.open && self.reconciling_start() {
+            self.ensure_subscriber(cx);
+        }
         let req = self.send_request(AiRequest::GetStatus, cx);
+        cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = req.await;
+            let result = req.await.and_then(|value| {
+                serde_json::from_value::<AiStatus>(value)
+                    .map_err(|err| CoreError::Refused(format!("Invalid AI status response: {err}")))
+            });
             let _ = this.update(cx, |this, cx| {
+                match this.status_refresh.finish(generation, result.as_ref().ok()) {
+                    RefreshAction::Ignore => return,
+                    RefreshAction::Retry => return this.refresh_status(cx),
+                    RefreshAction::Apply => {}
+                }
                 match result {
-                    Ok(value) => match serde_json::from_value::<AiStatus>(value) {
-                        Ok(mut status) => {
-                            status.active_run_id = status.active_run_id.filter(|id| !this.finished_runs.contains(id));
-                            let enabled = status.enabled && !status.safe_mode;
-                            if this.active_run_id.is_none() {
-                                this.active_run_id = status.active_run_id.clone();
-                            }
-                            this.core_unavailable = false;
-                            this.status = Some(status);
-                            if enabled {
-                                this.sync_subscription(cx);
-                                if this.config.is_none() {
-                                    this.refresh_config(cx);
-                                }
-                                if let Some(prompt) = this.pending_prompt.take() {
-                                    this.start_run(prompt, cx);
-                                }
-                            } else {
-                                this.config = None;
-                                this.sync_subscription(cx);
-                            }
+                    Ok(mut status) => {
+                        let enabled = status.enabled && !status.safe_mode;
+                        this.observe_status_run(&mut status);
+                        this.core_unavailable = false;
+                        if this.reconciling_start() {
+                            this.last_error = status.error.clone().or_else(|| {
+                                Some("Could not verify the previous AI run. Retry status before sending.".into())
+                            });
                         }
-                        Err(err) => {
-                            this.last_error = Some(format!("Invalid AI status response: {err}"));
+                        this.status = Some(status);
+                        if enabled {
+                            this.sync_subscription(cx);
+                            if this.config.is_none() {
+                                this.refresh_config(cx);
+                            }
+                            if !this.reconciling_start() {
+                                this.start_pending_prompt(cx);
+                            }
+                        } else {
+                            this.config = None;
+                            this.sync_subscription(cx);
                         }
-                    },
+                    }
                     Err(CoreError::Unavailable) => {
                         this.core_unavailable = true;
                         this.status = None;
@@ -509,16 +592,19 @@ impl AiState {
                 this.busy = false;
                 match result {
                     Ok(value) => match serde_json::from_value::<AiStatus>(value) {
-                        Ok(status) => {
+                        Ok(mut status) => {
+                            // SetEnabled returned the new state. A preceding GetStatus must not undo it.
+                            this.status_refresh.invalidate();
                             let now_enabled = status.enabled && !status.safe_mode;
+                            if now_enabled {
+                                this.observe_status_run(&mut status);
+                            }
                             this.core_unavailable = false;
                             this.status = Some(status);
                             if now_enabled {
                                 this.sync_subscription(cx);
                                 this.refresh_config(cx);
-                                if let Some(prompt) = this.pending_prompt.take() {
-                                    this.start_run(prompt, cx);
-                                }
+                                this.start_pending_prompt(cx);
                             } else {
                                 this.active_run_id = None;
                                 this.pending_approval = None;
@@ -545,10 +631,65 @@ impl AiState {
         .detach();
     }
 
-    pub fn start_run(&mut self, prompt: String, cx: &mut Context<Self>) {
-        let prompt = prompt.trim().to_owned();
-        if prompt.is_empty() || self.starting || self.active_run_id.is_some() {
+    fn observe_status_run(&mut self, status: &mut AiStatus) {
+        status.active_run_id = status.active_run_id.take().filter(|id| !self.finished_runs.contains(id));
+        if self.active_run_id.is_none() {
+            self.active_run_id = status.active_run_id.clone();
+        }
+    }
+
+    /// The user explicitly submitted each Quick Access prompt. Preserve their order and bound the queue.
+    fn enqueue_pending_prompt(&mut self, prompt: String) -> bool {
+        if self.pending_prompts.len() >= MAX_PENDING_PROMPTS {
+            self.last_error = Some("Prompt queue full. Wait for a queued prompt to start, then try again.".into());
+            return false;
+        }
+        self.pending_prompts.push_back(prompt.into());
+        true
+    }
+
+    /// Retain the oldest queued Quick Access prompt until the local start handshake accepts it.
+    fn try_pending_prompt(&mut self, submit: impl FnOnce(&mut Self, String) -> bool) {
+        // Do not dispatch behind closed/hidden chat or during an enable/disable or settings change.
+        if self.open
+            && !self.settings_open
+            && !self.busy
+            && self.can_start_run()
+            && let Some(prompt) = self.pending_prompts.front().cloned()
+            && submit(self, prompt.to_string())
+        {
+            self.pending_prompts.pop_front();
+        }
+    }
+
+    fn start_pending_prompt(&mut self, cx: &mut Context<Self>) {
+        if self.reconciling_start() {
+            if self.open && !self.refreshing_status() {
+                self.refresh_status(cx);
+            }
             return;
+        }
+        self.try_pending_prompt(|state, prompt| state.start_run(prompt, cx));
+    }
+
+    pub fn reconciling_start(&self) -> bool {
+        self.status_refresh.reconciling_start
+    }
+
+    pub fn refreshing_status(&self) -> bool {
+        self.status_refresh.in_flight.is_some()
+    }
+
+    /// No new start during an in-flight handshake, uncertain remote run, settings transition, or active run.
+    pub fn can_start_run(&self) -> bool {
+        self.is_enabled() && !self.starting && !self.busy && !self.reconciling_start() && self.active_run_id.is_none()
+    }
+
+    /// Returns whether the prompt was accepted locally so callers do not discard an unsent draft.
+    pub fn start_run(&mut self, prompt: String, cx: &mut Context<Self>) -> bool {
+        let prompt = prompt.trim().to_owned();
+        if prompt.is_empty() || !self.can_start_run() {
+            return false;
         }
         self.last_error = None;
         self.status_message = None;
@@ -566,35 +707,51 @@ impl AiState {
         cx.spawn(async move |this, cx| {
             let result = req.await;
             let _ = this.update(cx, |this, cx| {
-                this.starting = false;
-                match result {
+                let start_confirmed = match result {
                     Ok(value) => match serde_json::from_value::<AiStartRunResult>(value) {
                         Ok(started) => {
                             this.session_id = Some(started.session_id);
                             if !this.finished_runs.iter().any(|id| id == &started.run_id) {
                                 this.active_run_id = Some(started.run_id);
                             }
-                            this.sync_subscription(cx);
+                            true
                         }
                         Err(err) => {
                             this.last_error = Some(format!("Invalid StartRun response: {err}"));
-                            this.sync_subscription(cx);
+                            false
                         }
                     },
                     Err(CoreError::Unavailable) => {
                         this.core_unavailable = true;
                         this.last_error = Some("Helios Core is not running.".into());
-                        this.sync_subscription(cx);
+                        false
                     }
                     Err(CoreError::Refused(msg)) => {
                         this.last_error = Some(msg);
-                        this.sync_subscription(cx);
+                        false
                     }
+                };
+                this.finish_start(start_confirmed);
+                this.sync_subscription(cx);
+                // A successful run can finish on the event stream before its StartRun reply.
+                if start_confirmed {
+                    this.start_pending_prompt(cx);
+                } else if this.open {
+                    this.refresh_status(cx);
                 }
                 cx.notify();
             });
         })
         .detach();
+        true
+    }
+
+    fn finish_start(&mut self, confirmed: bool) {
+        self.starting = false;
+        // A failed reply can leave an accepted remote run. Invalidate pre-failure snapshots.
+        if !confirmed {
+            self.status_refresh.require_reconciliation();
+        }
     }
 
     pub fn stop_run(&mut self, cx: &mut Context<Self>) {
@@ -612,8 +769,25 @@ impl AiState {
         .detach();
     }
 
-    pub fn resolve_approval(&mut self, decision: ApprovalDecision, cx: &mut Context<Self>) {
-        let Some(approval) = self.pending_approval.take() else { return };
+    // A rendered card may outlive its approval: events can replace the pending
+    // approval before the click callback executes. Never consume a different card.
+    fn take_rendered_approval(&mut self, run_id: &str, approval_id: &str) -> Option<PendingApproval> {
+        if self.active_run_id.as_deref() != Some(run_id)
+            || !self.pending_approval.as_ref().is_some_and(|p| p.run_id == run_id && p.approval_id == approval_id)
+        {
+            return None;
+        }
+        self.pending_approval.take()
+    }
+
+    pub fn resolve_approval(
+        &mut self,
+        run_id: &str,
+        approval_id: &str,
+        decision: ApprovalDecision,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(approval) = self.take_rendered_approval(run_id, approval_id) else { return };
         cx.notify();
         let req =
             self.send_request(AiRequest::ResolveApproval { approval_id: approval.approval_id.clone(), decision }, cx);
@@ -666,6 +840,7 @@ impl AiState {
                     },
                     Err(err) => this.last_error = Some(err.to_string()),
                 }
+                this.start_pending_prompt(cx);
                 cx.notify();
             });
         })
@@ -702,6 +877,7 @@ impl AiState {
                     }
                     Err(err) => this.last_error = Some(err.to_string()),
                 }
+                this.start_pending_prompt(cx);
                 cx.notify();
             });
         })
@@ -731,6 +907,7 @@ impl AiState {
                     }
                     Err(err) => this.last_error = Some(err.to_string()),
                 }
+                this.start_pending_prompt(cx);
                 cx.notify();
             });
         })
@@ -776,6 +953,7 @@ impl AiState {
                     },
                     Err(err) => this.last_error = Some(err.to_string()),
                 }
+                this.start_pending_prompt(cx);
                 cx.notify();
             });
         })
@@ -805,6 +983,7 @@ impl AiState {
                     }
                     Err(err) => this.last_error = Some(err.to_string()),
                 }
+                this.start_pending_prompt(cx);
                 cx.notify();
             });
         })
@@ -873,17 +1052,29 @@ impl AiState {
                     }
                     match msg {
                         StreamMsg::Event(ev) => {
+                            let active_finished = matches!(
+                                &ev,
+                                AiEvent::RunFinished { run_id, .. }
+                                    if this.active_run_id.as_deref() == Some(run_id.as_str())
+                            );
                             if this.apply_event(ev) {
+                                if active_finished {
+                                    this.start_pending_prompt(cx);
+                                }
                                 this.sync_subscription(cx);
                                 cx.notify();
                             }
                         }
                         StreamMsg::Disconnected => {
                             this.subscriber = None;
-                            if this.active_run_id.is_some() {
-                                this.active_run_id = None;
+                            if this.active_run_id.take().is_some() {
                                 this.pending_approval = None;
                                 this.last_error = Some("Lost connection to Helios Core.".into());
+                                // A disconnected stream is not proof that the remote run finished.
+                                this.status_refresh.require_reconciliation();
+                                if this.open && !this.starting {
+                                    this.refresh_status(cx);
+                                }
                             }
                             cx.notify();
                         }
@@ -1222,6 +1413,263 @@ mod tests {
         assert!(!state.is_active_or_open());
         assert!(!state.should_subscribe());
         assert!(!state.needs_frame_ticks());
+    }
+
+    #[test]
+    fn cannot_submit_during_start_handshake_or_active_run() {
+        let mut state = AiState::new();
+        assert!(!state.can_start_run());
+        state.status = Some(AiStatus {
+            enabled: true,
+            running: true,
+            safe_mode: false,
+            binary_available: true,
+            active_run_id: None,
+            provider_model: None,
+            mcp_servers: 0,
+            error: None,
+        });
+        assert!(state.can_start_run());
+        state.starting = true;
+        assert!(!state.can_start_run());
+        state.starting = false;
+        state.active_run_id = Some("run-1".into());
+        assert!(!state.can_start_run());
+        state.active_run_id = None;
+        assert!(state.can_start_run());
+    }
+
+    #[test]
+    fn pending_prompt_survives_rejected_starts_and_is_consumed_once() {
+        let mut state = AiState::new();
+        state.open = true;
+        assert!(state.enqueue_pending_prompt("queued prompt".into()));
+        let submit = |state: &mut AiState, prompt: String| {
+            assert_eq!(prompt, "queued prompt");
+            state.can_start_run()
+        };
+
+        // Status/enable callbacks may race a start handshake or discover an existing run.
+        state.status = Some(AiStatus {
+            enabled: true,
+            running: true,
+            safe_mode: false,
+            binary_available: true,
+            active_run_id: None,
+            provider_model: None,
+            mcp_servers: 0,
+            error: None,
+        });
+        state.starting = true;
+        state.try_pending_prompt(submit);
+        assert_eq!(state.pending_prompts.front().map(|s| &**s), Some("queued prompt"));
+
+        state.starting = false;
+        state.active_run_id = Some("run-1".into());
+        state.try_pending_prompt(submit);
+        assert_eq!(state.pending_prompts.front().map(|s| &**s), Some("queued prompt"));
+
+        state.active_run_id = None;
+        state.status.as_mut().unwrap().enabled = false;
+        state.try_pending_prompt(submit);
+        assert_eq!(state.pending_prompts.front().map(|s| &**s), Some("queued prompt"));
+        state.status.as_mut().unwrap().enabled = true;
+        state.busy = true;
+        state.try_pending_prompt(|_, _| panic!("settings request still in flight"));
+        assert_eq!(state.pending_prompts.front().map(|s| &**s), Some("queued prompt"));
+        state.busy = false;
+        state.toggle_settings_state();
+        state.try_pending_prompt(|_, _| panic!("settings still open"));
+        assert_eq!(state.pending_prompts.front().map(|s| &**s), Some("queued prompt"));
+        state.toggle_settings_state();
+        state.try_pending_prompt(|_, _| false);
+        assert_eq!(state.pending_prompts.front().map(|s| &**s), Some("queued prompt"));
+        state.try_pending_prompt(submit);
+        assert!(state.pending_prompts.is_empty());
+        state.try_pending_prompt(|_, _| panic!("already accepted prompt dispatched again"));
+    }
+
+    #[test]
+    fn refresh_burst_retries_once_and_a_mutation_invalidates_old_replies() {
+        let mut refresh = super::StatusRefresh::default();
+        refresh.require_reconciliation();
+        let old = refresh.begin().unwrap();
+        assert_eq!(refresh.begin(), None);
+        assert_eq!(refresh.begin(), None);
+        assert_eq!(refresh.finish(old, None), super::RefreshAction::Retry);
+        assert!(refresh.reconciling_start);
+        let next = refresh.begin().unwrap();
+        assert_eq!(refresh.finish(old, None), super::RefreshAction::Ignore);
+        assert_eq!(refresh.finish(next, None), super::RefreshAction::Apply);
+
+        let before_change = refresh.begin().unwrap();
+        assert_eq!(refresh.begin(), None);
+        refresh.invalidate();
+        let current = refresh.begin().unwrap();
+        assert_eq!(refresh.finish(before_change, None), super::RefreshAction::Ignore);
+        assert_eq!(refresh.finish(current, None), super::RefreshAction::Apply);
+    }
+
+    #[test]
+    fn failed_start_keeps_manual_and_queued_dispatch_blocked_until_status_reconciles() {
+        let mut state = AiState::new();
+        state.open = true;
+        state.status = Some(AiStatus {
+            enabled: true,
+            running: true,
+            safe_mode: false,
+            binary_available: true,
+            active_run_id: None,
+            provider_model: Some("openai:test".into()),
+            mcp_servers: 0,
+            error: None,
+        });
+        assert!(state.enqueue_pending_prompt("next prompt".into()));
+        state.starting = true;
+        let pre_failure = state.status_refresh.begin().unwrap();
+        state.finish_start(false);
+        let refresh = state.status_refresh.begin().unwrap();
+        assert!(!state.can_start_run(), "manual send must remain gated after a lost reply");
+        state.try_pending_prompt(|_, _| panic!("queued start escaped the reconciliation gate"));
+
+        let mut status = state.status.clone().unwrap();
+        assert_eq!(state.status_refresh.finish(pre_failure, Some(&status)), super::RefreshAction::Ignore);
+        assert!(state.reconciling_start());
+        // A valid typed Core fallback is not a worker status when the provider is missing.
+        status.provider_model = None;
+        assert_eq!(state.status_refresh.finish(refresh, Some(&status)), super::RefreshAction::Apply);
+        assert!(!state.can_start_run());
+        state.try_pending_prompt(|_, _| panic!("fallback status opened the gate"));
+        assert_eq!(state.pending_prompts.front().map(|s| &**s), Some("next prompt"));
+
+        let failed_retry = state.status_refresh.begin().unwrap();
+        assert_eq!(state.status_refresh.finish(failed_retry, None), super::RefreshAction::Apply);
+        assert!(state.reconciling_start());
+        assert!(!state.refreshing_status());
+        let retry = state.status_refresh.begin().unwrap();
+        status.provider_model = Some("openai:test".into());
+        status.active_run_id = Some("remote-run".into());
+        assert_eq!(state.status_refresh.finish(retry, Some(&status)), super::RefreshAction::Apply);
+        state.observe_status_run(&mut status);
+        assert!(!state.reconciling_start());
+        assert!(!state.can_start_run(), "the previous run was accepted remotely");
+        state.try_pending_prompt(|_, _| panic!("remote run still active"));
+
+        state.active_run_id = None;
+        state.try_pending_prompt(|_, prompt| {
+            assert_eq!(prompt, "next prompt");
+            true
+        });
+        assert!(state.pending_prompts.is_empty());
+    }
+
+    #[test]
+    fn multiple_quick_access_prompts_are_bounded_and_dispatched_in_order() {
+        let mut state = AiState::new();
+        state.open = true;
+        state.status = Some(AiStatus {
+            enabled: true,
+            running: true,
+            safe_mode: false,
+            binary_available: true,
+            active_run_id: None,
+            provider_model: None,
+            mcp_servers: 0,
+            error: None,
+        });
+        state.starting = true;
+        for i in 0..MAX_PENDING_PROMPTS {
+            assert!(state.enqueue_pending_prompt(format!("prompt-{i}")));
+        }
+        assert!(!state.enqueue_pending_prompt("overflow".into()));
+        assert!(state.last_error.as_deref().is_some_and(|error| error.contains("queue full")));
+        state.try_pending_prompt(|_, _| panic!("must not clone or submit a prompt while busy"));
+        assert_eq!(state.pending_prompts.len(), MAX_PENDING_PROMPTS);
+
+        for i in 0..MAX_PENDING_PROMPTS {
+            state.starting = false;
+            state.try_pending_prompt(|state, prompt| {
+                assert_eq!(prompt, format!("prompt-{i}"));
+                state.starting = true;
+                true
+            });
+            assert_eq!(state.pending_prompts.len(), MAX_PENDING_PROMPTS - i - 1);
+        }
+        state.starting = false;
+        state.try_pending_prompt(|_, _| panic!("no queued prompt"));
+    }
+
+    #[test]
+    fn close_drawer_cancels_the_pending_queue() {
+        let mut state = AiState::new();
+        state.set_drawer_state(true);
+        state.toggle_settings_state();
+        assert!(state.enqueue_pending_prompt("one".into()));
+        assert!(state.enqueue_pending_prompt("two".into()));
+        state.set_drawer_state(false);
+        state.set_drawer_state(true);
+        assert!(!state.settings_open);
+        assert!(state.pending_prompts.is_empty());
+    }
+
+    #[test]
+    fn enable_status_adopts_active_run_and_ignores_finished_run_snapshots() {
+        let mut state = AiState::new();
+        let mut status = AiStatus {
+            enabled: true,
+            running: true,
+            safe_mode: false,
+            binary_available: true,
+            active_run_id: Some("run-1".into()),
+            provider_model: None,
+            mcp_servers: 0,
+            error: None,
+        };
+        state.observe_status_run(&mut status);
+        state.status = Some(status.clone());
+        assert_eq!(state.active_run_id.as_deref(), Some("run-1"));
+        assert!(!state.can_start_run());
+
+        state.record_finished_run("run-1");
+        state.active_run_id = None;
+        state.observe_status_run(&mut status);
+        assert_eq!(state.active_run_id, None);
+        assert_eq!(status.active_run_id, None);
+        assert!(state.can_start_run());
+    }
+
+    #[test]
+    fn rendered_approval_identity_is_required_and_consumed_only_once() {
+        let mut state = AiState::new();
+        let card = |run_id: &str, approval_id: &str| PendingApproval {
+            run_id: run_id.into(),
+            approval_id: approval_id.into(),
+            risk: RiskLevel::Mutating,
+            tool_name: "tool".into(),
+            title: "Confirm".into(),
+            preview: "Displayed arguments".into(),
+        };
+        let old = card("run-1", "approval-a");
+        let current = card("run-1", "approval-b");
+        state.active_run_id = Some("run-1".into());
+        state.pending_approval = Some(current.clone());
+
+        // Both Deny and Allow use this identity gate before sending an IPC request.
+        for _ in [ApprovalDecision::AllowOnce, ApprovalDecision::Deny] {
+            assert_eq!(state.take_rendered_approval(&old.run_id, &old.approval_id), None);
+            assert_eq!(state.pending_approval, Some(current.clone()));
+        }
+        // A stale card from a previous run cannot consume another run's consent.
+        assert_eq!(state.take_rendered_approval("run-0", &current.approval_id), None);
+        assert_eq!(state.pending_approval, Some(current.clone()));
+        assert_eq!(state.take_rendered_approval(&current.run_id, &current.approval_id), Some(current.clone()));
+        assert_eq!(state.take_rendered_approval(&current.run_id, &current.approval_id), None);
+
+        // Even a matching card is invalid if its run is no longer active.
+        state.pending_approval = Some(current.clone());
+        state.active_run_id = Some("run-2".into());
+        assert_eq!(state.take_rendered_approval(&current.run_id, &current.approval_id), None);
+        assert_eq!(state.pending_approval, Some(current));
     }
 
     #[test]

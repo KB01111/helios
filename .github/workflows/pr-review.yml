@@ -5,27 +5,62 @@ on:
   issue_comment:
     types: [created]
 
-concurrency:
-  # Keyed by PR number so a fresh push (or a fresh /command) cancels an
-  # in-flight run for the same PR instead of racing it -- otherwise rapid
-  # pushes burn through the user's own LLM quota on runs whose diff is
-  # already stale before the review is even posted.
-  group: ai-pr-review-${{ github.event.pull_request.number || github.event.issue.number }}
-  cancel-in-progress: true
-
 jobs:
-  review:
-    # For issue_comment: only PR comments (not plain issues) starting with a
-    # recognized command, from someone with at least collaborator-level
-    # access -- otherwise any commenter on a public repo could trigger paid
-    # LLM calls against the repo owner's key.
+  # An issue_comment is untrusted data. Only a trusted human on a PR can
+  # enter the preflight, and it has no permissions, checkout, or secrets.
+  # The substring test is deliberately a cheap overinclusive prefilter:
+  # expressions cannot trim leading whitespace or match the exact grammar.
+  # Non-command mentions may reach this small job, never the cancellation group.
+  # Keep the prefilter and the trimmed command grammar below in sync with
+  # huseyincenik/pr-reviewer-app's comment parser and tests/test_pr_review_workflow.py.
+  command:
     if: >
-      github.event_name == 'pull_request' ||
+      github.event_name == 'issue_comment' &&
+      github.event.issue.pull_request != null &&
+      github.event.comment.user.type == 'User' &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) &&
       (
-        github.event.issue.pull_request != null &&
-        startsWith(github.event.comment.body, '/') &&
-        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)
+        contains(github.event.comment.body, '/review') ||
+        contains(github.event.comment.body, '/ask') ||
+        contains(github.event.comment.body, '/model')
       )
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      admitted: ${{ steps.gate.outputs.admitted }}
+    steps:
+      - id: gate
+        # The reviewer's parser trims comment bodies. GitHub expressions have
+        # no trim/regex, so normalize here before the review cancellation group.
+        # Admit documented commands only, including whitespace variants, not
+        # arbitrary slash-prefix messages. Read the payload as data, never code.
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const event = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+          const command = typeof event.comment?.body === 'string' ? event.comment.body.trim() : '';
+          const admitted = command === '/review' || command === '/model' || /^\/(?:ask|model)\s+\S/.test(command);
+          console.log(admitted ? 'Documented review command admitted.' : 'No documented slash command; review skipped.');
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `admitted=${admitted}\n`);
+          NODE
+
+  review:
+    needs: command
+    # The explicit status check also permits PR-triggered reviews when the
+    # comment-only admission job is skipped; a failed gate is fail-closed.
+    if: >
+      !cancelled() &&
+      (
+        github.event_name == 'pull_request' ||
+        (needs.command.result == 'success' && needs.command.outputs.admitted == 'true')
+      )
+    # Scope cancellation to admitted jobs, not whole workflow runs. Every
+    # issue_comment creates a run before the job condition is evaluated;
+    # workflow-level concurrency would let a skipped job cancel a live review.
+    # A new push or authorized command for the same PR still supersedes it.
+    concurrency:
+      group: ai-pr-review-${{ github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     permissions:
       pull-requests: write

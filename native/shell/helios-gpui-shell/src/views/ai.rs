@@ -101,9 +101,10 @@ impl AiDrawer {
         if text.is_empty() {
             return;
         }
-        self.prompt.clear();
-        self.ai.update(cx, |ai, cx| ai.start_run(text, cx));
-        cx.notify();
+        if self.ai.update(cx, |ai, cx| ai.start_run(text, cx)) {
+            self.prompt.clear();
+            cx.notify();
+        }
     }
 
     fn save_model_settings(&mut self, cx: &mut Context<Self>) {
@@ -147,7 +148,7 @@ impl AiDrawer {
         }
         let settings_open = state.settings_open;
         let enabled = state.is_enabled();
-        let running = state.active_run_id.is_some();
+        let can_start = state.can_start_run();
         let keystroke = &event.keystroke;
         let mods = keystroke.modifiers;
 
@@ -193,7 +194,7 @@ impl AiDrawer {
                 cx.notify();
             }
             "enter" => match self.active_field {
-                ActiveField::Prompt if !running => self.submit_prompt(cx),
+                ActiveField::Prompt if can_start => self.submit_prompt(cx),
                 ActiveField::ProviderModel | ActiveField::BaseUrl => self.save_model_settings(cx),
                 ActiveField::ApiKey => self.submit_api_key(cx),
                 _ => {}
@@ -227,6 +228,7 @@ impl AiDrawer {
         let offline = state.core_unavailable;
         let busy = state.busy;
         let pending_prompt = state.pending_prompt.clone();
+        let pending_count = state.pending_count;
         let error = state.last_error.clone().or_else(|| state.status.as_ref().and_then(|s| s.error.clone()));
 
         div()
@@ -295,7 +297,11 @@ impl AiDrawer {
                         .border_color(hsla(t.color.hairline))
                         .text_size(px(t.type_scale.label))
                         .text_color(hsla(t.color.text_secondary))
-                        .child(format!("Ready to ask once enabled: \"{prompt}\"")),
+                        .child(if state.reconciling_start {
+                            format!("Queued ({pending_count}) · Waiting to verify the previous run: \"{prompt}\"")
+                        } else {
+                            format!("Queued ({pending_count}) · Ready to ask once enabled: \"{prompt}\"")
+                        }),
                 )
             })
             .when_some(error, |body, msg| {
@@ -340,19 +346,20 @@ impl AiDrawer {
                             .child(icon(glyph::BOLT, 14., hsla(t.color.accent_bright)))
                             .child(if busy { "Enabling…" } else { "Enable Helios AI Plugin" }),
                     )
-                    .when(offline, |row| {
+                    .when(offline || state.reconciling_start, |row| {
                         row.child(
                             chip(t)
                                 .id("ai-retry-btn")
                                 .role(Role::Button)
-                                .aria_label("Retry connection")
+                                .aria_label("Retry AI status")
                                 .h(px(32.))
-                                .cursor_pointer()
-                                .hover(chip_hover(t))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.ai.update(cx, |ai, cx| ai.refresh_status(cx));
-                                }))
-                                .child("Retry"),
+                                .when(!state.refreshing_status, |btn| {
+                                    btn.cursor_pointer().hover(chip_hover(t)).on_click(cx.listener(|this, _, _, cx| {
+                                        this.ai.update(cx, |ai, cx| ai.refresh_status(cx));
+                                    }))
+                                })
+                                .when(state.refreshing_status, |btn| btn.opacity(0.5).aria_description("Unavailable"))
+                                .child(if state.refreshing_status { "Checking…" } else { "Retry" }),
                         )
                     })
                     .child(
@@ -379,8 +386,16 @@ impl AiDrawer {
             RiskLevel::ReadOnly => ("READ ONLY", hsla(t.color.good)),
         };
 
+        // Each consent control is keyed to the exact rendered card. A new approval
+        // must not inherit the previous button's pressed/hover interaction state.
+        let card_id = |part| SharedString::from(format!("ai-{part}-{}-{}", approval.run_id, approval.approval_id));
+        let deny_run_id = approval.run_id.clone();
+        let deny_approval_id = approval.approval_id.clone();
+        let allow_run_id = approval.run_id.clone();
+        let allow_approval_id = approval.approval_id.clone();
+
         div()
-            .id("ai-consent-card")
+            .id(card_id("consent-card"))
             .role(Role::AlertDialog)
             .aria_label(format!("Approval required: {}", approval.title))
             .flex_none()
@@ -438,7 +453,7 @@ impl AiDrawer {
             )
             .child(
                 mono(t)
-                    .id("ai-consent-preview")
+                    .id(card_id("consent-preview"))
                     .max_h(px(120.))
                     .overflow_y_scroll()
                     .p(px(8.))
@@ -459,7 +474,7 @@ impl AiDrawer {
                     .pt(px(2.))
                     .child(
                         chip(t)
-                            .id("ai-approval-deny")
+                            .id(card_id("approval-deny"))
                             .role(Role::Button)
                             .aria_label("Deny")
                             .tab_index(0)
@@ -467,14 +482,16 @@ impl AiDrawer {
                             .px(px(12.))
                             .cursor_pointer()
                             .hover(chip_hover(t))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.ai.update(cx, |ai, cx| ai.resolve_approval(ApprovalDecision::Deny, cx));
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.ai.update(cx, |ai, cx| {
+                                    ai.resolve_approval(&deny_run_id, &deny_approval_id, ApprovalDecision::Deny, cx);
+                                });
                             }))
                             .child("Deny"),
                     )
                     .child(
                         active_pill(t)
-                            .id("ai-approval-allow")
+                            .id(card_id("approval-allow"))
                             .role(Role::Button)
                             .aria_label("Allow Once")
                             .tab_index(0)
@@ -486,8 +503,15 @@ impl AiDrawer {
                             .text_size(px(t.type_scale.label))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(hsla(t.color.text_primary))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.ai.update(cx, |ai, cx| ai.resolve_approval(ApprovalDecision::AllowOnce, cx));
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.ai.update(cx, |ai, cx| {
+                                    ai.resolve_approval(
+                                        &allow_run_id,
+                                        &allow_approval_id,
+                                        ApprovalDecision::AllowOnce,
+                                        cx,
+                                    );
+                                });
                             }))
                             .child("Allow Once"),
                     ),
@@ -1023,6 +1047,20 @@ impl AiDrawer {
                             }))
                             .child("Stop (Esc)")
                             .into_any_element()
+                    } else if state.reconciling_start && !state.refreshing_status {
+                        chip(t)
+                            .id("ai-reconcile-retry-btn")
+                            .role(Role::Button)
+                            .aria_label("Retry AI status")
+                            .h(px(26.))
+                            .px(px(12.))
+                            .cursor_pointer()
+                            .hover(chip_hover(t))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.ai.update(cx, |ai, cx| ai.refresh_status(cx));
+                            }))
+                            .child("Retry status")
+                            .into_any_element()
                     } else {
                         active_pill(t)
                             .id("ai-send-btn")
@@ -1032,12 +1070,16 @@ impl AiDrawer {
                             .px(px(12.))
                             .flex()
                             .items_center()
-                            .cursor_pointer()
                             .text_size(px(t.type_scale.label))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(hsla(t.color.text_primary))
-                            .on_click(cx.listener(|this, _, _, cx| this.submit_prompt(cx)))
-                            .child("Send")
+                            .when(state.can_start_run, |btn| {
+                                btn.cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.submit_prompt(cx)))
+                            })
+                            .when_some(state.send_description(), |btn, description| {
+                                btn.opacity(0.5).aria_description(description)
+                            })
+                            .child(state.send_label())
                             .into_any_element()
                     }),
             )
@@ -1208,6 +1250,19 @@ impl Render for AiDrawer {
                             p.child(self.render_consent_card(&t, approval, cx))
                         })
                         .child(self.render_messages(&t, &state, cx))
+                        .when_some(state.pending_prompt.as_ref(), |p, prompt| {
+                            p.child(
+                                div()
+                                    .px(px(14.))
+                                    .py(px(8.))
+                                    .text_size(px(t.type_scale.label))
+                                    .text_color(hsla(t.color.text_secondary))
+                                    .child(format!(
+                                        "Queued ({}): \"{prompt}\" (close drawer to cancel queued prompts)",
+                                        state.pending_count
+                                    )),
+                            )
+                        })
                         .child(self.render_input_bar(&t, &state, focused, cx))
                 }
             });
@@ -1237,6 +1292,9 @@ struct AiViewSnapshot {
     config: Option<helios_ipc::ai::AiConfigView>,
     mode: AiMode,
     active_run_id: Option<String>,
+    can_start_run: bool,
+    reconciling_start: bool,
+    refreshing_status: bool,
     messages: Vec<UiMessage>,
     steps: Vec<UiStep>,
     pending_approval: Option<PendingApproval>,
@@ -1245,10 +1303,29 @@ struct AiViewSnapshot {
     status_message: Option<String>,
     core_unavailable: bool,
     busy: bool,
-    pending_prompt: Option<String>,
+    pending_prompt: Option<SharedString>,
+    pending_count: usize,
 }
 
 impl AiViewSnapshot {
+    fn send_description(&self) -> Option<&'static str> {
+        (!self.can_start_run).then_some("Unavailable")
+    }
+
+    fn send_label(&self) -> &'static str {
+        if self.can_start_run {
+            "Send"
+        } else if !self.is_enabled() {
+            "Unavailable"
+        } else if self.reconciling_start {
+            "Checking status…"
+        } else if self.busy {
+            "Working…"
+        } else {
+            "Starting…"
+        }
+    }
+
     fn is_enabled(&self) -> bool {
         self.status.as_ref().is_some_and(|s| s.enabled && !s.safe_mode)
     }
@@ -1266,6 +1343,9 @@ impl SnapshotExt for AiState {
             config: self.config.clone(),
             mode: self.mode,
             active_run_id: self.active_run_id.clone(),
+            can_start_run: self.can_start_run(),
+            reconciling_start: self.reconciling_start(),
+            refreshing_status: self.refreshing_status(),
             messages: self.messages.clone(),
             steps: self.steps.clone(),
             pending_approval: self.pending_approval.clone(),
@@ -1274,7 +1354,37 @@ impl SnapshotExt for AiState {
             status_message: self.status_message.clone(),
             core_unavailable: self.core_unavailable,
             busy: self.busy,
-            pending_prompt: self.pending_prompt.clone(),
+            pending_prompt: self.pending_prompts.front().cloned(),
+            pending_count: self.pending_prompts.len(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn send_label_and_accessibility_follow_the_plugin_state() {
+        let mut state = AiState::new();
+        assert_eq!(state.clone_view().send_label(), "Unavailable");
+        assert_eq!(state.clone_view().send_description(), Some("Unavailable"));
+        state.status = Some(helios_ipc::ai::AiStatus {
+            enabled: true,
+            running: true,
+            safe_mode: true,
+            binary_available: true,
+            active_run_id: None,
+            provider_model: None,
+            mcp_servers: 0,
+            error: None,
+        });
+        assert_eq!(state.clone_view().send_label(), "Unavailable");
+        state.status.as_mut().unwrap().safe_mode = false;
+        state.busy = true;
+        assert_eq!(state.clone_view().send_label(), "Working…");
+        state.busy = false;
+        assert_eq!(state.clone_view().send_label(), "Send");
+        assert_eq!(state.clone_view().send_description(), None);
     }
 }
