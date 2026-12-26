@@ -79,6 +79,7 @@ public sealed partial class Dashboard : Page
         {
             _closed = true;
             _scanCancellation?.Cancel();
+            _updateCancellation.Cancel();
             StopBluetoothScan();
             _controller.SetActive(false);
             _clock.Stop();
@@ -304,7 +305,11 @@ public sealed partial class Dashboard : Page
                 _ => PickerPane,
             }, previous, screen);
         if (screen == Screen.Settings)
+        {
             _ = RefreshStartupAsync();
+            if (_settingsPage == SettingsPage.About)
+                MaybeCheckUpdates(); // Reopening Settings can reveal the retained About page without a category change.
+        }
         if (screen == Screen.Home)
             RefreshHomeHero();
         else if (screen == Screen.Details)
