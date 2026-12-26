@@ -22,4 +22,20 @@ foreach ($call in $ast.FindAll({ param($node)
     $fits = $sets | Where-Object { $names = $_.Parameters.Name + 'ErrorAction'; -not ($used | Where-Object { $names -notcontains $_ }) }
     if (-not $fits) { throw "No Add-AppxPackage parameter set takes $($used -join ', '): $($call.Extent.Text)" }
 }
+# Exercise the file preparation alone without running an installer.
+$copy = $ast.Find({ param($node)
+    $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Copy-PartialPackage'
+}, $true)
+if ($null -eq $copy) { throw "Copy-PartialPackage was not found in $script." }
+. ([scriptblock]::Create($copy.Extent.Text))
+$sourcePath = [IO.Path]::GetTempFileName()
+$destination = "$sourcePath.msix"
+try {
+    [IO.File]::WriteAllBytes($sourcePath, [byte[]](9, 8, 7, 6, 5))
+    Copy-PartialPackage $sourcePath $destination
+    if (([IO.File]::ReadAllBytes($destination) -join ',') -ne '9,8') { throw 'Expected a truncated prefix.' }
+    if (([IO.File]::ReadAllBytes($sourcePath) -join ',') -ne '9,8,7,6,5') { throw 'Original package changed.' }
+} finally {
+    Remove-Item -LiteralPath $sourcePath, $destination -Force -ErrorAction SilentlyContinue
+}
 Write-Output 'Package lifecycle harness checks passed.'
