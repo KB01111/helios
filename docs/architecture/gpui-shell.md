@@ -121,7 +121,7 @@ GPUI is the way in to what you do every day; only deep settings start the WinUI 
 - **Keys:** type to search, Up/Down (also Tab, Ctrl+N/P, Page Up/Down) to move, Enter to run. On a folder Enter opens
   the coding app, Ctrl+Enter File Explorer and Shift+Enter Terminal; on an app Ctrl+Shift+Enter runs it as
   administrator. With a query, **Esc Clear** removes the text and keeps Quick Access open. With the field empty,
-  **Esc Close** dismisses Quick Access and returns focus to the app that opened it via the keyboard shortcut.
+  **Esc Close** dismisses Quick Access. If you used the keyboard shortcut, focus returns to the previously active app.
 - **Shortcut:** `quickAccessShortcut` in `shell-state.json`, in GPUI's form (`alt-space`, the default;
   `ctrl-shift-k`; `win-alt-p`; F-keys alone). It needs Ctrl, Alt or Win so it never swallows typing; an empty string
   turns off the system-wide hotkey and keeps the in-window fallback (`Ctrl+Shift+P`). It is read at start, bound
@@ -363,7 +363,9 @@ starts allowed by `FailureBudget` in `takeover.rs`. A successful confirmation re
 
 - **Busy (exit 3)** means the guard could not acquire the session mutex. This counts as a failed start.
 - **Other owner (exit 6)** means the journal identifies a live takeover by the hub. Desktop waits before
-  trying again without counting a failure. It also waits if Explorer is unavailable (exit 7).
+  trying again without counting a failure.
+- **Explorer unavailable (exit 7)** means the guard could not find Explorer's taskbar. Desktop waits and
+  retries without counting a failure.
 
 After the third failed start, Desktop turns off **Replace the Windows taskbar**. The running shell stays
 full-screen. Press **Ctrl+Alt+Shift+W** to return it to a window. If the taskbar is still hidden, run
