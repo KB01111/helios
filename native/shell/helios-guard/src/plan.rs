@@ -16,6 +16,27 @@ use std::path::PathBuf;
 /// A rectangle as Windows reports it: left, top, right, bottom.
 pub type Rect = [i32; 4];
 
+/// A list whose first element is interpreted as the primary must never start
+/// with a secondary bar. During Explorer startup we wait for the primary.
+/// Canonicalize secondaries by identity, not enumeration Z-order, so showing a
+/// taskbar cannot change the comparison between consecutive snapshots.
+#[cfg(any(windows, test))]
+pub fn ordered_taskbars<T: Copy + PartialEq, K: Ord>(
+    primary: Option<T>,
+    mut secondaries: Vec<T>,
+    key: impl FnMut(&T) -> K,
+) -> Vec<T> {
+    let Some(primary) = primary else { return Vec::new() };
+    secondaries.sort_unstable_by_key(key);
+    let mut bars = vec![primary];
+    for bar in secondaries {
+        if !bars.contains(&bar) {
+            bars.push(bar);
+        }
+    }
+    bars
+}
+
 /// `ABS_AUTOHIDE` in the taskbar state (`ABM_GETSTATE` / `ABM_SETSTATE`).
 pub const AUTOHIDE: u32 = 0x1;
 /// `ABS_AUTOHIDE | ABS_ALWAYSONTOP`: anything else in a record is damage.
@@ -545,6 +566,22 @@ pub const RECOVERED_FILE_NAME: &str = "taskbar-recovered.json";
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn secondary_only_during_explorer_restart_is_not_a_primary_taskbar() {
+        assert!(super::ordered_taskbars(None, vec![2u32, 3], |bar| *bar).is_empty());
+        assert_eq!(super::ordered_taskbars(Some(1), vec![2, 1, 3], |bar| *bar), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn secondary_z_order_changes_do_not_change_primary_first_taskbar_identity() {
+        let first = super::ordered_taskbars(Some(9), vec![3, 1, 9, 3], |bar| *bar);
+        let second = super::ordered_taskbars(Some(9), vec![1, 3], |bar| *bar);
+        assert_eq!(first, second);
+        assert_eq!(first, vec![9, 1, 3]);
+        assert_ne!(first, super::ordered_taskbars(Some(9), vec![1, 4], |bar| *bar));
+        assert_ne!(first, super::ordered_taskbars(Some(8), vec![1, 3], |bar| *bar));
+    }
+
     use super::*;
 
     #[test]

@@ -920,8 +920,19 @@ fn restore_record(record: &Record, path: &Path, log: &dyn Fn(&str), limits: Rest
                 wrote = Some(target);
             }
             let observed = observe(0, 0);
-            if recovered && plan::check_restored(&observed, wrote.flatten()).is_ok() {
-                let _ = std::fs::remove_file(path);
+            // Confirm all current Explorer bars, not only the primary.
+            let current_bars = tray_windows();
+            let all_visible =
+                !current_bars.is_empty() && current_bars.iter().all(|&bar| unsafe { IsWindowVisible(bar).as_bool() });
+            if recovered && all_visible && plan::check_restored(&observed, wrote.flatten()).is_ok() {
+                match std::fs::remove_file(path) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        log(&format!("Windows restored, but the recovery record could not be removed: {error}"));
+                        return false;
+                    }
+                }
                 log(&format!("restored and verified in {} ms", started.elapsed().as_millis()));
                 return true;
             }
@@ -1146,26 +1157,31 @@ fn restore_legacy_pixelperch(marker: &Path, log: &dyn Fn(&str)) -> bool {
     restore_record(&record, marker, log, RestoreLimits::normal())
 }
 
-/// Shows every Explorer taskbar and waits (up to 2 s) until Windows reports them visible. False when there is no
-/// taskbar to show (Explorer is not running) or they did not appear.
+/// Waits for Explorer's primary taskbar, then shows and verifies the current taskbars within the same 2 s budget.
 fn show_taskbars() -> bool {
-    let bars = tray_windows();
-    if bars.is_empty() {
-        return false;
-    }
-    for &bar in &bars {
-        // SAFETY: shows Explorer's own bars again without taking focus.
-        unsafe {
-            let _ = ShowWindowAsync(bar, SW_SHOWNOACTIVATE);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut shown = Vec::new();
+    while Instant::now() < deadline {
+        let bars = tray_windows();
+        if bars != shown {
+            for &bar in &bars {
+                // SAFETY: shows Explorer's own bars again without taking focus.
+                unsafe {
+                    let _ = ShowWindowAsync(bar, SW_SHOWNOACTIVATE);
+                }
+            }
+            shown = bars;
         }
-    }
-    let started = Instant::now();
-    while started.elapsed() < Duration::from_millis(2_000) {
-        // SAFETY: read-only visibility checks.
-        if bars.iter().all(|&bar| unsafe { IsWindowVisible(bar) }.as_bool()) {
+        // A secondary may have appeared while the show commands were posted.
+        // Confirm the current set, not just the list we previously requested.
+        let current = tray_windows();
+        if !current.is_empty()
+            && current == shown
+            && current.iter().all(|&bar| unsafe { IsWindowVisible(bar) }.as_bool())
+        {
             return true;
         }
-        pump_for(Duration::from_millis(25));
+        pump_for(Duration::from_millis(25).min(deadline.saturating_duration_since(Instant::now())));
     }
     false
 }
@@ -1596,7 +1612,8 @@ fn create_window(title: PCWSTR) -> Option<HWND> {
 
 /// Explorer's primary taskbar first, then the secondary ones.
 fn tray_windows() -> Vec<HWND> {
-    let mut bars = Vec::new();
+    let mut primary = None;
+    let mut secondaries = Vec::new();
     // SAFETY: window lookups by class name.
     unsafe {
         // Helios Desktop's tray window has the same class while it collects the apps' icons; it is not Explorer's.
@@ -1607,25 +1624,25 @@ fn tray_windows() -> Vec<HWND> {
                 break;
             }
             if GetPropW(next, w!("HeliosTrayHost")).is_invalid() {
-                bars.push(next);
+                primary = Some(next);
                 break;
             }
             after = Some(next);
         }
         let mut after: Option<HWND> = None;
         while let Ok(next) = FindWindowExW(None, after, w!("Shell_SecondaryTrayWnd"), PCWSTR::null()) {
-            if next.is_invalid() || bars.contains(&next) {
+            if next.is_invalid() || secondaries.contains(&next) {
                 break;
             }
-            bars.push(next);
+            secondaries.push(next);
             after = Some(next);
         }
     }
-    bars.retain(|&bar| {
-        // SAFETY: validity check.
-        unsafe { IsWindow(Some(bar)).as_bool() }
-    });
-    bars
+    // Never promote a secondary to primary, even if Explorer removed the
+    // primary while enumerating other displays.
+    secondaries.retain(|&bar| unsafe { IsWindow(Some(bar)).as_bool() });
+    let primary = primary.filter(|&bar| unsafe { IsWindow(Some(bar)).as_bool() });
+    plan::ordered_taskbars(primary, secondaries, |bar| bar.0 as usize)
 }
 
 /// Explorer's primary taskbar as its handle value and owning process id.
