@@ -25,6 +25,29 @@ try {
     $output = (& $script -Guard $script *>&1 | Out-String)
     if ($LASTEXITCODE -ne 2) { throw "no -Disposable: exit $LASTEXITCODE, expected 2. $output" }
     if ($output -notlike '*Refusing*') { throw "no -Disposable: expected a refusal in: $output" }
+
+    # Run only the cleanup helper with a simulated process exit. Never touch Explorer or a real guard.
+    & {
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $script).Path, [ref]$null, [ref]$null)
+        $helper = $ast.Find({ param($node)
+            $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Clear-TestTakeover'
+        }, $true)
+        if ($null -eq $helper) { throw 'Clear-TestTakeover is missing.' }
+        . ([scriptblock]::Create($helper.Extent.Text))
+        $Guard = 'test-guard.exe'
+        $calls = [Collections.Generic.List[string]]::new()
+        function Get-Process { [pscustomobject]@{ Path = $Guard } }
+        function Stop-Process { throw 'simulated guard exit' }
+        function Test-RecordGone { $false }
+        function Invoke-Recover([string[]]$extra) { $calls.Add($extra[0]) }
+        try {
+            Clear-TestTakeover
+            throw 'The guard stop error was lost.'
+        } catch {
+            if ($_.Exception.Message -ne 'simulated guard exit') { throw }
+        }
+        if ($calls.Count -ne 1 -or $calls[0] -ne '--no-marker') { throw 'Expected journal recovery after a stop failure.' }
+    }
 }
 finally {
     Remove-Item $folder -Recurse -Force -ErrorAction SilentlyContinue

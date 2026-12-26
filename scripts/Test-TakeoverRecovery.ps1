@@ -222,6 +222,15 @@ function Invoke-Recover([string[]]$extra, [switch]$Discover) {
     $process
 }
 
+function Clear-TestTakeover {
+    try {
+        Get-Process helios-guard -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Guard } | Stop-Process -Force
+    } finally {
+        # A guard can exit between enumeration and Stop-Process, leaving a journal behind.
+        if (-not (Test-RecordGone)) { Invoke-Recover @('--no-marker') | Out-Null }
+    }
+}
+
 function Test-Budget($ms) { $null -ne $ms -and $ms -le $BudgetMilliseconds }
 
 function Test-UserChange([string]$name, [uint32]$initial) {
@@ -417,15 +426,18 @@ try {
                 Add-Result $name $false $null "error at line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"
             }
             # Between scenarios: nothing left over from the last one.
-            Get-Process helios-guard -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Guard } | Stop-Process -Force
-            if (-not (Test-RecordGone)) { Invoke-Recover @('--no-marker') | Out-Null }
+            try {
+                Clear-TestTakeover
+            } catch {
+                Add-Result 'cleanup' $false $null "cleanup after ${name} failed: $($_.Exception.Message)"
+                break
+            }
         }
     }
 } finally {
     if (-not $blocked) {
         try {
-            Get-Process helios-guard -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Guard } | Stop-Process -Force
-            if (-not (Test-RecordGone)) { Invoke-Recover @('--no-marker') | Out-Null }
+            Clear-TestTakeover
         } catch {
             Add-Result 'cleanup' $false $null "recovery cleanup failed: $($_.Exception.Message)"
         } finally {
