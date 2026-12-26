@@ -178,7 +178,7 @@ pub struct AiState {
     pub status_message: Option<String>,
     pub core_unavailable: bool,
     pub busy: bool,
-    pub pending_prompts: VecDeque<String>,
+    pub pending_prompts: VecDeque<gpui::SharedString>,
     finished_runs: VecDeque<String>,
     subscriber: Option<EventSubscriber>,
     subscriber_gen: u64,
@@ -415,18 +415,21 @@ impl AiState {
             }
             return;
         }
-        self.open = open;
+        self.set_drawer_state(open);
         if open {
-            self.status_message = None;
             self.refresh_status(cx);
-            self.sync_subscription(cx);
-        } else {
-            self.settings_open = false;
-            self.status_message = None;
-            self.pending_prompts.clear();
-            self.sync_subscription(cx);
         }
+        self.sync_subscription(cx);
         cx.notify();
+    }
+
+    fn set_drawer_state(&mut self, open: bool) {
+        self.open = open;
+        self.status_message = None;
+        if !open {
+            self.settings_open = false;
+            self.pending_prompts.clear();
+        }
     }
 
     /// Escape key behavior: closes settings first, stops an active run second, or closes the drawer.
@@ -475,14 +478,18 @@ impl AiState {
     }
 
     pub fn toggle_settings(&mut self, cx: &mut Context<Self>) {
-        self.settings_open = !self.settings_open;
-        self.status_message = None;
+        self.toggle_settings_state();
         if self.settings_open && self.config.is_none() && self.is_enabled() {
             self.refresh_config(cx);
         } else if !self.settings_open {
             self.start_pending_prompt(cx);
         }
         cx.notify();
+    }
+
+    fn toggle_settings_state(&mut self) {
+        self.settings_open = !self.settings_open;
+        self.status_message = None;
     }
 
     pub fn toggle_step(&mut self, step_id: &str, cx: &mut Context<Self>) {
@@ -637,7 +644,7 @@ impl AiState {
             self.last_error = Some("Prompt queue full. Wait for a queued prompt to start, then try again.".into());
             return false;
         }
-        self.pending_prompts.push_back(prompt);
+        self.pending_prompts.push_back(prompt.into());
         true
     }
 
@@ -649,7 +656,7 @@ impl AiState {
             && !self.busy
             && self.can_start_run()
             && let Some(prompt) = self.pending_prompts.front().cloned()
-            && submit(self, prompt)
+            && submit(self, prompt.to_string())
         {
             self.pending_prompts.pop_front();
         }
@@ -700,7 +707,6 @@ impl AiState {
         cx.spawn(async move |this, cx| {
             let result = req.await;
             let _ = this.update(cx, |this, cx| {
-                this.starting = false;
                 let start_confirmed = match result {
                     Ok(value) => match serde_json::from_value::<AiStartRunResult>(value) {
                         Ok(started) => {
@@ -725,11 +731,7 @@ impl AiState {
                         false
                     }
                 };
-                // A failed reply can leave an accepted remote run whose events have not arrived.
-                // Invalidate all pre-failure status replies before any local submission can resume.
-                if !start_confirmed {
-                    this.status_refresh.require_reconciliation();
-                }
+                this.finish_start(start_confirmed);
                 this.sync_subscription(cx);
                 // A successful run can finish on the event stream before its StartRun reply.
                 if start_confirmed {
@@ -742,6 +744,14 @@ impl AiState {
         })
         .detach();
         true
+    }
+
+    fn finish_start(&mut self, confirmed: bool) {
+        self.starting = false;
+        // A failed reply can leave an accepted remote run. Invalidate pre-failure snapshots.
+        if !confirmed {
+            self.status_refresh.require_reconciliation();
+        }
     }
 
     pub fn stop_run(&mut self, cx: &mut Context<Self>) {
@@ -1452,28 +1462,28 @@ mod tests {
         });
         state.starting = true;
         state.try_pending_prompt(submit);
-        assert_eq!(state.pending_prompts.front().map(String::as_str), Some("queued prompt"));
+        assert_eq!(state.pending_prompts.front().map(|s| &**s), Some("queued prompt"));
 
         state.starting = false;
         state.active_run_id = Some("run-1".into());
         state.try_pending_prompt(submit);
-        assert_eq!(state.pending_prompts.front().map(String::as_str), Some("queued prompt"));
+        assert_eq!(state.pending_prompts.front().map(|s| &**s), Some("queued prompt"));
 
         state.active_run_id = None;
         state.status.as_mut().unwrap().enabled = false;
         state.try_pending_prompt(submit);
-        assert_eq!(state.pending_prompts.front().map(String::as_str), Some("queued prompt"));
+        assert_eq!(state.pending_prompts.front().map(|s| &**s), Some("queued prompt"));
         state.status.as_mut().unwrap().enabled = true;
         state.busy = true;
         state.try_pending_prompt(|_, _| panic!("settings request still in flight"));
-        assert_eq!(state.pending_prompts.front().map(String::as_str), Some("queued prompt"));
+        assert_eq!(state.pending_prompts.front().map(|s| &**s), Some("queued prompt"));
         state.busy = false;
-        state.settings_open = true;
+        state.toggle_settings_state();
         state.try_pending_prompt(|_, _| panic!("settings still open"));
-        assert_eq!(state.pending_prompts.front().map(String::as_str), Some("queued prompt"));
-        state.settings_open = false;
+        assert_eq!(state.pending_prompts.front().map(|s| &**s), Some("queued prompt"));
+        state.toggle_settings_state();
         state.try_pending_prompt(|_, _| false);
-        assert_eq!(state.pending_prompts.front().map(String::as_str), Some("queued prompt"));
+        assert_eq!(state.pending_prompts.front().map(|s| &**s), Some("queued prompt"));
         state.try_pending_prompt(submit);
         assert!(state.pending_prompts.is_empty());
         state.try_pending_prompt(|_, _| panic!("already accepted prompt dispatched again"));
@@ -1517,8 +1527,7 @@ mod tests {
         assert!(state.enqueue_pending_prompt("next prompt".into()));
         state.starting = true;
         let pre_failure = state.status_refresh.begin().unwrap();
-        state.starting = false;
-        state.status_refresh.require_reconciliation();
+        state.finish_start(false);
         let refresh = state.status_refresh.begin().unwrap();
         assert!(!state.can_start_run(), "manual send must remain gated after a lost reply");
         state.try_pending_prompt(|_, _| panic!("queued start escaped the reconciliation gate"));
@@ -1531,7 +1540,7 @@ mod tests {
         assert_eq!(state.status_refresh.finish(refresh, Some(&status)), super::RefreshAction::Apply);
         assert!(!state.can_start_run());
         state.try_pending_prompt(|_, _| panic!("fallback status opened the gate"));
-        assert_eq!(state.pending_prompts.front().map(String::as_str), Some("next prompt"));
+        assert_eq!(state.pending_prompts.front().map(|s| &**s), Some("next prompt"));
 
         let failed_retry = state.status_refresh.begin().unwrap();
         assert_eq!(state.status_refresh.finish(failed_retry, None), super::RefreshAction::Apply);
@@ -1592,31 +1601,15 @@ mod tests {
 
     #[test]
     fn close_drawer_cancels_the_pending_queue() {
-        let source = include_str!("ai.rs");
-        let (_, close) = source.split_once("pub fn set_open(").unwrap();
-        let (close, _) = close.split_once("pub fn handle_escape(").unwrap();
-        assert!(close.contains("self.pending_prompts.clear();"));
-    }
-
-    #[test]
-    fn queued_prompt_retries_on_settings_escape() {
-        // Verify the actual GPUI callback routes; the state-transition tests cover
-        // preservation of rejected prompts without requiring an IPC worker.
-        let source = include_str!("ai.rs");
-        let (_, escape) = source.split_once("pub fn handle_escape(").unwrap();
-        let (escape, _) = escape.split_once("pub fn open_and_ask(").unwrap();
-        assert!(escape.contains("self.toggle_settings(cx);"));
-    }
-
-    #[test]
-    fn queued_prompt_reconciles_failed_handshake() {
-        let source = include_str!("ai.rs");
-        let (_, start) = source.split_once("pub fn start_run(").unwrap();
-        let (start, _) = start.split_once("pub fn stop_run(").unwrap();
-        let compact: String = start.split_whitespace().collect();
-        assert!(compact.contains("ifstart_confirmed{this.start_pending_prompt(cx);}"));
-        assert!(compact.contains("if!start_confirmed{this.status_refresh.require_reconciliation();}"));
-        assert!(compact.contains("elseifthis.open{this.refresh_status(cx);}"));
+        let mut state = AiState::new();
+        state.set_drawer_state(true);
+        state.toggle_settings_state();
+        assert!(state.enqueue_pending_prompt("one".into()));
+        assert!(state.enqueue_pending_prompt("two".into()));
+        state.set_drawer_state(false);
+        state.set_drawer_state(true);
+        assert!(!state.settings_open);
+        assert!(state.pending_prompts.is_empty());
     }
 
     #[test]

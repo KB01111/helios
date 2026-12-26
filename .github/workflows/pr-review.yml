@@ -11,6 +11,8 @@ jobs:
   # The substring test is deliberately a cheap overinclusive prefilter:
   # expressions cannot trim leading whitespace or match the exact grammar.
   # Non-command mentions may reach this small job, never the cancellation group.
+  # Keep the prefilter and the trimmed command grammar below in sync with
+  # huseyincenik/pr-reviewer-app's comment parser and tests/test_pr_review_workflow.py.
   command:
     if: >
       github.event_name == 'issue_comment' &&

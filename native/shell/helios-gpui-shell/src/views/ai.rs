@@ -1076,16 +1076,10 @@ impl AiDrawer {
                             .when(state.can_start_run, |btn| {
                                 btn.cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.submit_prompt(cx)))
                             })
-                            .when(!state.can_start_run, |btn| btn.opacity(0.5).aria_description("Unavailable"))
-                            .child(if state.can_start_run {
-                                "Send"
-                            } else if state.reconciling_start {
-                                "Checking status…"
-                            } else if state.busy {
-                                "Working…"
-                            } else {
-                                "Starting…"
+                            .when_some(state.send_description(), |btn, description| {
+                                btn.opacity(0.5).aria_description(description)
                             })
+                            .child(state.send_label())
                             .into_any_element()
                     }),
             )
@@ -1309,11 +1303,29 @@ struct AiViewSnapshot {
     status_message: Option<String>,
     core_unavailable: bool,
     busy: bool,
-    pending_prompt: Option<String>,
+    pending_prompt: Option<SharedString>,
     pending_count: usize,
 }
 
 impl AiViewSnapshot {
+    fn send_description(&self) -> Option<&'static str> {
+        (!self.can_start_run).then_some("Unavailable")
+    }
+
+    fn send_label(&self) -> &'static str {
+        if self.can_start_run {
+            "Send"
+        } else if !self.is_enabled() {
+            "Unavailable"
+        } else if self.reconciling_start {
+            "Checking status…"
+        } else if self.busy {
+            "Working…"
+        } else {
+            "Starting…"
+        }
+    }
+
     fn is_enabled(&self) -> bool {
         self.status.as_ref().is_some_and(|s| s.enabled && !s.safe_mode)
     }
@@ -1350,16 +1362,29 @@ impl SnapshotExt for AiState {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
-    fn unavailable_send_button_has_accessible_description() {
-        // GPUI does not expose a disabled accessibility state yet; keep the existing
-        // transport/menu convention and the click gate together on the actual button.
-        let source = include_str!("ai.rs");
-        let (_, button) = source.split_once(".id(\"ai-send-btn\")").unwrap();
-        let (button, _) = button.split_once(".into_any_element()").unwrap();
-        let compact: String = button.split_whitespace().collect();
-        assert!(
-            compact.contains(".when(!state.can_start_run,|btn|btn.opacity(0.5).aria_description(\"Unavailable\"))")
-        );
+    fn send_label_and_accessibility_follow_the_plugin_state() {
+        let mut state = AiState::new();
+        assert_eq!(state.clone_view().send_label(), "Unavailable");
+        assert_eq!(state.clone_view().send_description(), Some("Unavailable"));
+        state.status = Some(helios_ipc::ai::AiStatus {
+            enabled: true,
+            running: true,
+            safe_mode: true,
+            binary_available: true,
+            active_run_id: None,
+            provider_model: None,
+            mcp_servers: 0,
+            error: None,
+        });
+        assert_eq!(state.clone_view().send_label(), "Unavailable");
+        state.status.as_mut().unwrap().safe_mode = false;
+        state.busy = true;
+        assert_eq!(state.clone_view().send_label(), "Working…");
+        state.busy = false;
+        assert_eq!(state.clone_view().send_label(), "Send");
+        assert_eq!(state.clone_view().send_description(), None);
     }
 }

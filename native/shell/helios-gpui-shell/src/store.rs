@@ -650,7 +650,12 @@ impl Store {
 
     /// Selects the workspace for windows, the app catalog and optional shortcuts (`None`: the apps pinned to the desktop).
     pub fn set_workspace(&mut self, id: Option<String>, cx: &mut Context<Self>) {
-        if self.state.workspace != id && workspace_exists(&self.workspaces, id.as_deref()) {
+        if !workspace_exists(&self.workspaces, id.as_deref()) {
+            self.notice = Some("Workspace unavailable. Open the workspace list and try again.".into());
+            cx.emit(StoreEvent::Hub);
+            return;
+        }
+        if self.state.workspace != id {
             let from = self.workspace_index(self.active_workspace().map(|w| w.id.as_str()));
             let to = self.workspace_index(id.as_deref());
             self.workspace_step = if to >= from { 1 } else { -1 };
