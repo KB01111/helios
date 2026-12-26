@@ -8,7 +8,9 @@ Windows 11 written in Rust. Helios ships it as the middle of its top bar, and it
 - **The bar.** PixelPerch sits in the center. The Helios menu and Work / Play / Games tabs float on the left.
   Tray icons, notifications, system controls and Power float on the right. The controls align with the island's
   height and top offset, leaving its shoulders clear when it hangs from the screen edge.
-- **The dock** uses the last PixelPerch look for the floating gap, shape and zoom by default. The Helios menu can
+- **The dock** uses the last PixelPerch look for the floating gap, shape and zoom by default. The explicit
+  **Use PixelPerch native dock (Preview)** menu option selects a supervised presentation backend for the compatible
+  full-screen Work desktop, with Helios workspace controls and the GPUI fallback retained. See [native integrations](native-integrations.md). The Helios menu can
   override shape and zoom, even with the island off. Helios keeps its own pinned order and groups the existing DWM
   previews by app. Right-click or Shift+F10 lists every window in a group, including minimized windows.
 - **Volume and brightness** show in the island; Helios's own pill above the dock keeps power notices and the keyboard
@@ -83,8 +85,9 @@ It builds on PixelPerch's Store variant (no setup, no updater, no certificate, r
 its read-only folder) and adds:
 
 - **Files** in `PIXELPERCH_DATA_DIR`. The first start writes a `config.toml` for Helios: a floating island on the
-  primary screen, no Run entry, its own dock off. The Helios build leaves the dock host off even if its settings ask
-  for a dock or preview. The user's file stays intact. The dock lens attribution is in the packaged MIT notice.
+  primary screen, no Run entry, its own dock off. The Helios build ignores saved standalone dock/preview settings.
+  Only an explicit supervised `HELIOS_NATIVE_DOCK=1` launch may create a presentation-only dock on the primary
+  display; the saved PixelPerch settings stay intact. The dock lens attribution is in the packaged MIT notice.
 - **The desktop.** Windows of `HELIOS_SHELL_PID` count as the desktop, so the full-screen Helios window is not taken
   for a game (which would hide the island).
 - **Its own single-instance name**, so it runs beside a PixelPerch installed on its own.

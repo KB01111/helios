@@ -2,7 +2,7 @@
 
 use windows::Win32::Foundation::{LPARAM, LRESULT, POINT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
-use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, KillTimer, SetTimer, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE};
+use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, KillTimer, SetTimer, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE};
 
 use super::bar::BarHit;
 use super::geometry::Side;
@@ -53,14 +53,29 @@ fn pointer_in(r: RectI) -> bool {
     unsafe { GetCursorPos(&mut p) }.is_ok() && r.contains(p.x, p.y)
 }
 
+// Only a left release can consume the stored left press. A middle release
+// in the native dock is ignored, including when a left press is still held.
+fn commit_native_peek_release(pressed: &mut Option<PeekHit>, hit: Option<PeekHit>, left_release: bool) -> bool {
+    left_release && super::tasks::take_matching_press(pressed, hit)
+}
+
 impl Host {
     /// Opens the previews of app `g` beside its button on dock `i`. Whether
     /// it did: an app without windows, or with too many, has none.
     pub(super) fn show_peek(&mut self, i: usize, g: usize) -> bool {
         let Some(group) = self.bar_groups(i).get(g).cloned() else { return false };
-        let (key, windows) = (group.key, group.windows);
+        if self.mode == super::Mode::Helios {
+            let Some(selection) = self.tasks.selection(&group) else { return false };
+            if !self.bars[i].has_painted() || self.native_selections.get(g).and_then(Option::as_ref) != Some(&selection) {
+                return false;
+            }
+        }
+        let (key, mut windows) = (group.key, group.windows);
+        windows.retain(|h| winwatch::can_act(*h, self.tasks.identity(*h)));
+        if windows.is_empty() { self.close_peek(); return false; }
         let Some(anchor) = self.bars[i].part_on_screen(BarHit::Task(g)) else { return false };
-        if self.peek.as_ref().is_some_and(|p| p.key == key && p.bar == i && p.windows == windows) {
+        let identities: Vec<_> = windows.iter().map(|h| self.tasks.identity(*h)).collect();
+        if self.peek.as_ref().is_some_and(|p| p.key == key && p.bar == i && p.windows == windows && p.identities == identities) {
             return true;
         }
         self.open_peek(i, key, windows, anchor)
@@ -75,7 +90,8 @@ impl Host {
             return false;
         }
         self.tip.hide();
-        let of = PeekOf { key: &key, bar: i, anchor, monitor: &mon, side: self.side, windows };
+        let identities = windows.iter().map(|h| self.tasks.identity(*h)).collect();
+        let of = PeekOf { key: &key, bar: i, anchor, monitor: &mon, side: self.side, windows, identities };
         match Peek::open(&self.dev, &self.theme, of) {
             Ok(p) => {
                 self.draw_peek(&p);
@@ -127,10 +143,12 @@ impl Host {
     /// Keeps open previews in step with the app's windows.
     pub(super) fn refresh_peek(&mut self) {
         let Some(p) = &self.peek else { return };
-        let now = self.bar_groups(p.bar).into_iter().find(|g| g.key == p.key).map(|g| g.windows).unwrap_or_default();
-        if now == p.windows {
+        let mut now = self.bar_groups(p.bar).into_iter().find(|g| g.key == p.key).map(|g| g.windows).unwrap_or_default();
+        now.retain(|h| winwatch::can_act(*h, self.tasks.identity(*h)));
+        let identities: Vec<_> = now.iter().map(|h| self.tasks.identity(*h)).collect();
+        if now == p.windows && identities == p.identities {
             self.draw_peek(p);
-        } else if now.is_empty() {
+        } else if self.mode == super::Mode::Helios || now.is_empty() {
             self.close_peek();
         } else {
             let (i, key, anchor) = (p.bar, p.key.clone(), p.anchor);
@@ -193,6 +211,12 @@ impl Host {
         let p = self.peek.as_mut()?;
         let (x, y) = point(lp);
         match msg {
+            WM_LBUTTONDOWN if self.mode == super::Mode::Helios => {
+                p.native_pressed = p.hit(x, y);
+            }
+            WM_CAPTURECHANGED if self.mode == super::Mode::Helios => {
+                p.native_pressed = None;
+            }
             WM_MOUSEMOVE => {
                 if !p.tracking {
                     let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: p.hwnd, dwHoverTime: 0 };
@@ -206,19 +230,28 @@ impl Host {
             }
             WM_MOUSELEAVE => {
                 p.tracking = false;
+                p.native_pressed = None;
                 p.hover = None;
                 p.show_hover(&theme);
             }
-            WM_LBUTTONUP | WM_MBUTTONUP => match p.hit(x, y) {
-                Some(PeekHit::Open(k)) if msg == WM_LBUTTONUP => {
-                    let h = p.windows[k];
-                    self.close_peek();
-                    winwatch::activate(h);
+            WM_LBUTTONUP | WM_MBUTTONUP => {
+                let hit = p.hit(x, y);
+                if self.mode == super::Mode::Helios
+                    && !commit_native_peek_release(&mut p.native_pressed, hit, msg == WM_LBUTTONUP) {
+                    return Some(LRESULT(0));
                 }
-                // The middle button closes a window, as in Windows.
-                Some(PeekHit::Open(k) | PeekHit::Close(k)) => winwatch::close(p.windows[k]),
-                None => {}
-            },
+                match hit {
+                    Some(PeekHit::Open(k)) if msg == WM_LBUTTONUP => {
+                        let h = p.windows[k];
+                        let expected = p.identities.get(k).copied().flatten();
+                        self.close_peek();
+                        winwatch::activate_selected(h, expected);
+                    }
+                    // The middle button closes a window, as in Windows.
+                    Some(PeekHit::Open(k) | PeekHit::Close(k)) => winwatch::close(p.windows[k]),
+                    None => {}
+                }
+            }
             _ => return None,
         }
         Some(LRESULT(0))
@@ -228,6 +261,28 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_middle_release_preserves_held_left_press_then_left_commits_once() {
+        let row = Some(PeekHit::Open(0));
+        let mut pressed = row;
+        assert!(!commit_native_peek_release(&mut pressed, row, false), "middle release never commits native action");
+        assert_eq!(pressed, row, "middle release must not consume the held left press");
+        assert!(commit_native_peek_release(&mut pressed, row, true));
+        assert_eq!(pressed, None);
+        assert!(!commit_native_peek_release(&mut pressed, row, true), "left release only commits once");
+    }
+
+    #[test]
+    fn native_middle_release_on_different_row_does_not_cancel_left_press() {
+        let row = Some(PeekHit::Open(0));
+        let other = Some(PeekHit::Open(1));
+        let mut pressed = row;
+        assert!(!commit_native_peek_release(&mut pressed, other, false));
+        assert_eq!(pressed, row);
+        assert!(!commit_native_peek_release(&mut pressed, other, true));
+        assert_eq!(pressed, None, "mismatched left release consumes the press");
+    }
 
     /// Previews above a bottom dock: from x 400 to 800, their bottom at y 900.
     const ABOVE: RectI = RectI { left: 400, top: 600, right: 800, bottom: 900 };

@@ -132,6 +132,8 @@ pub struct ShellState {
     pub replace_taskbar: bool,
     /// PixelPerch's dynamic island in the middle of the top bar (`pixelperch.rs`). On by default.
     pub island: bool,
+    /// Opt-in native PixelPerch dock preview. The guard remains the sole taskbar owner.
+    pub native_dock: bool,
     /// Take Alt+Tab while the full-screen GPUI Work desktop is active.
     pub desktop_alt_tab: bool,
     /// Failed takeover starts in a row; at `takeover::MAX_FAILED_STARTS` the takeover turns itself off.
@@ -190,6 +192,7 @@ impl Default for ShellState {
             tray_icons: crate::tray::TrayMode::default(),
             replace_taskbar: false,
             island: true,
+            native_dock: false,
             desktop_alt_tab: true,
             takeover_failures: 0,
             tiling: false,

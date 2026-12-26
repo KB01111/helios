@@ -207,18 +207,19 @@ impl Render for SwitcherView {
         let mut live_visible = false;
         let mut preview_failed = false;
         if let Some((current, Some(image))) = &mut self.preview {
-            if can_preview && *current == key {
-                if let Some(slot) = geometry.preview {
-                    live_visible = image.present(
-                        Bounds::new(
-                            point(px(slot.left + 12.), px(slot.top + 10.)),
-                            size(px(slot.width - 24.), px(slot.image_height() - 18.)),
-                        ),
-                        window.scale_factor(),
-                        1.,
-                    );
-                    preview_failed = !live_visible;
-                }
+            if can_preview
+                && *current == key
+                && let Some(slot) = geometry.preview
+            {
+                live_visible = image.present(
+                    Bounds::new(
+                        point(px(slot.left + 12.), px(slot.top + 10.)),
+                        size(px(slot.width - 24.), px(slot.image_height() - 18.)),
+                    ),
+                    window.scale_factor(),
+                    1.,
+                );
+                preview_failed = !live_visible;
             }
             if !live_visible {
                 image.hide();

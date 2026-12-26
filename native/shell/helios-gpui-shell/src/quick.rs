@@ -69,6 +69,43 @@ pub fn sort_outputs(devices: &mut [OutputDevice]) {
     devices.sort_by(|a, b| b.default.cmp(&a.default).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
 }
 
+/// Windows-reported current desktop source mode, not a measured frame rate or a physical monitor count.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DisplayMode {
+    pub name: String,
+    pub primary: bool,
+    pub width: u32,
+    pub height: u32,
+    pub refresh_hz: Option<u32>,
+}
+
+impl DisplayMode {
+    pub fn from_report(name: &[u16], primary: bool, width: u32, height: u32, hz: u32) -> Option<Self> {
+        let end = name.iter().position(|&c| c == 0)?;
+        if end == 0 || width == 0 || height == 0 {
+            return None;
+        }
+        let name = String::from_utf16_lossy(&name[..end]);
+        Some(Self { name, primary, width, height, refresh_hz: (hz > 1).then_some(hz) })
+    }
+
+    pub fn label(&self) -> String {
+        let name = self.name.strip_prefix(r"\\.\DISPLAY").filter(|n| !n.is_empty());
+        let name = name.map_or_else(|| self.name.clone(), |n| format!("Display {n}"));
+        if self.primary { format!("{name} · Primary") } else { name }
+    }
+
+    pub fn description(&self) -> String {
+        let resolution = format!("{} × {}", self.width, self.height);
+        self.refresh_hz.map_or_else(|| format!("{resolution} · Hz unavailable"), |hz| format!("{resolution} · {hz} Hz"))
+    }
+}
+
+/// The primary desktop source first, then stable source-name order.
+pub fn sort_display_modes(modes: &mut [DisplayMode]) {
+    modes.sort_by(|a, b| b.primary.cmp(&a.primary).then_with(|| a.name.cmp(&b.name)));
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Battery {
     pub percent: u8,
@@ -128,6 +165,10 @@ mod imp {
     use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::Foundation::PROPERTYKEY;
+    use windows::Win32::Graphics::Gdi::{
+        DEVMODEW, DISPLAY_DEVICE_ATTACHED_TO_DESKTOP, DISPLAY_DEVICE_MIRRORING_DRIVER, DISPLAY_DEVICE_PRIMARY_DEVICE,
+        DISPLAY_DEVICEW, ENUM_CURRENT_SETTINGS, EnumDisplayDevicesW, EnumDisplaySettingsW,
+    };
     use windows::Win32::Media::Audio::Endpoints::{
         IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
     };
@@ -150,13 +191,52 @@ mod imp {
     use windows::core::{GUID, HSTRING, PCWSTR, PWSTR, implement};
 
     use super::{
-        Arc, AtomicBool, Battery, HELIOS_AUDIO_CONTEXT, Ordering, OutputDevice, VolumeChange, VolumeUpdate,
-        battery_from, g_helper_candidates, is_g_helper, sort_outputs,
+        Arc, AtomicBool, Battery, DisplayMode, HELIOS_AUDIO_CONTEXT, Ordering, OutputDevice, VolumeChange,
+        VolumeUpdate, battery_from, g_helper_candidates, is_g_helper, sort_display_modes, sort_outputs,
     };
 
     const CONTEXT: GUID = GUID::from_u128(HELIOS_AUDIO_CONTEXT);
     /// Serializes Core Audio mute/volume writes and read-modify-write mute toggles across background workers.
     static AUDIO_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Read-only current mode query adapted from WinRust's attached/current mode pattern.
+    /// HuhDept/WinRust, add12935f1c4b4f7d405cd7da0ca944e11c37f74,
+    /// plugins/rust-settings/src/display/mod.rs (MIT OR Apache-2.0). No mode-changing or installer code.
+    /// In a duplicated display setup, Windows may report one desktop source driving several panels.
+    pub fn display_modes() -> Vec<DisplayMode> {
+        let mut modes = Vec::new();
+        // Bound enumeration; normal systems have far fewer desktop sources. Detached/mirror drivers are ignored.
+        for index in 0..64 {
+            let mut device = DISPLAY_DEVICEW { cb: size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
+            // SAFETY: the initialized structure is valid writable memory; NULL enumerates display adapters.
+            if !unsafe { EnumDisplayDevicesW(PCWSTR::null(), index, &mut device, 0) }.as_bool() {
+                break;
+            }
+            if !device.StateFlags.contains(DISPLAY_DEVICE_ATTACHED_TO_DESKTOP)
+                || device.StateFlags.contains(DISPLAY_DEVICE_MIRRORING_DRIVER)
+                || device.DeviceName[0] == 0
+                || !device.DeviceName.contains(&0)
+            {
+                continue;
+            }
+            let mut mode = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
+            // SAFETY: DeviceName is NUL terminated; DEVMODEW is initialized and sized for the query.
+            if unsafe { EnumDisplaySettingsW(PCWSTR(device.DeviceName.as_ptr()), ENUM_CURRENT_SETTINGS, &mut mode) }
+                .as_bool()
+                && let Some(display) = DisplayMode::from_report(
+                    &device.DeviceName,
+                    device.StateFlags.contains(DISPLAY_DEVICE_PRIMARY_DEVICE),
+                    mode.dmPelsWidth,
+                    mode.dmPelsHeight,
+                    mode.dmDisplayFrequency,
+                )
+            {
+                modes.push(display);
+            }
+        }
+        sort_display_modes(&mut modes);
+        modes
+    }
 
     /// Runs `work` on this (worker) thread inside the multithreaded apartment.
     fn with_mta<T>(work: impl FnOnce() -> T) -> T {
@@ -745,6 +825,41 @@ mod tests {
             outputs.iter().map(|d| (&d.name, d.default)).collect::<Vec<_>>(),
             microphone_muted()
         );
+    }
+
+    #[test]
+    fn display_mode_labels_and_unknown_refresh_are_honest() {
+        let name: Vec<_> = r"\\.\DISPLAY2".encode_utf16().chain([0]).collect();
+        let mode = DisplayMode::from_report(&name, true, 2560, 1440, 240).unwrap();
+        assert_eq!(mode.label(), "Display 2 · Primary");
+        assert_eq!(mode.description(), "2560 × 1440 · 240 Hz");
+        for hz in [0, 1] {
+            let mode = DisplayMode::from_report(&name, false, 1920, 1080, hz).unwrap();
+            assert_eq!(mode.description(), "1920 × 1080 · Hz unavailable");
+            assert_eq!(mode.refresh_hz, None);
+        }
+        assert!(DisplayMode::from_report(&name, false, 0, 1080, 60).is_none());
+        assert!(DisplayMode::from_report(&name, false, 1920, 0, 60).is_none());
+        assert!(DisplayMode::from_report(&[1, 2], false, 1920, 1080, 60).is_none());
+        assert!(DisplayMode::from_report(&[0], false, 1920, 1080, 60).is_none());
+    }
+
+    #[test]
+    fn primary_display_appears_first() {
+        let reported = |name: &str, primary| {
+            DisplayMode::from_report(&name.encode_utf16().chain([0]).collect::<Vec<_>>(), primary, 1920, 1080, 60)
+                .unwrap()
+        };
+        let mut modes = vec![reported("three", false), reported("two", true), reported("one", false)];
+        sort_display_modes(&mut modes);
+        assert_eq!(modes.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["two", "one", "three"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reads_current_display_modes_without_changing_system_settings() {
+        // A headless runner may report no active source.
+        assert!(display_modes().iter().all(|m| m.width > 0 && m.height > 0 && !m.name.is_empty()));
     }
 
     #[test]

@@ -87,6 +87,17 @@ pub fn watch_edge(store: Entity<Store>, desktop: WindowHandle<super::HomeView>, 
                     let _ = handle.update(cx, |_, window, _| window.remove_window());
                 }
                 let s = store.read(cx);
+                // The native child owns the visual dock only after its readiness is confirmed.
+                // Close any live reveal immediately; do not animate a competing app rail.
+                if crate::pixelperch::native_dock_active(cx) {
+                    if let Some(handle) = popup.take() {
+                        let _ = handle.update(cx, |_, window, _| window.remove_window());
+                    }
+                    if let Some(handle) = parked.take() {
+                        let _ = handle.update(cx, |_, window, _| window.remove_window());
+                    }
+                    return;
+                }
                 if s.takeover_phase != Phase::Active && popup.is_none() {
                     return;
                 }

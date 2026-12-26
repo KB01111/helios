@@ -15,6 +15,11 @@ the build is upstream's, and both variants' tests pass.
 - `Cargo.toml`: the `helios` feature.
 - `src/helios.rs` (new): `PIXELPERCH_DATA_DIR`, Helios's windows as the desktop (`HELIOS_SHELL_PID`), and
   `helios-look.json`.
+- `src/helios.rs`, `src/taskbar/*`, `src/app.rs`: supervised `HELIOS_NATIVE_DOCK=1` enables the primary/bottom native
+  presentation-only dock (not the standalone taskbar mode). No Explorer taskbar mutation, AppBar/work-area ownership,
+  competing tray host, global key registrations, native dock pin writes or Windows Search repositioning. Helios validates
+  `helios-dock-ready.json` after a successful compositor draw; failures invalidate the marker and return to GPUI. The
+  standalone build ignores the flag. Keep the system recovery boundary in [native integrations](../../../docs/architecture/native-integrations.md).
 - `src/helios.rs`, `src/app.rs` (`update_hotkeys`), `src/window/hotkeys.rs` (`chord`): the keys in `HELIOS_RESERVED_KEYS`
   (Helios's shortcuts) are not registered, whatever `config.toml` says; the user is told once and the file is left
   alone.

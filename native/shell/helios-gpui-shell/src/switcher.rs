@@ -18,8 +18,8 @@ use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_MENU;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GA_ROOTOWNER, GetAncestor, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, HWND_TOPMOST, IsZoomed,
-    SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindow,
+    GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, HWND_TOPMOST, IsZoomed, SW_HIDE, SWP_NOACTIVATE,
+    SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, ShowWindow,
 };
 
 use crate::store::{Store, StoreEvent};
@@ -38,7 +38,7 @@ pub fn record_foreground(hwnd: HWND) {
     FOREGROUND_EPOCH.fetch_add(1, SeqCst);
     let mut pid = 0;
     // SAFETY: HWND queries only, including for a window that has since closed.
-    let owner = unsafe { GetAncestor(hwnd, GA_ROOTOWNER) };
+    let owner = win32::task_owner(hwnd);
     unsafe { GetWindowThreadProcessId(owner, Some(&mut pid)) };
     if pid != 0
         && let Ok(mut recent) = FOREGROUND.lock()
@@ -279,11 +279,11 @@ fn valid_origin(origin: isize) -> bool {
     win32::is_foreground(hwnd(origin))
 }
 
-/// A foreground modal dialog belongs to its root owner. Validate the process
-/// as well as the HWND so a recycled handle cannot confirm the handoff.
-fn root_owner_id(window: HWND) -> Option<WindowId> {
+/// A foreground modal belongs to its nearest eligible app owner. Validate the process as well as the HWND so a
+/// recycled handle cannot confirm the handoff; an eligible owned APPWINDOW remains a separate task.
+fn task_owner_id(window: HWND) -> Option<WindowId> {
     // SAFETY: read-only HWND and process queries; stale or invalid handles have no identity.
-    let owner = unsafe { GetAncestor(window, GA_ROOTOWNER) };
+    let owner = win32::task_owner(window);
     let mut pid = 0;
     unsafe { GetWindowThreadProcessId(owner, Some(&mut pid)) };
     (pid != 0).then_some((owner.0 as isize, pid))
@@ -324,7 +324,7 @@ impl Switcher {
             // SAFETY: reads the current foreground and its top-level owner without changing either.
             let foreground = unsafe { GetForegroundWindow() };
             let raw = foreground.0 as isize;
-            let owner = root_owner_id(foreground);
+            let owner = task_owner_id(foreground);
             let origin = if raw == observed_origin {
                 Some(raw)
             } else {
@@ -383,7 +383,7 @@ impl Switcher {
             }
             Gesture::Commit => {
                 let origin = hwnd(session.origin);
-                let source_owner = root_owner_id(origin);
+                let source_owner = task_owner_id(origin);
                 let foreground_epoch = FOREGROUND_EPOCH.load(SeqCst);
                 let activated = if let Some(target) =
                     session.windows.get(session.selected).filter(|target| target.switchable())
@@ -422,7 +422,7 @@ impl Switcher {
                                         handoff.source_owner,
                                         handoff.destination,
                                         // SAFETY: no arguments; reads only the current foreground HWND.
-                                        root_owner_id(unsafe { GetForegroundWindow() }),
+                                        task_owner_id(unsafe { GetForegroundWindow() }),
                                         FOREGROUND_EPOCH.load(SeqCst) != foreground_epoch,
                                     )
                                 {

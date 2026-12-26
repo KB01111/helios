@@ -142,8 +142,14 @@ fn see(hwnd: HWND) -> Option<(String, Seen)> {
 }
 
 impl Host {
+    pub(super) fn explorer_visible_for_helios(&self) -> bool {
+        self.mode == super::Mode::Helios
+            && super::explorer::explorer_main_tray().is_some_and(|h| unsafe { IsWindowVisible(h) }.as_bool())
+    }
+
     /// The windows changed: docks go or come back as `hide` says.
     pub(super) fn refresh_hiding(&mut self) {
+        self.helios_explorer_visible = self.explorer_visible_for_helios();
         let wanted: HashSet<isize> = self.tasks.handles().collect();
         let seen: Vec<(isize, String, Seen)> = in_front_order(&wanted).into_iter().filter_map(|h| see(h).map(|(id, s)| (h.0 as isize, id, s))).collect();
         self.note_screens(seen.iter().filter(|(_, _, s)| !monitors::is_desktop(&s.class)).map(|(h, id, _)| (*h, id.clone())).collect());
@@ -155,9 +161,11 @@ impl Host {
             let screen = &self.bars[i].monitor;
             // The desktop is one window over all screens.
             let here: Vec<Seen> = windows.iter().filter(|(id, s)| *id == screen.id || monitors::is_desktop(&s.class)).map(|(_, s)| s.clone()).collect();
-            let cover = cover_of(&here, screen.rect, dock, self.cfg.hiding(), game);
+            // Explorer may be temporarily restored (peek, recovery, restart).
+            // Observe it; never change its visibility ourselves.
+            let cover = if self.helios_explorer_visible { super::hide::Cover::Fullscreen } else { cover_of(&here, screen.rect, dock, self.cfg.hiding(), game) };
             let busy = self.in_use(i);
-            let next = self.bars[i].hiding.set_cover(cover, busy).set_panel(panel_here(&screen.id), busy);
+            let next = self.bars[i].hiding.set_cover(cover, busy).set_panel(self.mode != super::Mode::Helios && panel_here(&screen.id), busy);
             self.apply_hiding(i, next);
             let full = wants_full(self.cfg.width, here.iter().any(|s| s.maximised));
             if self.bars[i].full != full {
@@ -220,7 +228,18 @@ impl Host {
             // Drawn before it slides in: it may be out of date.
             let ready = self.bars[i].open_up();
             self.redraw(i);
-            ready.and_then(|_| self.bars[i].slide_in())
+            if self.mode == super::Mode::Helios {
+                if self.bars[i].has_painted() {
+                    // A complete redraw may have repaired open_up's transient
+                    // geometry failure. Slide only the verified render out.
+                    self.bars[i].slide_in()
+                } else {
+                    self.bars[i].defer_native_show_retry();
+                    ready
+                }
+            } else {
+                ready.and_then(|_| self.bars[i].slide_in())
+            }
         } else {
             self.tip.hide();
             self.close_peek();
@@ -231,6 +250,8 @@ impl Host {
             self.bars[i].put_away(was.place())
         };
         if let Err(e) = done {
+            self.bars[i].defer_native_show_retry();
+            self.bars[i].invalidate_native_layout();
             log::debug(&format!("taskbar hide failed: {e}"));
         }
     }

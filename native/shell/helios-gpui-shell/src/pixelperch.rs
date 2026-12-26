@@ -21,7 +21,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use futures::channel::mpsc::UnboundedSender;
@@ -73,6 +73,13 @@ const WM_APP_QUIT: u32 = 0x8000 + 11;
 /// its quit observers), before the job ends it.
 const QUIT_WAIT: Duration = Duration::from_secs(3);
 const EXIT_WAIT: Duration = Duration::from_millis(400);
+/// A presentation backend gets a short normal cleanup window; Guard loss and
+/// failed readiness still force-stop immediately.
+const NATIVE_QUIT_WAIT: Duration = Duration::from_millis(150);
+
+fn stop_wait(native: bool, ordinary: Duration) -> Duration {
+    if native { ordinary.min(NATIVE_QUIT_WAIT) } else { ordinary }
+}
 /// Tries in a row for a start that never showed its island (stuck, or crashed while starting).
 const MAX_UNREADY: u32 = 3;
 /// How long a process that never showed its island may take to quit when it is ended.
@@ -302,6 +309,11 @@ pub struct PerchGlobal {
     reserved: String,
     events: UnboundedSender<Event>,
     host: Option<Host>,
+    enabled: bool,
+    native_requested: bool,
+    native_failed: bool,
+    /// A clean native Quit is not a failure, and stays off until an explicit retry.
+    native_quit: bool,
     /// Islands switched off that may still be ending: each start waits for all of them, since one still holds
     /// PixelPerch's single-instance name. Kept until its supervisor and its process are gone.
     ending: Vec<Ending>,
@@ -335,6 +347,10 @@ impl PerchGlobal {
             reserved,
             events,
             host: None,
+            enabled: false,
+            native_requested: false,
+            native_failed: false,
+            native_quit: false,
             ending: Vec::new(),
             run: 0,
         }
@@ -368,6 +384,45 @@ impl PerchGlobal {
         std::mem::replace(&mut self.phase, phase) == Phase::Ready
     }
 
+    /// Enables the requested backend. Synchronous native host creation has no supervisor to
+    /// report failure, so fall back to the ordinary island immediately, just once.
+    fn enable(
+        &mut self,
+        on: bool,
+        mut start: impl FnMut(u64, Vec<Ending>, bool) -> Result<Host, Reason>,
+    ) -> (bool, bool) {
+        self.enabled = on;
+        if !on {
+            self.native_quit = false;
+        }
+        let native = self.native_requested;
+        let mut changed = self.toggle(on, |run, after| start(run, after, native));
+        let failed = on && native && self.host.is_none() && matches!(self.phase, Phase::Fallback(_));
+        if failed {
+            self.native_failed = true;
+            self.native_requested = false;
+            changed |= self.toggle(true, |run, after| start(run, after, false));
+        }
+        (changed, failed)
+    }
+
+    fn reject_standalone(&mut self) -> Event {
+        self.native_failed = true;
+        Event::NativeBlockedByStandalone { run: self.run }
+    }
+
+    fn coexistence_notice(&self, run: u64) -> Option<&'static str> {
+        (run == self.run && self.native_failed && !self.native_requested).then_some(NATIVE_COEXISTENCE_NOTICE)
+    }
+
+    fn native_fallback_notice(&self) -> &'static str {
+        if matches!(self.phase, Phase::Fallback(_)) {
+            NATIVE_AND_ISLAND_FALLBACK_NOTICE
+        } else {
+            NATIVE_FALLBACK_NOTICE
+        }
+    }
+
     pub fn look_path(&self) -> &Path {
         &self.look_path
     }
@@ -375,6 +430,26 @@ impl PerchGlobal {
     /// The look to draw with, while the island is on screen in the bar.
     pub fn active(&self) -> Option<&Look> {
         if self.preview || (self.phase == Phase::Ready && self.presented) { self.look.as_deref() } else { None }
+    }
+
+    /// Classify the current native supervisor's terminal report before the phase is changed.
+    /// Only actual failure should restart the ordinary island; a clean Quit leaves both off.
+    fn native_report(&mut self, run: u64, report: Report) -> bool {
+        if run != self.run || !self.native_requested {
+            return false;
+        }
+        match report {
+            Report::GaveUp(_) => {
+                self.native_failed = true;
+                true
+            }
+            Report::Quit => {
+                self.native_requested = false;
+                self.native_quit = true;
+                false
+            }
+            _ => false,
+        }
     }
 
     /// A supervisor's report: whether the island is ready now when it was not (or the other way round), and the
@@ -398,6 +473,11 @@ pub fn dock_look(cx: &App) -> Option<Dock> {
     cx.try_global::<PerchGlobal>()?.look.as_ref().map(|look| look.dock)
 }
 
+const NATIVE_COEXISTENCE_NOTICE: &str = "Close the separately running PixelPerch before using Helios's native dock preview. Toggle Preview off and on to retry.";
+const NATIVE_FALLBACK_NOTICE: &str =
+    "PixelPerch native dock unavailable; the Helios dock is restored. Toggle Preview off and on to retry.";
+const NATIVE_AND_ISLAND_FALLBACK_NOTICE: &str = "PixelPerch native dock and ordinary island unavailable; the Helios dock and clock are restored. Toggle Preview off and on to retry.";
+
 /// What the supervisor and the look file's watcher report to the UI thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
@@ -407,14 +487,106 @@ pub enum Event {
         report: Report,
     },
     Look,
+    /// Host creation itself failed, before any supervisor could send a report.
+    NativeStartFailed {
+        run: u64,
+    },
+    NativeBlockedByStandalone {
+        run: u64,
+    },
+    /// The child no longer has a native presentation surface (or has exited).
+    NativeDockGone,
 }
 
 /// Starts or stops the island. Stopping ends its process (through the job object).
 pub fn set_enabled(on: bool, cx: &mut App) {
     let global = cx.global_mut::<PerchGlobal>();
     let (dir, reserved, events) = (global.data_dir.clone(), global.reserved.clone(), global.events.clone());
-    if global.toggle(on, |run, after| Host::start(&dir, &reserved, run, events, after)) {
+    let (changed, failed) =
+        global.enable(on, |run, after, native| Host::start(&dir, &reserved, run, events.clone(), after, native));
+    if failed {
+        // Use the ordinary event path for notices; no unrelated store update or layout sync is required.
+        let _ = global.events.unbounded_send(Event::NativeStartFailed { run: global.run });
+    }
+    if changed || (failed && matches!(global.phase, Phase::Fallback(_))) {
         crate::views::recompose_theme(cx);
+    }
+}
+
+/// Only the Store requests this mode; it has to confirm its own guard first.
+pub fn set_native_dock(wanted: bool, cx: &mut App) {
+    if !cx.has_global::<PerchGlobal>() {
+        return;
+    }
+    let global = cx.global::<PerchGlobal>();
+    let wanted = wanted && !global.native_failed && !global.native_quit;
+    // Do not put a second native taskbar surface beside a separately installed PixelPerch.
+    // Check once at the opt-in boundary; never stop or reconfigure somebody else's process.
+    if wanted && !global.native_requested && separate_copy_running() {
+        let global = cx.global_mut::<PerchGlobal>();
+        let event = global.reject_standalone();
+        eprintln!("helios-gpui-shell: {NATIVE_COEXISTENCE_NOTICE}");
+        let _ = global.events.unbounded_send(event);
+        return;
+    }
+    if global.native_requested == wanted {
+        return;
+    }
+    let enabled = {
+        let global = cx.global_mut::<PerchGlobal>();
+        global.native_requested = wanted;
+        global.toggle(false, |_, _| unreachable!());
+        global.enabled
+    };
+    // Keep the last bar geometry through a backend handover. Resetting it between Ready events
+    // would release the guard, which would stop the native dock, triggering another guard cycle.
+    set_enabled(enabled, cx);
+}
+
+pub fn retry_native_dock(cx: &mut App) {
+    if cx.has_global::<PerchGlobal>() {
+        let global = cx.global_mut::<PerchGlobal>();
+        global.native_failed = false;
+        global.native_quit = false;
+    }
+}
+
+/// The fallback dock is removed for the current supervised, live native window.
+/// During its bounded graceful stop, do not draw a competing dock until the
+/// supervisor observes process exit. This is separate from the requested backend.
+/// A hidden native window (e.g. intentional fullscreen suppression) is not a failure.
+pub fn native_dock_active(cx: &App) -> bool {
+    cx.try_global::<PerchGlobal>().is_some_and(|global| {
+        global.presented
+            && (global.ending.iter().any(|ending| ending.completion.native_stopping())
+                || (global.native_requested
+                    && global.phase == Phase::Ready
+                    && global.host.as_ref().is_some_and(|host| {
+                        host.native_dock
+                            && native_window_valid(
+                                host.pid.load(Ordering::Acquire),
+                                host.dock_hwnd.load(Ordering::Acquire),
+                            )
+                    })))
+    })
+}
+
+/// Guard is no longer confirmed; do not allow a native surface to compete with
+/// Explorer while it is being restored. This includes any earlier graceful stop.
+pub fn guard_released(cx: &mut App) {
+    let Some(global) = cx.try_global::<PerchGlobal>() else { return };
+    let mut changed = false;
+    if let Some(host) = global.host.as_ref().filter(|host| host.native_dock) {
+        changed |= host.end_now();
+    }
+    for ending in global.ending.iter().filter(|ending| ending.native_dock) {
+        ending.job.terminate();
+        changed |= ending.completion.clear_native_stopping();
+    }
+    // Guard loss can happen after the requested backend is already GPUI,
+    // so the normal backend switch may not touch the global again.
+    if changed {
+        let _ = cx.global_mut::<PerchGlobal>();
     }
 }
 
@@ -430,22 +602,30 @@ pub fn shutdown(cx: &mut App) {
     }
     let Some(host) = global.host.take() else { return };
     host.stop.store(true, Ordering::SeqCst);
-    Host::end(&*host.platform, &host.job, host.pid.swap(0, Ordering::SeqCst), EXIT_WAIT);
+    host.dock_hwnd.store(0, Ordering::Release);
+    Host::end(&*host.platform, &host.job, host.pid.swap(0, Ordering::SeqCst), stop_wait(host.native_dock, EXIT_WAIT));
 }
 
 /// Applies what the supervisor or the look file's watcher reported; the theme follows. When the island was given
 /// up, says so for the shell's notice line.
 pub fn apply(event: Event, cx: &mut App) -> Option<&'static str> {
+    // GPUI's global_mut notifies PerchGlobal observers even when Phase remains Ready.
+    // HomeView, Dock and TopBar invalidate on this event, including a replacement dock HWND.
     let global = cx.global_mut::<PerchGlobal>();
-    let (changed, notice) = match event {
+    let mut restart_ordinary = false;
+    let (changed, mut notice) = match event {
         Event::Island { run, report } => {
             let before = global.phase;
+            restart_ordinary = global.native_report(run, report);
             let (changed, gave_up) = global.note(run, report);
             if run == global.run && before != global.phase {
                 eprintln!("helios-gpui-shell: PixelPerch island: {:?}.", global.phase);
             }
-            (changed, gave_up.map(Reason::notice))
+            (changed, if restart_ordinary { None } else { gave_up.map(Reason::notice) })
         }
+        Event::NativeStartFailed { run } => (false, (run == global.run).then(|| global.native_fallback_notice())),
+        Event::NativeBlockedByStandalone { run } => (false, global.coexistence_notice(run)),
+        Event::NativeDockGone => (false, None),
         Event::Look => {
             // A broken or half-written file keeps the last good look.
             let changed = read_look(&global.look_path).map(Arc::new).is_some_and(|look| {
@@ -458,7 +638,13 @@ pub fn apply(event: Event, cx: &mut App) -> Option<&'static str> {
             (changed, None)
         }
     };
-    if changed {
+    if restart_ordinary {
+        // The native child has failed; restore the ordinary island once, with the
+        // session latch preventing a guard/theme change from re-enabling native mode.
+        set_native_dock(false, cx);
+        notice = Some(cx.global::<PerchGlobal>().native_fallback_notice());
+    }
+    if changed || restart_ordinary {
         crate::views::recompose_theme(cx);
     }
     notice
@@ -590,6 +776,14 @@ trait Platform: Send + Sync {
     fn ready(&self, pid: u32, dir: &Path, since: SystemTime) -> bool;
     /// Its window still exists.
     fn window_up(&self, pid: u32) -> bool;
+    fn dock_ready(&self, _pid: u32, _dir: &Path, _since: SystemTime) -> Option<isize> {
+        None
+    }
+    /// Fail closed by default: only a real observation of no dock surfaces can
+    /// allow extra time for the process to finish cleanly.
+    fn native_surface_up(&self, _pid: u32) -> bool {
+        true
+    }
 }
 
 struct Live;
@@ -611,11 +805,93 @@ impl Platform for Live {
     fn window_up(&self, pid: u32) -> bool {
         overlay_of(pid).is_some()
     }
+
+    fn dock_ready(&self, pid: u32, dir: &Path, since: SystemTime) -> Option<isize> {
+        let path = dir.join("helios-dock-ready.json");
+        let written = std::fs::metadata(&path).ok()?.modified().ok()?;
+        if !look_is_new(Some(written), since) {
+            return None;
+        }
+        let hwnd = ready_dock_marker(&std::fs::read_to_string(path).ok()?, pid)?;
+        native_window_valid(pid, hwnd).then_some(hwnd)
+    }
+
+    fn native_surface_up(&self, pid: u32) -> bool {
+        use windows::core::w;
+        [w!("PixelPerchBar"), w!("PixelPerchFlyout"), w!("PixelPerchPeek"), w!("PixelPerchTip")]
+            .into_iter()
+            .any(|class| owned_window_of(pid, class).is_some())
+    }
+}
+
+#[derive(Deserialize)]
+struct DockReady {
+    version: u32,
+    pid: u32,
+    hwnd: isize,
+}
+
+fn ready_dock_marker(text: &str, pid: u32) -> Option<isize> {
+    let marker: DockReady = serde_json::from_str(text).ok()?;
+    (marker.version == 1 && pid != 0 && marker.pid == pid && marker.hwnd != 0).then_some(marker.hwnd)
+}
+
+fn native_window_valid(pid: u32, window: isize) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetWindowThreadProcessId};
+    if pid == 0 || window == 0 {
+        return false;
+    }
+    let hwnd = HWND(window as _);
+    let mut owner = 0;
+    let mut name = [0u16; 64];
+    // SAFETY: HWND is a borrowed identifier; these queries fail for a destroyed window.
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut owner)) != 0 && owner == pid && {
+            let len = GetClassNameW(hwnd, &mut name);
+            len > 0 && String::from_utf16_lossy(&name[..len as usize]) == "PixelPerchBar"
+        }
+    }
 }
 
 /// A look file written at or after `since` is this instance's own.
 fn look_is_new(written: Option<SystemTime>, since: SystemTime) -> bool {
     written.is_some_and(|written| written >= since)
+}
+
+/// Display reconfiguration may remove the marker and replace its HWND while the child remains alive.
+/// A missing or invalid marker is tolerated only for a short, bounded transition.
+const NATIVE_RECONFIGURE_GRACE: Duration = Duration::from_secs(1);
+/// A normal Quit can destroy all dock windows before its remaining cleanup
+/// exits the process. Allow a short extra wait only while those surfaces are gone.
+const NATIVE_EXIT_GRACE: Duration = Duration::from_secs(2);
+
+#[derive(Debug, PartialEq, Eq)]
+enum NativeHealth {
+    /// This HWND was just validated from the child's marker; the second value indicates recovery.
+    Ready(isize, bool),
+    Waiting,
+    Exiting,
+    Lost,
+}
+
+fn native_health(
+    now: Instant,
+    validated: Option<isize>,
+    missing_since: &mut Option<Instant>,
+    surface_up: impl FnOnce() -> bool,
+) -> NativeHealth {
+    if let Some(hwnd) = validated {
+        return NativeHealth::Ready(hwnd, missing_since.take().is_some());
+    }
+    let elapsed = now.saturating_duration_since(*missing_since.get_or_insert(now));
+    if elapsed < NATIVE_RECONFIGURE_GRACE {
+        NativeHealth::Waiting
+    } else if elapsed < NATIVE_RECONFIGURE_GRACE + NATIVE_EXIT_GRACE && !surface_up() {
+        NativeHealth::Exiting
+    } else {
+        NativeHealth::Lost
+    }
 }
 
 /// How long things may take. The island is looked for only while it starts (every `ready_step` for up to
@@ -652,6 +928,7 @@ struct Launch {
     dir: PathBuf,
     /// `HELIOS_RESERVED_KEYS`.
     reserved: String,
+    native_dock: bool,
 }
 
 /// How one process ran.
@@ -663,6 +940,16 @@ struct Outcome {
     stuck: bool,
     /// It exited with code 0.
     clean_exit: bool,
+}
+
+impl Outcome {
+    fn user_quit(&self) -> bool {
+        self.became_ready && !self.stuck && self.clean_exit && self.ran >= QUIT_AFTER
+    }
+
+    fn native_report(&self) -> Report {
+        if self.user_quit() { Report::Quit } else { Report::GaveUp(Reason::NotReady) }
+    }
 }
 
 /// What the supervisor does next.
@@ -688,7 +975,7 @@ impl Tally {
     fn after(&mut self, outcome: &Outcome) -> Next {
         if outcome.became_ready {
             self.unready = 0;
-            if outcome.clean_exit && outcome.ran >= QUIT_AFTER {
+            if outcome.user_quit() {
                 return Next::Quit;
             }
             self.restarts = if outcome.ran >= Duration::from_secs(120) { 1 } else { self.restarts + 1 };
@@ -724,6 +1011,7 @@ struct Supervisor {
     stop: Arc<AtomicBool>,
     /// The running process, 0 between runs.
     pid: Arc<AtomicU32>,
+    dock_hwnd: Arc<AtomicIsize>,
     run: u64,
     events: UnboundedSender<Event>,
     /// The islands switched off before this one, which may still be ending.
@@ -756,6 +1044,11 @@ impl Supervisor {
                 Run::Stopped => return,
                 Run::Failed(reason) => return self.report(Report::GaveUp(reason)),
             };
+            if self.launch.native_dock {
+                // Classify Quit before asking the UI to fall back. The GPUI dock is the safe fallback;
+                // do not repeatedly flash a failing native dock.
+                return self.report(outcome.native_report());
+            }
             match tally.after(&outcome) {
                 Next::Quit => return self.report(Report::Quit),
                 Next::GiveUp(reason) => {
@@ -814,6 +1107,9 @@ impl Supervisor {
             eprintln!("helios-gpui-shell: no job object for PixelPerch; the bar keeps its clock.");
             return Run::Failed(Reason::NotTied);
         }
+        if self.stopping() {
+            return Run::Stopped;
+        }
         // Created inside the job, or not at all: a process outside it could outlive a shell crash.
         let child = match self.platform.start(&self.launch, &self.job) {
             Ok(child) => child,
@@ -839,6 +1135,8 @@ impl Supervisor {
         let (mut ready, mut was_ready, mut stuck) = (false, false, false);
         let mut deadline = started + self.timing.ready_within;
         let mut next_check = started;
+        let mut native_missing_since = None;
+        let health_every = if self.launch.native_dock { Duration::from_millis(200) } else { self.timing.health_every };
         let status = loop {
             // Not ready: look every step, until the deadline. Ready: sleep until the next check of its window.
             let wait = if ready && !self.stopping() {
@@ -854,20 +1152,66 @@ impl Supervisor {
             }
             let now = Instant::now();
             if !ready {
-                if self.platform.ready(id, &self.launch.dir, since) {
+                let native_ready = if self.launch.native_dock {
+                    self.platform.dock_ready(id, &self.launch.dir, since)
+                } else {
+                    Some(0)
+                };
+                if self.platform.ready(id, &self.launch.dir, since)
+                    && let Some(hwnd) = native_ready
+                {
+                    self.dock_hwnd.store(hwnd, Ordering::Release);
                     (ready, was_ready) = (true, true);
-                    next_check = now + self.timing.health_every;
+                    next_check = now + health_every;
                     ACTION_PID.store(id, Ordering::Release);
                     self.report(Report::Ready);
                 } else if now >= deadline {
                     // Stuck, or its island went away and did not come back: ask it to quit, then end it.
                     stuck = true;
-                    Host::end(&*self.platform, &self.job, id, STUCK_QUIT_WAIT);
+                    if self.launch.native_dock {
+                        self.job.terminate();
+                    } else {
+                        Host::end(&*self.platform, &self.job, id, STUCK_QUIT_WAIT);
+                    }
                     break child.wait(Duration::MAX);
                 }
             } else if now >= next_check {
-                if self.platform.window_up(id) {
-                    next_check = now + self.timing.health_every;
+                if self.launch.native_dock {
+                    let validated = if self.platform.window_up(id) {
+                        self.platform.dock_ready(id, &self.launch.dir, since)
+                    } else {
+                        None
+                    };
+                    // Always read the marker: a failed paint can invalidate readiness
+                    // while the cached HWND and class still exist.
+                    match native_health(now, validated, &mut native_missing_since, || {
+                        self.platform.native_surface_up(id)
+                    }) {
+                        NativeHealth::Ready(hwnd, recovered) => {
+                            let old = self.dock_hwnd.swap(hwnd, Ordering::AcqRel);
+                            if old != hwnd || recovered {
+                                self.report(Report::Ready);
+                            }
+                        }
+                        NativeHealth::Waiting => {}
+                        NativeHealth::Exiting => {
+                            // Return presentation to GPUI while a surface-free child
+                            // finishes its bounded cleanup. No unvalidated dock may
+                            // use this additional process-exit grace.
+                            if self.dock_hwnd.swap(0, Ordering::AcqRel) != 0 {
+                                let _ = self.events.unbounded_send(Event::NativeDockGone);
+                            }
+                        }
+                        NativeHealth::Lost => {
+                            // Terminate before fallback so an unconfirmed native surface cannot linger.
+                            stuck = true;
+                            self.job.terminate();
+                            break child.wait(Duration::MAX);
+                        }
+                    }
+                    next_check = now + health_every;
+                } else if self.platform.window_up(id) {
+                    next_check = now + health_every;
                 } else {
                     // Gone while the process lives: the clock is back and it has the start's time to return.
                     ready = false;
@@ -879,7 +1223,12 @@ impl Supervisor {
         };
         let _ = ACTION_PID.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire);
         self.pid.store(0, Ordering::SeqCst);
-        self.report(Report::Down);
+        self.dock_hwnd.store(0, Ordering::Release);
+        // Native runs are never retried. Sending Down before their terminal reason would race
+        // the UI into starting an ordinary island even on the user's Quit.
+        if !self.launch.native_dock {
+            self.report(Report::Down);
+        }
         if self.stopping() {
             return Run::Stopped;
         }
@@ -1019,6 +1368,7 @@ fn spawn_with_job_handle(launch: &Launch, job: windows::Win32::Foundation::HANDL
         ("PIXELPERCH_DATA_DIR", launch.dir.as_os_str()),
         ("HELIOS_SHELL_PID", shell.as_ref()),
         ("HELIOS_RESERVED_KEYS", launch.reserved.as_ref()),
+        ("HELIOS_NATIVE_DOCK", if launch.native_dock { "1".as_ref() } else { "0".as_ref() }),
     ]);
     let mut line = command_line(launch);
     let jobs = [job];
@@ -1066,18 +1416,55 @@ fn spawn_with_job_handle(launch: &Launch, job: windows::Win32::Foundation::HANDL
     }
 }
 
+/// A single atomic lifecycle: a completed supervisor can never be marked as
+/// stopping again, even if it exits concurrently with the UI backend switch.
+struct Completion(AtomicU8);
+
+impl Completion {
+    const RUNNING: u8 = 0;
+    const NATIVE_STOPPING: u8 = 1;
+    const DONE: u8 = 2;
+
+    fn new() -> Self {
+        Self(AtomicU8::new(Self::RUNNING))
+    }
+
+    fn mark_native_stopping(&self) {
+        let _ = self.0.compare_exchange(Self::RUNNING, Self::NATIVE_STOPPING, Ordering::AcqRel, Ordering::Acquire);
+    }
+
+    fn native_stopping(&self) -> bool {
+        self.0.load(Ordering::Acquire) == Self::NATIVE_STOPPING
+    }
+
+    fn clear_native_stopping(&self) -> bool {
+        self.0.compare_exchange(Self::NATIVE_STOPPING, Self::RUNNING, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    }
+
+    /// Reports whether presentation consumers need waking after the old
+    /// process has exited. The Done state prevents stale marks.
+    fn finish(&self) -> bool {
+        self.0.swap(Self::DONE, Ordering::AcqRel) == Self::NATIVE_STOPPING
+    }
+
+    fn done(&self) -> bool {
+        self.0.load(Ordering::Acquire) == Self::DONE
+    }
+}
+
 /// An island that was switched off: its job, and whether its supervisor thread has finished (which happens only after
 /// its process has ended or been given up on).
 #[derive(Clone)]
 struct Ending {
     job: Arc<Job>,
-    done: Arc<AtomicBool>,
+    completion: Arc<Completion>,
+    native_dock: bool,
 }
 
 impl Ending {
     /// Its supervisor is done and nothing is left in its job.
     fn gone(&self) -> bool {
-        self.done.load(Ordering::SeqCst) && self.job.idle()
+        self.completion.done() && self.job.idle()
     }
 }
 
@@ -1088,8 +1475,10 @@ struct Host {
     job: Arc<Job>,
     /// The running process, 0 between runs.
     pid: Arc<AtomicU32>,
-    /// Set when the supervisor's thread is done.
-    done: Arc<AtomicBool>,
+    dock_hwnd: Arc<AtomicIsize>,
+    native_dock: bool,
+    /// Also records native presentation ownership during its bounded stop.
+    completion: Arc<Completion>,
     platform: Arc<dyn Platform>,
     quit_wait: Duration,
 }
@@ -1101,12 +1490,13 @@ impl Host {
         run: u64,
         events: UnboundedSender<Event>,
         after: Vec<Ending>,
+        native_dock: bool,
     ) -> Result<Self, Reason> {
         let exe = exe_path().ok_or(Reason::Missing)?;
         let dir = data_dir.join(FOLDER);
         std::fs::create_dir_all(&dir).map_err(|_| Reason::Missing)?;
         seed_config(&dir);
-        let launch = Launch { exe, args: Vec::new(), dir, reserved: reserved.to_string() };
+        let launch = Launch { exe, args: Vec::new(), dir, reserved: reserved.to_string(), native_dock };
         Self::spawn(launch, Arc::new(Live), Timing::LIVE, run, events, after).ok_or(Reason::Missing)
     }
 
@@ -1125,6 +1515,7 @@ impl Host {
             job: Arc::new(Job::new()?),
             stop: Arc::new(AtomicBool::new(false)),
             pid: Arc::new(AtomicU32::new(0)),
+            dock_hwnd: Arc::new(AtomicIsize::new(0)),
             run,
             events,
             after,
@@ -1133,18 +1524,25 @@ impl Host {
             stop: supervisor.stop.clone(),
             job: supervisor.job.clone(),
             pid: supervisor.pid.clone(),
-            done: Arc::new(AtomicBool::new(false)),
+            dock_hwnd: supervisor.dock_hwnd.clone(),
+            native_dock: supervisor.launch.native_dock,
+            completion: Arc::new(Completion::new()),
             platform: supervisor.platform.clone(),
             quit_wait: timing.quit_wait,
         };
         /// Says the supervisor is done however it returns: its process has ended by then.
-        struct Done(Arc<AtomicBool>);
+        struct Done {
+            completion: Arc<Completion>,
+            events: UnboundedSender<Event>,
+        }
         impl Drop for Done {
             fn drop(&mut self) {
-                self.0.store(true, Ordering::SeqCst);
+                if self.completion.finish() {
+                    let _ = self.events.unbounded_send(Event::NativeDockGone);
+                }
             }
         }
-        let done = Done(host.done.clone());
+        let done = Done { completion: host.completion.clone(), events: supervisor.events.clone() };
         std::thread::Builder::new()
             .name("helios-pixelperch".into())
             .spawn(move || {
@@ -1157,12 +1555,30 @@ impl Host {
 
     /// What is remembered of this island once it is switched off.
     fn ending(&self) -> Ending {
-        Ending { job: self.job.clone(), done: self.done.clone() }
+        if self.native_dock && !self.stop.load(Ordering::Acquire) {
+            let pid = self.pid.load(Ordering::Acquire);
+            // Do not suppress a GPUI dock that never ceded presentation when
+            // the child has no native surfaces (e.g. failed startup).
+            if pid != 0 && (self.dock_hwnd.load(Ordering::Acquire) != 0 || self.platform.native_surface_up(pid)) {
+                self.completion.mark_native_stopping();
+            }
+        }
+        Ending { job: self.job.clone(), completion: self.completion.clone(), native_dock: self.native_dock }
+    }
+
+    /// The guard has been released or a native surface is unsafe; do not
+    /// leave a presentation backend running during Explorer recovery.
+    fn end_now(&self) -> bool {
+        self.stop.store(true, Ordering::SeqCst);
+        self.pid.store(0, Ordering::SeqCst);
+        self.dock_hwnd.store(0, Ordering::Release);
+        self.job.terminate();
+        self.completion.clear_native_stopping()
     }
 
     /// Asks process `pid` to quit, waits up to `wait` for it, then ends whatever is left in the job.
     fn end(platform: &dyn Platform, job: &Job, pid: u32, wait: Duration) {
-        if pid != 0 && platform.quit(pid) {
+        if job.request_quit(platform, pid) {
             job.wait_empty(wait);
         }
         job.terminate();
@@ -1174,12 +1590,14 @@ impl Drop for Host {
         // Set before the process ends, so the supervisor sees a stop and not a crash.
         self.stop.store(true, Ordering::SeqCst);
         let pid = self.pid.swap(0, Ordering::SeqCst);
+        self.dock_hwnd.store(0, Ordering::Release);
         if pid == 0 {
             self.job.terminate();
             return;
         }
-        // Off the UI thread: quitting takes PixelPerch a moment.
-        let (job, platform, wait) = (self.job.clone(), self.platform.clone(), self.quit_wait);
+        // Off the UI thread, bounded more tightly for the native presentation.
+        let (job, platform, wait) =
+            (self.job.clone(), self.platform.clone(), stop_wait(self.native_dock, self.quit_wait));
         let quit = std::thread::Builder::new()
             .name("helios-pixelperch-quit".into())
             .spawn(move || Host::end(&*platform, &job, pid, wait));
@@ -1234,11 +1652,15 @@ pub fn align_with_bar(bar: i32) {
 
 /// PixelPerch's window in process `pid`. A PixelPerch installed on its own has the same class: only this process's.
 fn overlay_of(pid: u32) -> Option<windows::Win32::Foundation::HWND> {
+    owned_window_of(pid, OVERLAY_CLASS)
+}
+
+fn owned_window_of(pid: u32, class: windows::core::PCWSTR) -> Option<windows::Win32::Foundation::HWND> {
     use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId};
     let mut after = None;
     // SAFETY: plain window queries; a window that closes meanwhile only makes a call fail.
     unsafe {
-        while let Ok(hwnd) = FindWindowExW(None, after, OVERLAY_CLASS, None) {
+        while let Ok(hwnd) = FindWindowExW(None, after, class, None) {
             let mut owner = 0;
             GetWindowThreadProcessId(hwnd, Some(&mut owner));
             if owner == pid {
@@ -1304,6 +1726,25 @@ impl Job {
         // SAFETY: the handle came from CreateJobObjectW and is closed once, here.
         let _ = unsafe { windows::Win32::Foundation::CloseHandle(windows::Win32::Foundation::HANDLE(old as _)) };
         true
+    }
+
+    /// Never ask a stale PID outside the supervised job to quit. The process
+    /// handle is kept open through the nonblocking quit request.
+    fn request_quit(&self, platform: &dyn Platform, pid: u32) -> bool {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::JobObjects::IsProcessInJob;
+        use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+        if pid == 0 {
+            return false;
+        }
+        self.with(|job| unsafe {
+            let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+            let mut inside = windows::core::BOOL(0);
+            let requested =
+                IsProcessInJob(process, Some(job), &mut inside).is_ok() && inside.as_bool() && platform.quit(pid);
+            let _ = CloseHandle(process);
+            requested
+        })
     }
 
     /// No process is left in the job (or it cannot be asked).
@@ -1437,6 +1878,166 @@ mod tests {
     }
 
     #[test]
+    fn native_marker_must_name_current_child_and_nonzero_window() {
+        assert_eq!(ready_dock_marker(r#"{"version":1,"pid":42,"hwnd":77}"#, 42), Some(77));
+        assert_eq!(ready_dock_marker(r#"{"version":1,"pid":41,"hwnd":77}"#, 42), None);
+        assert_eq!(ready_dock_marker(r#"{"version":2,"pid":42,"hwnd":77}"#, 42), None);
+        assert_eq!(ready_dock_marker(r#"{"version":1,"pid":42,"hwnd":0}"#, 42), None);
+        assert_eq!(ready_dock_marker(r#"{"version":1,"pid":0,"hwnd":77}"#, 0), None);
+        assert_eq!(ready_dock_marker("partial", 42), None);
+    }
+
+    #[test]
+    fn native_synchronous_failure_attempts_ordinary_once_and_reports_its_failure() {
+        let mut global = global(0);
+        global.native_requested = true;
+        let mut attempts = Vec::new();
+        let (_, failed) = global.enable(true, |_, _, native| {
+            attempts.push(native);
+            Err(Reason::Missing)
+        });
+        assert!(failed);
+        assert_eq!(attempts, [true, false]);
+        assert!(!global.native_requested);
+        assert!(global.native_failed);
+        assert_eq!(global.phase, Phase::Fallback(Reason::Missing));
+        assert!(global.host.is_none());
+        assert_eq!(global.native_fallback_notice(), NATIVE_AND_ISLAND_FALLBACK_NOTICE);
+    }
+
+    #[test]
+    fn native_completion_keeps_presentation_until_observed_exit() {
+        let completion = Completion::new();
+        assert!(!completion.native_stopping());
+        assert!(!completion.done());
+        completion.mark_native_stopping();
+        assert!(completion.native_stopping());
+        assert!(completion.finish(), "completion must wake presentation consumers");
+        assert!(completion.done());
+        assert!(!completion.native_stopping());
+        completion.mark_native_stopping();
+        assert!(!completion.native_stopping(), "an already-ended host must not suppress the fallback");
+        assert!(!completion.finish(), "a repeated completion cannot notify as a stopping host");
+    }
+
+    #[test]
+    fn native_completion_mark_racing_exit_cannot_resurrect_stopping() {
+        for _ in 0..64 {
+            let completion = Completion::new();
+            std::thread::scope(|scope| {
+                scope.spawn(|| completion.mark_native_stopping());
+                scope.spawn(|| completion.finish());
+            });
+            assert!(completion.done());
+            assert!(!completion.native_stopping());
+        }
+    }
+
+    #[test]
+    fn native_completion_guard_loss_releases_presentation_immediately() {
+        let completion = Completion::new();
+        completion.mark_native_stopping();
+        assert!(completion.clear_native_stopping());
+        assert!(!completion.native_stopping());
+        assert!(!completion.done());
+        assert!(!completion.clear_native_stopping());
+        assert!(!completion.finish(), "guard loss already notified presentation consumers");
+        assert!(completion.done());
+    }
+
+    #[test]
+    fn native_coexistence_rejection_is_latched_and_notice_is_current_only() {
+        let mut global = global(4);
+        assert!(global.coexistence_notice(4).is_none());
+        let event = global.reject_standalone();
+        assert_eq!(event, Event::NativeBlockedByStandalone { run: 4 });
+        assert!(global.native_failed);
+        assert!(!global.native_requested);
+        assert_eq!(global.coexistence_notice(4), Some(NATIVE_COEXISTENCE_NOTICE));
+        assert!(global.coexistence_notice(3).is_none());
+        global.native_failed = false;
+        assert!(global.coexistence_notice(4).is_none());
+    }
+
+    #[test]
+    fn native_stop_wait_is_short_without_changing_ordinary_wait() {
+        assert_eq!(stop_wait(false, QUIT_WAIT), QUIT_WAIT);
+        assert_eq!(stop_wait(true, QUIT_WAIT), NATIVE_QUIT_WAIT);
+        assert_eq!(stop_wait(true, EXIT_WAIT), NATIVE_QUIT_WAIT);
+        assert_eq!(stop_wait(true, Duration::from_millis(50)), Duration::from_millis(50));
+    }
+
+    #[test]
+    fn a_surface_free_native_process_gets_only_bounded_exit_grace() {
+        let start = Instant::now();
+        let mut missing_since = None;
+        assert_eq!(
+            native_health(start, None, &mut missing_since, || panic!("too early to inspect surfaces")),
+            NativeHealth::Waiting
+        );
+        let at = start + NATIVE_RECONFIGURE_GRACE;
+        assert_eq!(native_health(at, None, &mut missing_since, || true), NativeHealth::Lost);
+        assert_eq!(native_health(at, None, &mut missing_since, || false), NativeHealth::Exiting);
+        assert_eq!(native_health(at + NATIVE_EXIT_GRACE, None, &mut missing_since, || false), NativeHealth::Lost);
+        // A newly visible unvalidated native surface cannot use the extra process-exit grace.
+        assert_eq!(
+            native_health(at + Duration::from_millis(100), None, &mut missing_since, || true),
+            NativeHealth::Lost
+        );
+    }
+
+    #[test]
+    fn native_health_accepts_a_replacement_after_a_brief_marker_gap() {
+        let start = Instant::now();
+        let mut missing_since = None;
+        assert_eq!(native_health(start, Some(77), &mut missing_since, || true), NativeHealth::Ready(77, false));
+        assert_eq!(native_health(start, None, &mut missing_since, || true), NativeHealth::Waiting);
+        assert_eq!(
+            native_health(start + Duration::from_millis(200), Some(88), &mut missing_since, || true),
+            NativeHealth::Ready(88, true)
+        );
+        assert_eq!(missing_since, None);
+    }
+
+    #[test]
+    fn native_health_fails_closed_after_a_bounded_marker_gap() {
+        let start = Instant::now();
+        let mut missing_since = None;
+        assert_eq!(native_health(start, None, &mut missing_since, || true), NativeHealth::Waiting);
+        assert_eq!(
+            native_health(
+                start + NATIVE_RECONFIGURE_GRACE - Duration::from_millis(1),
+                None,
+                &mut missing_since,
+                || true
+            ),
+            NativeHealth::Waiting
+        );
+        assert_eq!(
+            native_health(start + NATIVE_RECONFIGURE_GRACE, None, &mut missing_since, || true),
+            NativeHealth::Lost
+        );
+    }
+
+    #[test]
+    fn native_quit_is_not_a_failure_or_restart_and_stale_quit_is_ignored() {
+        let mut global = global(3);
+        global.native_requested = true;
+        assert!(!global.native_report(2, Report::Quit));
+        assert!(global.native_requested);
+        assert!(!global.native_quit);
+        assert!(!global.native_report(3, Report::Down));
+        assert!(global.native_requested);
+        assert!(!global.native_report(3, Report::Quit));
+        assert!(!global.native_requested);
+        assert!(global.native_quit);
+        assert!(!global.native_failed);
+        global.native_requested = true;
+        assert!(global.native_report(3, Report::GaveUp(Reason::NotReady)));
+        assert!(global.native_failed);
+    }
+
+    #[test]
     fn an_earlier_runs_report_is_ignored() {
         let mut global = global(2);
         global.phase = Phase::Starting;
@@ -1535,6 +2136,19 @@ mod tests {
     }
 
     #[test]
+    fn native_supervisor_classifies_a_clean_quit_before_fallback() {
+        assert_eq!(crashed(11, true, false, true).native_report(), Report::Quit);
+        for outcome in [
+            crashed(3, true, false, true),
+            crashed(11, false, false, true),
+            crashed(11, true, true, true),
+            crashed(11, true, false, false),
+        ] {
+            assert_eq!(outcome.native_report(), Report::GaveUp(Reason::NotReady));
+        }
+    }
+
+    #[test]
     fn only_a_pixelperch_helios_did_not_start_counts_as_a_separate_copy() {
         assert!(is_separate_copy("pixelperch.exe", 4, 100));
         assert!(is_separate_copy("PixelPerch.EXE", 4, 100));
@@ -1587,6 +2201,7 @@ mod tests {
             args,
             dir: PathBuf::new(),
             reserved: String::new(),
+            native_dock: false,
         };
         let line = String::from_utf16(&command_line(&launch)).unwrap();
         assert_eq!(
@@ -1630,8 +2245,11 @@ mod tests {
         refused: bool,
         ready: AtomicBool,
         window: AtomicBool,
+        native_hwnd: AtomicIsize,
+        native_misses: AtomicU32,
         /// Asked to quit, it says yes and then takes its time.
         slow_quit: bool,
+        quit_requests: AtomicU32,
         /// Starts, including refused ones.
         tries: AtomicU32,
         pids: Mutex<Vec<u32>>,
@@ -1690,6 +2308,7 @@ mod tests {
         }
 
         fn quit(&self, _: u32) -> bool {
+            self.quit_requests.fetch_add(1, Ordering::SeqCst);
             self.slow_quit
         }
 
@@ -1700,16 +2319,24 @@ mod tests {
         fn window_up(&self, _: u32) -> bool {
             self.window.load(Ordering::SeqCst)
         }
+
+        fn dock_ready(&self, _: u32, _: &Path, _: SystemTime) -> Option<isize> {
+            let hwnd = self.native_hwnd.load(Ordering::Acquire);
+            if hwnd == 0 {
+                self.native_misses.fetch_add(1, Ordering::Release);
+            }
+            (hwnd != 0).then_some(hwnd)
+        }
     }
 
     fn sleeper() -> Launch {
         let args = ["-n", "60", "127.0.0.1"].map(String::from).to_vec();
-        Launch { exe: "ping.exe".into(), args, dir: std::env::temp_dir(), reserved: String::new() }
+        Launch { exe: "ping.exe".into(), args, dir: std::env::temp_dir(), reserved: String::new(), native_dock: false }
     }
 
     fn crasher() -> Launch {
         let args = ["/d", "/c", "exit", "1"].map(String::from).to_vec();
-        Launch { exe: "cmd.exe".into(), args, dir: std::env::temp_dir(), reserved: String::new() }
+        Launch { exe: "cmd.exe".into(), args, dir: std::env::temp_dir(), reserved: String::new(), native_dock: false }
     }
 
     /// Whether process `pid` has ended (or never was).
@@ -1783,7 +2410,12 @@ mod tests {
             loop {
                 match self.0.try_recv() {
                     Ok(Event::Island { run, report }) => self.1.push((run, report)),
-                    Ok(Event::Look) => {}
+                    Ok(
+                        Event::Look
+                        | Event::NativeStartFailed { .. }
+                        | Event::NativeBlockedByStandalone { .. }
+                        | Event::NativeDockGone,
+                    ) => {}
                     Err(_) => return &self.1,
                 }
             }
@@ -1815,6 +2447,193 @@ mod tests {
     }
 
     #[test]
+    fn transient_synchronous_native_failure_starts_ordinary_without_an_extra_sync() {
+        let fake = Fake::new(true, true);
+        let (events, mut reports) = bridge();
+        let mut global = global(0);
+        global.native_requested = true;
+        let mut attempts = Vec::new();
+        let (_, failed) = global.enable(true, |run, after, native| {
+            attempts.push(native);
+            if native {
+                Err(Reason::Missing)
+            } else {
+                Host::spawn(sleeper(), fake.clone(), FAST, run, events.clone(), after).ok_or(Reason::Missing)
+            }
+        });
+        assert!(failed);
+        assert_eq!(attempts, [true, false]);
+        assert!(!global.native_requested);
+        assert!(global.native_failed);
+        assert_eq!(global.phase, Phase::Starting);
+        assert_eq!(global.native_fallback_notice(), NATIVE_FALLBACK_NOTICE);
+        assert!(global.host.as_ref().is_some_and(|host| !host.native_dock));
+        assert!(until(|| reports.seen(Report::Ready)));
+    }
+
+    #[test]
+    fn native_dock_does_not_replace_gpui_when_only_the_island_is_ready() {
+        let fake = Fake::new(true, true);
+        let (events, mut reports) = bridge();
+        let launch = Launch { native_dock: true, ..sleeper() };
+        let host = Host::spawn(launch, fake.clone(), FAST, 7, events, Vec::new()).unwrap();
+        assert!(until(|| reports.seen(Report::GaveUp(Reason::NotReady))));
+        assert!(!reports.seen(Report::Ready));
+        assert_eq!(host.dock_hwnd.load(Ordering::Acquire), 0);
+        assert_eq!(fake.tries.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn native_dock_survives_a_marker_gap_and_adopts_a_replacement() {
+        let fake = Fake::new(true, true);
+        fake.native_hwnd.store(77, Ordering::Release);
+        let (events, mut reports) = bridge();
+        let launch = Launch { native_dock: true, ..sleeper() };
+        let host = Host::spawn(
+            launch,
+            fake.clone(),
+            Timing { ready_within: Timing::LIVE.ready_within, ..FAST },
+            7,
+            events,
+            Vec::new(),
+        )
+        .unwrap();
+        assert!(until(|| reports.seen(Report::Ready)));
+        fake.native_hwnd.store(0, Ordering::Release);
+        // Wait until the supervisor actually sees a missing marker; do not rely on a guessed sleep.
+        assert!(until(|| fake.native_misses.load(Ordering::Acquire) > 0));
+        fake.native_hwnd.store(88, Ordering::Release);
+        assert!(until(|| host.dock_hwnd.load(Ordering::Acquire) == 88));
+        assert!(until(|| reports.drain().iter().filter(|(_, report)| *report == Report::Ready).count() == 2));
+        assert!(!reports.seen(Report::Down));
+        assert!(!reports.seen(Report::GaveUp(Reason::NotReady)));
+        assert_eq!(fake.tries.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn graceful_quit_never_posts_to_a_pid_outside_the_supervised_job() {
+        let fake = Fake::new(true, true);
+        let empty = Job::new().unwrap();
+        assert!(!empty.request_quit(&*fake, std::process::id()));
+        assert_eq!(fake.quit_requests.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn normal_native_stop_requests_quit_without_blocking_ui_and_ends_the_job() {
+        let fake = Arc::new(Fake {
+            ready: true.into(),
+            window: true.into(),
+            native_hwnd: 77.into(),
+            slow_quit: true,
+            ..Fake::default()
+        });
+        let (events, mut reports) = bridge();
+        let host = Host::spawn(
+            Launch { native_dock: true, ..sleeper() },
+            fake.clone(),
+            Timing { ready_within: Timing::LIVE.ready_within, ..SLOW_QUIT },
+            7,
+            events,
+            Vec::new(),
+        )
+        .unwrap();
+        assert!(until(|| reports.seen(Report::Ready)));
+        let pid = fake.pids()[0];
+        let held = Instant::now();
+        drop(host);
+        assert!(held.elapsed() < HELD, "normal stop blocked the UI");
+        assert!(until(|| fake.quit_requests.load(Ordering::Acquire) == 1));
+        assert!(until(|| gone(pid)), "bounded quit left its native process running");
+        assert!(!reports.seen(Report::GaveUp(Reason::NotReady)));
+    }
+
+    #[test]
+    fn stopping_native_host_notifies_dock_consumers_without_a_replacement_host() {
+        let fake = Arc::new(Fake {
+            ready: true.into(),
+            window: true.into(),
+            native_hwnd: 77.into(),
+            slow_quit: true,
+            ..Fake::default()
+        });
+        let (events, mut inbox) = futures::channel::mpsc::unbounded();
+        let host = Host::spawn(
+            Launch { native_dock: true, ..sleeper() },
+            fake.clone(),
+            Timing { ready_within: Timing::LIVE.ready_within, ..SLOW_QUIT },
+            7,
+            events,
+            Vec::new(),
+        )
+        .unwrap();
+        assert!(until(|| matches!(inbox.try_recv(), Ok(Event::Island { run: 7, report: Report::Ready }))));
+        let ending = host.ending();
+        assert!(ending.completion.native_stopping());
+        let pid = fake.pids()[0];
+        let held = Instant::now();
+        drop(host);
+        assert!(held.elapsed() < HELD, "waiting for native exit must not block presentation");
+        assert!(until(|| matches!(inbox.try_recv(), Ok(Event::NativeDockGone))));
+        assert!(!ending.completion.native_stopping());
+        assert!(ending.completion.done());
+        assert!(gone(pid), "presentation must wait for the supervised process to exit");
+    }
+
+    #[test]
+    fn guard_loss_ends_native_job_without_waiting_for_graceful_quit() {
+        let fake = Arc::new(Fake {
+            ready: true.into(),
+            window: true.into(),
+            native_hwnd: 77.into(),
+            slow_quit: true,
+            ..Fake::default()
+        });
+        let (events, mut reports) = bridge();
+        let host = Host::spawn(
+            Launch { native_dock: true, ..sleeper() },
+            fake.clone(),
+            Timing { ready_within: Timing::LIVE.ready_within, ..SLOW_QUIT },
+            7,
+            events,
+            Vec::new(),
+        )
+        .unwrap();
+        assert!(until(|| reports.seen(Report::Ready)));
+        let pid = fake.pids()[0];
+        host.end_now();
+        let ending = host.ending();
+        assert!(!ending.completion.native_stopping(), "forced Guard loss must not re-latch suppression");
+        drop(host);
+        assert!(until(|| gone(pid)));
+        assert_eq!(fake.quit_requests.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn native_dock_is_revoked_when_its_ready_window_is_gone() {
+        let fake = Fake::new(true, true);
+        fake.native_hwnd.store(77, Ordering::Release);
+        let (events, mut reports) = bridge();
+        let launch = Launch { native_dock: true, ..sleeper() };
+        let host = Host::spawn(
+            launch,
+            fake.clone(),
+            Timing { ready_within: Timing::LIVE.ready_within, ..FAST },
+            7,
+            events,
+            Vec::new(),
+        )
+        .unwrap();
+        assert!(until(|| reports.seen(Report::Ready)));
+        assert_eq!(host.dock_hwnd.load(Ordering::Acquire), 77);
+        fake.native_hwnd.store(0, Ordering::Release);
+        assert!(until(|| reports.seen(Report::GaveUp(Reason::NotReady))));
+        assert!(!reports.seen(Report::Down));
+        assert_eq!(host.dock_hwnd.load(Ordering::Acquire), 0);
+        assert_eq!(fake.tries.load(Ordering::Acquire), 1);
+        assert!(until(|| fake.pids().iter().all(|pid| gone(*pid))));
+    }
+
+    #[test]
     fn a_crash_while_it_starts_is_tried_three_times_then_left_to_the_clock() {
         let fake = Fake::new(true, false);
         let (events, mut reports) = bridge();
@@ -1835,7 +2654,13 @@ mod tests {
         let (events, mut reports) = bridge();
         // A launch no other test uses, so its processes can be counted.
         let args = ["/T", "60", "/D", "Y"].map(String::from).to_vec();
-        let launch = Launch { exe: "choice.exe".into(), args, dir: std::env::temp_dir(), reserved: String::new() };
+        let launch = Launch {
+            exe: "choice.exe".into(),
+            args,
+            dir: std::env::temp_dir(),
+            reserved: String::new(),
+            native_dock: false,
+        };
         let host = Host::spawn(launch, fake.clone(), FAST, 7, events, Vec::new()).unwrap();
         assert!(until(|| reports.seen(Report::GaveUp(Reason::NotTied))));
         // Refused at creation: no process ever existed, it was not retried, and it was never Ready.

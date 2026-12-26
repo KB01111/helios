@@ -65,3 +65,24 @@ mod tests {
         eprintln!("focus active={:?}", super::active());
     }
 }
+
+/// Only the launch belonging to this summon may clear its return target.
+pub fn clear_summon_if_current(from: &mut Option<isize>, current: &mut u64, launched: u64) {
+    if *current == launched {
+        *from = None;
+        *current = current.wrapping_add(1);
+    }
+}
+
+#[cfg(test)]
+mod summon_tests {
+    #[test]
+    fn an_earlier_launch_completion_cannot_clear_a_newer_summon() {
+        let mut from = Some(42);
+        let mut generation = 12;
+        super::clear_summon_if_current(&mut from, &mut generation, 11);
+        assert_eq!((from, generation), (Some(42), 12));
+        super::clear_summon_if_current(&mut from, &mut generation, 12);
+        assert_eq!((from, generation), (None, 13));
+    }
+}

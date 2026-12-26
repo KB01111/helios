@@ -44,7 +44,7 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND,
     EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, EnumWindows, GA_ROOTOWNER,
-    GW_OWNER, GWL_EXSTYLE, GetAncestor, GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindow,
+    GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindow,
     GetWindowLongPtrW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
     IsZoomed, MSG, OBJID_WINDOW, PostMessageW, PostThreadMessageW, SC_MONITORPOWER, SM_CXSCREEN, SM_CYSCREEN,
     SPI_GETCLIENTAREAANIMATION, SPI_GETDESKWALLPAPER, SW_RESTORE, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
@@ -52,6 +52,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WINEVENT_SKIPOWNPROCESS, WM_HOTKEY, WM_QUIT, WM_SYSCOMMAND, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
+
+#[path = "window_list.rs"]
+mod window_list;
+use window_list::update_switcher_title;
 
 fn wide_to_string(text: PWSTR) -> String {
     // SAFETY: callers pass a NUL-terminated string returned by Windows.
@@ -476,12 +480,13 @@ fn task_slot(hwnd: HWND, own_pid: u32, title: &mut [u16; 256]) -> Option<(u32, u
         if crate::tiler_win32::parking::owner(hwnd) != 0
             || hwnd == windows::Win32::UI::WindowsAndMessaging::GetShellWindow()
             || !IsWindowVisible(hwnd).as_bool()
-            || GetWindow(hwnd, GW_OWNER).is_ok_and(|o| !o.is_invalid())
         {
             return None;
         }
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-        if ex & WS_EX_TOOLWINDOW.0 != 0 && ex & WS_EX_APPWINDOW.0 == 0 {
+        let owned = GetWindow(hwnd, GW_OWNER).is_ok_and(|o| !o.is_invalid());
+        // Reject dialogs/tool overlays before any DWM or text work. The initial check assumes a title.
+        if !window_list::listed(owned, true, ex, 0) {
             return None;
         }
         let mut cloaked = 0u32;
@@ -493,8 +498,25 @@ fn task_slot(hwnd: HWND, own_pid: u32, title: &mut [u16; 256]) -> Option<(u32, u
         if pid == 0 || pid == own_pid {
             return None;
         }
-        let length = GetWindowTextW(hwnd, title);
-        (length > 0).then(|| (pid, length as usize))
+        let length = GetWindowTextW(hwnd, title).max(0);
+        let style =
+            if length == 0 && ex & WS_EX_APPWINDOW.0 == 0 { GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 } else { 0 };
+        window_list::listed(owned, length > 0, ex, style).then_some((pid, length as usize))
+    }
+}
+
+/// Resolve an active modal to its nearest listed app, preserving an owned APPWINDOW as its own task. Fall back to
+/// the root owner if no listed ancestor exists (e.g. Helios itself or a non-task window). Never resolve icons or COM.
+pub fn task_owner(window: HWND) -> HWND {
+    // SAFETY: all queries accept stale/invalid HWNDs, and nearest_task bounds the ownership walk.
+    unsafe {
+        let own_pid = GetCurrentProcessId();
+        window_list::nearest_task(
+            window,
+            |candidate| task_slot(candidate, own_pid, &mut [0u16; 256]).is_some(),
+            |candidate| GetWindow(candidate, GW_OWNER).ok().filter(|owner| !owner.is_invalid()),
+        )
+        .unwrap_or_else(|| GetAncestor(window, GA_ROOTOWNER))
     }
 }
 
@@ -511,18 +533,17 @@ pub fn has_switch_target(origin: HWND) -> bool {
         probe.found = hwnd != probe.origin && task_slot(hwnd, probe.own_pid, &mut [0u16; 256]).is_some();
         BOOL(i32::from(!probe.found))
     }
-    // SAFETY: the stack probe outlives the callback. Use the root owner if a dialog has keyboard focus.
+    // SAFETY: the stack probe outlives the callback. Use the same task as the dock and switcher if a dialog has focus.
     unsafe {
-        let mut probe =
-            Probe { own_pid: GetCurrentProcessId(), origin: GetAncestor(origin, GA_ROOTOWNER), found: false };
+        let mut probe = Probe { own_pid: GetCurrentProcessId(), origin: task_owner(origin), found: false };
         let _ = EnumWindows(Some(visit), LPARAM(&mut probe as *mut Probe as isize));
         probe.found
     }
 }
 
-/// Visible, uncloaked, unowned windows with a title that are not tool windows, excluding this process. The shell cloaks
-/// windows that live on another virtual desktop, so the dock and the switcher follow the current desktop without asking
-/// `IVirtualDesktopManager`.
+/// Visible, uncloaked app windows (including titled or explicitly framed titleless apps), excluding this process.
+/// The shell cloaks windows that live on another virtual desktop, so the dock and switcher follow the current desktop
+/// without asking `IVirtualDesktopManager`.
 pub fn task_windows() -> Vec<TaskWindow> {
     struct Scan {
         own_pid: u32,
@@ -536,7 +557,6 @@ pub fn task_windows() -> Vec<TaskWindow> {
         unsafe {
             let mut title = [0u16; 256];
             let Some((pid, length)) = task_slot(hwnd, scan.own_pid, &mut title) else { return BOOL(1) };
-            let title = String::from_utf16_lossy(&title[..length]);
             let Some((exe, app_id)) = process_identity(pid) else { return BOOL(1) };
             let app_id = app_id.or_else(|| {
                 if std::path::Path::new(&exe).file_name()?.eq_ignore_ascii_case("ApplicationFrameHost.exe") {
@@ -545,7 +565,13 @@ pub fn task_windows() -> Vec<TaskWindow> {
                     None
                 }
             });
-            let focused = GetAncestor(scan.foreground, GA_ROOTOWNER) == hwnd || scan.foreground == hwnd;
+            let title = if length == 0 {
+                window_list::fallback_title(&exe, app_id.as_deref()).to_owned()
+            } else {
+                String::from_utf16_lossy(&title[..length])
+            };
+            // Exactly one task owns the foreground, including independently listed owned app windows.
+            let focused = scan.foreground == hwnd;
             scan.found.push(TaskWindow {
                 hwnd: hwnd.0 as isize,
                 pid,
@@ -560,22 +586,11 @@ pub fn task_windows() -> Vec<TaskWindow> {
     }
     // SAFETY: the callback only touches `scan`, which outlives EnumWindows.
     unsafe {
-        let mut scan = Scan { own_pid: GetCurrentProcessId(), foreground: GetForegroundWindow(), found: Vec::new() };
+        let mut scan =
+            Scan { own_pid: GetCurrentProcessId(), foreground: task_owner(GetForegroundWindow()), found: Vec::new() };
         let _ = EnumWindows(Some(visit), LPARAM(&mut scan as *mut Scan as isize));
         scan.found
     }
-}
-
-fn update_switcher_title(title: &mut String, observed: &[u16]) -> bool {
-    // Compare the displayed lossy text without allocating; an unpaired surrogate
-    // must compare equal to the replacement character already stored.
-    let changed = !char::decode_utf16(observed.iter().copied())
-        .map(|unit| unit.unwrap_or(char::REPLACEMENT_CHARACTER))
-        .eq(title.chars());
-    if changed {
-        *title = String::from_utf16_lossy(observed);
-    }
-    changed
 }
 
 impl TaskWindow {
@@ -597,7 +612,8 @@ impl TaskWindow {
         }
         // SAFETY: IsIconic queries only a window handle and accepts stale handles.
         let minimized = unsafe { IsIconic(hwnd).as_bool() };
-        let changed_title = update_switcher_title(&mut self.title, &title[..length]);
+        let fallback = window_list::fallback_title(&self.exe, self.app_id.as_deref());
+        let changed_title = update_switcher_title(&mut self.title, &title[..length], fallback);
         let changed = changed_title || self.minimized != minimized;
         self.minimized = minimized;
         changed
@@ -1252,15 +1268,15 @@ mod tests {
     fn switcher_title_only_redraws_when_displayed_lossy_text_changes() {
         let malformed = [0x0041, 0xD800, 0x0042];
         let mut title = String::from_utf16_lossy(&malformed);
-        assert!(!super::update_switcher_title(&mut title, &malformed));
-        assert!(!super::update_switcher_title(&mut title, &[0x0041, 0xDC00, 0x0042]));
-        assert!(!super::update_switcher_title(&mut title, &[0x0041, 0xFFFD, 0x0042]));
-        assert!(super::update_switcher_title(&mut title, &[0x0041, 0xD83D, 0xDE80, 0x0042]));
+        assert!(!super::update_switcher_title(&mut title, &malformed, "Application"));
+        assert!(!super::update_switcher_title(&mut title, &[0x0041, 0xDC00, 0x0042], "Application"));
+        assert!(!super::update_switcher_title(&mut title, &[0x0041, 0xFFFD, 0x0042], "Application"));
+        assert!(super::update_switcher_title(&mut title, &[0x0041, 0xD83D, 0xDE80, 0x0042], "Application"));
         assert_eq!(title, "A🚀B");
-        assert!(!super::update_switcher_title(&mut title, &[0x0041, 0xD83D, 0xDE80, 0x0042]));
-        assert!(super::update_switcher_title(&mut title, &[0x0041, 0x0042]));
+        assert!(!super::update_switcher_title(&mut title, &[0x0041, 0xD83D, 0xDE80, 0x0042], "Application"));
+        assert!(super::update_switcher_title(&mut title, &[0x0041, 0x0042], "Application"));
         assert_eq!(title, "AB");
-        assert!(!super::update_switcher_title(&mut title, &[0x0041, 0x0042]));
+        assert!(!super::update_switcher_title(&mut title, &[0x0041, 0x0042], "Application"));
     }
 
     #[test]

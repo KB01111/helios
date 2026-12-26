@@ -464,6 +464,7 @@ impl HomeView {
         window.focus(&initial, cx);
         let subscriptions = vec![
             cx.observe_global::<ThemeGlobal>(|_, cx| cx.notify()),
+            cx.observe_global::<crate::pixelperch::PerchGlobal>(|_, cx| cx.notify()),
             cx.observe_in(&ai, window, |this, ai, window, cx| {
                 let open = ai.read(cx).open;
                 if open != this.ai_open {
@@ -685,7 +686,8 @@ impl Render for HomeView {
         let (_, bounds) = layout.bounds(&m);
         let pad = f32::from(layout.margin);
         let inner_width = f32::from(viewport.width) - bounds.left - bounds.right - 2. * pad;
-        let body_top = bounds.top + m.margin_top + 2. * pad;
+        let native_dock = crate::pixelperch::native_dock_active(cx);
+        let body_top = bounds.top + m.margin_top + 2. * pad + if native_dock { m.dock_height + 8. } else { 0. };
         let widget_lift = (m.margin_top - desktop::EDGE).max(0.);
         let body_height = f32::from(viewport.height) - body_top + widget_lift - bounds.bottom;
         let cells = desktop::canvas_cells(&t, desktop::canvas_budget(&t, inner_width), body_height);
@@ -862,7 +864,7 @@ impl Render for HomeView {
                     .flex_col()
                     .pl(px(m.margin_x))
                     .pr(px(if collapsed { m.margin_x } else { m.margin_x.min(desktop::EDGE) }))
-                    .pt(px(m.margin_top))
+                    .pt(px(m.margin_top + if native_dock { m.dock_height + 8. } else { 0. }))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -923,7 +925,23 @@ impl Render for HomeView {
                             }),
                     ),
             )
-            .children(stage::surfaces(layout, &t, &self.top_bar, &self.dock))
+            .children({
+                let [bar, dock] = stage::surfaces(layout, &t, &self.top_bar, &self.dock);
+                [
+                    bar,
+                    if native_dock {
+                        div()
+                            .absolute()
+                            .left(px(bounds.left + m.margin_x))
+                            .right(px(bounds.right + m.margin_x))
+                            .top(px(bounds.top + 8.))
+                            .h(px(m.dock_height))
+                            .child(AnyView::from(self.dock.clone()).cached(full()))
+                    } else {
+                        dock
+                    },
+                ]
+            })
             .child(
                 // The volume OSD floats just above the dock.
                 div()

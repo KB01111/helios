@@ -14,15 +14,15 @@ use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWi
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
     DeregisterShellHookWindow, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED, EnumWindows, FindWindowExW, GA_ROOT,
-    GW_OWNER, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetForegroundWindow, GetPropW, GetWindow, GetWindowLongPtrW,
+    GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW, GetForegroundWindow, GetPropW, GetWindow, GetWindowLongPtrW,
     GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, OBJID_WINDOW, PostMessageW,
     IsIconic, IsZoomed, RegisterShellHookWindow, RegisterWindowMessageW, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SetForegroundWindow, ShowWindow,
     GetWindowRect, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, SwitchToThisWindow, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW,
+    WS_EX_TOOLWINDOW, WS_MINIMIZEBOX, WS_SYSMENU,
 };
 use windows::core::{BOOL, PWSTR, w};
 
-use super::tasks::{TaskWindow, WinFacts, counts_as_task};
+use super::tasks::{TaskIdentity, TaskWindow, WinFacts, counts_as_native_task, counts_as_task};
 use crate::events::WM_APP_TASKS;
 use crate::layout::RectI;
 use crate::taskmgr::sys::exe_path;
@@ -43,6 +43,38 @@ pub fn class_of(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
 }
 
+/// Helios tags windows before parking them offscreen. The owner property
+/// remains present during recovery, so any nonzero value is excluded,
+/// regardless of the owner PID. Standalone PixelPerch is unaffected.
+fn parked_for_mode(supervised: bool, owner: usize) -> bool {
+    supervised && owner != 0
+}
+
+fn helios_parked(hwnd: HWND) -> bool {
+    crate::helios::native_dock()
+        && parked_for_mode(true, unsafe { GetPropW(hwnd, w!("Helios.Park.Owner.v1")).0 as usize })
+}
+
+/// Observe the real top-level window owner, not the app metadata process
+/// (ApplicationFrameHost can describe a child process as the app).
+pub(super) fn observe_identity(h: isize) -> Option<TaskIdentity> {
+    let mut pid = 0;
+    let tid = unsafe { GetWindowThreadProcessId(HWND(h as *mut _), Some(&mut pid)) };
+    (h != 0 && pid != 0 && tid != 0).then_some(TaskIdentity { hwnd: h, pid, tid })
+}
+
+/// Fail closed in native mode if the displayed owner is missing or has
+/// changed. Observe again after eligibility queries, immediately before
+/// the caller commits a window action.
+pub(super) fn can_act(h: isize, expected: Option<TaskIdentity>) -> bool {
+    if !crate::helios::native_dock() {
+        return true;
+    }
+    let Some(expected) = expected.filter(|target| target.hwnd == h) else { return false };
+    let hwnd = HWND(h as *mut _);
+    expected.matches(observe_identity(h)) && eligible_task(hwnd) && expected.matches(observe_identity(h))
+}
+
 pub fn facts(hwnd: HWND) -> WinFacts {
     unsafe {
         let mut cloaked = 0u32;
@@ -55,10 +87,33 @@ pub fn facts(hwnd: HWND) -> WinFacts {
             tool: ex & WS_EX_TOOLWINDOW.0 != 0,
             app_window: ex & WS_EX_APPWINDOW.0 != 0,
             no_activate: ex & WS_EX_NOACTIVATE.0 != 0,
-            deleted: !GetPropW(hwnd, w!("ITaskList_Deleted")).is_invalid(),
-            class: class_of(hwnd),
+            deleted: !GetPropW(hwnd, w!("ITaskList_Deleted")).is_invalid() || helios_parked(hwnd),
+            class: if crate::helios::native_dock() && crate::helios::is_shell_window(hwnd) { "Progman".to_string() } else { class_of(hwnd) },
         }
     }
+}
+
+/// Both initial enumeration and handle-only reconciliation use this rule;
+/// standalone taskbar filtering remains unchanged.
+fn eligible_task(hwnd: HWND) -> bool {
+    let f = facts(hwnd);
+    if !crate::helios::native_dock() {
+        return counts_as_task(&f);
+    }
+    // Reject excluded classes/styles before asking Windows for the title;
+    // just one UTF-16 unit is sufficient to detect a nonempty title.
+    if !counts_as_native_task(&f, true, false) {
+        return false;
+    }
+    if f.app_window {
+        return true;
+    }
+    let titled = unsafe { GetWindowTextW(hwnd, &mut [0u16; 2]) } > 0;
+    let app_frame = !titled && {
+        let mask = WS_SYSMENU.0 | WS_MINIMIZEBOX.0;
+        unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & mask == mask }
+    };
+    counts_as_native_task(&f, titled, app_frame)
 }
 
 fn title_of(hwnd: HWND) -> String {
@@ -120,14 +175,18 @@ pub fn describe(hwnd: HWND) -> Option<TaskWindow> {
     if hwnd.is_invalid() {
         return None;
     }
+    let h = hwnd.0 as isize;
+    let identity = if crate::helios::native_dock() { Some(observe_identity(h)?) } else { None };
     let (pid, exe) = process_of(hwnd);
     let aumid = aumid_of(hwnd).or_else(|| process_aumid(pid));
-    Some(TaskWindow { hwnd: hwnd.0 as isize, title: title_of(hwnd), aumid, exe })
+    let title = title_of(hwnd);
+    if identity.is_some_and(|owner| !can_act(h, Some(owner))) { return None; }
+    Some(TaskWindow { hwnd: h, identity, title, aumid, exe })
 }
 
 /// The window as a task, or `None` when it shouldn't have a button.
 pub fn task(hwnd: HWND) -> Option<TaskWindow> {
-    counts_as_task(&facts(hwnd)).then(|| describe(hwnd)).flatten()
+    eligible_task(hwnd).then(|| describe(hwnd)).flatten()
 }
 
 /// Every window that has a button right now, in Z order.
@@ -150,7 +209,7 @@ pub fn task_handles() -> Vec<isize> {
     unsafe extern "system" fn each(hwnd: HWND, lp: LPARAM) -> BOOL {
         // SAFETY: lp is the &mut Vec passed below, alive for the call.
         let out = unsafe { &mut *(lp.0 as *mut Vec<isize>) };
-        if counts_as_task(&facts(hwnd)) {
+        if eligible_task(hwnd) {
             out.push(hwnd.0 as isize);
         }
         BOOL(1)
@@ -184,22 +243,35 @@ fn parked_at(left: i32, top: i32) -> bool {
 /// Brings a window forward, restoring it if minimised or left off-screen. The dock just took
 /// the user's click, so Windows lets us set the foreground.
 pub fn activate(h: isize) {
+    activate_selected(h, None);
+}
+
+pub(super) fn activate_selected(h: isize, expected: Option<TaskIdentity>) {
+    if !can_act(h, expected) { return; }
     let hwnd = HWND(h as *mut _);
     unsafe {
         let parked = is_parked(hwnd);
+        if !can_act(h, expected) { return; }
         if IsIconic(hwnd).as_bool() || parked {
             let maximised = parked && IsZoomed(hwnd).as_bool();
+            if !can_act(h, expected) { return; }
             let _ = ShowWindow(hwnd, SW_RESTORE);
             if maximised {
+                if !can_act(h, expected) { return; }
                 let _ = ShowWindow(hwnd, SW_MAXIMIZE);
             }
         }
+        if !can_act(h, expected) { return; }
         if SetForegroundWindow(hwnd).as_bool() {
             return;
         }
         // With Start or Search open Windows refuses to hand the foreground
         // over (nothing else gets past that), and SwitchToThisWindow then only
         // flashes the button. Closing the panel first lets the switch through.
+        if crate::helios::native_dock() {
+            if can_act(h, expected) { SwitchToThisWindow(hwnd, true); }
+            return;
+        }
         let Some(panel) = shell_panel_in_front() else {
             SwitchToThisWindow(hwnd, true);
             return;
@@ -295,6 +367,11 @@ fn wait_until(mut done: impl FnMut() -> bool) -> bool {
 }
 
 pub fn minimize(h: isize) {
+    minimize_selected(h, None);
+}
+
+pub(super) fn minimize_selected(h: isize, expected: Option<TaskIdentity>) {
+    if !can_act(h, expected) { return; }
     unsafe {
         let _ = ShowWindow(HWND(h as *mut _), SW_MINIMIZE);
     }
@@ -302,6 +379,7 @@ pub fn minimize(h: isize) {
 
 /// Asks a window to close, as its own close button would.
 pub fn close(h: isize) {
+    if crate::helios::native_dock() { return; }
     unsafe {
         let _ = PostMessageW(Some(HWND(h as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
     }
@@ -363,6 +441,15 @@ pub fn stop(hwnd: HWND) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn supervised_workspace_excludes_any_park_owner_but_standalone_does_not() {
+        assert!(!parked_for_mode(false, 91));
+        assert!(!parked_for_mode(true, 0));
+        assert!(parked_for_mode(true, 91));
+        assert!(parked_for_mode(true, usize::MAX));
+    }
+
     use crate::taskbar::tasks::TaskList;
 
     #[test]
