@@ -120,7 +120,8 @@ GPUI is the way in to what you do every day; only deep settings start the WinUI 
   Helios Core when the palette opens ("Plugin · id"); running one shows the plugin's reply as a notice.
 - **Keys:** type to search, Up/Down (also Tab, Ctrl+N/P, Page Up/Down) to move, Enter to run. On a folder Enter opens
   the coding app, Ctrl+Enter File Explorer and Shift+Enter Terminal; on an app Ctrl+Shift+Enter runs it as
-  administrator. Escape clears the query, then closes.
+  administrator. With a query, **Esc Clear** removes the text and keeps Quick Access open. With the field empty,
+  **Esc Close** dismisses Quick Access. If you used the keyboard shortcut, focus returns to the previously active app.
 - **Shortcut:** `quickAccessShortcut` in `shell-state.json`, in GPUI's form (`alt-space`, the default;
   `ctrl-shift-k`; `win-alt-p`; F-keys alone). It needs Ctrl, Alt or Win so it never swallows typing; an empty string
   turns off the system-wide hotkey and keeps the in-window fallback (`Ctrl+Shift+P`). It is read at start, bound
@@ -355,10 +356,25 @@ mutually exclusive. The phases are journaled in the record (v2, `plan.rs`) befor
 | active | the guard has checked from outside that the primary taskbar is hidden, auto-hide is on, the app bars are registered and the work area sits inside the monitor clear of the reserve | restoring |
 | restoring | release, owner gone, failure or user change | inactive (verified restore: record deleted), or stays restoring with the record kept |
 
-The owner waits up to 10 s for the ack event, which the guard signals only after the *active* check; until then the
-shell reports *Preparing*. No ack, or a guard that ends unasked, counts as a failed start. Three failed starts in a
-row turn the takeover off and return the shell to a window (`FailureBudget`, `takeover.rs`); the hub leaves Helios
-mode (`TaskbarTakeover.OnGuardExit`). A guard that is merely busy is retried.
+Helios Desktop reports *Preparing* while it waits up to 16 s for the guard to confirm the *active* check
+(`ACK_TIMEOUT` in `takeover.rs`). This wait includes guard startup and the guard's own 5 s preparation deadline.
+Confirmation timeouts, setup failures and verification failures count toward the three consecutive failed
+starts allowed by `FailureBudget` in `takeover.rs`. A successful confirmation resets the count.
+
+- **Busy (exit 3)** means the guard could not acquire the session mutex. This counts as a failed start.
+- **Other owner (exit 6)** means the journal identifies a live takeover by the hub. Desktop waits before
+  trying again without counting a failure.
+- **Explorer unavailable (exit 7)** means the guard could not find Explorer's taskbar. Desktop waits and
+  retries without counting a failure.
+
+After the third failed start, Desktop turns off **Replace the Windows taskbar**. The running shell stays
+full-screen. Press **Ctrl+Alt+Shift+W** to return it to a window. If the taskbar is still hidden, run
+**Helios Recovery** from Start. The next Desktop sign-in launch opens in a window while replacement is off
+or the failure count is still at the limit (`sign_in_windowed` in `state.rs`).
+
+The WinUI hub handles guard exits separately (`TaskbarTakeover.OnGuardExit`). It retries a busy guard up to
+three times. A setup failure or exhausted retries trigger an attempt to restore Explorer's taskbar. The hub
+stays in Helios Gaming Mode. Running Helios Recovery also tells the hub to leave that mode.
 
 The guard journals the original auto-hide state, then the state it is about to apply, before changing anything. On
 restore it writes the original back only if the taskbar is still in the state it applied: a user who changed the

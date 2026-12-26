@@ -65,6 +65,9 @@ For each row: top bar and clock, Quick Access, no extra `pixelperch.exe` left (`
 - [ ] Separately, open the WinUI hub and tile ordinary test windows, minimize/restore, float, retile and stop tiling; check original placement is restored. Press an app-targeted shortcut during rapid focus changes; a stale queued target must not close or move a different app. Use disposable test windows only, then close the hub.
 - [ ] High contrast (Aquatic and Night sky), larger text, reduced motion and transparency effects off. Check the dock,
       Quick Access and Desktop Alt+Tab. Compare before and after at the same DPI and wallpaper.
+      With Windows Settings in front, press Alt+Space and type a query. Check for **Esc Clear**. Press Escape once
+      and verify the query clears, Quick Access stays open and the hint changes to **Esc Close**. Press Escape
+      again and verify focus returns to the same Settings window.
 - [ ] Mixed DPI: two displays at 100 % and 150 %; the bar, the island and the dock line up on each.
 - [ ] Idle, 60 s, island on versus off (`Measure-ShellIdle.ps1` for the shell; `Get-Process` CPU time for `pixelperch`):
       no new recurring cost, no frames while hidden.
