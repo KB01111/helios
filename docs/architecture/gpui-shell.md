@@ -357,9 +357,12 @@ mutually exclusive. The phases are journaled in the record (v2, `plan.rs`) befor
 
 Helios Desktop reports *Preparing* while it waits up to 16 s for the guard to confirm the *active* check
 (`ACK_TIMEOUT` in `takeover.rs`). This wait includes guard startup and the guard's own 5 s preparation deadline.
-A timeout, a busy guard or a setup failure counts toward the three consecutive failed starts allowed by
-`FailureBudget` in `takeover.rs`. A successful confirmation resets the count. If another owner holds the taskbar
-or Explorer is unavailable, Desktop waits before trying again without counting a failure.
+Confirmation timeouts, setup failures and verification failures count toward the three consecutive failed
+starts allowed by `FailureBudget` in `takeover.rs`. A successful confirmation resets the count.
+
+- **Busy (exit 3)** means the guard could not acquire the session mutex. This counts as a failed start.
+- **Other owner (exit 6)** means the journal identifies a live takeover by the hub. Desktop waits before
+  trying again without counting a failure. It also waits if Explorer is unavailable (exit 7).
 
 After the third failed start, Desktop turns off **Replace the Windows taskbar**. The running shell stays
 full-screen. Press **Ctrl+Alt+Shift+W** to return it to a window. If the taskbar is still hidden, run
