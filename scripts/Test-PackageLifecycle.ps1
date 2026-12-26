@@ -138,6 +138,19 @@ function Measure-Step([scriptblock] $step) {
     [pscustomobject]@{ Problem = $problem; Milliseconds = $watch.Elapsed.TotalMilliseconds }
 }
 
+function Copy-PartialPackage([string] $sourcePath, [string] $destination) {
+    # A PowerShell range over half an MSIX allocates millions of boxed objects.
+    # Truncate a private copy on disk so the VM can still run the installer.
+    $source = [IO.File]::OpenRead($sourcePath)
+    try {
+        $partial = [IO.File]::Open($destination, 'CreateNew', 'Write', 'None')
+        try {
+            $source.CopyTo($partial)
+            $partial.SetLength($partial.Length -shr 1)
+        } finally { $partial.Dispose() }
+    } finally { $source.Dispose() }
+}
+
 # 1. Clean install of the candidate, and whether it proved a standard-user install.
 $step = Measure-Step {
     Add-AppxPackage -Path $Current
@@ -170,10 +183,9 @@ $preferences = Get-Preferences
 # 2. An update that never completes: a damaged download, then a real update whose installer is killed part way.
 $interrupted = $null
 $step = Measure-Step {
-    $damaged = Join-Path ([IO.Path]::GetTempPath()) "helios-damaged-$PID.msix"
-    $bytes = [IO.File]::ReadAllBytes($Current)
-    [IO.File]::WriteAllBytes($damaged, $bytes[0..([int]($bytes.Length / 2))])
+    $damaged = Join-Path ([IO.Path]::GetTempPath()) "helios-damaged-$([guid]::NewGuid()).msix"
     try {
+        Copy-PartialPackage $Current $damaged
         $failed = $false
         try { Add-AppxPackage -Path $damaged -ErrorAction Stop } catch { $failed = $true }
         if (-not $failed) { return 'a truncated package installed' }
