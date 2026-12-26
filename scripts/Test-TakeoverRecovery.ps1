@@ -235,9 +235,12 @@ function Clear-TestTakeover {
     $failures = [Collections.Generic.List[string]]::new()
     try {
         foreach ($process in (Get-Process helios-guard -ErrorAction SilentlyContinue)) {
-            if ($process.Path -ne $Guard) { continue }
-            try { Stop-Process -InputObject $process -Force -ErrorAction Stop }
-            catch { $failures.Add("stop guard $($process.Id): $($_.Exception.Message)") }
+            try {
+                if ($process.Path -ne $Guard) { continue }
+                Stop-Process -InputObject $process -Force -ErrorAction Stop
+            } catch {
+                $failures.Add("inspect or stop guard $($process.Id): $($_.Exception.Message)")
+            }
         }
     } catch { $failures.Add("find guards: $($_.Exception.Message)") }
     # A guard can exit between enumeration and Stop-Process, leaving a journal behind.
@@ -444,18 +447,22 @@ try {
     if (-not $blocked) {
         foreach ($name in $scenarios.Keys) {
             if ($Scenario -and $name -notin $Scenario) { continue }
+            $cleanupFailed = $false
             try {
                 & $scenarios[$name]
             } catch {
                 Add-Result $name $false $null "error at line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"
             } finally {
                 # Clean up once, including after the last scenario. Never start the next one on a dirty desktop.
-                Clear-TestTakeover
+                try { Clear-TestTakeover }
+                catch {
+                    $cleanupFailed = $true
+                    Add-Result 'cleanup' $false $null "cleanup after ${name} failed: $($_.Exception.Message)"
+                }
             }
+            if ($cleanupFailed) { break }
         }
     }
-} catch {
-    Add-Result 'cleanup' $false $null "cleanup after ${name} failed: $($_.Exception.Message)"
 } finally {
     if (-not $blocked) {
         # Even an unreadable journal or a failed recovery launch must not skip the fallback.

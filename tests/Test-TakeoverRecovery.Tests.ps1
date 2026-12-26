@@ -34,11 +34,14 @@ try {
         }, $true)
         if ($null -eq $helper) { throw 'Clear-TestTakeover is missing.' }
         . ([scriptblock]::Create($helper.Extent.Text))
+        # A missing Path under strict mode simulates a failed process inspection.
+        Set-StrictMode -Version 2.0
         $Guard = 'test-guard.exe'
         $calls = [Collections.Generic.List[string]]::new()
         function Get-Process {
             [pscustomobject]@{ Id = 1; Path = $Guard }
             [pscustomobject]@{ Id = 2; Path = 'another-guard.exe' }
+            [pscustomobject]@{ Id = 4 }
             [pscustomobject]@{ Id = 3; Path = $Guard }
         }
         function Stop-Process($InputObject) {
@@ -54,7 +57,7 @@ try {
             Clear-TestTakeover
             throw 'The guard stop error was lost.'
         } catch {
-            if ($_.Exception.Message -notlike '*simulated guard exit*simulated journal failure*') { throw }
+            if ($_.Exception.Message -notlike '*simulated guard exit*inspect or stop guard 4*simulated journal failure*') { throw }
         }
         if (($calls -join ',') -ne 'stop 1,stop 3,--no-marker') { throw "Unexpected cleanup sequence: $calls" }
     }
