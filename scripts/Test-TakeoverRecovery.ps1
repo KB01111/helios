@@ -255,8 +255,10 @@ $scenarios = [ordered]@{
             $acked = $events.ackHandle.WaitOne($BudgetMilliseconds + 4000)
             $events.releaseHandle.Set() | Out-Null
             $ms = Wait-Until { Test-Restored $original.state } 15000
-            $cleanExit = $next.WaitForExit(10000) -and $next.ExitCode -eq 0
-            Add-Result 'guard-killed-adopt' ($acked -and $cleanExit -and (Test-Budget $ms)) $ms "acked=$acked cleanExit=$cleanExit originalState=$($original.state)"
+            $exited = $next.WaitForExit(10000)
+            $exitStatus = if ($exited) { $next.ExitCode } else { 'timeout' }
+            $cleanExit = $exited -and $exitStatus -eq 0
+            Add-Result 'guard-killed-adopt' ($acked -and $cleanExit -and (Test-Budget $ms)) $ms "acked=$acked exit=$exitStatus originalState=$($original.state)"
         } finally {
             Stop-Quietly $t.owner
         }
@@ -415,9 +417,9 @@ try {
         blocked = $blocked
         blockedReason = $(if ($blocked) { 'No Explorer taskbar (Shell_TrayWnd) in this session' } else { $null })
         scenarios = $results
-        # Windows PowerShell serializes provider metadata on Get-Content strings,
-        # turning a few hundred lines into a report over 100 MB.
-        guardLog = @(if (Test-Path -LiteralPath $log) { [IO.File]::ReadAllLines($log) })
+        # Keep the report even when the log is missing or locked. Strip provider
+        # metadata that Windows PowerShell otherwise serializes on every line.
+        guardLog = @(Get-Content -LiteralPath $log -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { $_.ToString() })
         finishedUtc = (Get-Date).ToUniversalTime().ToString('o')
     }
     $output | ConvertTo-Json -Depth 5 | Set-Content $Report -Encoding utf8
