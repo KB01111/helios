@@ -266,7 +266,7 @@ fn startup_settings(path: &Path) -> &'static str {
     else {
         return "invalid JSON object";
     };
-    if ["windowed", "replaceTaskbar", "island", "tiling", "desktopAltTab"]
+    if ["windowed", "replaceTaskbar", "island", "nativeDock", "tiling", "desktopAltTab", "overviewSwipe"]
         .iter()
         .any(|k| fields.get(*k).is_some_and(|v| !v.is_boolean()))
         || fields.get("quickAccessShortcut").is_some_and(|v| !v.is_string())
@@ -364,6 +364,24 @@ mod tests {
     fn unique_temp_path(name: &str) -> PathBuf {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         std::env::temp_dir().join(format!("helios-cli-test-{}-{nanos}-{name}", std::process::id()))
+    }
+
+    #[test]
+    fn doctor_checks_native_dock_without_changing_the_startup_file() {
+        let path = unique_temp_path("shell-state.json");
+        for (contents, expected) in [
+            ("{}", "readable"),
+            (r#"{"nativeDock":false}"#, "readable"),
+            (r#"{"nativeDock":true,"overviewSwipe":false}"#, "readable"),
+            (r#"{"nativeDock":"false"}"#, "invalid startup fields"),
+            (r#"{"nativeDock":null}"#, "invalid startup fields"),
+            (r#"{"overviewSwipe":1}"#, "invalid startup fields"),
+        ] {
+            fs::write(&path, contents).unwrap();
+            assert_eq!(startup_settings(&path), expected);
+            assert_eq!(fs::read_to_string(&path).unwrap(), contents);
+        }
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
