@@ -246,15 +246,20 @@ $scenarios = [ordered]@{
     'guard-killed-adopt' = {
         $t = Start-Takeover
         if (-not (Confirm-Takeover $t 'guard-killed-adopt')) { return }
-        Stop-Quietly $t.guard
-        $events = New-Events
-        $next = Start-Guard $t.owner $events
-        $acked = $events.ackHandle.WaitOne($BudgetMilliseconds + 4000)
-        $events.releaseHandle.Set() | Out-Null
-        $ms = Wait-Until { Test-Restored $original.state } 15000
-        $next.WaitForExit(10000) | Out-Null
-        Add-Result 'guard-killed-adopt' ($acked -and (Test-Budget $ms)) $ms "adopted and restored the original state $($original.state)"
-        Stop-Quietly $t.owner
+        try {
+            Stop-Quietly $t.guard
+            # The replacement must start after the previous guard released its handles.
+            if (-not $t.guard.WaitForExit(5000)) { throw 'The first guard did not exit.' }
+            $events = New-Events
+            $next = Start-Guard $t.owner $events
+            $acked = $events.ackHandle.WaitOne($BudgetMilliseconds + 4000)
+            $events.releaseHandle.Set() | Out-Null
+            $ms = Wait-Until { Test-Restored $original.state } 15000
+            $cleanExit = $next.WaitForExit(10000) -and $next.ExitCode -eq 0
+            Add-Result 'guard-killed-adopt' ($acked -and $cleanExit -and (Test-Budget $ms)) $ms "acked=$acked cleanExit=$cleanExit originalState=$($original.state)"
+        } finally {
+            Stop-Quietly $t.owner
+        }
     }
     'both-dead' = {
         $t = Start-Takeover
@@ -379,7 +384,7 @@ try {
             try {
                 & $scenarios[$name]
             } catch {
-                Add-Result $name $false $null "error: $($_.Exception.Message)"
+                Add-Result $name $false $null "error at line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"
             }
             # Between scenarios: nothing left over from the last one.
             Get-Process helios-guard -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Guard } | Stop-Process -Force
@@ -410,7 +415,9 @@ try {
         blocked = $blocked
         blockedReason = $(if ($blocked) { 'No Explorer taskbar (Shell_TrayWnd) in this session' } else { $null })
         scenarios = $results
-        guardLog = @(Get-Content $log -ErrorAction SilentlyContinue)
+        # Windows PowerShell serializes provider metadata on Get-Content strings,
+        # turning a few hundred lines into a report over 100 MB.
+        guardLog = @(if (Test-Path -LiteralPath $log) { [IO.File]::ReadAllLines($log) })
         finishedUtc = (Get-Date).ToUniversalTime().ToString('o')
     }
     $output | ConvertTo-Json -Depth 5 | Set-Content $Report -Encoding utf8
