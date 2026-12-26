@@ -259,9 +259,15 @@ internal sealed partial class WindowTiler : IDisposable
         var identity = new TilingWindowIdentity(front, process, thread);
         if (!identity.IsValid || (target is { } requested && !requested.Matches(identity)))
             return false;
-        // A managed handle may have been recycled before its destroy event was delivered.
+        // A reused HWND belongs to the new foreground owner. Retire only the old bookkeeping,
+        // without resetting the replacement's borders or applying its predecessor's placement.
         if (_managed.ContainsKey(front) && !_originals.MatchesOwner(front, process, thread))
-            return false;
+        {
+            Forget(front, destroyed: true);
+            ScheduleSettle();
+            if (GetForegroundWindow() != front || !identity.Matches(ObservePlacementOwner(front)))
+                return false;
+        }
         if (action == TilingAction.Close)
             return process != _ownProcess && Foreground.RequestClose(front);
         if (action == TilingAction.Float)

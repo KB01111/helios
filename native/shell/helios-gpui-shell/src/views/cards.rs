@@ -578,15 +578,14 @@ impl UsageHistory {
 }
 
 /// Skip the first counter reading after startup, a hidden interval, or an error: it only establishes the baseline.
-/// Outer `None` means no display/history update; `Some(None)` reports a failed counter read.
+/// Outer `None` means no display/history update. Clear the displayed reading once on occlusion or failure.
 fn sample_visible<S: Default, T>(
     sampler: &mut Option<S>,
     visible: bool,
     read: impl FnOnce(&mut S) -> Option<T>,
 ) -> Option<Option<T>> {
     if !visible {
-        *sampler = None;
-        return None;
+        return sampler.take().map(|_| None);
     }
     let priming = sampler.is_none();
     let sample = read(sampler.get_or_insert_default());
@@ -827,6 +826,11 @@ mod tests {
         // A fresh counter's first result is zero because no interval elapsed yet.
         assert_eq!(super::sample_visible(&mut sampler, true, read), None);
         assert_eq!(super::sample_visible(&mut sampler, true, read), Some(Some(1)));
+        // Clear the retained reading on the first hidden tick, then stay idle until visible.
+        assert_eq!(
+            super::sample_visible(&mut sampler, false, |_| -> Option<u8> { panic!("hidden counter read") }),
+            Some(None)
+        );
         assert_eq!(
             super::sample_visible(&mut sampler, false, |_| -> Option<u8> { panic!("hidden counter read") }),
             None

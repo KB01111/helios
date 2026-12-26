@@ -83,7 +83,7 @@ pub(crate) mod parking;
 
 pub enum Request {
     Switch(u64, Option<String>),
-    MoveWindow(WindowId, u32, Option<String>),
+    MoveWindow { window: WindowId, pid: u32, from: Option<String>, to: Option<String> },
     SwapWindows(WindowId, u32, WindowId, u32),
     TaskbarGuard(bool),
     ReleaseWindows,
@@ -263,6 +263,21 @@ impl Win32Desk {
             Some(if interface && !id.is_empty() { id } else { device })
         }
     }
+}
+
+fn can_move_window(active: Option<&str>, switching: bool, from: Option<&str>, to: Option<&str>) -> bool {
+    !switching && active == from && active != to
+}
+
+#[test]
+fn workspace_drop_requires_the_expected_stable_source() {
+    let code = Some("code");
+    let play = Some("play");
+    assert!(can_move_window(None, false, None, code));
+    assert!(can_move_window(code, false, code, None));
+    assert!(!can_move_window(code, true, code, play));
+    assert!(!can_move_window(code, false, play, None));
+    assert!(!can_move_window(code, false, code, code));
 }
 
 fn process_of(window: HWND) -> u32 {
@@ -1252,7 +1267,7 @@ fn run(
                 }
             }
             while let Ok(request) = inbox.try_recv() {
-                if draining && matches!(request, Request::Switch(..) | Request::MoveWindow(..)) {
+                if draining && matches!(request, Request::Switch(..) | Request::MoveWindow { .. }) {
                     if let Request::Switch(sequence, requested) = request {
                         session.report(Report::SwitchRejected {
                             sequence,
@@ -1263,7 +1278,7 @@ fn run(
                     session.report(Report::Notice("Windows are still being restored. Try again shortly.".into()));
                     continue;
                 }
-                if matches!(request, Request::Switch(..) | Request::MoveWindow(..))
+                if matches!(request, Request::Switch(..) | Request::MoveWindow { .. })
                     && !taskbar_guard
                     && watcher.is_none()
                 {
@@ -1307,7 +1322,16 @@ fn run(
                             session.switch(session.destination.clone(), to, &current_gaps);
                         }
                     }
-                    Request::MoveWindow(w, pid, to) => {
+                    Request::MoveWindow { window: w, pid, from, to } => {
+                        if !can_move_window(
+                            session.destination.as_deref(),
+                            pending_switch.is_some(),
+                            from.as_deref(),
+                            to.as_deref(),
+                        ) {
+                            session.report(Report::Notice("Workspace changed. Try moving the window again.".into()));
+                            continue;
+                        }
                         // The hub can own the session even when local tiling is disabled.
                         let temporary = !owned
                             && !wanted

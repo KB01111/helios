@@ -650,7 +650,7 @@ impl Store {
 
     /// Selects the workspace for windows, the app catalog and optional shortcuts (`None`: the apps pinned to the desktop).
     pub fn set_workspace(&mut self, id: Option<String>, cx: &mut Context<Self>) {
-        if self.state.workspace != id {
+        if self.state.workspace != id && workspace_exists(&self.workspaces, id.as_deref()) {
             let from = self.workspace_index(self.active_workspace().map(|w| w.id.as_str()));
             let to = self.workspace_index(id.as_deref());
             self.workspace_step = if to >= from { 1 } else { -1 };
@@ -1469,7 +1469,7 @@ impl Store {
             Op::Workspaces => Ok(json!({"active": self.state.workspace,
                 "workspaces": self.workspaces.iter().map(|w| json!({"id":w.id,"name":w.name})).collect::<Vec<_>>()})),
             Op::Switch { id } => {
-                if id.as_ref().is_some_and(|id| !self.workspaces.iter().any(|w| &w.id == id)) {
+                if !workspace_exists(&self.workspaces, id.as_deref()) {
                     Err("Unknown workspace. Use workspace list.")
                 } else {
                     let before = self.workspace_request;
@@ -1843,13 +1843,11 @@ impl Store {
                         && let Some(tiler) = &store.tiler
                     {
                         use crate::tiler_win32::Request;
-                        let removed: Vec<_> = store
-                            .workspaces
-                            .iter()
-                            .filter(|old| !workspaces.iter().any(|new| new.id == old.id))
-                            .map(|old| old.id.clone())
-                            .collect();
-                        if store.state.workspace.as_ref().is_some_and(|id| removed.contains(id)) {
+                        let removed =
+                            removed_workspaces(&store.workspaces, &workspaces, store.state.workspace.as_deref());
+                        // At startup there is no previous live workspace to park. RemoveWorkspaces
+                        // resets the tiler's saved destination directly, leaving open windows in place.
+                        if was_available && store.state.workspace.as_ref().is_some_and(|id| removed.contains(id)) {
                             store.workspace_request = store.workspace_request.wrapping_add(1);
                             tiler.send(Request::Switch(store.workspace_request, None));
                         }
@@ -2089,8 +2087,16 @@ impl Store {
         let Some(thread) = &self.tiler else { return };
         if let Some(target) = other {
             thread.send(Request::SwapWindows(source.hwnd as _, source.pid, target.hwnd as _, target.pid));
-        } else if !self.state.windowed && self.state.workspace != workspace {
-            thread.send(Request::MoveWindow(source.hwnd as _, source.pid, workspace));
+        } else if !self.state.windowed
+            && self.state.workspace != workspace
+            && workspace_exists(&self.workspaces, workspace.as_deref())
+        {
+            thread.send(Request::MoveWindow {
+                window: source.hwnd as _,
+                pid: source.pid,
+                from: self.state.workspace.clone(),
+                to: workspace,
+            });
         }
     }
 
@@ -2575,6 +2581,34 @@ pub fn create(
     })
     .detach();
     (store, events)
+}
+
+fn workspace_exists(workspaces: &[SharedWorkspace], id: Option<&str>) -> bool {
+    id.is_none_or(|id| workspaces.iter().any(|space| space.id == id))
+}
+
+fn removed_workspaces(before: &[SharedWorkspace], after: &[SharedWorkspace], selected: Option<&str>) -> Vec<String> {
+    let mut removed: Vec<_> =
+        before.iter().filter(|space| !workspace_exists(after, Some(&space.id))).map(|space| space.id.clone()).collect();
+    // The tiler starts with the persisted ID before the first Launcher snapshot arrives.
+    if let Some(id) = selected
+        && !workspace_exists(after, selected)
+        && !removed.iter().any(|old| old == id)
+    {
+        removed.push(id.to_owned());
+    }
+    removed
+}
+
+#[test]
+fn workspace_snapshot_retires_stale_startup_selection_and_rejects_stale_targets() {
+    let spaces = [SharedWorkspace { id: "code".into(), name: "Code".into(), items: vec![], plugins: vec![] }];
+    assert_eq!(removed_workspaces(&[], &spaces, Some("gone")), ["gone"]);
+    assert_eq!(removed_workspaces(&spaces, &[], Some("code")), ["code"]);
+    assert!(removed_workspaces(&[], &spaces, Some("code")).is_empty());
+    assert!(workspace_exists(&spaces, None));
+    assert!(workspace_exists(&spaces, Some("code")));
+    assert!(!workspace_exists(&spaces, Some("gone")));
 }
 
 /// The id prefix of a workspace tile that is not a Start menu app.
