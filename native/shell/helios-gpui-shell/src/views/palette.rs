@@ -1485,7 +1485,7 @@ impl Render for Palette {
                                                 )
                                             }),
                                     )
-                                    .child(hint(&t, "Esc", "Close")),
+                                    .child(hint(&t, "Esc", if self.query.is_empty() { "Close" } else { "Clear" })),
                             )
                             .child(
                                 div()

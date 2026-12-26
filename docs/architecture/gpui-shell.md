@@ -120,7 +120,8 @@ GPUI is the way in to what you do every day; only deep settings start the WinUI 
   Helios Core when the palette opens ("Plugin · id"); running one shows the plugin's reply as a notice.
 - **Keys:** type to search, Up/Down (also Tab, Ctrl+N/P, Page Up/Down) to move, Enter to run. On a folder Enter opens
   the coding app, Ctrl+Enter File Explorer and Shift+Enter Terminal; on an app Ctrl+Shift+Enter runs it as
-  administrator. Escape clears the query, then closes.
+  administrator. With a query, **Esc Clear** removes the text and keeps Quick Access open. With the field empty,
+  **Esc Close** dismisses Quick Access and returns focus to the app that opened it via the keyboard shortcut.
 - **Shortcut:** `quickAccessShortcut` in `shell-state.json`, in GPUI's form (`alt-space`, the default;
   `ctrl-shift-k`; `win-alt-p`; F-keys alone). It needs Ctrl, Alt or Win so it never swallows typing; an empty string
   turns off the system-wide hotkey and keeps the in-window fallback (`Ctrl+Shift+P`). It is read at start, bound
