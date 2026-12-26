@@ -167,6 +167,10 @@ function Test-RecordGone {
         return $true
     } catch [UnauthorizedAccessException] {
         return $false
+    } catch [IO.IOException] {
+        # A sharing violation or delete-pending error also leaves removal unconfirmed.
+        if (($_.Exception.HResult -band 0xffff) -in 32, 303) { return $false }
+        throw
     }
 }
 
@@ -418,12 +422,17 @@ try {
         }
     }
 } finally {
-    # Put back what this script found, whatever happened.
-    Get-Process helios-guard -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Guard } | Stop-Process -Force
-    if (-not (Test-RecordGone)) { Invoke-Recover @('--no-marker') | Out-Null }
     if (-not $blocked) {
-        if ([HeliosTaskbarProbe]::State() -ne $original.state) { [HeliosTaskbarProbe]::SetState($original.state) }
-        if ($original.visible) { [HeliosTaskbarProbe]::ShowTaskbar() }
+        try {
+            Get-Process helios-guard -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Guard } | Stop-Process -Force
+            if (-not (Test-RecordGone)) { Invoke-Recover @('--no-marker') | Out-Null }
+        } catch {
+            Add-Result 'cleanup' $false $null "recovery cleanup failed: $($_.Exception.Message)"
+        } finally {
+            # Even an unreadable journal or a failed recovery launch must not skip the fallback.
+            if ([HeliosTaskbarProbe]::State() -ne $original.state) { [HeliosTaskbarProbe]::SetState($original.state) }
+            if ($original.visible) { [HeliosTaskbarProbe]::ShowTaskbar() }
+        }
     }
     $p = if (-not $blocked) { [HeliosTaskbarProbe]::Primary() } else { @() }
     $os = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
