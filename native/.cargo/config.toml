@@ -1,0 +1,5 @@
+# The guard must start even on a clean Windows install, including during
+# recovery outside the MSIX package. Core, CLI, AI and Desktop share this
+# target. PixelPerch also sets this flag for its standalone upstream build.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

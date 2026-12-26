@@ -16,6 +16,7 @@ nor the hub has to run. Each scenario changes Explorer's taskbar the way Helios 
   explorer-restart     Explorer is killed and restarts; the guard hides the new taskbar again, then restores.
   autohide-was-on      Auto-hide was already on: nothing is changed back.
   user-changed         The user turns auto-hide off mid-takeover: the guard releases and keeps that choice.
+  user-changed-from-on The user turns auto-hide off after a takeover that did not have to enable it.
   rapid-toggles        Ten start/release cycles in a row.
   competing-owners     A hub guard while Desktop's takeover is live is refused; it succeeds once Desktop lets go.
 
@@ -87,14 +88,23 @@ public static class HeliosTaskbarProbe {
     [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)] public struct APPBARDATA { public int cbSize; public IntPtr hWnd; public uint uCallbackMessage; public uint uEdge; public RECT rc; public IntPtr lParam; }
     [StructLayout(LayoutKind.Sequential)] public struct MONITORINFO { public int cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags; }
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetProp(IntPtr hwnd, string name);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hwnd, int cmd);
     [DllImport("shell32.dll")] public static extern UIntPtr SHAppBarMessage(uint msg, ref APPBARDATA data);
     [DllImport("user32.dll")] public static extern IntPtr MonitorFromPoint(POINT pt, uint flags);
     [DllImport("user32.dll")] public static extern bool GetMonitorInfo(IntPtr monitor, ref MONITORINFO info);
     [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
-    public static IntPtr Tray() { return FindWindow("Shell_TrayWnd", null); }
+    // Like the guard, skip Helios's hidden notification host even while it lingers after release.
+    public static IntPtr Tray() {
+        IntPtr after = IntPtr.Zero;
+        for (int i = 0; i < 16; i++) {
+            after = FindWindowEx(IntPtr.Zero, after, "Shell_TrayWnd", null);
+            if (after == IntPtr.Zero || GetProp(after, "HeliosTrayHost") == IntPtr.Zero) return after;
+        }
+        return IntPtr.Zero;
+    }
     public static bool TaskbarVisible() { IntPtr t = Tray(); return t != IntPtr.Zero && IsWindowVisible(t); }
     public static uint State() { var d = new APPBARDATA(); d.cbSize = Marshal.SizeOf(d); return (uint)SHAppBarMessage(4, ref d); }
     public static void SetState(uint state) { var d = new APPBARDATA(); d.cbSize = Marshal.SizeOf(d); d.hWnd = Tray(); d.lParam = (IntPtr)state; SHAppBarMessage(10, ref d); }
@@ -156,8 +166,25 @@ function Test-Active {
         ($p[5] -ge $p[1] + $reserve[0]) -and ($p[7] -le $p[3] - $reserve[1])
 }
 
+function Test-RecordGone {
+    # Windows can deny access while deletion is pending. Wait-Until should
+    # retry that state, never count it as evidence that the file is gone.
+    try {
+        [void][IO.File]::GetAttributes($record)
+        return $false
+    } catch [IO.FileNotFoundException] {
+        return $true
+    } catch [UnauthorizedAccessException] {
+        return $false
+    } catch [IO.IOException] {
+        # A sharing violation or delete-pending error also leaves removal unconfirmed.
+        if (($_.Exception.HResult -band 0xffff) -in 32, 303) { return $false }
+        throw
+    }
+}
+
 function Test-Restored([uint32]$state) {
-    [HeliosTaskbarProbe]::TaskbarVisible() -and ([HeliosTaskbarProbe]::State() -eq $state) -and -not (Test-Path $record)
+    [HeliosTaskbarProbe]::TaskbarVisible() -and ([HeliosTaskbarProbe]::State() -eq $state) -and (Test-RecordGone)
 }
 
 function Add-Result($name, $pass, $ms, $detail) {
@@ -204,7 +231,62 @@ function Invoke-Recover([string[]]$extra, [switch]$Discover) {
     $process
 }
 
+function Clear-TestTakeover {
+    $failures = [Collections.Generic.List[string]]::new()
+    try {
+        foreach ($process in (Get-Process helios-guard -ErrorAction SilentlyContinue)) {
+            try {
+                if ($process.Path -ne $Guard) { continue }
+                Stop-Process -InputObject $process -Force -ErrorAction Stop
+            } catch {
+                $failures.Add("inspect or stop guard $($process.Id): $($_.Exception.Message)")
+            }
+        }
+    } catch { $failures.Add("find guards: $($_.Exception.Message)") }
+    # A guard can exit between enumeration and Stop-Process, leaving a journal behind.
+    try {
+        if (-not (Test-RecordGone)) {
+            $recovery = Invoke-Recover @('--no-marker')
+            if (-not $recovery.HasExited) { throw 'guard recovery timed out' }
+            if ($null -eq (Wait-Until { Test-RecordGone } 1000)) {
+                throw "journal remains after guard exit $($recovery.ExitCode)"
+            }
+        }
+    } catch { $failures.Add("recover: $($_.Exception.Message)") }
+    if ($failures.Count) {
+        throw ($failures -join '; ')
+    }
+}
+
 function Test-Budget($ms) { $null -ne $ms -and $ms -le $BudgetMilliseconds }
+
+function Test-UserChange([string]$name, [uint32]$initial) {
+    $choice = $initial -band (-bnot 1)
+    $t = $null
+    try {
+        [HeliosTaskbarProbe]::SetState($initial)
+        if ($null -eq (Wait-Until { [HeliosTaskbarProbe]::State() -eq $initial } 5000)) {
+            throw "Could not establish initial taskbar state $initial."
+        }
+        $t = Start-Takeover
+        if (-not (Confirm-Takeover $t $name)) { return }
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        [HeliosTaskbarProbe]::SetState($choice)
+        $exited = $t.guard.WaitForExit(10000)
+        $ms = Wait-Until { [HeliosTaskbarProbe]::TaskbarVisible() -and (Test-RecordGone) } 10000
+        $total = if ($null -ne $ms) { $watch.ElapsedMilliseconds } else { $null }
+        $kept = [HeliosTaskbarProbe]::State() -eq $choice
+        Add-Result $name ($exited -and $t.guard.ExitCode -eq 9 -and $kept -and (Test-Budget $total)) $total `
+            "exit=$(if ($exited) { $t.guard.ExitCode } else { 'running' }) userStateKept=$kept initial=$initial"
+    } finally {
+        if ($t) {
+            Stop-Quietly $t.guard
+            Stop-Quietly $t.owner
+        }
+        [HeliosTaskbarProbe]::SetState($original.state)
+        Start-Sleep -Milliseconds 300
+    }
+}
 
 $scenarios = [ordered]@{
     'start-ack' = {
@@ -246,15 +328,22 @@ $scenarios = [ordered]@{
     'guard-killed-adopt' = {
         $t = Start-Takeover
         if (-not (Confirm-Takeover $t 'guard-killed-adopt')) { return }
-        Stop-Quietly $t.guard
-        $events = New-Events
-        $next = Start-Guard $t.owner $events
-        $acked = $events.ackHandle.WaitOne($BudgetMilliseconds + 4000)
-        $events.releaseHandle.Set() | Out-Null
-        $ms = Wait-Until { Test-Restored $original.state } 15000
-        $next.WaitForExit(10000) | Out-Null
-        Add-Result 'guard-killed-adopt' ($acked -and (Test-Budget $ms)) $ms "adopted and restored the original state $($original.state)"
-        Stop-Quietly $t.owner
+        try {
+            Stop-Quietly $t.guard
+            # The replacement must start after the previous guard released its handles.
+            if (-not $t.guard.WaitForExit(5000)) { throw 'The first guard did not exit.' }
+            $events = New-Events
+            $next = Start-Guard $t.owner $events
+            $acked = $events.ackHandle.WaitOne($BudgetMilliseconds + 4000)
+            $events.releaseHandle.Set() | Out-Null
+            $ms = Wait-Until { Test-Restored $original.state } 15000
+            $exited = $next.WaitForExit(10000)
+            $exitStatus = if ($exited) { $next.ExitCode } else { 'timeout' }
+            $cleanExit = $exited -and $exitStatus -eq 0
+            Add-Result 'guard-killed-adopt' ($acked -and $cleanExit -and (Test-Budget $ms)) $ms "acked=$acked exit=$exitStatus originalState=$($original.state)"
+        } finally {
+            Stop-Quietly $t.owner
+        }
     }
     'both-dead' = {
         $t = Start-Takeover
@@ -311,26 +400,8 @@ $scenarios = [ordered]@{
         [HeliosTaskbarProbe]::SetState($original.state)
         Start-Sleep -Milliseconds 300
     }
-    'user-changed' = {
-        # Start from auto-hide off, so there is a user change to make (the finally block puts the original back).
-        $baseline = $original.state -band (-bnot 1)
-        [HeliosTaskbarProbe]::SetState($baseline)
-        Start-Sleep -Milliseconds 300
-        $t = Start-Takeover
-        if (-not (Confirm-Takeover $t 'user-changed')) { [HeliosTaskbarProbe]::SetState($original.state); return }
-        [HeliosTaskbarProbe]::SetState($baseline)  # The user turns auto-hide off in Settings.
-        $watch = [Diagnostics.Stopwatch]::StartNew()
-        $exited = $t.guard.WaitForExit(10000)
-        $ms = Wait-Until { [HeliosTaskbarProbe]::TaskbarVisible() -and -not (Test-Path $record) } 10000
-        $total = if ($null -ne $ms) { $watch.ElapsedMilliseconds } else { $null }
-        $kept = [HeliosTaskbarProbe]::State() -eq $baseline
-        Add-Result 'user-changed' ($exited -and $t.guard.ExitCode -eq 9 -and $kept -and (Test-Budget $total)) $total `
-            "exit=$(if ($exited) { $t.guard.ExitCode } else { 'running' }) userStateKept=$kept"
-        Stop-Quietly $t.guard
-        Stop-Quietly $t.owner
-        [HeliosTaskbarProbe]::SetState($original.state)
-        Start-Sleep -Milliseconds 300
-    }
+    'user-changed' = { Test-UserChange 'user-changed' ($original.state -band (-bnot 1)) }
+    'user-changed-from-on' = { Test-UserChange 'user-changed-from-on' ($original.state -bor 1) }
     'rapid-toggles' = {
         $times = @()
         $ok = $true
@@ -376,21 +447,25 @@ try {
     if (-not $blocked) {
         foreach ($name in $scenarios.Keys) {
             if ($Scenario -and $name -notin $Scenario) { continue }
+            $cleanupFailed = $false
             try {
                 & $scenarios[$name]
             } catch {
-                Add-Result $name $false $null "error: $($_.Exception.Message)"
+                Add-Result $name $false $null "error at line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"
+            } finally {
+                # Clean up once, including after the last scenario. Never start the next one on a dirty desktop.
+                try { Clear-TestTakeover }
+                catch {
+                    $cleanupFailed = $true
+                    Add-Result 'cleanup' $false $null "cleanup after ${name} failed: $($_.Exception.Message)"
+                }
             }
-            # Between scenarios: nothing left over from the last one.
-            Get-Process helios-guard -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Guard } | Stop-Process -Force
-            if (Test-Path $record) { Invoke-Recover @('--no-marker') | Out-Null }
+            if ($cleanupFailed) { break }
         }
     }
 } finally {
-    # Put back what this script found, whatever happened.
-    Get-Process helios-guard -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Guard } | Stop-Process -Force
-    if (Test-Path $record) { Invoke-Recover @('--no-marker') | Out-Null }
     if (-not $blocked) {
+        # Even an unreadable journal or a failed recovery launch must not skip the fallback.
         if ([HeliosTaskbarProbe]::State() -ne $original.state) { [HeliosTaskbarProbe]::SetState($original.state) }
         if ($original.visible) { [HeliosTaskbarProbe]::ShowTaskbar() }
     }
@@ -410,7 +485,9 @@ try {
         blocked = $blocked
         blockedReason = $(if ($blocked) { 'No Explorer taskbar (Shell_TrayWnd) in this session' } else { $null })
         scenarios = $results
-        guardLog = @(Get-Content $log -ErrorAction SilentlyContinue)
+        # Keep the report even when the log is missing or locked. Strip provider
+        # metadata that Windows PowerShell otherwise serializes on every line.
+        guardLog = @(Get-Content -LiteralPath $log -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { $_.ToString() })
         finishedUtc = (Get-Date).ToUniversalTime().ToString('o')
     }
     $output | ConvertTo-Json -Depth 5 | Set-Content $Report -Encoding utf8

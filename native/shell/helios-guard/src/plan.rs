@@ -151,7 +151,7 @@ pub struct Record {
     /// Explorer's taskbar state before the guard switched it to auto-hide.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taskbar_state: Option<u32>,
-    /// The state the guard set, so a restore can tell the user's own later change from the guard's.
+    /// The expected takeover state, even when Explorer already had auto-hide enabled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub applied_state: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -214,9 +214,9 @@ pub fn conflicts(record: &Record, kind: OwnerKind, status: RecordStatus) -> bool
         && record.phase != Phase::Inactive
 }
 
-/// The state to set while Helios replaces the taskbar: the user's own state with auto-hide added, or nothing to do.
-pub fn takeover_state(original: u32) -> Option<u32> {
-    (original & AUTOHIDE == 0).then_some(original | AUTOHIDE)
+/// Keep an expected state even when no write is needed. A later change must still release the takeover.
+pub fn takeover_state(original: u32) -> u32 {
+    original | AUTOHIDE
 }
 
 /// What a restore should write, given the original state, the state the guard set (if any) and the state now. The
@@ -224,7 +224,7 @@ pub fn takeover_state(original: u32) -> Option<u32> {
 /// while Helios was running), that newer choice is kept.
 pub fn restore_state(original: Option<u32>, applied: Option<u32>, current: u32) -> Option<u32> {
     let original = original?;
-    let ours = applied.or_else(|| takeover_state(original))?;
+    let ours = applied.unwrap_or_else(|| takeover_state(original));
     (current == ours && current != original).then_some(original)
 }
 
@@ -606,9 +606,19 @@ mod tests {
 
     #[test]
     fn auto_hide_is_added_and_the_rest_of_the_state_kept() {
-        assert_eq!(takeover_state(0), Some(AUTOHIDE));
-        assert_eq!(takeover_state(0x2), Some(0x2 | AUTOHIDE), "always-on-top survives");
-        assert_eq!(takeover_state(AUTOHIDE), None, "already auto-hiding: nothing to change or restore");
+        assert_eq!(takeover_state(0), AUTOHIDE);
+        assert_eq!(takeover_state(0x2), 0x2 | AUTOHIDE, "always-on-top survives");
+    }
+
+    #[test]
+    fn disabling_preexisting_auto_hide_releases_without_restoring_over_the_user() {
+        let original = AUTOHIDE | 0x2;
+        let expected = Some(takeover_state(original));
+        assert_eq!(expected, Some(original));
+        assert!(user_changed_state(expected, 0x2, false));
+        assert!(!user_changed_state(expected, 0x2, true));
+        assert_eq!(restore_state(Some(original), expected, 0x2), None);
+        assert_eq!(restore_state(Some(original), expected, original), None);
     }
 
     #[test]

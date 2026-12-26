@@ -421,6 +421,12 @@ impl Guard {
         }
         let restarted =
             self.explorer_restarted_at.is_some_and(|at| at.elapsed() < Duration::from_millis(plan::EXPLORER_SETTLE_MS));
+        if self.record.applied_state.is_none()
+            && let Some(target) = self.record.taskbar_state.map(plan::takeover_state)
+        {
+            self.record.applied_state = Some(target);
+            self.saved = false;
+        }
         if self.record.applied_state == Some(current) {
             self.applied_confirmed = true;
         }
@@ -432,12 +438,6 @@ impl Guard {
         }
         if restarted && self.record.applied_state.is_some_and(|applied| applied != current) {
             self.log(&format!("Explorer restarted with taskbar state {current:#x}; applying the takeover state again"));
-        }
-        if self.record.applied_state.is_none()
-            && let Some(target) = self.record.taskbar_state.and_then(plan::takeover_state)
-        {
-            self.record.applied_state = Some(target);
-            self.saved = false;
         }
         if !self.saved || !self.record_path.exists() {
             self.saved = self.save_record();

@@ -32,6 +32,10 @@ jobs:
       - name: Build Helios Core and bundled plugins
         shell: pwsh
         run: ./scripts/Build-Native.ps1
+      - name: Verify native runtime dependencies
+        shell: pwsh
+        working-directory: native/target/release
+        run: ../../../scripts/Test-NativeRuntime.ps1 -Executables helios-core.exe,helios-ai.exe,helios.exe
 
       # The shell. Helios Core and the plugin are packaged as optional content when present.
       - run: dotnet build src/Helios.Launcher/Helios.Launcher.csproj -c Release -p:Platform=x64
@@ -86,6 +90,10 @@ jobs:
           cargo test --locked
           cargo build --release --locked --features helios
           Copy-Item target/release/pixelperch.exe ../../shell/target/release/pixelperch.exe -Force
+      - name: Verify desktop runtime dependencies
+        shell: pwsh
+        working-directory: native/shell/target/release
+        run: ../../../../scripts/Test-NativeRuntime.ps1 -Executables helios-guard.exe,helios-gpui-shell.exe,pixelperch.exe
       - name: Idle and start budgets
         shell: pwsh
         run: |
