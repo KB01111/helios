@@ -16,6 +16,7 @@ nor the hub has to run. Each scenario changes Explorer's taskbar the way Helios 
   explorer-restart     Explorer is killed and restarts; the guard hides the new taskbar again, then restores.
   autohide-was-on      Auto-hide was already on: nothing is changed back.
   user-changed         The user turns auto-hide off mid-takeover: the guard releases and keeps that choice.
+  user-changed-from-on The user turns auto-hide off after a takeover that did not have to enable it.
   rapid-toggles        Ten start/release cycles in a row.
   competing-owners     A hub guard while Desktop's takeover is live is refused; it succeeds once Desktop lets go.
 
@@ -219,6 +220,34 @@ function Invoke-Recover([string[]]$extra, [switch]$Discover) {
 
 function Test-Budget($ms) { $null -ne $ms -and $ms -le $BudgetMilliseconds }
 
+function Test-UserChange([string]$name, [uint32]$initial) {
+    $choice = $initial -band (-bnot 1)
+    $t = $null
+    try {
+        [HeliosTaskbarProbe]::SetState($initial)
+        if ($null -eq (Wait-Until { [HeliosTaskbarProbe]::State() -eq $initial } 5000)) {
+            throw "Could not establish initial taskbar state $initial."
+        }
+        $t = Start-Takeover
+        if (-not (Confirm-Takeover $t $name)) { return }
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        [HeliosTaskbarProbe]::SetState($choice)
+        $exited = $t.guard.WaitForExit(10000)
+        $ms = Wait-Until { [HeliosTaskbarProbe]::TaskbarVisible() -and (Test-RecordGone) } 10000
+        $total = if ($null -ne $ms) { $watch.ElapsedMilliseconds } else { $null }
+        $kept = [HeliosTaskbarProbe]::State() -eq $choice
+        Add-Result $name ($exited -and $t.guard.ExitCode -eq 9 -and $kept -and (Test-Budget $total)) $total `
+            "exit=$(if ($exited) { $t.guard.ExitCode } else { 'running' }) userStateKept=$kept initial=$initial"
+    } finally {
+        if ($t) {
+            Stop-Quietly $t.guard
+            Stop-Quietly $t.owner
+        }
+        [HeliosTaskbarProbe]::SetState($original.state)
+        Start-Sleep -Milliseconds 300
+    }
+}
+
 $scenarios = [ordered]@{
     'start-ack' = {
         $t = Start-Takeover
@@ -331,26 +360,8 @@ $scenarios = [ordered]@{
         [HeliosTaskbarProbe]::SetState($original.state)
         Start-Sleep -Milliseconds 300
     }
-    'user-changed' = {
-        # Start from auto-hide off, so there is a user change to make (the finally block puts the original back).
-        $baseline = $original.state -band (-bnot 1)
-        [HeliosTaskbarProbe]::SetState($baseline)
-        Start-Sleep -Milliseconds 300
-        $t = Start-Takeover
-        if (-not (Confirm-Takeover $t 'user-changed')) { [HeliosTaskbarProbe]::SetState($original.state); return }
-        [HeliosTaskbarProbe]::SetState($baseline)  # The user turns auto-hide off in Settings.
-        $watch = [Diagnostics.Stopwatch]::StartNew()
-        $exited = $t.guard.WaitForExit(10000)
-        $ms = Wait-Until { [HeliosTaskbarProbe]::TaskbarVisible() -and (Test-RecordGone) } 10000
-        $total = if ($null -ne $ms) { $watch.ElapsedMilliseconds } else { $null }
-        $kept = [HeliosTaskbarProbe]::State() -eq $baseline
-        Add-Result 'user-changed' ($exited -and $t.guard.ExitCode -eq 9 -and $kept -and (Test-Budget $total)) $total `
-            "exit=$(if ($exited) { $t.guard.ExitCode } else { 'running' }) userStateKept=$kept"
-        Stop-Quietly $t.guard
-        Stop-Quietly $t.owner
-        [HeliosTaskbarProbe]::SetState($original.state)
-        Start-Sleep -Milliseconds 300
-    }
+    'user-changed' = { Test-UserChange 'user-changed' ($original.state -band (-bnot 1)) }
+    'user-changed-from-on' = { Test-UserChange 'user-changed-from-on' ($original.state -bor 1) }
     'rapid-toggles' = {
         $times = @()
         $ok = $true
