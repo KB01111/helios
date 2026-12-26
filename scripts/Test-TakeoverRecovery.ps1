@@ -88,14 +88,23 @@ public static class HeliosTaskbarProbe {
     [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)] public struct APPBARDATA { public int cbSize; public IntPtr hWnd; public uint uCallbackMessage; public uint uEdge; public RECT rc; public IntPtr lParam; }
     [StructLayout(LayoutKind.Sequential)] public struct MONITORINFO { public int cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags; }
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetProp(IntPtr hwnd, string name);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hwnd, int cmd);
     [DllImport("shell32.dll")] public static extern UIntPtr SHAppBarMessage(uint msg, ref APPBARDATA data);
     [DllImport("user32.dll")] public static extern IntPtr MonitorFromPoint(POINT pt, uint flags);
     [DllImport("user32.dll")] public static extern bool GetMonitorInfo(IntPtr monitor, ref MONITORINFO info);
     [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
-    public static IntPtr Tray() { return FindWindow("Shell_TrayWnd", null); }
+    // Like the guard, skip Helios's hidden notification host even while it lingers after release.
+    public static IntPtr Tray() {
+        IntPtr after = IntPtr.Zero;
+        for (int i = 0; i < 16; i++) {
+            after = FindWindowEx(IntPtr.Zero, after, "Shell_TrayWnd", null);
+            if (after == IntPtr.Zero || GetProp(after, "HeliosTrayHost") == IntPtr.Zero) return after;
+        }
+        return IntPtr.Zero;
+    }
     public static bool TaskbarVisible() { IntPtr t = Tray(); return t != IntPtr.Zero && IsWindowVisible(t); }
     public static uint State() { var d = new APPBARDATA(); d.cbSize = Marshal.SizeOf(d); return (uint)SHAppBarMessage(4, ref d); }
     public static void SetState(uint state) { var d = new APPBARDATA(); d.cbSize = Marshal.SizeOf(d); d.hWnd = Tray(); d.lParam = (IntPtr)state; SHAppBarMessage(10, ref d); }
