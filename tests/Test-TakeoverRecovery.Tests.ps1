@@ -36,17 +36,27 @@ try {
         . ([scriptblock]::Create($helper.Extent.Text))
         $Guard = 'test-guard.exe'
         $calls = [Collections.Generic.List[string]]::new()
-        function Get-Process { [pscustomobject]@{ Path = $Guard } }
-        function Stop-Process { throw 'simulated guard exit' }
+        function Get-Process {
+            [pscustomobject]@{ Id = 1; Path = $Guard }
+            [pscustomobject]@{ Id = 2; Path = 'another-guard.exe' }
+            [pscustomobject]@{ Id = 3; Path = $Guard }
+        }
+        function Stop-Process($InputObject) {
+            $calls.Add("stop $($InputObject.Id)")
+            if ($InputObject.Id -eq 1) { throw 'simulated guard exit' }
+        }
         function Test-RecordGone { $false }
-        function Invoke-Recover([string[]]$extra) { $calls.Add($extra[0]) }
+        function Invoke-Recover([string[]]$extra) {
+            $calls.Add($extra[0])
+            throw 'simulated journal failure'
+        }
         try {
             Clear-TestTakeover
             throw 'The guard stop error was lost.'
         } catch {
-            if ($_.Exception.Message -ne 'simulated guard exit') { throw }
+            if ($_.Exception.Message -notlike '*simulated guard exit*simulated journal failure*') { throw }
         }
-        if ($calls.Count -ne 1 -or $calls[0] -ne '--no-marker') { throw 'Expected journal recovery after a stop failure.' }
+        if (($calls -join ',') -ne 'stop 1,stop 3,--no-marker') { throw "Unexpected cleanup sequence: $calls" }
     }
 }
 finally {

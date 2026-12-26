@@ -232,11 +232,26 @@ function Invoke-Recover([string[]]$extra, [switch]$Discover) {
 }
 
 function Clear-TestTakeover {
+    $failures = [Collections.Generic.List[string]]::new()
     try {
-        Get-Process helios-guard -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Guard } | Stop-Process -Force
-    } finally {
-        # A guard can exit between enumeration and Stop-Process, leaving a journal behind.
-        if (-not (Test-RecordGone)) { Invoke-Recover @('--no-marker') | Out-Null }
+        foreach ($process in (Get-Process helios-guard -ErrorAction SilentlyContinue)) {
+            if ($process.Path -ne $Guard) { continue }
+            try { Stop-Process -InputObject $process -Force -ErrorAction Stop }
+            catch { $failures.Add("stop guard $($process.Id): $($_.Exception.Message)") }
+        }
+    } catch { $failures.Add("find guards: $($_.Exception.Message)") }
+    # A guard can exit between enumeration and Stop-Process, leaving a journal behind.
+    try {
+        if (-not (Test-RecordGone)) {
+            $recovery = Invoke-Recover @('--no-marker')
+            if (-not $recovery.HasExited) { throw 'guard recovery timed out' }
+            if ($null -eq (Wait-Until { Test-RecordGone } 1000)) {
+                throw "journal remains after guard exit $($recovery.ExitCode)"
+            }
+        }
+    } catch { $failures.Add("recover: $($_.Exception.Message)") }
+    if ($failures.Count) {
+        throw ($failures -join '; ')
     }
 }
 
@@ -433,27 +448,19 @@ try {
                 & $scenarios[$name]
             } catch {
                 Add-Result $name $false $null "error at line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)"
-            }
-            # Between scenarios: nothing left over from the last one.
-            try {
+            } finally {
+                # Clean up once, including after the last scenario. Never start the next one on a dirty desktop.
                 Clear-TestTakeover
-            } catch {
-                Add-Result 'cleanup' $false $null "cleanup after ${name} failed: $($_.Exception.Message)"
-                break
             }
         }
     }
+} catch {
+    Add-Result 'cleanup' $false $null "cleanup after ${name} failed: $($_.Exception.Message)"
 } finally {
     if (-not $blocked) {
-        try {
-            Clear-TestTakeover
-        } catch {
-            Add-Result 'cleanup' $false $null "recovery cleanup failed: $($_.Exception.Message)"
-        } finally {
-            # Even an unreadable journal or a failed recovery launch must not skip the fallback.
-            if ([HeliosTaskbarProbe]::State() -ne $original.state) { [HeliosTaskbarProbe]::SetState($original.state) }
-            if ($original.visible) { [HeliosTaskbarProbe]::ShowTaskbar() }
-        }
+        # Even an unreadable journal or a failed recovery launch must not skip the fallback.
+        if ([HeliosTaskbarProbe]::State() -ne $original.state) { [HeliosTaskbarProbe]::SetState($original.state) }
+        if ($original.visible) { [HeliosTaskbarProbe]::ShowTaskbar() }
     }
     $p = if (-not $blocked) { [HeliosTaskbarProbe]::Primary() } else { @() }
     $os = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
