@@ -26,6 +26,7 @@ foreach ($call in $ast.FindAll({ param($node)
 $copy = $ast.Find({ param($node)
     $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Copy-PartialPackage'
 }, $true)
+if ($null -eq $copy) { throw "Copy-PartialPackage was not found in $script." }
 . ([scriptblock]::Create($copy.Extent.Text))
 $sourcePath = [IO.Path]::GetTempFileName()
 $destination = "$sourcePath.msix"

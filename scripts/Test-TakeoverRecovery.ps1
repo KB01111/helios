@@ -414,13 +414,13 @@ try {
             }
             # Between scenarios: nothing left over from the last one.
             Get-Process helios-guard -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Guard } | Stop-Process -Force
-            if (Test-Path $record) { Invoke-Recover @('--no-marker') | Out-Null }
+            if (-not (Test-RecordGone)) { Invoke-Recover @('--no-marker') | Out-Null }
         }
     }
 } finally {
     # Put back what this script found, whatever happened.
     Get-Process helios-guard -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Guard } | Stop-Process -Force
-    if (Test-Path $record) { Invoke-Recover @('--no-marker') | Out-Null }
+    if (-not (Test-RecordGone)) { Invoke-Recover @('--no-marker') | Out-Null }
     if (-not $blocked) {
         if ([HeliosTaskbarProbe]::State() -ne $original.state) { [HeliosTaskbarProbe]::SetState($original.state) }
         if ($original.visible) { [HeliosTaskbarProbe]::ShowTaskbar() }
