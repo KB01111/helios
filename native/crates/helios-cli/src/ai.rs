@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::windows::named_pipe::ClientOptions;
 
-use super::{ask, helios_core_pipe, operator::sibling};
+use super::{ask, helios_core_pipe, operator::ai_worker_path};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum CliAiMode {
@@ -123,7 +123,7 @@ fn ai_status() -> Value {
             Err(_) => value,
         },
         Err(error) => {
-            let binary_available = sibling("helios-ai.exe").is_ok_and(|path| path.is_file());
+            let binary_available = ai_worker_path().is_ok_and(|path| path.is_file());
             json!({
                 "status": "unavailable",
                 "core_connected": false,

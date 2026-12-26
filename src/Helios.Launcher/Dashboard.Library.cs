@@ -44,7 +44,7 @@ public sealed partial class Dashboard
                 Settings: LibraryStore.PeekSettings(Path.Combine(_window.DataDirectory, "library.db"),
                     "fullScreen", ThemeSetting, ControllerSetting, AdaptiveHintsSetting,
                     GraphicsProfile.SettingKey, OverlayPolicy.SettingKey, SwitcherPolicy.SettingKey, UiPreferences.SettingKey,
-                    CodingAppSetting, DesktopReplacement.SettingKey, HeliosModeSession.SettingKey, WelcomeSetting, AccentRevisionSetting)));
+                    CodingAppSetting, DesktopReplacement.SettingKey, HeliosModeSession.SettingKey, WelcomeSetting, AccentRevisionSetting, AutoUpdateCheckSetting, LastUpdateCheckSetting)));
             if (_closed)
                 return;
             _store = store;
@@ -68,6 +68,7 @@ public sealed partial class Dashboard
             if (adopted)
                 _ = SaveAccentRevisionAsync(store, theme);
             _ready = true;
+            LoadUpdateSettings(saved.Settings);
             AdoptShellAccent(startup: true); // theme.json, shared with the desktop shell, is canonical for the accent.
             _lifecycle.StartupComplete();
             ApplySound();

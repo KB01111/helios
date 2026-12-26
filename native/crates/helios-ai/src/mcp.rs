@@ -129,6 +129,24 @@ impl Drop for CancelCall {
     }
 }
 
+// OS and process discovery values needed by normal Windows stdio launchers.
+const MCP_BOOTSTRAP_ENV: &[&str] = &[
+    "PATH",
+    "PATHEXT",
+    "SystemRoot",
+    "SystemDrive",
+    "WINDIR",
+    "ComSpec",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "HOME",
+    "HOMEDRIVE",
+    "HOMEPATH",
+];
+
 impl McpServerConnection {
     async fn spawn(config: &McpServerConfig) -> Result<Self> {
         if config.command.trim().is_empty() {
@@ -148,9 +166,16 @@ impl McpServerConnection {
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
 
-        for (k, v) in &config.env {
-            cmd.env(k, v);
+        // A configured stdio server runs as the user, not in a sandbox. Avoid
+        // implicitly copying provider/API secrets from the worker environment.
+        cmd.env_clear();
+        for key in MCP_BOOTSTRAP_ENV {
+            if let Some(value) = std::env::var_os(key) {
+                cmd.env(key, value);
+            }
         }
+        // Server-specific values are only forwarded when explicitly configured.
+        cmd.envs(&config.env);
 
         let mut child = cmd.spawn().with_context(|| format!("failed to spawn MCP server '{}'", config.command))?;
         let stdin = child.stdin.take().ok_or_else(|| anyhow!("MCP child missing stdin"))?;

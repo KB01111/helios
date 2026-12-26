@@ -107,12 +107,22 @@ struct EventSubscriber {
 struct StatusRefresh {
     generation: u64,
     in_flight: Option<u64>,
+    requested_again: bool,
     reconciling_start: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum RefreshAction {
+    Ignore,
+    Retry,
+    Apply,
 }
 
 impl StatusRefresh {
     fn begin(&mut self) -> Option<u64> {
         if self.in_flight.is_some() {
+            // Fold a burst of refreshes into one newer snapshot without applying the stale one.
+            self.requested_again = true;
             return None;
         }
         self.generation = self.generation.wrapping_add(1);
@@ -120,16 +130,24 @@ impl StatusRefresh {
         self.in_flight
     }
 
-    fn require_reconciliation(&mut self) {
+    fn invalidate(&mut self) {
         self.in_flight = None;
+        self.requested_again = false;
+    }
+
+    fn require_reconciliation(&mut self) {
+        self.invalidate();
         self.reconciling_start = true;
     }
 
-    fn finish(&mut self, generation: u64, status: Option<&AiStatus>) -> bool {
+    fn finish(&mut self, generation: u64, status: Option<&AiStatus>) -> RefreshAction {
         if self.in_flight != Some(generation) {
-            return false;
+            return RefreshAction::Ignore;
         }
         self.in_flight = None;
+        if std::mem::take(&mut self.requested_again) {
+            return RefreshAction::Retry;
+        }
         // A running worker's real status includes the provider/model. Core can synthesize
         // a running status with no active run and no provider when the worker query failed;
         // that is not evidence that the worker is idle.
@@ -138,7 +156,7 @@ impl StatusRefresh {
         }) {
             self.reconciling_start = false;
         }
-        true
+        RefreshAction::Apply
     }
 }
 
@@ -490,8 +508,10 @@ impl AiState {
                     .map_err(|err| CoreError::Refused(format!("Invalid AI status response: {err}")))
             });
             let _ = this.update(cx, |this, cx| {
-                if !this.status_refresh.finish(generation, result.as_ref().ok()) {
-                    return;
+                match this.status_refresh.finish(generation, result.as_ref().ok()) {
+                    RefreshAction::Ignore => return,
+                    RefreshAction::Retry => return this.refresh_status(cx),
+                    RefreshAction::Apply => {}
                 }
                 match result {
                     Ok(mut status) => {
@@ -566,6 +586,8 @@ impl AiState {
                 match result {
                     Ok(value) => match serde_json::from_value::<AiStatus>(value) {
                         Ok(mut status) => {
+                            // SetEnabled returned the new state. A preceding GetStatus must not undo it.
+                            this.status_refresh.invalidate();
                             let now_enabled = status.enabled && !status.safe_mode;
                             if now_enabled {
                                 this.observe_status_run(&mut status);
@@ -1458,6 +1480,27 @@ mod tests {
     }
 
     #[test]
+    fn refresh_burst_retries_once_and_a_mutation_invalidates_old_replies() {
+        let mut refresh = super::StatusRefresh::default();
+        refresh.require_reconciliation();
+        let old = refresh.begin().unwrap();
+        assert_eq!(refresh.begin(), None);
+        assert_eq!(refresh.begin(), None);
+        assert_eq!(refresh.finish(old, None), super::RefreshAction::Retry);
+        assert!(refresh.reconciling_start);
+        let next = refresh.begin().unwrap();
+        assert_eq!(refresh.finish(old, None), super::RefreshAction::Ignore);
+        assert_eq!(refresh.finish(next, None), super::RefreshAction::Apply);
+
+        let before_change = refresh.begin().unwrap();
+        assert_eq!(refresh.begin(), None);
+        refresh.invalidate();
+        let current = refresh.begin().unwrap();
+        assert_eq!(refresh.finish(before_change, None), super::RefreshAction::Ignore);
+        assert_eq!(refresh.finish(current, None), super::RefreshAction::Apply);
+    }
+
+    #[test]
     fn failed_start_keeps_manual_and_queued_dispatch_blocked_until_status_reconciles() {
         let mut state = AiState::new();
         state.open = true;
@@ -1481,23 +1524,23 @@ mod tests {
         state.try_pending_prompt(|_, _| panic!("queued start escaped the reconciliation gate"));
 
         let mut status = state.status.clone().unwrap();
-        assert!(!state.status_refresh.finish(pre_failure, Some(&status)));
+        assert_eq!(state.status_refresh.finish(pre_failure, Some(&status)), super::RefreshAction::Ignore);
         assert!(state.reconciling_start());
         // A valid typed Core fallback is not a worker status when the provider is missing.
         status.provider_model = None;
-        assert!(state.status_refresh.finish(refresh, Some(&status)));
+        assert_eq!(state.status_refresh.finish(refresh, Some(&status)), super::RefreshAction::Apply);
         assert!(!state.can_start_run());
         state.try_pending_prompt(|_, _| panic!("fallback status opened the gate"));
         assert_eq!(state.pending_prompts.front().map(String::as_str), Some("next prompt"));
 
         let failed_retry = state.status_refresh.begin().unwrap();
-        assert!(state.status_refresh.finish(failed_retry, None));
+        assert_eq!(state.status_refresh.finish(failed_retry, None), super::RefreshAction::Apply);
         assert!(state.reconciling_start());
         assert!(!state.refreshing_status());
         let retry = state.status_refresh.begin().unwrap();
         status.provider_model = Some("openai:test".into());
         status.active_run_id = Some("remote-run".into());
-        assert!(state.status_refresh.finish(retry, Some(&status)));
+        assert_eq!(state.status_refresh.finish(retry, Some(&status)), super::RefreshAction::Apply);
         state.observe_status_run(&mut status);
         assert!(!state.reconciling_start());
         assert!(!state.can_start_run(), "the previous run was accepted remotely");

@@ -1081,6 +1081,8 @@ impl AiDrawer {
                                 "Send"
                             } else if state.reconciling_start {
                                 "Checking status…"
+                            } else if state.busy {
+                                "Working…"
                             } else {
                                 "Starting…"
                             })
