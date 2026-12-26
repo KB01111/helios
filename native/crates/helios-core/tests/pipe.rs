@@ -201,3 +201,109 @@ async fn exits_when_idle_and_refuses_a_second_server() {
 
     tokio::time::timeout(Duration::from_secs(5), server).await.expect("idle exit").unwrap().unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn full_client_capacity_does_not_stop_core_and_recovers_after_disconnect() {
+    let temp = tempfile::tempdir().unwrap();
+    let shared = Shared::new(Registry::scan(None, None, temp.path(), false), false).unwrap();
+    let name = format!(r"\\.\pipe\helios-core-test-capacity-{}", std::process::id());
+    let server =
+        tokio::spawn(server::run(shared, Options { pipe_name: name.clone(), idle_exit: None, safe_mode: false }));
+
+    // Keep these stage diagnostics: libtest captures them on successful runs,
+    // while a Windows CI failure needs to identify the exact stage that failed.
+    let mut clients = Vec::new();
+    for index in 0..4 {
+        eprintln!("capacity: connecting and handshaking client {index}");
+        let mut client = Client::connect(&name).await;
+        assert_eq!(client.ok(hello()).await["protocol"], PROTOCOL_VERSION);
+        clients.push(client);
+    }
+    assert!(!server.is_finished(), "all four connections must be served");
+    for (index, client) in clients.iter_mut().enumerate() {
+        eprintln!("capacity: checking health of client {index}");
+        assert!(client.ok(Call::Health).await.is_object());
+    }
+    // A fifth client may connect to the reserved listener, but must not be
+    // served until a slot is freed. Send its hello without waiting for a reply.
+    eprintln!("capacity: fifth connection pending");
+    let mut replacement = Client::connect(&name).await;
+    let hello_id = replacement.send(hello()).await;
+    assert!(!server.is_finished(), "listener must remain live at capacity");
+    let response = {
+        // A timed-out framed read may have consumed part of a frame. Keep
+        // polling the same future after releasing a slot instead of starting
+        // a new read and losing those bytes.
+        let pending_hello = replacement.receive();
+        tokio::pin!(pending_hello);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), pending_hello.as_mut()).await.is_err(),
+            "fifth hello must remain unanswered while all four clients are connected"
+        );
+        drop(clients.pop());
+        eprintln!("capacity: freed slot, awaiting pending hello");
+        pending_hello.await
+    };
+    match response {
+        Frame::Response(response) => {
+            assert_eq!(response.id, hello_id);
+            match response.outcome {
+                Outcome::Ok(value) => assert_eq!(value["protocol"], PROTOCOL_VERSION),
+                Outcome::Error(error) => panic!("pending hello failed: {:?}: {}", error.code, error.message),
+            }
+        }
+        other => panic!("expected hello response, got {other:?}"),
+    }
+    assert!(replacement.ok(Call::Health).await.is_object());
+    // Repeated fast replacement while the other three handles stay open.
+    for iteration in 0..25 {
+        drop(replacement);
+        eprintln!("capacity: reconnect iteration {iteration}");
+        replacement = Client::connect(&name).await;
+        assert_eq!(replacement.ok(hello()).await["protocol"], PROTOCOL_VERSION);
+    }
+    for client in &mut clients {
+        assert!(client.ok(Call::Health).await.is_object());
+    }
+    drop(clients);
+    eprintln!("capacity: shutdown acknowledgement");
+    replacement.ok(Call::Shutdown).await;
+    tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nonreading_client_does_not_exhaust_core_instances() {
+    let temp = tempfile::tempdir().unwrap();
+    let shared = Shared::new(Registry::scan(None, None, temp.path(), false), false).unwrap();
+    let name = format!(r"\\.\pipe\helios-core-test-stalled-{}", std::process::id());
+    let server =
+        tokio::spawn(server::run(shared, Options { pipe_name: name.clone(), idle_exit: None, safe_mode: false }));
+    let mut healthy = Vec::new();
+    for _ in 0..3 {
+        let mut client = Client::connect(&name).await;
+        client.ok(hello()).await;
+        healthy.push(client);
+    }
+    let mut stalled = Client::connect(&name).await;
+    stalled.ok(hello()).await;
+    // Fill the outbound pipe while intentionally retaining its client handle.
+    // The writer's deadline must release the logical slot.
+    let _ = tokio::time::timeout(Duration::from_secs(2), async {
+        for id in 2..10000 {
+            let frame = Frame::Request(Request { id, timeout_ms: None, call: Call::Health });
+            if helios_ipc::write_frame(&mut stalled.pipe, &frame).await.is_err() {
+                break;
+            }
+        }
+    })
+    .await;
+    let mut replacement = Client::connect(&name).await;
+    assert_eq!(replacement.ok(hello()).await["protocol"], PROTOCOL_VERSION);
+    for client in &mut healthy {
+        assert!(client.ok(Call::Health).await.is_object());
+    }
+    drop(stalled);
+    drop(healthy);
+    replacement.ok(Call::Shutdown).await;
+    tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap().unwrap();
+}

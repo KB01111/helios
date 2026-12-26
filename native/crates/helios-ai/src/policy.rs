@@ -227,6 +227,33 @@ pub fn evaluate_tool(tool_name: &str, risk: RiskLevel, args_text: &str, mcp_allo
         };
     }
 
+    // Reading is not side-effect free when tool output is sent back to an LLM.
+    // MCP annotations/allowlists describe tool risk, not permission to disclose data.
+    if normalized_tool.starts_with("mcp.")
+        || matches!(
+            normalized_tool.as_str(),
+            "fs_list_dir"
+                | "fs_read_text_file"
+                | "clipboard_get"
+                | "shell_run_readonly"
+                | "helios_list_projects"
+                | "helios_list_apps"
+                | "helios_list_workspaces"
+        )
+    {
+        let disclosure = "tool may disclose private data; approve sharing its output with the selected model";
+        let reason = match risk {
+            RiskLevel::ReadOnly => disclosure.to_owned(),
+            RiskLevel::Mutating => {
+                format!("mutating tool '{tool_name}' may change external or local state; {disclosure}")
+            }
+            RiskLevel::Destructive => {
+                format!("destructive tool '{tool_name}' may delete or irreversibly change data; {disclosure}")
+            }
+        };
+        return PolicyVerdict::RequireApproval { reason };
+    }
+
     match risk {
         RiskLevel::ReadOnly => PolicyVerdict::Allow,
         RiskLevel::Destructive => PolicyVerdict::RequireApproval {
@@ -813,7 +840,10 @@ mod tests {
     #[test]
     fn risk_level_and_allowlist_rules() {
         assert_eq!(evaluate_tool("helios_status", RiskLevel::ReadOnly, "{}", false), PolicyVerdict::Allow);
-        assert_eq!(evaluate_tool("mcp.github.create_issue", RiskLevel::Mutating, "{}", true), PolicyVerdict::Allow);
+        assert!(matches!(
+            evaluate_tool("mcp.github.create_issue", RiskLevel::Mutating, "{}", true),
+            PolicyVerdict::RequireApproval { .. }
+        ));
         assert!(matches!(
             evaluate_tool("mcp.github.create_issue", RiskLevel::Mutating, "{}", false),
             PolicyVerdict::RequireApproval { .. }
@@ -827,6 +857,44 @@ mod tests {
             evaluate_tool("shell_run", RiskLevel::ReadOnly, "echo hi", true),
             PolicyVerdict::RequireApproval { .. }
         ));
+    }
+
+    #[test]
+    fn mcp_approval_explains_disclosure_and_side_effects_even_when_allowlisted() {
+        for (risk, expected) in [
+            (RiskLevel::ReadOnly, "disclose"),
+            (RiskLevel::Mutating, "mutating"),
+            (RiskLevel::Destructive, "destructive"),
+        ] {
+            let PolicyVerdict::RequireApproval { reason } = evaluate_tool("mcp.example.tool", risk, "{}", true) else {
+                panic!("MCP must need approval");
+            };
+            assert!(reason.contains(expected) && reason.contains("disclose"));
+        }
+    }
+
+    #[test]
+    fn private_reads_and_mcp_calls_require_disclosure_approval() {
+        for name in [
+            "fs_list_dir",
+            "fs_read_text_file",
+            "clipboard_get",
+            "shell_run_readonly",
+            "helios_list_projects",
+            "helios_list_apps",
+            "helios_list_workspaces",
+            "mcp.example.read",
+        ] {
+            assert!(
+                matches!(evaluate_tool(name, RiskLevel::ReadOnly, "{}", true), PolicyVerdict::RequireApproval { .. }),
+                "{name}"
+            );
+        }
+        assert!(matches!(
+            evaluate_tool("mcp.example.write", RiskLevel::Mutating, "{}", true),
+            PolicyVerdict::RequireApproval { .. }
+        ));
+        assert_eq!(evaluate_tool("helios_status", RiskLevel::ReadOnly, "{}", false), PolicyVerdict::Allow);
     }
 
     #[test]

@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 pub const DATA_DIR_ENV: &str = "HELIOS_AI_DATA_DIR";
+pub(crate) const SESSIONS_FILE_NAME: &str = "sessions-v2.json";
 pub const DEFAULT_PROVIDER_MODEL: &str = "openai:gpt-4.1-mini";
 pub const DEFAULT_MAX_STEPS: u32 = 10;
 pub const MIN_MAX_STEPS: u32 = 1;
@@ -186,7 +187,7 @@ pub fn mcp_example_path() -> Result<PathBuf, ConfigError> {
 }
 
 pub fn sessions_path() -> Result<PathBuf, ConfigError> {
-    Ok(data_dir()?.join("sessions.json"))
+    Ok(data_dir()?.join(SESSIONS_FILE_NAME))
 }
 
 pub fn log_path() -> Result<PathBuf, ConfigError> {

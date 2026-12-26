@@ -166,6 +166,23 @@ pub(crate) fn sibling(name: &str) -> anyhow::Result<PathBuf> {
     }
     Ok(exe.with_file_name("HeliosDesktop").join(name))
 }
+/// The installed CLI is in HeliosDesktop, whereas its AI worker is in
+/// HeliosCore. The unpackaged native build keeps both beside each other.
+pub(crate) fn ai_worker_path() -> anyhow::Result<PathBuf> {
+    Ok(ai_worker_at(&std::env::current_exe()?))
+}
+
+fn ai_worker_at(exe: &Path) -> PathBuf {
+    let dir = exe.parent().unwrap_or_else(|| Path::new(""));
+    if dir.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.eq_ignore_ascii_case("HeliosDesktop"))
+        && let Some(root) = dir.parent()
+    {
+        return root.join("HeliosCore").join("helios-ai.exe");
+    }
+    let beside = dir.join("helios-ai.exe");
+    if beside.is_file() { beside } else { dir.join("HeliosCore").join("helios-ai.exe") }
+}
+
 fn orphaned_windows() -> Option<bool> {
     match std::process::Command::new(sibling("helios-guard.exe").ok()?).arg("--check-parking").status().ok()?.code()? {
         0 => Some(false),
@@ -211,7 +228,7 @@ fn check_mcp_config_valid(path: &Path) -> Option<bool> {
 }
 
 fn helios_ai_doctor(core_connected: bool) -> anyhow::Result<Value> {
-    let installed = sibling("helios-ai.exe")?.is_file();
+    let installed = ai_worker_path()?.is_file();
     let status = if core_connected {
         ask(None, Call::Ai { request: helios_ipc::ai::AiRequest::GetStatus })
             .ok()
@@ -347,6 +364,26 @@ mod tests {
     fn unique_temp_path(name: &str) -> PathBuf {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         std::env::temp_dir().join(format!("helios-cli-test-{}-{nanos}-{name}", std::process::id()))
+    }
+
+    #[test]
+    fn ai_worker_resolves_packaged_and_flat_layouts_without_false_presence() {
+        let root = unique_temp_path("ai-layout");
+        let desktop = root.join("HeliosDesktop");
+        let core = root.join("HeliosCore");
+        fs::create_dir_all(&desktop).unwrap();
+        fs::create_dir_all(&core).unwrap();
+        let packaged = core.join("helios-ai.exe");
+        let cli = desktop.join("helios.exe");
+        assert_eq!(ai_worker_at(&cli), packaged);
+        assert!(!ai_worker_at(&cli).is_file());
+        fs::write(&packaged, b"fixture").unwrap();
+        assert!(ai_worker_at(&cli).is_file());
+        assert_eq!(ai_worker_at(&root.join("helios.exe")), packaged);
+        let flat = root.join("helios-ai.exe");
+        fs::write(&flat, b"fixture").unwrap();
+        assert_eq!(ai_worker_at(&root.join("helios.exe")), flat);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

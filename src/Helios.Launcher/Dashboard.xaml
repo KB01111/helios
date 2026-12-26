@@ -1087,6 +1087,13 @@
                                 <StackPanel Spacing="10">
                                     <TextBlock Text="About" FontSize="22" FontWeight="SemiBold" />
                                     <TextBlock x:Name="AboutText" TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
+                                    <TextBlock Text="Updates" FontSize="17" FontWeight="SemiBold" Margin="0,12,0,0" />
+                                    <TextBlock x:Name="UpdateMessage" Text="Check for an update to your installed release channel. Windows verifies and installs the package." TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" AutomationProperties.LiveSetting="Polite" />
+                                    <ToggleSwitch x:Name="AutoUpdateCheckToggle" Header="Automatically check for updates" Toggled="AutoUpdateCheckChanged" IsEnabled="False" />
+                                    <TextBlock Text="Checks when the Settings hub opens, at most every 12 hours. Stable has its separate Windows-managed feed. No automatic Preview installation or certificate changes." TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" />
+                                    <Button x:Name="CheckUpdateButton" Content="Check for updates" Style="{StaticResource HeliosPill}" Click="CheckUpdateClicked" IsEnabled="False" />
+                                    <Button x:Name="InstallUpdateButton" Content="Install update" Style="{StaticResource HeliosPill}" Click="InstallUpdateClicked" Visibility="Collapsed" />
+                                    <Button x:Name="UpdateReleaseButton" Content="Open release notes" Style="{StaticResource HeliosPill}" Click="UpdateReleaseClicked" Visibility="Collapsed" />
                                     <TextBlock x:Name="RecoveryText" TextWrapping="Wrap" Foreground="{ThemeResource HeliosMuted}" Visibility="Collapsed" />
                                     <StackPanel Orientation="Horizontal" Spacing="8">
                                         <Button Content="Power options" Style="{StaticResource HeliosPill}" Click="PowerClicked" />

@@ -11,6 +11,7 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
+    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.15" />
     <EmbeddedResource Include="../../sdk/schemas/helios-theme.schema.json" LogicalName="Helios.ThemeSchema" />
   </ItemGroup>
 </Project>

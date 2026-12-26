@@ -72,7 +72,9 @@ stop partway (see *Recovery after a failure in step 7* below):
 Step 7 uploads and replaces assets on the public preview release, then removes the Xbox package and any preview
 certificate, then marks the release stable and latest. If it stops between those actions, the release is **partly
 changed but still a preview**: it may already carry the stable feed and MSIX next to the Xbox package. It is not
-latest, so installed copies do not follow it. Fix the cause (the job log names the failing call) and run **Promote to
+latest. The in-app Preview reader skips a release with a Stable App Installer feed or valid Stable-promotion metadata,
+so a partially promoted tag is not distributed as Preview even before its prerelease flag changes. It also skips a tag
+missing the requested package variant, but any malformed metadata or invalid selected asset still fails closed. Fix the cause (the job log names the failing call) and run **Promote to
 stable** again with the same tag and SHA. That is safe because the preview check still passes, the uploads use
 `--clobber`, and the removal of the Xbox package ignores one that is already gone. Do not hand-edit assets unless the
 rerun keeps failing.
@@ -91,7 +93,11 @@ release is already stable and latest, so running the promotion again fails its p
    - **this was the first stable**: there is nothing to fall back to, so make the release a preview again
      (`gh release edit <tag> --prerelease --latest=false`). `releases/latest` then has no release and the feed URL
      stops resolving. Also delete its `Helios-Desktop.appinstaller` asset (`gh release delete-asset <tag>
-     Helios-Desktop.appinstaller --yes`) so a later look at the release does not find an unverified feed.
+     Helios-Desktop.appinstaller --yes`) so a later look at the release does not find an unverified feed. **Keep the
+     Stable-promotion `build-info.json` marker** (`channel: Desktop`, `ci`, one Desktop package) intact: simply relabelling
+     the tag is not permission to re-offer its rebuilt Stable MSIX as Preview. The in-app Preview reader rejects that
+     valid promotion marker even when the feed and Xbox asset have been removed. To withdraw the package bytes too,
+     remove the affected MSIX assets; never leave a withdrawn package paired with Preview-shaped metadata.
 
    Investigate before promoting again.
 
@@ -146,6 +152,66 @@ To prepare a promotion:
 4. Run the promotion.
 
 ## Install, upgrade and rollback
+
+### In-app updates (Settings → About)
+
+- **Check for updates** reads the official GitHub release metadata, not arbitrary package URLs. A registered stable feed
+  remains Stable Desktop. For a standalone MSIX, its *exact installed version's* published tag determines the stream;
+  a Desktop tag that has already been promoted is Stable; Xbox is always Preview, even if its Desktop counterpart was
+  promoted. Unpublished/development builds and unknown feeds cannot update in app. A Preview check considers newer
+  published prereleases among the 30 latest releases returned by GitHub and preserves the Desktop/Xbox variant. Partial
+  promotion markers, valid withdrawn Stable metadata and missing requested variants are skipped; a malformed or untrusted
+  selected candidate is not bypassed in favor of an older version. A standalone Desktop package does not embed an
+  immutable release-stream marker, so a change to that tag's promotion status may change the *detected* stream on a
+  subsequent check. The UI always labels the detected stream and requires an explicit Install click; it never installs
+  automatically, downgrades, promotes a release, imports a certificate, or changes Developer Mode.
+- A standalone MSIX (Stable or Preview) can be installed from the app only with a non-throwaway release signer matching
+  the actual primary signer in the installed MSIX signature footprint. At Install click, Helios checks again (the offer cannot change silently),
+  downloads the exact versioned MSIX, verifies the SHA-256 from `build-info.json`, manifest identity/publisher/version/
+  architecture/variant, and the actual PKCS#7 signer using the same read-only locked local file handle. The lease
+  denies writes/deletion/rename while Windows PackageManager opens the source and stages it; incompatible file sharing
+  fails closed rather than unlocking and retrying. Windows performs final signature, chain and trust verification. If
+  the release certificate changed or is throwaway, or if the installed signature footprint cannot be read/verified, use
+  the official release instructions; the app distinguishes these reasons and does not import a certificate. A maintainer
+  can configure the existing `HELIOS_SIGNING_PFX` and `HELIOS_SIGNING_PASSWORD` to sign successive previews with a
+  durable certificate already trusted on the test PC.
+  This is separate from stable promotion and does not qualify a Preview as stable.
+- Stable checks validate the existing versioned `Helios-Desktop.appinstaller` against the exact release and its canonical
+  stable URI, identity, version, x64 package and no-downgrade update policy. A directly installed Stable MSIX follows the
+  same exact-byte installation policy as Preview, without enrolling in a feed. An existing Windows-registered Stable
+  feed remains Windows-managed; the app displays the available update but does not bypass the association or pretend
+  a mutable App Installer URL is the exact downloaded MSIX. Windows continues the launch/background feed policy.
+- **Automatically check for updates** is opt-in. It checks at hub opening, at most once per 12-hour window even across
+  hub restarts; it adds no always-on GPUI polling and never stages an update by itself. An automatic check is skipped
+  before any networking if the timestamp cannot be persisted; a manually requested check can proceed with a visible
+  warning. A reserved attempt consumes the automatic 12-hour window even on network failure (manual retry is always
+  available). A backwards wall clock cannot trigger an extra automatic check. Stable's existing Windows-managed
+  background feed policy is independent of this preference.
+- **Install update** explicitly stages the verified offer with Windows PackageManager, with unsigned packages, forced
+  shutdown and downgrades disabled and registration deferred while the package is in use. End any active tracked game
+  session, return to Windows, turn off active desktop replacement/tiling and exit Helios Desktop/guard first, leaving the Settings hub open. The app checks
+  again after downloading and never stops another process. Close and reopen Helios normally after Windows reports the
+  result; the new installed version is the proof of successful registration. Closing the hub before staging cancels the
+  download. No updater executable or downloaded script is run.
+
+**Installed Windows acceptance (not implied by CI or the policy tests):** use a disposable Windows 11 standard-user
+session with two sequential MSIX releases signed by the same trusted certificate. Check standalone Preview/Stable and
+registered Stable Desktop discovery routes where available. Confirm that:
+
+1. **Hard gate for direct in-app installation:** the installed package identity, as a standard user, can read its own
+   `InstalledLocation/AppxSignature.p7x` and verify the actual primary signer. If the footprint is absent or unreadable,
+   the app reports that explicitly and refuses direct installation; `Package.SignatureKind` alone is not a thumbprint.
+   About displays the current variant/stream, offers the exact newer version, and rejects older, unsigned, mismatched
+   signer or wrong-channel artifacts (a throwaway Preview offers only release instructions).
+2. Automatic checking off/on is retained after hub restart and does not install or add background Desktop polling.
+3. Active tracked game sessions, native Desktop takeover, Guard and WinUI tiling block staging without stopping those processes; after Return to Windows
+   and normal shell exit, Install stages the update without abruptly closing the hub or other apps.
+4. After normal close/reopen, the package identity/version and both WinUI/GPUI binaries match the new release; Settings,
+   workspaces and startup choices survive. Registered Stable gets an informational Windows-managed update offer, never
+   an in-app bypass; its App Installer association remains unchanged. Verify Windows can stage while the read lease is
+   held. A sharing conflict, failed/interrupted download or Windows trust refusal leaves the existing version and taskbar
+   intact, with no unlocked retry; no success is claimed before reopening.
+
 
 - **Install (stable):** open `Helios-Desktop.appinstaller` from the latest release, or run
   `.\Install-Helios.ps1 -AppInstaller https://github.com/KB01111/helios/releases/latest/download/Helios-Desktop.appinstaller`
