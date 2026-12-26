@@ -156,8 +156,21 @@ function Test-Active {
         ($p[5] -ge $p[1] + $reserve[0]) -and ($p[7] -le $p[3] - $reserve[1])
 }
 
+function Test-RecordGone {
+    # Windows can deny access while deletion is pending. Wait-Until should
+    # retry that state, never count it as evidence that the file is gone.
+    try {
+        [void][IO.File]::GetAttributes($record)
+        return $false
+    } catch [IO.FileNotFoundException] {
+        return $true
+    } catch [UnauthorizedAccessException] {
+        return $false
+    }
+}
+
 function Test-Restored([uint32]$state) {
-    [HeliosTaskbarProbe]::TaskbarVisible() -and ([HeliosTaskbarProbe]::State() -eq $state) -and -not (Test-Path $record)
+    [HeliosTaskbarProbe]::TaskbarVisible() -and ([HeliosTaskbarProbe]::State() -eq $state) -and (Test-RecordGone)
 }
 
 function Add-Result($name, $pass, $ms, $detail) {
@@ -328,7 +341,7 @@ $scenarios = [ordered]@{
         [HeliosTaskbarProbe]::SetState($baseline)  # The user turns auto-hide off in Settings.
         $watch = [Diagnostics.Stopwatch]::StartNew()
         $exited = $t.guard.WaitForExit(10000)
-        $ms = Wait-Until { [HeliosTaskbarProbe]::TaskbarVisible() -and -not (Test-Path $record) } 10000
+        $ms = Wait-Until { [HeliosTaskbarProbe]::TaskbarVisible() -and (Test-RecordGone) } 10000
         $total = if ($null -ne $ms) { $watch.ElapsedMilliseconds } else { $null }
         $kept = [HeliosTaskbarProbe]::State() -eq $baseline
         Add-Result 'user-changed' ($exited -and $t.guard.ExitCode -eq 9 -and $kept -and (Test-Budget $total)) $total `
