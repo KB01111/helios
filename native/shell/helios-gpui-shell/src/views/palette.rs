@@ -26,6 +26,26 @@ mod overview;
 const WIDTH: f32 = 640.;
 const ROW_HEIGHT: f32 = 48.;
 const VISIBLE_ROWS: usize = 8;
+
+// Percentage padding resolves against width, so it can push the footer
+// off-screen on wide displays. Reserve the header, footer and both borders.
+fn palette_layout(height: f32) -> (f32, f32) {
+    let chrome = 52. + 36. + 2.;
+    let rows = ROW_HEIGHT * VISIBLE_ROWS as f32 + 2. * (VISIBLE_ROWS - 1) as f32 + 16.;
+    let space = (height - chrome - 16.).max(0.);
+    let top = (height * 0.14).min((space - rows).max(0.) * 0.5);
+    (top, rows.min(space - top))
+}
+
+#[test]
+fn quick_access_keeps_footer_and_complete_rows_in_view() {
+    for height in [400., 560., 700., 960.] {
+        let (top, list) = palette_layout(height);
+        assert!(top >= 0. && top + list + 90. <= height - 16.);
+        assert!(list >= ROW_HEIGHT + 16.);
+    }
+    assert_eq!(palette_layout(700.).1, 414.);
+}
 /// Windows Search files always shown when there are any, however many other results match.
 const FILES_KEPT: usize = 3;
 const LIMIT: usize = 60;
@@ -1380,6 +1400,7 @@ impl Render for Palette {
         };
         let close_store = self.store.clone();
         let entity = cx.entity();
+        let (top, results_height) = palette_layout(window.viewport_size().height.into());
         let setup = self.code.as_ref().map(|setup| super::code_setup::render(setup, &self.store, &t, cx));
         let configuring = setup.is_some();
         div()
@@ -1388,7 +1409,7 @@ impl Render for Palette {
             .flex()
             .flex_col()
             .items_center()
-            .pt(gpui::relative(0.14))
+            .pt(px(top))
             .bg(gpui::black().opacity(if translucent { 0.35 * progress } else { 1. }))
             .on_mouse_down(MouseButton::Left, move |_, _, cx| close_store.update(cx, |s, cx| s.set_palette(false, cx)))
             .child(
@@ -1493,7 +1514,7 @@ impl Render for Palette {
                                     .relative()
                                     .role(Role::ListBox)
                                     .aria_label(if empty { "No results" } else { "Results" })
-                                    .max_h(px(ROW_HEIGHT * VISIBLE_ROWS as f32 + 16.))
+                                    .max_h(px(results_height))
                                     .overflow_y_scroll()
                                     .track_scroll(&self.scroll)
                                     .p(px(8.))
