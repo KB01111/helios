@@ -69,6 +69,31 @@ use gpui::{
 };
 use helios_theme::Theme;
 
+// GPUI display coordinates are logical pixels. Leave space for the native frame
+// even on a scaled laptop where the work area is smaller than our usual minimum.
+fn window_geometry(work: Bounds<gpui::Pixels>) -> (Bounds<gpui::Pixels>, gpui::Size<gpui::Pixels>) {
+    let width = (f32::from(work.size.width) - 48.).clamp(1., 1600.);
+    let height = (f32::from(work.size.height) - 80.).clamp(1., 960.);
+    let frame = size(px(width), px(height));
+    let origin = gpui::point(
+        work.origin.x + (work.size.width - frame.width) / 2.,
+        work.origin.y + (work.size.height - frame.height) / 2.,
+    );
+    (Bounds::new(origin, frame), size(px(width.min(1100.)), px(height.min(700.))))
+}
+
+#[test]
+fn window_fits_scaled_and_offset_work_areas() {
+    for (w, h) in [(1024., 640.), (1280., 672.), (1920., 1040.)] {
+        let work = Bounds::new(gpui::point(px(-1280.), px(40.)), size(px(w), px(h)));
+        let (window, minimum) = window_geometry(work);
+        assert!(minimum.width <= window.size.width && minimum.height <= window.size.height);
+        assert_eq!(window.center(), work.center());
+        assert!(window.size.width <= px(w - 48.) && window.size.height <= px(h - 80.));
+        assert!(window.size.width <= px(1600.) && window.size.height <= px(960.));
+    }
+}
+
 use crate::ipc::Inbound;
 use crate::theme::ThemeGlobal;
 
@@ -594,7 +619,10 @@ fn main() {
 
         let display = cx.primary_display();
         let display_bounds = display.as_ref().map(|d| d.bounds());
-        let preview = Bounds::centered(None, size(px(1600.), px(960.)), cx);
+        let (preview, minimum) = display
+            .as_ref()
+            .map(|d| window_geometry(d.visible_bounds()))
+            .unwrap_or_else(|| (Bounds::centered(None, size(px(1100.), px(700.)), cx), size(px(800.), px(500.))));
         let window_bounds = match (windowed, display_bounds) {
             (false, Some(bounds)) => WindowBounds::Fullscreen(bounds),
             _ => WindowBounds::Windowed(preview),
@@ -603,13 +631,13 @@ fn main() {
             window_bounds: Some(window_bounds),
             titlebar: Some(gpui::TitlebarOptions {
                 title: Some("Helios".into()),
-                appears_transparent: true,
+                appears_transparent: false,
                 traffic_light_position: None,
             }),
             kind: WindowKind::Normal,
             window_background: WindowBackgroundAppearance::Opaque,
             app_id: Some("helios-gpui-shell".into()),
-            window_min_size: Some(size(px(1100.), px(700.))),
+            window_min_size: Some(minimum),
             // Idle discipline: when nothing animates GPUI presents nothing; while inactive, cap at ~30 fps.
             inactive_frame_interval: Some(Duration::from_millis(33)),
             ..Default::default()
