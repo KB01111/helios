@@ -465,12 +465,18 @@ impl PerchGlobal {
     }
 }
 
-pub fn active(cx: &App) -> Option<Arc<Look>> {
-    cx.try_global::<PerchGlobal>().and_then(|g| g.active().is_some().then(|| g.look.clone()).flatten())
+pub fn indicators_active(cx: &App) -> bool {
+    cx.try_global::<PerchGlobal>().is_some_and(|g| g.active().is_some())
+}
+
+// Only the explicit legacy appearance preview borrows PixelPerch geometry.
+// The real indicator disappears at rest and never reserves the clock slot.
+pub fn preview_look(cx: &App) -> Option<Arc<Look>> {
+    cx.try_global::<PerchGlobal>().filter(|g| g.preview)?.look.clone()
 }
 
 pub fn dock_look(cx: &App) -> Option<Dock> {
-    cx.try_global::<PerchGlobal>()?.look.as_ref().map(|look| look.dock)
+    preview_look(cx).map(|look| look.dock)
 }
 
 const NATIVE_COEXISTENCE_NOTICE: &str = "Close the separately running PixelPerch before using Helios's native dock preview. Toggle Preview off and on to retry.";
@@ -541,14 +547,6 @@ pub fn set_native_dock(wanted: bool, cx: &mut App) {
     // Keep the last bar geometry through a backend handover. Resetting it between Ready events
     // would release the guard, which would stop the native dock, triggering another guard cycle.
     set_enabled(enabled, cx);
-}
-
-pub fn retry_native_dock(cx: &mut App) {
-    if cx.has_global::<PerchGlobal>() {
-        let global = cx.global_mut::<PerchGlobal>();
-        global.native_failed = false;
-        global.native_quit = false;
-    }
 }
 
 /// The fallback dock is removed for the current supervised, live native window.

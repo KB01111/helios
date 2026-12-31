@@ -116,7 +116,7 @@ pub fn reload_theme(cx: &mut App) {
 /// Composes the drawn themes again from the loaded theme.json, without reading it: for a change in Windows'
 /// accessibility settings or in the island, which leave the file as it is.
 pub fn recompose_theme(cx: &mut App) {
-    let island = crate::pixelperch::active(cx);
+    let island = crate::pixelperch::preview_look(cx);
     let system = crate::access::system();
     let global = cx.global::<ThemeGlobal>();
     let (mut theme, mut bar) = crate::theme::compose(&global.base, &global.installed_fonts, &system, island.as_deref());
@@ -587,11 +587,13 @@ impl HomeView {
                     }
                     cx.notify()
                 }
-                StoreEvent::WidgetVisibility => cx.notify(),
+                StoreEvent::WidgetVisibility | StoreEvent::Switcher => cx.notify(),
                 StoreEvent::Windowed => {
                     // The island sits in the bar only while the desktop fills the screen.
                     let presented = !this.store.read(cx).state.windowed;
-                    crate::winkey::set_presented(presented);
+                    crate::winkey::set_presented(
+                        presented && (!this.store.read(cx).smooth || !this.store.read(cx).state.win_key.is_desktop()),
+                    );
                     crate::pixelperch::set_presented(presented, cx);
                     cx.notify();
                 }
@@ -683,7 +685,11 @@ impl Render for HomeView {
         }
         let layout = stage::layout(&self.store, window, cx);
         let editing = self.store.read(cx).editing_widgets;
-        let (_, bounds) = layout.bounds(&m);
+        let smooth = self.store.read(cx).smooth && !editing;
+        let (_, mut bounds) = layout.bounds(&m);
+        if smooth {
+            bounds = crate::stage::Insets { bottom: crate::smooth::BAR_HEIGHT, ..Default::default() };
+        }
         let pad = f32::from(layout.margin);
         let inner_width = f32::from(viewport.width) - bounds.left - bounds.right - 2. * pad;
         let native_dock = crate::pixelperch::native_dock_active(cx);
@@ -925,22 +931,24 @@ impl Render for HomeView {
                             }),
                     ),
             )
-            .children({
-                let [bar, dock] = stage::surfaces(layout, &t, &self.top_bar, &self.dock);
-                [
-                    bar,
-                    if native_dock {
-                        div()
-                            .absolute()
-                            .left(px(bounds.left + m.margin_x))
-                            .right(px(bounds.right + m.margin_x))
-                            .top(px(bounds.top + 8.))
-                            .h(px(m.dock_height))
-                            .child(AnyView::from(self.dock.clone()).cached(full()))
-                    } else {
-                        dock
-                    },
-                ]
+            .when(!smooth, |root| {
+                root.children({
+                    let [bar, dock] = stage::surfaces(layout, &t, &self.top_bar, &self.dock);
+                    [
+                        bar,
+                        if native_dock {
+                            div()
+                                .absolute()
+                                .left(px(bounds.left + m.margin_x))
+                                .right(px(bounds.right + m.margin_x))
+                                .top(px(bounds.top + 8.))
+                                .h(px(m.dock_height))
+                                .child(AnyView::from(self.dock.clone()).cached(full()))
+                        } else {
+                            dock
+                        },
+                    ]
+                })
             })
             .child(
                 // The volume OSD floats just above the dock.

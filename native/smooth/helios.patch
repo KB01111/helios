@@ -1,0 +1,337 @@
+diff --git a/crates/platform/src/util.rs b/crates/platform/src/util.rs
+index 000692d..043833b 100644
+--- a/crates/platform/src/util.rs
++++ b/crates/platform/src/util.rs
+@@ -332,7 +332,11 @@ pub fn monitors() -> Vec<Monitor> {
+             if GetMonitorInfoW(m, &mut i as *mut _ as _).as_bool() {
+                 let (mut dx, mut dy) = (96, 96);
+                 let _ = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+-                let r = i.monitorInfo.rcMonitor;
++                let r = if crate::wins::helios_pid().is_some() && std::env::var_os("HELIOS_RESERVES_BAR").is_none() {
++                    i.monitorInfo.rcWork
++                } else {
++                    i.monitorInfo.rcMonitor
++                };
+                 out.push(Monitor {
+                     id: m.0 as isize,
+                     name: text(&i.szDevice),
+diff --git a/crates/platform/src/wins.rs b/crates/platform/src/wins.rs
+index 7d9e3b8..3b9ff46 100644
+--- a/crates/platform/src/wins.rs
++++ b/crates/platform/src/wins.rs
+@@ -209,6 +209,7 @@ impl Lister {
+             .into_iter()
+             .filter_map(|h| Some((h, on_taskbar(h, || all_desktops && self.away(h))?)))
+             .filter_map(|(h, aside)| {
++                if Some(pid(h)) == helios_pid() { return None; }
+                 let t = title(id(h));
+                 if t.is_empty() {
+                     return None;
+@@ -600,6 +601,12 @@ pub fn behind_desktop() -> Vec<isize> {
+     std::iter::successors(desktop, below).skip(1).take(1000).map(id).collect()
+ }
+ 
++/// The wallpaper window is neither an app nor an exclusive game.
++pub fn helios_pid() -> Option<u32> {
++    static PID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
++    *PID.get_or_init(|| std::env::var("HELIOS_SMOOTH_PARENT").ok()?.parse().ok())
++}
++
+ /// The monitor a window covers completely, taskbar area included.
+ pub fn fullscreen(h: isize) -> Option<isize> {
+     unsafe {
+@@ -610,7 +617,7 @@ pub fn fullscreen(h: isize) -> Option<isize> {
+         }
+         let mut pid = 0;
+         GetWindowThreadProcessId(w, Some(&mut pid));
+-        if pid == GetCurrentProcessId() {
++        if pid == GetCurrentProcessId() || Some(pid) == helios_pid() {
+             return None;
+         }
+         let ex = WINDOW_EX_STYLE(GetWindowLongW(w, GWL_EXSTYLE) as u32);
+diff --git a/crates/shell/src/acts.rs b/crates/shell/src/acts.rs
+index 771859b..94fa9ed 100644
+--- a/crates/shell/src/acts.rs
++++ b/crates/shell/src/acts.rs
+@@ -660,6 +660,12 @@ impl App {
+                     util::run(&own.unwrap_or_else(|| util::system(r"WindowsPowerShell\v1.0\powershell.exe")), "", admin);
+                 });
+             }
++            Act::Helios(route) => {
++                self.close(false);
++                use std::io::Write;
++                let mut out = std::io::stdout();
++                let _ = writeln!(out, "{route}").and_then(|_| out.flush());
++            }
+             Act::Url(u) => {
+                 self.expect();
+                 self.close(false);
+diff --git a/crates/shell/src/app.rs b/crates/shell/src/app.rs
+index e4a0142..a636783 100644
+--- a/crates/shell/src/app.rs
++++ b/crates/shell/src/app.rs
+@@ -259,6 +259,7 @@ pub struct Run {
+ }
+ 
+ pub struct App {
++    helios_keys: bool,
+     pub gfx: Rc<Gfx>,
+     pub st: State,
+     pub motion: Motion,
+@@ -474,6 +475,7 @@ impl App {
+             store::Writer::new(move |p| link.send(Msg::NotSaved(p.to_path_buf())))
+         };
+         let mut a = App {
++            helios_keys: false,
+             gfx,
+             st,
+             motion: Motion::default(),
+@@ -603,7 +605,21 @@ impl App {
+         a.look_at_keyboard();
+         a.look_for_drives();
+         a.arrived();
+-        if !a.st.cfg.general.welcomed && !run.hands_off {
++        if crate::hosted() {
++            use std::io::{BufRead, Write};
++            if a.screens.is_empty() { return Err(windows::core::Error::from(windows::Win32::Foundation::E_FAIL)); }
++            let link = a.link.clone();
++            std::thread::spawn(move || {
++                let mut out = std::io::stdout();
++                if writeln!(out, "ready").and_then(|_| out.flush()).is_ok() {
++                    for line in std::io::stdin().lock().lines().map_while(|line| line.ok()) {
++                        link.send(Msg::Helios(Some(line == "work")));
++                    }
++                }
++                link.send(Msg::Helios(None));
++            });
++        }
++        if !crate::hosted() && !a.st.cfg.general.welcomed && !run.hands_off {
+             a.open(What::Welcome(0), None, None);
+         }
+         Ok(a)
+@@ -1120,7 +1136,7 @@ impl App {
+                 }
+             }
+             Tick::Update => {
+-                if self.st.cfg.general.updates {
++                if !crate::hosted() && self.st.cfg.general.updates {
+                     if !self.st.update.busy() {
+                         crate::update::look(&self.link);
+                     }
+@@ -1565,6 +1581,11 @@ impl App {
+     pub fn message(&mut self, m: Msg) {
+         let st = &mut self.st;
+         match m {
++            Msg::Helios(None) => self.quit(),
++            Msg::Helios(Some(work)) => {
++                self.helios_keys = work;
++                self.take_keys();
++            }
+             Msg::Key(k) => self.key(k),
+             Msg::Players(players) => {
+                 st.players = players;
+@@ -1658,7 +1679,7 @@ impl App {
+                 self.dirty |= topic::PRIVACY;
+             }
+             Msg::Xbox(on) => {
+-                if self.xbox != on {
++                if !crate::hosted() && self.xbox != on {
+                     self.xbox = on;
+                     self.reserve();
+                     self.look_around();
+@@ -2244,15 +2265,16 @@ impl App {
+     }
+     fn take_keys(&self) {
+         let g = &self.st.cfg.general;
+-        let on = !self.run.trial && !self.game;
++        let own_keys = !self.run.trial || self.helios_keys && !self.run.hands_off;
++        let on = own_keys && !self.game;
+         let win_only = !self.run.trial && self.game && g.win_key;
+         keys::WIN_ONLY.store(win_only, Relaxed);
+-        keys::WIN.store(on && g.win_key, Relaxed);
++        keys::WIN.store(on && g.win_key && std::env::var_os("HELIOS_WINDOWS_START").is_none(), Relaxed);
+         keys::THEIR_START.store(self.st.cfg.search.windows_start, Relaxed);
+-        let alt_tab = !self.run.trial && g.alt_tab;
++        let alt_tab = own_keys && g.alt_tab && std::env::var_os("HELIOS_WINDOWS_ALT_TAB").is_none();
+         keys::ALT_TAB.store(alt_tab, Relaxed);
+         keys::SAME_APP.store(alt_tab && self.st.cfg.switcher.same_app, Relaxed);
+-        keys::VOLUME.store(on && g.media_keys, Relaxed);
++        keys::VOLUME.store(!crate::hosted() && on && g.media_keys, Relaxed);
+         // The list of Windows does the job when ours has nothing to show.
+         let clips = g.clips_key && self.st.cfg.feeds.clipboard;
+         keys::CLIPS.store(on && clips, Relaxed);
+@@ -3024,6 +3046,7 @@ impl App {
+     }
+     /// Let the pill say something.
+     pub fn toast(&mut self, n: notify::Note) {
++        if crate::hosted() { return; }
+         // The same thing said twice: by a program and by the phone, or as a balloon that Windows
+         // turns into a notification.
+         let text = format!("{}\n{}", n.title, n.body);
+@@ -3355,6 +3378,7 @@ impl App {
+                 let _ = std::fs::remove_file(kept);
+             }
+         }
++        if crate::hosted() { return; }
+         let was = self.memory.clone();
+         let own = Version::own();
+         let news = self.memory.begin(own);
+@@ -3382,6 +3406,7 @@ impl App {
+         }
+     }
+     pub fn look_for_update(&mut self) {
++        if crate::hosted() { return; }
+         if !self.st.update.busy() {
+             self.st.update.stage = Stage::Looking;
+             self.dirty |= topic::UPDATE;
+diff --git a/crates/shell/src/input.rs b/crates/shell/src/input.rs
+index 8cf3f29..d55e500 100644
+--- a/crates/shell/src/input.rs
++++ b/crates/shell/src/input.rs
+@@ -1245,12 +1245,14 @@ impl App {
+         self.volume_shown();
+     }
+     pub fn volume_shown(&mut self) {
++        if crate::hosted() { return; }
+         self.st.hush();
+         self.st.volume_until = Some(Instant::now() + LEVEL);
+         self.st.louder = None;
+         self.dirty |= topic::SOUND | topic::PILL;
+     }
+     pub fn brightness_shown(&mut self, percent: u8) {
++        if crate::hosted() { return; }
+         self.st.hush();
+         self.st.light = Some((percent as f32 / 100.0, Instant::now() + LEVEL));
+         self.dirty |= topic::PILL;
+diff --git a/crates/shell/src/jobs.rs b/crates/shell/src/jobs.rs
+index 199e745..927dfc1 100644
+--- a/crates/shell/src/jobs.rs
++++ b/crates/shell/src/jobs.rs
+@@ -43,6 +43,7 @@ pub static DOCUMENTS: Turn = Turn(AtomicU64::new(0));
+ 
+ /// Everything that arrives from other threads. A number in front is the turn it belongs to.
+ pub enum Msg {
++    Helios(Option<bool>),
+     /// What is pinned in the Start menu of Windows, if it tells.
+     StartPins(Option<Vec<smooth_core::tasks::Shortcut>>),
+     Key(os::keys::Key),
+diff --git a/crates/shell/src/main.rs b/crates/shell/src/main.rs
+index e8ee0ed..23c5e57 100644
+--- a/crates/shell/src/main.rs
++++ b/crates/shell/src/main.rs
+@@ -41,6 +41,11 @@ const HELP: &str = "smooth [option]
+ /// How long to wait for Explorer where there is nothing else to do.
+ const PATIENCE: Duration = Duration::from_secs(2);
+ 
++// Helios owns recovery, taskbar policy and process lifetime.
++fn hosted() -> bool {
++    smooth_platform::wins::helios_pid().is_some()
++}
++
+ fn main() {
+     let args: Vec<String> = std::env::args().skip(1).collect();
+     let arg = |i: usize| args.get(i).map_or("", |s| s.as_str());
+@@ -58,6 +63,7 @@ fn main() {
+     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+     smooth_core::i18n::set_language(util::system_look().language);
+     match first {
++        "--helios" if hosted() => run(true),
+         "" | "--try" => run(first == "--try"),
+         "--render" => {
+             if let Err(e) = render::run(&args[1..]) {
+@@ -115,6 +121,7 @@ fn run(trial: bool) {
+         panicked()
+     }));
+     if let Err(e) = app::start(how) {
++        if hosted() { std::process::exit(1); }
+         taskbar::give_back(PATIENCE);
+         install::failed(&e);
+         std::process::exit(1);
+@@ -128,6 +135,6 @@ fn panicked() -> ! {
+         util::end_thread();
+     }
+     smooth_core::store::finish_writing();
+-    taskbar::give_back(PATIENCE);
++    if !hosted() { taskbar::give_back(PATIENCE); }
+     util::end_process(guard::PANIC)
+ }
+diff --git a/crates/shell/src/state.rs b/crates/shell/src/state.rs
+index 3bfa57a..d091816 100644
+--- a/crates/shell/src/state.rs
++++ b/crates/shell/src/state.rs
+@@ -237,6 +237,7 @@ impl Act {
+ /// What happens when something is clicked.
+ #[derive(Clone)]
+ pub enum Act {
++    Helios(&'static str),
+     None,
+     Open(What),
+     Toggle(What),
+diff --git a/crates/shell/src/views/menu.rs b/crates/shell/src/views/menu.rs
+index 957e5c0..3512d92 100644
+--- a/crates/shell/src/views/menu.rs
++++ b/crates/shell/src/views/menu.rs
+@@ -172,6 +172,15 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
+             if st.update.newer().is_some() {
+                 v = vec![i(g::DOWNLOAD, tr("Update Smooth"), Act::Open(What::Update)), None];
+             }
++            if crate::hosted() {
++                v.extend([
++                    i(g::WINDOW, "Helios Work", Act::Helios("work")),
++                    i(g::ISLANDS, "Play", Act::Helios("play")),
++                    i(g::FOLDER, "Games", Act::Helios("games")),
++                    i(g::SETTINGS, "Helios settings", Act::Helios("settings")),
++                    None,
++                ]);
++            }
+             if !super::bar::opens_quick(st) {
+                 v.extend([i(g::WIFI[4], tr("Quick settings"), Act::Open(What::Quick(Quick::Main))), None]);
+             }
+diff --git a/crates/shell/src/views/settings.rs b/crates/shell/src/views/settings.rs
+index 5ef7dd4..31109dc 100644
+--- a/crates/shell/src/views/settings.rs
++++ b/crates/shell/src/views/settings.rs
+@@ -543,11 +543,13 @@ fn general(l: &mut List) {
+     let second = Some(cfg.general.second_calendar).filter(|of| *of != cfg.general.calendar).unwrap_or(Calendar::Off);
+     l.select(tr("Second calendar"), tr("Such as lunar days, below those of the month"), calendar_name(second), widest, Menu::SecondCalendar);
+     l.section("Windows");
+-    if !st.installed {
+-        l.button(tr("Install Smooth"), tr("Copies it to your programs and adds it to Start and to Installed apps"), tr("Install"), Act::Install);
++    if !crate::hosted() {
++        if !st.installed {
++            l.button(tr("Install Smooth"), tr("Copies it to your programs and adds it to Start and to Installed apps"), tr("Install"), Act::Install);
++        }
++        l.switch(tr("Start with Windows"), "", st.autostart, Act::Autostart(!st.autostart));
++        l.toggle(tr("Replace the taskbar"), tr("The Windows taskbar hides while this runs"), cfg.general.replace_taskbar, |c| c.general.replace_taskbar ^= true);
+     }
+-    l.switch(tr("Start with Windows"), "", st.autostart, Act::Autostart(!st.autostart));
+-    l.toggle(tr("Replace the taskbar"), tr("The Windows taskbar hides while this runs"), cfg.general.replace_taskbar, |c| c.general.replace_taskbar ^= true);
+     l.toggle(tr("Step aside for games"), tr("Hides the bar in full-screen games. Win and Alt+Tab follow your shortcut settings"), cfg.games.step_aside, |c| c.games.step_aside ^= true);
+     stand_ins(l);
+ }
+@@ -907,7 +909,7 @@ fn pill(l: &mut List) {
+         l.toggle(tr("Lyrics"), tr("Title and artist of what plays go to lrclib.net"), cfg.pill.lyrics, |c| c.pill.lyrics ^= true);
+     }
+     if st.bright.is_some() {
+-        l.toggle(tr("Brightness"), tr("The pill shows it instead of the Windows bubble"), cfg.pill.brightness, |c| c.pill.brightness ^= true);
++        if !crate::hosted() { l.toggle(tr("Brightness"), tr("The pill shows it instead of the Windows bubble"), cfg.pill.brightness, |c| c.pill.brightness ^= true); }
+     }
+     l.toggle(tr("Small changes"), tr("Caps Lock, Num Lock and another sound output show for a moment"), cfg.pill.changes, |c| c.pill.changes ^= true);
+ }
+@@ -1159,7 +1161,7 @@ fn keys(l: &mut List) {
+     if cfg.general.alt_tab {
+         l.toggle(tr("Alt and the key above Tab"), tr("Goes through the windows of the app in front"), cfg.switcher.same_app, |c| c.switcher.same_app ^= true);
+     }
+-    l.toggle(tr("Volume keys"), tr("The pill shows the volume instead of the Windows bubble"), cfg.general.media_keys, |c| c.general.media_keys ^= true);
++    if !crate::hosted() { l.toggle(tr("Volume keys"), tr("The pill shows the volume instead of the Windows bubble"), cfg.general.media_keys, |c| c.general.media_keys ^= true); }
+     l.toggle("Win+V", if cfg.feeds.clipboard { tr("What you copied, with pictures and a search") } else { tr("Needs “Remember what I copy”, under Privacy") }, cfg.general.clips_key, |c| {
+         c.general.clips_key ^= true
+     });
+@@ -1363,6 +1365,7 @@ fn about(l: &mut List) {
+     let st = l.ui.st;
+     let cfg = &st.cfg;
+     l.section(smooth_core::APP);
++    if crate::hosted() { l.note("Smooth for Helios · GPL 3.0 · Updated with Helios"); return; }
+     let u = &st.update;
+     let title = format!("{} {}", tr("Version"), Version::own());
+     let last = || u.looked.map_or(String::new(), |t| tr("looked at {}").replace("{}", &st.clock(minutes(t))));

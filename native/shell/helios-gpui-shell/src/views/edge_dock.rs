@@ -122,7 +122,8 @@ pub fn watch_edge(store: Entity<Store>, desktop: WindowHandle<super::HomeView>, 
                 if !touched && popup.is_none() {
                     return;
                 }
-                let eligible = s.takeover_phase == Phase::Active
+                let eligible = !s.smooth
+                    && s.takeover_phase == Phase::Active
                     && !crate::session::hidden()
                     && s.drawer.is_none()
                     && !s.palette_open;

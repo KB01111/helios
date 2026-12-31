@@ -225,7 +225,8 @@ impl Render for TrayIsland {
         let t = floating_theme(cx);
         let items = store.tray.clone();
         let (mut bar, mut overflow) = tray::split(&items);
-        let center = crate::pixelperch::active(cx).map_or(220., |look| crate::pixelperch::island_room(&look.island));
+        let center =
+            crate::pixelperch::preview_look(cx).map_or(220., |look| crate::pixelperch::island_room(&look.island));
         let wing = (f32::from(window.viewport_size().width) - center) / 2. - t.metrics.margin_x;
         let capacity = tray_capacity(wing);
         self.capacity = capacity;

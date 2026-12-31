@@ -64,7 +64,7 @@ impl VolumeOsd {
             // An island can become ready while a fallback pill is still on screen.
             cx.observe_global::<crate::pixelperch::PerchGlobal>(|this, cx| {
                 if matches!(this.shown, Some(Pill::Volume(_) | Pill::Brightness(_)))
-                    && crate::pixelperch::active(cx).is_some()
+                    && crate::pixelperch::indicators_active(cx)
                 {
                     this.shown = None;
                     this._hide = Task::ready(());
@@ -88,7 +88,7 @@ impl VolumeOsd {
                 let occluded = shell.is_some_and(win32::desktop_occluded);
                 let taskbar = win32::explorer_taskbar_visible(shell);
                 // PixelPerch's island shows volume and brightness itself, in the bar where the pointer looks.
-                let island = crate::pixelperch::active(cx).is_some();
+                let island = crate::pixelperch::indicators_active(cx);
                 match event {
                     StoreEvent::Volume => {
                         if let Some(change) = volume

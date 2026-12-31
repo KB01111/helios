@@ -55,7 +55,7 @@ impl TileFocus {
         ];
         let now = Instant::now();
         let ring = self.0.get_or_insert_with(|| glide::RectSpring::at(target, now));
-        ring.retarget(target, glide::SNAPPY_SPRING, crate::win32::animations_enabled(), now);
+        ring.follow(target, crate::win32::animations_enabled(), now);
         let ([x, y, w, h], moving) = ring.sample(now);
         if moving {
             cx.on_next_frame(window, |_, _, cx| cx.notify());

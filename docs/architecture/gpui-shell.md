@@ -1,5 +1,7 @@
 # The GPUI desktop shell
 
+The full-screen Work desktop now uses [Smooth](smooth.md) for its bar, panels and switcher. The GPUI bar and dock below remain available in classic mode, windowed previews and layout editing.
+
 `native/shell/helios-gpui-shell` is the always-on Helios desktop: the top bar, the desktop icons, the widget canvas and the dock, drawn with [GPUI](https://crates.io/crates/gpui-fast) (`gpui-fast` 0.1.20, Zed's GPU UI framework, DirectX 11 on Windows). The WinUI 3 app (`src/Helios.Launcher`) becomes the hub: it opens on demand for Settings and the game library, and the desktop no longer depends on it running.
 
 ## Why a second renderer now

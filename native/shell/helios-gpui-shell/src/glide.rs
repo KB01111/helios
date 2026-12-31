@@ -40,6 +40,8 @@ pub const WORKSPACE_SHIFT: f32 = 20.;
 enum Curve {
     Decelerate,
     Spring,
+    Follow,
+    Panel,
 }
 
 const EPSILON: f32 = 0.001;
@@ -99,6 +101,18 @@ impl<const SPRING: bool> Channel<SPRING> {
                 let decay = (-omega * elapsed).exp();
                 ((delta + b * elapsed) * decay, (self.velocity - omega * b * elapsed) * decay)
             }
+            // Smooth 0.7.1, normal speed. Solve the underdamped oscillator
+            // from the last position and velocity, independent of frame rate.
+            Curve::Follow | Curve::Panel => {
+                let (omega, damping): (f32, f32) = if self.curve == Curve::Follow { (22., 0.82) } else { (15., 0.78) };
+                let decay = damping * omega;
+                let frequency = omega * (1. - damping * damping).sqrt();
+                let (sin, cos) = (frequency * elapsed).sin_cos();
+                let envelope = (-decay * elapsed).exp();
+                let b = (self.velocity + decay * delta) / frequency;
+                let pos = delta * cos + b * sin;
+                (envelope * pos, envelope * (frequency * (b * cos - delta * sin) - decay * pos))
+            }
             Curve::Decelerate => {
                 let left = (1. - elapsed / duration).max(0.);
                 (delta * left.powi(3), -3. * delta * left * left / duration)
@@ -133,6 +147,14 @@ impl<const SPRING: bool> Channel<SPRING> {
         self.move_to(to, duration, animate, now, Curve::Spring);
     }
 
+    pub fn follow(&mut self, to: f32, animate: bool, now: Instant) {
+        self.move_to(to, SNAPPY_SPRING, animate, now, Curve::Follow);
+    }
+
+    pub fn panel(&mut self, to: f32, animate: bool, now: Instant) {
+        self.move_to(to, SPATIAL_SPRING, animate, now, Curve::Panel);
+    }
+
     fn move_to(&mut self, to: f32, duration: Duration, animate: bool, now: Instant, curve: Curve) {
         if !animate || duration.is_zero() {
             *self = Self::at(to, now);
@@ -148,7 +170,7 @@ impl<const SPRING: bool> Channel<SPRING> {
             started: now,
             duration,
             curve,
-            velocity: if curve == Curve::Spring { velocity } else { 0. },
+            velocity: if curve != Curve::Decelerate { velocity } else { 0. },
         };
     }
 
@@ -198,6 +220,12 @@ impl GlideRect {
         (rect, moving)
     }
 
+    pub fn follow(&mut self, rect: [f32; 4], animate: bool, now: Instant) {
+        for (edge, value) in self.edges.iter_mut().zip(rect) {
+            edge.follow(value, animate, now);
+        }
+    }
+
     pub fn retarget(&mut self, rect: [f32; 4], duration: Duration, animate: bool, now: Instant) {
         for (edge, value) in self.edges.iter_mut().zip(rect) {
             edge.spring_to(value, duration, animate, now);
@@ -234,6 +262,26 @@ mod tests {
                 assert_eq!(g.sample(start), (10., false));
             }
         }
+    }
+
+    #[test]
+    fn smooth_follow_and_panel_have_distinct_peaks_and_settle() {
+        let now = Instant::now();
+        let mut g = Glide::at(0., now);
+        g.follow(1., true, now);
+        assert!((1.010..1.012).contains(&g.sample(now + MS(250)).0));
+        let turn = now + MS(100);
+        let before = g.state(turn);
+        g.panel(0., true, turn);
+        let after = g.state(turn);
+        assert_eq!(before.0, after.0);
+        assert!((before.1 - after.1).abs() < 0.001);
+        assert_eq!(g.sample(now + MS(1100)), (0., false));
+        let mut g = Glide::at(0., now);
+        g.panel(1., true, now);
+        assert!((1.019..1.021).contains(&g.sample(now + MS(335)).0));
+        g.follow(0., false, now);
+        assert_eq!(g.sample(now), (0., false));
     }
 
     #[test]

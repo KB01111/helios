@@ -282,8 +282,16 @@ pub fn style_shell_window_only(hwnd: HWND, desktop: bool) {
     unsafe {
         let mut ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
         if desktop {
+            // The desktop is wallpaper, not a full-screen game. Standalone
+            // Smooth also honors this window property when testing coverage.
+            let _ = windows::Win32::UI::WindowsAndMessaging::SetPropW(
+                hwnd,
+                windows::core::w!("NonRudeHWND"),
+                Some(HANDLE(std::ptr::dangling_mut())),
+            );
             ex = (ex | WS_EX_TOOLWINDOW.0) & !WS_EX_APPWINDOW.0;
         } else {
+            let _ = windows::Win32::UI::WindowsAndMessaging::RemovePropW(hwnd, windows::core::w!("NonRudeHWND"));
             ex = (ex | WS_EX_APPWINDOW.0) & !WS_EX_TOOLWINDOW.0;
         }
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex as isize);

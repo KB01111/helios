@@ -233,6 +233,8 @@ impl HomeView {
         }
         let home = cx.entity().downgrade();
         let search = store.clone();
+        let bar = store.clone();
+        let classic = store.read(cx).state.classic_bar;
         let settings = store.clone();
         let edit_store = store.clone();
         let editing = store.read(cx).editing_widgets;
@@ -249,7 +251,24 @@ impl HomeView {
             .with_icon(glyph::FILE),
             launch("Desktop folder", "shell:Desktop").with_icon(glyph::FOLDER),
             new_folder_item(store).with_icon(glyph::ADD),
+            MenuItem::new(if classic { "Use Smooth on Desktop" } else { "Use classic Helios bar" }, move |_, cx| {
+                bar.update(cx, |s, cx| s.toggle_bar(cx))
+            })
+            .with_icon(glyph::SETTINGS),
         ];
+        if store.read(cx).smooth {
+            let indicators = store.clone();
+            let enabled = store.read(cx).state.island;
+            items.push(MenuItem::new(
+                if enabled { "Hide top indicators" } else { "Show top indicators" },
+                move |_, cx| indicators.update(cx, |s, cx| s.toggle_island(cx)),
+            ));
+            use helios_ipc::shell::ShellMode;
+            for (label, mode) in [("Work", ShellMode::Work), ("Play", ShellMode::Play), ("Games", ShellMode::Games)] {
+                let modes = store.clone();
+                items.push(MenuItem::new(label, move |_, cx| modes.update(cx, |s, cx| s.select_mode(mode, cx))));
+            }
+        }
         items.extend(Place::ALL.map(|place| {
             let (name, symbol, target) = place.details();
             launch(name, target).with_icon(symbol)

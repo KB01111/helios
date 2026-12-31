@@ -11,8 +11,8 @@ up as optional content; without them Helios still runs and reports plugins as un
 Also runs cargo fmt --check, clippy with warnings as errors, and the Rust tests.
 
 .PARAMETER Desktop
-Builds the separate GPUI desktop workspace for the launcher MSIX, and PixelPerch (native/vendor/pixelperch, with
---features helios), the top bar's dynamic island, copied beside helios-gpui-shell.exe.
+Builds the GPUI desktop, the pinned Smooth companion and its source archive, and the PixelPerch top indicator
+for the launcher MSIX. The three programs are staged together beside helios-gpui-shell.exe.
 #>
 [CmdletBinding()]
 param([switch]$Check, [switch]$Desktop)
@@ -64,6 +64,8 @@ if ($Desktop) {
         Invoke-Cargo @('test', '--workspace', '--locked') $shell
     }
     Invoke-Cargo @('build', '--release', '--locked') $shell
+
+    & (Join-Path $PSScriptRoot "Build-Smooth.ps1") -Check:$Check
 
     # The operator discovers the guard beside itself, just as in the installed package.
     Copy-Item (Join-Path $native 'target\release\helios.exe') (Join-Path $shell 'target\release\helios.exe') -Force
