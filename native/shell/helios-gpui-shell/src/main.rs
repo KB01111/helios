@@ -34,6 +34,7 @@ mod power;
 mod power_mode;
 mod quick;
 mod session;
+mod smooth;
 mod stage;
 mod state;
 mod store;
@@ -677,7 +678,7 @@ fn main() {
         // Keep the WinEvent hooks alive for the life of the app.
         std::mem::forget(window_events);
         // The island starts once the desktop is up, so the bar has its room ready when it appears.
-        if store.read(cx).state.island {
+        if store.read(cx).state.island && !pixelperch::separate_copy_running() {
             pixelperch::set_enabled(true, cx);
         }
         cx.on_app_quit(|cx| {
@@ -694,6 +695,7 @@ fn main() {
         start_controller(&store, window.into(), cx);
         displays::start(&store, window.into(), cx);
         switcher::start(&store, cx);
+        smooth::start(&store, cx);
         views::watch_edge(store.clone(), window, cx);
         if windowed && std::env::var("HELIOS_SHELL_OPEN").as_deref() == Ok("stage-editor") {
             store.update(cx, |s, cx| s.set_editing_widgets(true, cx));

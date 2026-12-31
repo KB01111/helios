@@ -302,7 +302,8 @@ impl Switcher {
 
     fn apply_mode(&mut self, cx: &mut App) {
         let state = &self.store.read(cx).state;
-        let enabled = state.desktop_alt_tab && !state.windowed && state.mode == ShellMode::Work;
+        let enabled =
+            !self.store.read(cx).smooth && state.desktop_alt_tab && !state.windowed && state.mode == ShellMode::Work;
         self.gate.enabled.store(enabled, SeqCst);
         if !enabled {
             self.gate.active.store(0, SeqCst);

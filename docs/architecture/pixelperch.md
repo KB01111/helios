@@ -1,5 +1,7 @@
 # PixelPerch: the top bar's dynamic island, and the default look
 
+The [Smooth desktop](smooth.md) limits the bundled PixelPerch to a transient top indicator for volume, display brightness and notifications. The dock preview and interactive island described below document the earlier integration.
+
 [PixelPerch](https://github.com/Rover1218/PixelPerch) (MIT, by Rover1218) is a Dynamic-Island-style notch for
 Windows 11 written in Rust. Helios ships it as the middle of its top bar, and its look is Helios's default theme.
 

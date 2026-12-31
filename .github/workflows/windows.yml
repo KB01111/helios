@@ -80,6 +80,9 @@ jobs:
       - name: Release build
         working-directory: native/shell
         run: cargo build --release --locked
+      - name: Build and test the pinned Smooth companion
+        shell: pwsh
+        run: ./scripts/Build-Smooth.ps1 -Check
       # PixelPerch, the top bar's dynamic island: its own crate (native/vendor/pixelperch), tested in both variants
       # and built with --features helios beside the shell, where the shell and the package pick it up.
       - name: PixelPerch tests and build
@@ -93,7 +96,7 @@ jobs:
       - name: Verify desktop runtime dependencies
         shell: pwsh
         working-directory: native/shell/target/release
-        run: ../../../../scripts/Test-NativeRuntime.ps1 -Executables helios-guard.exe,helios-gpui-shell.exe,pixelperch.exe
+        run: ../../../../scripts/Test-NativeRuntime.ps1 -Executables helios-guard.exe,helios-gpui-shell.exe,helios-smooth.exe,pixelperch.exe
       - name: Idle and start budgets
         shell: pwsh
         run: |

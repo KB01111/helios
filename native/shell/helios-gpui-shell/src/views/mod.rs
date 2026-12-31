@@ -116,7 +116,7 @@ pub fn reload_theme(cx: &mut App) {
 /// Composes the drawn themes again from the loaded theme.json, without reading it: for a change in Windows'
 /// accessibility settings or in the island, which leave the file as it is.
 pub fn recompose_theme(cx: &mut App) {
-    let island = crate::pixelperch::active(cx);
+    let island = crate::pixelperch::preview_look(cx);
     let system = crate::access::system();
     let global = cx.global::<ThemeGlobal>();
     let (mut theme, mut bar) = crate::theme::compose(&global.base, &global.installed_fonts, &system, island.as_deref());
@@ -444,6 +444,15 @@ pub struct HomeView {
 }
 
 impl HomeView {
+    fn fallback_focus(&self, cx: &App) -> FocusHandle {
+        let store = self.store.read(cx);
+        if store.smooth && !store.editing_widgets {
+            self.focus.clone()
+        } else {
+            self.dock.read(cx).launcher_focus.clone()
+        }
+    }
+
     fn reveal_desktop(&self, cx: &mut Context<Self>) {
         self.places.update(cx, places::Strip::enter);
         self.grid.update(cx, apps::AppGrid::reveal_desktop);
@@ -458,6 +467,8 @@ impl HomeView {
         let ai_drawer = cx.new(|cx| ai::AiDrawer::new(ai.clone(), cx));
         let initial = if store.read(cx).show_grid() {
             grid.read(cx).focus_handle(cx)
+        } else if store.read(cx).smooth && !store.read(cx).editing_widgets {
+            focus.clone()
         } else {
             dock.read(cx).launcher_focus.clone()
         };
@@ -473,8 +484,7 @@ impl HomeView {
                     let ai_focus = this.ai_drawer.read(cx).focus_handle(cx);
                     if open {
                         if this.before_ai.is_none() {
-                            this.before_ai =
-                                window.focused(cx).or_else(|| Some(this.dock.read(cx).launcher_focus.clone()));
+                            this.before_ai = window.focused(cx).or_else(|| Some(this.fallback_focus(cx)));
                         }
                         window.focus(&ai_focus, cx);
                     } else {
@@ -483,7 +493,7 @@ impl HomeView {
                             let target = crate::focus::return_target(
                                 previous,
                                 |h| h.is_rendered(window),
-                                || this.dock.read(cx).launcher_focus.clone(),
+                                || this.fallback_focus(cx),
                             );
                             window.focus(&target, cx);
                         }
@@ -504,8 +514,7 @@ impl HomeView {
                     // Quick Access can hand off to All apps. Remember the original control across both events.
                     if store.palette_open || store.drawer.is_some() {
                         if this.before_search.is_none() {
-                            this.before_search =
-                                window.focused(cx).or_else(|| Some(this.dock.read(cx).launcher_focus.clone()));
+                            this.before_search = window.focused(cx).or_else(|| Some(this.fallback_focus(cx)));
                         }
                         window.focus(if store.palette_open { &palette } else { &drawer }, cx);
                     } else {
@@ -517,7 +526,7 @@ impl HomeView {
                             let target = crate::focus::return_target(
                                 previous,
                                 |h| h.is_rendered(window),
-                                || this.dock.read(cx).launcher_focus.clone(),
+                                || this.fallback_focus(cx),
                             );
                             window.focus(&target, cx);
                         }
@@ -540,7 +549,7 @@ impl HomeView {
                             window.focus(&grid, cx);
                         }
                     } else if grid.contains_focused(window, cx) {
-                        let launcher = this.dock.read(cx).launcher_focus.clone();
+                        let launcher = this.fallback_focus(cx);
                         window.focus(&launcher, cx);
                     }
                     cx.notify();
@@ -580,18 +589,26 @@ impl HomeView {
                             let target = crate::focus::return_target(
                                 this.before_stage.take(),
                                 |h| h.is_rendered(window),
-                                || this.dock.read(cx).launcher_focus.clone(),
+                                || this.fallback_focus(cx),
                             );
                             window.focus(&target, cx);
                         }
                     }
                     cx.notify()
                 }
-                StoreEvent::WidgetVisibility => cx.notify(),
+                StoreEvent::Switcher => {
+                    if this.store.read(cx).smooth && this.dock.read(cx).launcher_focus.contains_focused(window, cx) {
+                        window.focus(&this.focus, cx);
+                    }
+                    cx.notify();
+                }
+                StoreEvent::WidgetVisibility | StoreEvent::Takeover => cx.notify(),
                 StoreEvent::Windowed => {
                     // The island sits in the bar only while the desktop fills the screen.
                     let presented = !this.store.read(cx).state.windowed;
-                    crate::winkey::set_presented(presented);
+                    crate::winkey::set_presented(
+                        presented && (!this.store.read(cx).smooth || !this.store.read(cx).state.win_key.is_desktop()),
+                    );
                     crate::pixelperch::set_presented(presented, cx);
                     cx.notify();
                 }
@@ -683,7 +700,14 @@ impl Render for HomeView {
         }
         let layout = stage::layout(&self.store, window, cx);
         let editing = self.store.read(cx).editing_widgets;
-        let (_, bounds) = layout.bounds(&m);
+        let smooth = self.store.read(cx).smooth && !editing;
+        let (_, mut bounds) = layout.bounds(&m);
+        if smooth {
+            bounds = crate::stage::Insets {
+                bottom: crate::smooth::bottom_clearance(self.store.read(cx), window),
+                ..Default::default()
+            };
+        }
         let pad = f32::from(layout.margin);
         let inner_width = f32::from(viewport.width) - bounds.left - bounds.right - 2. * pad;
         let native_dock = crate::pixelperch::native_dock_active(cx);
@@ -925,22 +949,24 @@ impl Render for HomeView {
                             }),
                     ),
             )
-            .children({
-                let [bar, dock] = stage::surfaces(layout, &t, &self.top_bar, &self.dock);
-                [
-                    bar,
-                    if native_dock {
-                        div()
-                            .absolute()
-                            .left(px(bounds.left + m.margin_x))
-                            .right(px(bounds.right + m.margin_x))
-                            .top(px(bounds.top + 8.))
-                            .h(px(m.dock_height))
-                            .child(AnyView::from(self.dock.clone()).cached(full()))
-                    } else {
-                        dock
-                    },
-                ]
+            .when(!smooth, |root| {
+                root.children({
+                    let [bar, dock] = stage::surfaces(layout, &t, &self.top_bar, &self.dock);
+                    [
+                        bar,
+                        if native_dock {
+                            div()
+                                .absolute()
+                                .left(px(bounds.left + m.margin_x))
+                                .right(px(bounds.right + m.margin_x))
+                                .top(px(bounds.top + 8.))
+                                .h(px(m.dock_height))
+                                .child(AnyView::from(self.dock.clone()).cached(full()))
+                        } else {
+                            dock
+                        },
+                    ]
+                })
             })
             .child(
                 // The volume OSD floats just above the dock.

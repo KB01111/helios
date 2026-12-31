@@ -417,18 +417,16 @@ fn app_of_popup(popup: Option<&PopupKind>) -> Option<&str> {
 }
 
 fn panel_ids(cfg: &Config) -> Vec<PanelId> {
+    if crate::helios::HELIOS { return vec![PanelId::Notifications]; }
     // The dock's battery opens Windows' quick settings instead.
     let windows_quick = cfg.taskbar.enabled && cfg.taskbar.battery == crate::config::BatteryOpens::Windows;
     let order: Vec<PanelId> = panel_order(&cfg.panels).into_iter().filter(|id| !(windows_quick && *id == PanelId::Controls)).collect();
     if order.is_empty() { vec![PanelId::Music] } else { order }
 }
 
-/// Whether the tray icon shows: the setting, or the dock is off. With the
-/// dock off there is no other menu, so the icon is the way to Settings,
-/// Pause, Restart and Quit. A preview dock counts as on: its menu is there.
-/// Without it, a right-click on the island (or the dock) has its menu.
+/// The hosted indicator has no separate tray menu.
 fn tray_visible(cfg: &Config) -> bool {
-    crate::helios::HELIOS || cfg.general.show_tray_icon
+    !crate::helios::HELIOS && cfg.general.show_tray_icon
 }
 
 /// Builds panels in config order, reusing existing ones (they keep their
@@ -448,6 +446,8 @@ fn read_config_text() -> String {
 
 impl App {
     pub fn new(cfg: Config, tx: EventSender, rx: Receiver<AppEvent>, mutex: HANDLE) -> Result<Self> {
+        let mut cfg = cfg;
+        crate::helios::indicators(&mut cfg);
         let hwnd = tx.hwnd();
         let dev = RenderDevice::new()?;
         let mut visual = IslandVisual::new(&dev, hwnd)?;
@@ -540,9 +540,11 @@ impl App {
         app.apply_visibility();
         app.update_sources();
         popup::osd::watch();
-        crate::shelf::drop::accept(hwnd, app.tx.clone());
-        if let Err(e) = crate::clipboard::watch::listen(hwnd) {
-            log::debug(&format!("clipboard listener failed: {e}"));
+        if !crate::helios::HELIOS {
+            crate::shelf::drop::accept(hwnd, app.tx.clone());
+            if let Err(e) = crate::clipboard::watch::listen(hwnd) {
+                log::debug(&format!("clipboard listener failed: {e}"));
+            }
         }
         app.apply_autostart();
         app.look_at_wallpaper(false);
@@ -623,6 +625,7 @@ impl App {
 
     /// Asks Windows for the keys in the settings.
     fn update_hotkeys(&mut self) {
+        if crate::helios::HELIOS { return; }
         let hwnd = self.hwnd();
         let mut refused = Vec::new();
         let mut owned = Vec::new();
@@ -773,6 +776,7 @@ impl App {
 
     /// Looks for the picture of the day now and then while that is on.
     fn update_daily(&mut self) {
+        if crate::helios::HELIOS { return; }
         let from = self.cfg.current.wallpapers.section();
         if from == self.daily_from {
             return;
@@ -804,6 +808,9 @@ impl App {
 
     /// Queues a popup and shows it unless the island is open, hidden or paused.
     fn push_popup(&mut self, k: PopupKind) {
+        if crate::helios::HELIOS && !matches!(k, PopupKind::Volume { .. } | PopupKind::Brightness(_) | PopupKind::Notification { .. }) {
+            return;
+        }
         if self.paused || self.presence == Presence::Hidden || self.size == SizeClass::Expanded {
             if k.can_wait() {
                 self.waiting.push(k);
@@ -842,7 +849,7 @@ impl App {
                 let _ = KillTimer(Some(self.hwnd()), TIMER_POPUP);
             }
             if self.size.is_popup() {
-                if self.cursor_inside() {
+                if !crate::helios::HELIOS && self.cursor_inside() {
                     self.expand();
                 } else {
                     self.close_popup();
@@ -1261,6 +1268,7 @@ impl App {
     }
 
     fn expand(&mut self) {
+        if crate::helios::HELIOS { return; }
         if self.paused || self.presence == Presence::Hidden || self.size == SizeClass::Expanded {
             return;
         }
@@ -1569,7 +1577,7 @@ impl App {
             return;
         }
         self.config_text = text;
-        if let Err(e) = self.cfg.reload(&self.config_text) {
+        if let Err(e) = self.reload_effective_config() {
             self.on_event(AppEvent::ConfigError(e));
             return;
         }
@@ -1580,7 +1588,7 @@ impl App {
 
     /// The desktop's picture has other colours: the config means them now.
     fn on_wallpaper_colours(&mut self) {
-        if self.cfg.reload(&self.config_text).is_ok() && self.cfg.current.theme == config::WALLPAPER_THEME {
+        if self.reload_effective_config().is_ok() && self.cfg.current.theme == config::WALLPAPER_THEME {
             self.apply_config();
         }
         crate::settings::window::reread();
@@ -1592,7 +1600,7 @@ impl App {
         if !self.cfg.current.general.windows_accent || !config::accent::set(config::accent::read()) {
             return;
         }
-        if self.cfg.reload(&self.config_text).is_ok() {
+        if self.reload_effective_config().is_ok() {
             self.apply_config();
             self.redraw();
         }
@@ -1641,6 +1649,12 @@ impl App {
             self.solid_now = solid;
             self.set_island_theme();
         }
+    }
+
+    fn reload_effective_config(&mut self) -> std::result::Result<(), config::ConfigError> {
+        self.cfg.reload(&self.config_text)?;
+        crate::helios::indicators(&mut self.cfg.current);
+        Ok(())
     }
 
     fn apply_config(&mut self) {
@@ -1731,7 +1745,7 @@ impl App {
     fn tell_tabs(&self, visible: bool) {
         let has = |id| self.panels.iter().any(|p| p.id() == id);
         crate::shelf::drop::set_tabs(has(PanelId::Shelf), has(PanelId::Tools));
-        if crate::helios::HELIOS {
+        if crate::helios::HELIOS && has(PanelId::Tools) {
             // The desktop checks this versioned capability before it consumes a shortcut.
             let flags = 2usize | usize::from(visible && self.picker.is_none() && has(PanelId::Clipboard));
             unsafe {
@@ -2211,7 +2225,7 @@ impl App {
                 }
                 Some(LRESULT(0))
             }
-            0x8048 if crate::helios::HELIOS => {
+            0x8048 if crate::helios::HELIOS && self.panels.iter().any(|p| p.id() == PanelId::Tools) => {
                 match wparam.0 {
                     1 if self.picker.is_none() => {
                         if self.size == SizeClass::Expanded && self.panels[self.active].id() == PanelId::Clipboard {
@@ -2485,6 +2499,7 @@ impl App {
                 Some(LRESULT(0))
             }
             // The tray icon's menu, also when that icon is hidden (#22).
+            WM_RBUTTONUP if crate::helios::HELIOS => Some(LRESULT(0)),
             WM_RBUTTONUP => {
                 self.show_app_menu();
                 Some(LRESULT(0))
@@ -2752,10 +2767,9 @@ mod tests {
     fn the_tray_icon_can_be_hidden_with_or_without_the_dock() {
         let mut cfg = Config::default();
         cfg.general.show_tray_icon = false;
-        // A right-click on the island has its menu (#22).
-        assert_eq!(tray_visible(&cfg),crate::helios::HELIOS);
+        assert!(!tray_visible(&cfg));
         cfg.general.show_tray_icon = true;
-        assert!(tray_visible(&cfg));
+        assert_eq!(tray_visible(&cfg), !crate::helios::HELIOS);
     }
 
     #[test]
@@ -2787,6 +2801,16 @@ mod tests {
         assert_eq!(app_of_popup(None), None);
     }
 
+    #[cfg(feature = "helios")]
+    #[test]
+    fn helios_only_loads_notification_events_even_with_legacy_panels() {
+        let mut cfg = Config::default();
+        cfg.taskbar.enabled = true;
+        cfg.panels = vec!["music".into(), "clipboard".into(), "controls".into()];
+        assert_eq!(panel_ids(&cfg), vec![PanelId::Notifications]);
+    }
+
+    #[cfg(not(feature = "helios"))]
     #[test]
     fn windows_quick_settings_on_the_battery_takes_the_controls_tab_off_the_island() {
         use crate::config::BatteryOpens;

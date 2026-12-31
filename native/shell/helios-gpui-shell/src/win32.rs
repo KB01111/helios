@@ -238,6 +238,20 @@ pub fn hwnd_of(window: &gpui::Window) -> Option<HWND> {
     }
 }
 
+/// Physical pixels between the current work area and the monitor's bottom edge.
+pub fn bottom_work_area_offset(hwnd: HWND) -> i32 {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // SAFETY: read-only monitor query; info has the size GetMonitorInfoW expects.
+    unsafe {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return (info.rcMonitor.bottom - info.rcWork.bottom).max(0);
+        }
+    }
+    0
+}
+
 /// Desktop mode keeps the shell out of Alt+Tab and the taskbar (it is the desktop, not an app) and squares its
 /// corners against the monitor edge; the preview window is an ordinary rounded app window. Both drop DWM's 1px
 /// accent border, which otherwise draws a light line around the glass.
@@ -282,8 +296,16 @@ pub fn style_shell_window_only(hwnd: HWND, desktop: bool) {
     unsafe {
         let mut ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
         if desktop {
+            // The desktop is wallpaper, not a full-screen game. Standalone
+            // Smooth also honors this window property when testing coverage.
+            let _ = windows::Win32::UI::WindowsAndMessaging::SetPropW(
+                hwnd,
+                windows::core::w!("NonRudeHWND"),
+                Some(HANDLE(std::ptr::dangling_mut())),
+            );
             ex = (ex | WS_EX_TOOLWINDOW.0) & !WS_EX_APPWINDOW.0;
         } else {
+            let _ = windows::Win32::UI::WindowsAndMessaging::RemovePropW(hwnd, windows::core::w!("NonRudeHWND"));
             ex = (ex | WS_EX_APPWINDOW.0) & !WS_EX_TOOLWINDOW.0;
         }
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex as isize);

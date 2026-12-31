@@ -558,8 +558,6 @@ impl TopBar {
                     (state.windowed, state.telemetry_visible, state.island, state.desktop_alt_tab)
                 };
                 let perch = store.clone();
-                let native_dock = store.clone();
-                let native_requested = store.read(cx).state.native_dock;
                 let switcher = store.clone();
                 let dock_shape = store.clone();
                 let dock_zoom = store.clone();
@@ -669,14 +667,9 @@ impl TopBar {
                         if telemetry { "Hide performance readout" } else { "Show performance readout" },
                         move |_, cx| readout.update(cx, |store, cx| store.toggle_telemetry(cx)),
                     ),
-                    MenuItem::new(
-                        if island { "Hide the dynamic island" } else { "Show the dynamic island" },
-                        move |_, cx| perch.update(cx, |store, cx| store.toggle_island(cx)),
-                    ),
-                    MenuItem::new(
-                        if native_requested { "Use Helios GPUI dock" } else { "Use PixelPerch native dock (Preview)" },
-                        move |_, cx| native_dock.update(cx, |store, cx| store.toggle_native_dock(cx)),
-                    ),
+                    MenuItem::new(if island { "Hide top indicators" } else { "Show top indicators" }, move |_, cx| {
+                        perch.update(cx, |store, cx| store.toggle_island(cx))
+                    }),
                     MenuItem::new(
                         if desktop_alt_tab {
                             "Use Windows Alt+Tab on Desktop"
@@ -810,7 +803,7 @@ impl Render for TopBar {
                 .border_color(hsla(t.color.catchlight))
         };
         self.island_clock = window.display(cx).map(|d| d.id()) == cx.primary_display().map(|d| d.id())
-            && pixelperch::active(cx).is_some();
+            && pixelperch::preview_look(cx).is_some();
         let perch = layout.bar_edge == Edge::Top && self.island_clock;
         if layout.bar_edge.vertical() {
             let time = clock::format_clock(self.now, self.twenty_four_hour);
@@ -977,7 +970,7 @@ impl Render for TopBar {
             .child(status)
             .child(divider())
             .child(power);
-        let look = if perch { pixelperch::active(cx) } else { None };
+        let look = if perch { pixelperch::preview_look(cx) } else { None };
         let center_width = look.as_ref().map_or(300., |look| pixelperch::island_room(&look.island));
         let wing = (f32::from(window.viewport_size().width) - center_width) / 2. - t.metrics.margin_x;
         let tools = bar_tools(wing, t.type_scale.label);

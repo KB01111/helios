@@ -303,7 +303,7 @@ impl Palette {
         let now = std::time::Instant::now();
         let animate = win32::animations_enabled();
         let zoom = self.overview.zoom.get_or_insert_with(|| crate::glide::Glide::at(1.1, now));
-        zoom.spring_to(1., std::time::Duration::from_millis(150), animate, now);
+        zoom.panel(1., animate, now);
         let (zoom, mut moving) = zoom.sample(now);
         let mut frames = std::mem::take(&mut self.overview.frames);
         let translucent = t.color.glass_elevated.alpha() < 1.;
@@ -398,7 +398,7 @@ impl Palette {
             let (cw, ch) = (cw * zoom, ch * zoom);
             if self.selected == i {
                 let ring = self.overview.ring.get_or_insert_with(|| crate::glide::RectSpring::at(target, now));
-                ring.retarget(target, crate::glide::SNAPPY_SPRING, animate, now);
+                ring.follow(target, animate, now);
             }
             let mut live = false;
             if cw > 40. && ch > 64. {

@@ -130,12 +130,13 @@ pub struct ShellState {
     /// Hide Explorer's taskbar and reserve only the Helios bar for maximized apps while the shell is the
     /// full-screen desktop (see `takeover.rs`).
     pub replace_taskbar: bool,
-    /// PixelPerch's dynamic island in the middle of the top bar (`pixelperch.rs`). On by default.
+    /// PixelPerch's transient volume, brightness and notification indicator (`pixelperch.rs`). On by default.
     pub island: bool,
-    /// Opt-in native PixelPerch dock preview. The guard remains the sole taskbar owner.
+    /// Legacy profile field. The indicator no longer starts a dock.
     pub native_dock: bool,
     /// Take Alt+Tab while the full-screen GPUI Work desktop is active.
     pub desktop_alt_tab: bool,
+    pub classic_bar: bool,
     /// Failed takeover starts in a row; at `takeover::MAX_FAILED_STARTS` the takeover turns itself off.
     pub takeover_failures: u8,
     /// Helios Desktop tiles app windows itself (`tiler.rs`), with or without the hub. Off by default.
@@ -194,6 +195,7 @@ impl Default for ShellState {
             island: true,
             native_dock: false,
             desktop_alt_tab: true,
+            classic_bar: false,
             takeover_failures: 0,
             tiling: false,
             tiling_gaps: "small".into(),

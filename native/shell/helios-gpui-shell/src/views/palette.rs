@@ -1316,7 +1316,7 @@ impl Render for Palette {
             }
         };
         let now = Instant::now();
-        self.highlight.spring_to(self.selected as f32, crate::glide::SNAPPY_SPRING, win32::animations_enabled(), now);
+        self.highlight.follow(self.selected as f32, win32::animations_enabled(), now);
         let (marker, moving) = self.highlight.sample(now);
         if moving {
             cx.on_next_frame(window, |_, _, cx| cx.notify());

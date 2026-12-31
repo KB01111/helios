@@ -399,13 +399,21 @@ mod tests {
     fn only_the_owner_can_restore_and_the_original_position_survives_repeat_parking() {
         // SAFETY: private, invisible fixture created and destroyed on this thread.
         unsafe {
+            // Top and left app bars may occupy the old fixture coordinates.
+            // Start within the actual work area so this exercises exact restore,
+            // separate from the displaced-monitor case below.
+            let _pixels = PhysicalPixels::enter().unwrap();
+            let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let monitor = MonitorFromRect(&RECT::default(), MONITOR_DEFAULTTONEAREST);
+            assert!(GetMonitorInfoW(monitor, &mut info).as_bool());
+            let (x, y) = (info.rcWork.left, info.rcWork.top);
             let h = CreateWindowExW(
                 WS_EX_NOACTIVATE,
                 w!("STATIC"),
                 w!("parking fixture"),
                 WS_POPUP,
-                0,
-                37,
+                x,
+                y + 37,
                 240,
                 96,
                 None,
@@ -435,8 +443,7 @@ mod tests {
             assert!(release(h, pid));
             assert!(!parked(h, pid));
             // A successor process must also undo the tile, not just the off-screen move.
-            let _pixels = PhysicalPixels::enter().unwrap();
-            let original = RECT { left: 53, top: 45, right: 365, bottom: 170 };
+            let original = RECT { left: x + 53, top: y + 45, right: x + 365, bottom: y + 170 };
             assert!(park_with_recovery(h, pid + 1, Some((original, false))));
             // Simulate a process that died after setting RESTORING and before posting the move.
             SetPropW(h, RESTORING, Some(HANDLE(u32::MAX as usize as *mut _))).unwrap();

@@ -22,6 +22,26 @@ use crate::log;
 
 pub const HELIOS: bool = cfg!(feature = "helios");
 
+/// Applied in memory on startup and reload. A pre-Smooth profile cannot
+/// re-enable a second dock, clipboard watcher, idle clock or unrelated popup.
+pub fn indicators(cfg: &mut Config) {
+    if !HELIOS { return; }
+    use crate::config::{Dodge, FollowMode, Idle, Shape};
+    cfg.island.shape = Shape::Floating;
+    cfg.island.idle = Idle::Hidden;
+    cfg.island.dodge = Dodge::Off;
+    cfg.general.follow = FollowMode::Primary;
+    cfg.general.updates = false;
+    cfg.general.start_with_windows = false;
+    cfg.taskbar.enabled = false;
+    cfg.preview.enabled = false;
+    cfg.popups.mic = false;
+    cfg.popups.caps_lock = false;
+    cfg.popups.bluetooth = false;
+    cfg.popups.bluetooth_gone = false;
+    cfg.popups.wifi = false;
+}
+
 /// The file Helios reads; `LOOK_VERSION` changes only when a field changes
 /// its meaning.
 pub const LOOK_FILE: &str = "helios-look.json";
@@ -184,6 +204,21 @@ pub fn publish(theme: &Theme, cfg: &Config) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "helios")]
+    #[test]
+    fn indicators_override_legacy_sources_without_overriding_notification_privacy() {
+        let mut cfg = Config::default();
+        cfg.notifications.enabled = false;
+        cfg.taskbar.enabled = true;
+        cfg.preview.enabled = true;
+        indicators(&mut cfg);
+        assert!(!cfg.taskbar.enabled && !cfg.preview.enabled);
+        assert!(!cfg.notifications.enabled);
+        assert!(cfg.popups.volume && cfg.popups.brightness && cfg.popups.notifications);
+        assert!(!cfg.popups.mic && !cfg.popups.bluetooth && !cfg.popups.caps_lock && !cfg.popups.wifi);
+        assert_eq!(cfg.island.idle, crate::config::Idle::Hidden);
+    }
 
     #[test]
     fn native_dock_requires_explicit_supervised_opt_in() {
