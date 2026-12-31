@@ -2,7 +2,7 @@
 //! startup authority. Its private pipe is also its lease on the keyboard.
 use crate::store::{Store, StoreEvent};
 use futures::{StreamExt, channel::mpsc::unbounded};
-use gpui::{App, Entity};
+use gpui::{App, Entity, Window};
 use helios_ipc::shell::ShellMode;
 use std::{
     io::{BufRead, BufReader, Write},
@@ -13,7 +13,21 @@ use std::{
     time::Duration,
 };
 
+// Matches the hosted geometry in native/smooth/helios.patch.
 pub const BAR_HEIGHT: f32 = 68.;
+
+fn reserves_bar(s: &Store) -> bool {
+    s.takeover_phase == crate::takeover::Phase::Active
+}
+
+pub fn bottom_clearance(s: &Store, window: &Window) -> f32 {
+    let offset = if reserves_bar(s) {
+        0
+    } else {
+        crate::win32::hwnd_of(window).map_or(0, crate::win32::bottom_work_area_offset)
+    };
+    BAR_HEIGHT + offset as f32 / window.scale_factor()
+}
 
 pub fn wanted(s: &Store) -> bool {
     !s.state.classic_bar && !s.state.windowed && !s.editing_widgets
@@ -38,7 +52,6 @@ fn parse(line: String) -> Option<Signal> {
 
 fn supervise(
     dir: PathBuf,
-    reserves_bar: bool,
     windows_alt_tab: bool,
     windows_start: bool,
     events: futures::channel::mpsc::UnboundedSender<Signal>,
@@ -62,9 +75,6 @@ fn supervise(
     }
     let exe = std::env::current_exe()?.with_file_name("helios-smooth.exe");
     let mut command = Command::new(exe);
-    if reserves_bar {
-        command.env("HELIOS_RESERVES_BAR", "1");
-    }
     if windows_alt_tab {
         command.env("HELIOS_WINDOWS_ALT_TAB", "1");
     }
@@ -119,7 +129,10 @@ pub fn start(store: &Entity<Store>, cx: &mut App) {
     let (tx, mut rx) = unbounded();
     let notify = tx.clone();
     cx.subscribe(store, move |_, event, _| {
-        if matches!(event, StoreEvent::Windowed | StoreEvent::Mode | StoreEvent::Widgets | StoreEvent::Switcher) {
+        if matches!(
+            event,
+            StoreEvent::Windowed | StoreEvent::Mode | StoreEvent::Widgets | StoreEvent::Switcher | StoreEvent::Takeover
+        ) {
             let _ = notify.unbounded_send(Signal::Sync);
         }
     })
@@ -128,6 +141,7 @@ pub fn start(store: &Entity<Store>, cx: &mut App) {
     let weak = store.downgrade();
     cx.spawn(async move |cx| {
         let mut running: Option<Sender<&'static str>> = None;
+        let mut sent_reservation = None;
         let mut failed = false;
         let mut stopping = false;
         while let Some(event) = rx.next().await {
@@ -170,6 +184,11 @@ pub fn start(store: &Entity<Store>, cx: &mut App) {
                 } else if let Some(sender) = &running {
                     let s = store.read(cx);
                     if s.smooth {
+                        let reserve = reserves_bar(s);
+                        if sent_reservation != Some(reserve) {
+                            let _ = sender.send(if reserve { "monitor" } else { "work-area" });
+                            sent_reservation = Some(reserve);
+                        }
                         let _ = sender.send(if s.state.mode == ShellMode::Work { "work" } else { "pause" });
                     }
                 } else if !failed && !stopping {
@@ -177,14 +196,12 @@ pub fn start(store: &Entity<Store>, cx: &mut App) {
                     running = Some(sender);
                     let dir = store.read(cx).data_dir();
                     let state = &store.read(cx).state;
-                    let reserves_bar = state.replace_taskbar;
+                    sent_reservation = None;
                     let windows_alt_tab = !state.desktop_alt_tab;
                     let windows_start = !state.win_key.is_desktop();
                     let events = tx.clone();
                     std::thread::spawn(move || {
-                        if let Err(e) =
-                            supervise(dir, reserves_bar, windows_alt_tab, windows_start, events.clone(), commands)
-                        {
+                        if let Err(e) = supervise(dir, windows_alt_tab, windows_start, events.clone(), commands) {
                             eprintln!("Smooth unavailable: {e}");
                         }
                         let _ = events.unbounded_send(Signal::Closed);

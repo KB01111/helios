@@ -94,12 +94,12 @@ impl<const SPRING: bool> Channel<SPRING> {
             return (self.to, 0., false);
         }
         let delta = self.from - self.to;
-        let (offset, velocity) = match self.curve {
+        let (offset, velocity, remaining) = match self.curve {
             Curve::Spring => {
                 let omega = 10. / duration;
                 let b = self.velocity + omega * delta;
                 let decay = (-omega * elapsed).exp();
-                ((delta + b * elapsed) * decay, (self.velocity - omega * b * elapsed) * decay)
+                ((delta + b * elapsed) * decay, (self.velocity - omega * b * elapsed) * decay, None)
             }
             // Smooth 0.7.1, normal speed. Solve the underdamped oscillator
             // from the last position and velocity, independent of frame rate.
@@ -111,18 +111,25 @@ impl<const SPRING: bool> Channel<SPRING> {
                 let envelope = (-decay * elapsed).exp();
                 let b = (self.velocity + decay * delta) / frequency;
                 let pos = delta * cos + b * sin;
-                (envelope * pos, envelope * (frequency * (b * cos - delta * sin) - decay * pos))
+                // Both amplitude bounds shrink with time, even near a zero crossing.
+                let speed = self.velocity.hypot(-frequency * delta - decay * b);
+                (
+                    envelope * pos,
+                    envelope * (frequency * (b * cos - delta * sin) - decay * pos),
+                    Some((envelope * delta.hypot(b), envelope * speed)),
+                )
             }
             Curve::Decelerate => {
                 let left = (1. - elapsed / duration).max(0.);
-                (delta * left.powi(3), -3. * delta * left * left / duration)
+                (delta * left.powi(3), -3. * delta * left * left / duration, None)
             }
         };
         // Relative tolerances keep large distances and tiny normalized channels on the same clock.
         let scale = delta.abs().max(1.);
         // Keep the velocity tolerance relative to travel, but never snap
         // more than a quarter of a logical pixel even on a multi-monitor move.
-        if offset.abs() <= (EPSILON * scale).min(0.25) && velocity.abs() <= 0.06 * scale {
+        let (error, speed) = remaining.unwrap_or((offset.abs(), velocity.abs()));
+        if error <= (EPSILON * scale).min(0.25) && speed <= 0.06 * scale {
             (self.to, 0., false)
         } else {
             (if elapsed == 0. { self.from } else { self.to + offset }, velocity, true)
@@ -282,6 +289,22 @@ mod tests {
         assert!((1.019..1.021).contains(&g.sample(now + MS(335)).0));
         g.follow(0., false, now);
         assert_eq!(g.sample(now), (0., false));
+    }
+
+    #[test]
+    fn panel_stays_settled_after_returning_to_rest() {
+        let now = Instant::now();
+        let mut g = Glide::at(1.1, now);
+        g.panel(1., true, now);
+        let mut settled = false;
+        for ms in 0..=1000 {
+            let sample = g.sample(now + MS(ms));
+            if settled {
+                assert_eq!(sample, (1., false), "restarted at {ms} ms");
+            }
+            settled |= !sample.1;
+        }
+        assert!(settled);
     }
 
     #[test]

@@ -238,6 +238,20 @@ pub fn hwnd_of(window: &gpui::Window) -> Option<HWND> {
     }
 }
 
+/// Physical pixels between the current work area and the monitor's bottom edge.
+pub fn bottom_work_area_offset(hwnd: HWND) -> i32 {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // SAFETY: read-only monitor query; info has the size GetMonitorInfoW expects.
+    unsafe {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return (info.rcMonitor.bottom - info.rcWork.bottom).max(0);
+        }
+    }
+    0
+}
+
 /// Desktop mode keeps the shell out of Alt+Tab and the taskbar (it is the desktop, not an app) and squares its
 /// corners against the monitor edge; the preview window is an ordinary rounded app window. Both drop DWM's 1px
 /// accent border, which otherwise draws a light line around the glass.

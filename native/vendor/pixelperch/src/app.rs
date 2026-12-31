@@ -1577,7 +1577,7 @@ impl App {
             return;
         }
         self.config_text = text;
-        if let Err(e) = self.cfg.reload(&self.config_text) {
+        if let Err(e) = self.reload_effective_config() {
             self.on_event(AppEvent::ConfigError(e));
             return;
         }
@@ -1588,7 +1588,7 @@ impl App {
 
     /// The desktop's picture has other colours: the config means them now.
     fn on_wallpaper_colours(&mut self) {
-        if self.cfg.reload(&self.config_text).is_ok() && self.cfg.current.theme == config::WALLPAPER_THEME {
+        if self.reload_effective_config().is_ok() && self.cfg.current.theme == config::WALLPAPER_THEME {
             self.apply_config();
         }
         crate::settings::window::reread();
@@ -1600,7 +1600,7 @@ impl App {
         if !self.cfg.current.general.windows_accent || !config::accent::set(config::accent::read()) {
             return;
         }
-        if self.cfg.reload(&self.config_text).is_ok() {
+        if self.reload_effective_config().is_ok() {
             self.apply_config();
             self.redraw();
         }
@@ -1651,8 +1651,13 @@ impl App {
         }
     }
 
-    fn apply_config(&mut self) {
+    fn reload_effective_config(&mut self) -> std::result::Result<(), config::ConfigError> {
+        self.cfg.reload(&self.config_text)?;
         crate::helios::indicators(&mut self.cfg.current);
+        Ok(())
+    }
+
+    fn apply_config(&mut self) {
         // Settings may have switched it already; the words are drawn again below.
         if crate::i18n::apply(&self.cfg.current.general.language) {
             // Changed in the file: an open Settings window follows too.

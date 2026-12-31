@@ -737,8 +737,9 @@ fn exe_path() -> Option<PathBuf> {
 /// The first `config.toml`: what Helios wants from the island. Written only when there is none, so the user's own
 /// choices in PixelPerch's Settings stay.
 pub const FIRST_CONFIG: &str = "\
-# PixelPerch as Helios's dynamic island. Helios starts and stops it, and draws its bar and dock in the island's
-# colours: change the theme or the shapes here or in PixelPerch's Settings, and Helios follows.
+# PixelPerch supplies volume, brightness and notification indicators for Helios.
+# Helios manages its lifetime and keeps the idle clock and extra panels off.
+# Notification preferences here apply to the island.
 [general]
 start_with_windows = false
 updates = false
@@ -750,9 +751,7 @@ dodge = \"off\"
 top_offset = 8.0
 
 [taskbar]
-# Helios has its own dock; it takes this one's shape and gap.
 enabled = false
-shape = \"island\"
 ";
 
 fn seed_config(dir: &Path) {

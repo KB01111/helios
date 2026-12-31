@@ -1,13 +1,27 @@
 diff --git a/crates/platform/src/util.rs b/crates/platform/src/util.rs
-index 000692d..043833b 100644
+index 000692d..6e3f9b2 100644
 --- a/crates/platform/src/util.rs
 +++ b/crates/platform/src/util.rs
-@@ -332,7 +332,11 @@ pub fn monitors() -> Vec<Monitor> {
+@@ -323,6 +323,13 @@ pub struct Monitor {
+     pub scale: f32,
+     pub primary: bool,
+ }
++static HELIOS_RESERVES_BAR: AtomicBool = AtomicBool::new(false);
++
++/// In hosted mode Helios tells us when its guard owns the reservation.
++pub fn helios_reserves_bar(on: bool) -> bool {
++    HELIOS_RESERVES_BAR.swap(on, Ordering::Relaxed) != on
++}
++
+ pub fn monitors() -> Vec<Monitor> {
+     unsafe extern "system" fn add(m: HMONITOR, _: HDC, _: *mut RECT, l: LPARAM) -> BOOL {
+         unsafe {
+@@ -332,7 +339,11 @@ pub fn monitors() -> Vec<Monitor> {
              if GetMonitorInfoW(m, &mut i as *mut _ as _).as_bool() {
                  let (mut dx, mut dy) = (96, 96);
                  let _ = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
 -                let r = i.monitorInfo.rcMonitor;
-+                let r = if crate::wins::helios_pid().is_some() && std::env::var_os("HELIOS_RESERVES_BAR").is_none() {
++                let r = if crate::wins::helios_pid().is_some() && !HELIOS_RESERVES_BAR.load(Ordering::Relaxed) {
 +                    i.monitorInfo.rcWork
 +                } else {
 +                    i.monitorInfo.rcMonitor
@@ -50,7 +64,7 @@ index 7d9e3b8..3b9ff46 100644
          }
          let ex = WINDOW_EX_STYLE(GetWindowLongW(w, GWL_EXSTYLE) as u32);
 diff --git a/crates/shell/src/acts.rs b/crates/shell/src/acts.rs
-index 771859b..94fa9ed 100644
+index 771859b..cf53a33 100644
 --- a/crates/shell/src/acts.rs
 +++ b/crates/shell/src/acts.rs
 @@ -660,6 +660,12 @@ impl App {
@@ -66,27 +80,70 @@ index 771859b..94fa9ed 100644
              Act::Url(u) => {
                  self.expect();
                  self.close(false);
+@@ -722,7 +728,7 @@ impl App {
+             }
+             Act::KeepSettings => {
+                 self.close(false);
+-                jobs::keep_settings(&self.link, self.st.cfg.clone());
++                jobs::keep_settings(&self.link, self.profile_config());
+             }
+             Act::LoadSettings => {
+                 self.close(false);
 diff --git a/crates/shell/src/app.rs b/crates/shell/src/app.rs
-index e4a0142..a636783 100644
+index e4a0142..14c639b 100644
 --- a/crates/shell/src/app.rs
 +++ b/crates/shell/src/app.rs
-@@ -259,6 +259,7 @@ pub struct Run {
+@@ -258,7 +258,26 @@ pub struct Run {
+     pub screens: u32,
  }
  
++// Keep hosted geometry within Helios's 68 logical pixels, including
++// the 62-pixel toast pill. Retain the profile values for saving/export.
++#[derive(Clone, Copy)]
++struct BarGeometry(Edge, f32, f32);
++
++impl BarGeometry {
++    const HOSTED: Self = Self(Edge::Bottom, 100.0, 6.0);
++
++    fn read(cfg: &Config) -> Self {
++        Self(cfg.bar.edge, cfg.general.size, cfg.bar.distance)
++    }
++
++    fn apply(self, cfg: &mut Config) {
++        (cfg.bar.edge, cfg.general.size, cfg.bar.distance) = (self.0, self.1, self.2);
++    }
++}
++
  pub struct App {
 +    helios_keys: bool,
++    saved_geometry: Option<BarGeometry>,
      pub gfx: Rc<Gfx>,
      pub st: State,
      pub motion: Motion,
-@@ -474,6 +475,7 @@ impl App {
+@@ -434,7 +453,12 @@ impl App {
+     pub fn new(run: Run) -> Result<App> {
+         let _ = std::fs::create_dir_all(util::data_dir());
+         let config_at = written(&file(CONFIG));
+-        let cfg = Config::load(&file(CONFIG));
++        let mut cfg = Config::load(&file(CONFIG));
++        let saved_geometry = crate::hosted().then(|| {
++            let geometry = BarGeometry::read(&cfg);
++            BarGeometry::HOSTED.apply(&mut cfg);
++            geometry
++        });
+         let look = util::system_look();
+         win::register()?;
+         let host = win::host()?;
+@@ -474,6 +498,8 @@ impl App {
              store::Writer::new(move |p| link.send(Msg::NotSaved(p.to_path_buf())))
          };
          let mut a = App {
 +            helios_keys: false,
++            saved_geometry,
              gfx,
              st,
              motion: Motion::default(),
-@@ -603,7 +605,21 @@ impl App {
+@@ -603,7 +629,27 @@ impl App {
          a.look_at_keyboard();
          a.look_for_drives();
          a.arrived();
@@ -99,7 +156,13 @@ index e4a0142..a636783 100644
 +                let mut out = std::io::stdout();
 +                if writeln!(out, "ready").and_then(|_| out.flush()).is_ok() {
 +                    for line in std::io::stdin().lock().lines().map_while(|line| line.ok()) {
-+                        link.send(Msg::Helios(Some(line == "work")));
++                        match line.as_str() {
++                            "work" => link.send(Msg::Helios(Some(true))),
++                            "pause" => link.send(Msg::Helios(Some(false))),
++                            "monitor" => link.send(Msg::HeliosReservation(true)),
++                            "work-area" => link.send(Msg::HeliosReservation(false)),
++                            _ => {}
++                        }
 +                    }
 +                }
 +                link.send(Msg::Helios(None));
@@ -109,7 +172,7 @@ index e4a0142..a636783 100644
              a.open(What::Welcome(0), None, None);
          }
          Ok(a)
-@@ -1120,7 +1136,7 @@ impl App {
+@@ -1120,7 +1166,7 @@ impl App {
                  }
              }
              Tick::Update => {
@@ -118,11 +181,16 @@ index e4a0142..a636783 100644
                      if !self.st.update.busy() {
                          crate::update::look(&self.link);
                      }
-@@ -1565,6 +1581,11 @@ impl App {
+@@ -1565,6 +1611,16 @@ impl App {
      pub fn message(&mut self, m: Msg) {
          let st = &mut self.st;
          match m {
 +            Msg::Helios(None) => self.quit(),
++            Msg::HeliosReservation(on) => {
++                if util::helios_reserves_bar(on) {
++                    self.rebuild();
++                }
++            }
 +            Msg::Helios(Some(work)) => {
 +                self.helios_keys = work;
 +                self.take_keys();
@@ -130,7 +198,7 @@ index e4a0142..a636783 100644
              Msg::Key(k) => self.key(k),
              Msg::Players(players) => {
                  st.players = players;
-@@ -1658,7 +1679,7 @@ impl App {
+@@ -1658,7 +1714,7 @@ impl App {
                  self.dirty |= topic::PRIVACY;
              }
              Msg::Xbox(on) => {
@@ -139,7 +207,19 @@ index e4a0142..a636783 100644
                      self.xbox = on;
                      self.reserve();
                      self.look_around();
-@@ -2244,15 +2265,16 @@ impl App {
+@@ -1943,6 +1999,11 @@ impl App {
+             Msg::Kept(Err(e)) => self.say(tr("That did not work"), &e),
+             Msg::Loaded(None) => self.say(tr("That did not work"), tr("This file does not hold settings of Smooth")),
+             Msg::Loaded(Some(new)) => {
++                if let Some(geometry) = &mut self.saved_geometry {
++                    *geometry = BarGeometry::read(&new);
++                    self.unsaved.config = true;
++                    self.after(Tick::Save, 400);
++                }
+                 // Which programs start is not for a file to say that may come from somebody else.
+                 self.set(|c| {
+                     let general = smooth_core::config::General { welcomed: c.general.welcomed, ..new.general.clone() };
+@@ -2244,15 +2305,16 @@ impl App {
      }
      fn take_keys(&self) {
          let g = &self.st.cfg.general;
@@ -160,7 +240,7 @@ index e4a0142..a636783 100644
          // The list of Windows does the job when ours has nothing to show.
          let clips = g.clips_key && self.st.cfg.feeds.clipboard;
          keys::CLIPS.store(on && clips, Relaxed);
-@@ -3024,6 +3046,7 @@ impl App {
+@@ -3024,6 +3086,7 @@ impl App {
      }
      /// Let the pill say something.
      pub fn toast(&mut self, n: notify::Note) {
@@ -168,7 +248,7 @@ index e4a0142..a636783 100644
          // The same thing said twice: by a program and by the phone, or as a balloon that Windows
          // turns into a notification.
          let text = format!("{}\n{}", n.title, n.body);
-@@ -3355,6 +3378,7 @@ impl App {
+@@ -3355,6 +3418,7 @@ impl App {
                  let _ = std::fs::remove_file(kept);
              }
          }
@@ -176,7 +256,7 @@ index e4a0142..a636783 100644
          let was = self.memory.clone();
          let own = Version::own();
          let news = self.memory.begin(own);
-@@ -3382,6 +3406,7 @@ impl App {
+@@ -3382,6 +3446,7 @@ impl App {
          }
      }
      pub fn look_for_update(&mut self) {
@@ -184,6 +264,46 @@ index e4a0142..a636783 100644
          if !self.st.update.busy() {
              self.st.update.stage = Stage::Looking;
              self.dirty |= topic::UPDATE;
+@@ -3486,6 +3551,9 @@ impl App {
+     pub fn set(&mut self, f: impl FnOnce(&mut Config)) {
+         let was = self.st.cfg.clone();
+         f(&mut self.st.cfg);
++        if self.saved_geometry.is_some() {
++            BarGeometry::HOSTED.apply(&mut self.st.cfg);
++        }
+         self.changed(was);
+     }
+     /// Apart from `set`, or the program would hold a copy of all this for every one of its callers.
+@@ -3645,17 +3713,28 @@ impl App {
+         let Ok(text) = std::fs::read_to_string(&path) else { return self.after(Tick::Reread, 1000) };
+         self.config_at = at;
+         if let Some(c) = Config::changed(&text) {
++            if let Some(geometry) = &mut self.saved_geometry {
++                *geometry = BarGeometry::read(&c);
++            }
+             self.set(|now| *now = c);
+             self.unsaved.config = false;
+         }
+     }
+ 
++    pub fn profile_config(&self) -> Config {
++        let mut cfg = self.st.cfg.clone();
++        if let Some(geometry) = self.saved_geometry {
++            geometry.apply(&mut cfg);
++        }
++        cfg
++    }
++
+     pub fn save(&mut self) {
+         let u = std::mem::take(&mut self.unsaved);
+         let (st, to) = (&self.st, &self.writer);
+         let mut ok = true;
+         if u.config {
+-            ok &= st.cfg.text().and_then(|t| to.write(file(CONFIG), t.into_bytes(), |b| b)).is_ok();
++            ok &= self.profile_config().text().and_then(|t| to.write(file(CONFIG), t.into_bytes(), |b| b)).is_ok();
+         }
+         if u.todos {
+             ok &= to.save(file(TODOS), &st.todos).is_ok();
 diff --git a/crates/shell/src/input.rs b/crates/shell/src/input.rs
 index 8cf3f29..d55e500 100644
 --- a/crates/shell/src/input.rs
@@ -204,14 +324,15 @@ index 8cf3f29..d55e500 100644
          self.st.light = Some((percent as f32 / 100.0, Instant::now() + LEVEL));
          self.dirty |= topic::PILL;
 diff --git a/crates/shell/src/jobs.rs b/crates/shell/src/jobs.rs
-index 199e745..927dfc1 100644
+index 199e745..aaf7e3a 100644
 --- a/crates/shell/src/jobs.rs
 +++ b/crates/shell/src/jobs.rs
-@@ -43,6 +43,7 @@ pub static DOCUMENTS: Turn = Turn(AtomicU64::new(0));
+@@ -43,6 +43,8 @@ pub static DOCUMENTS: Turn = Turn(AtomicU64::new(0));
  
  /// Everything that arrives from other threads. A number in front is the turn it belongs to.
  pub enum Msg {
 +    Helios(Option<bool>),
++    HeliosReservation(bool),
      /// What is pinned in the Start menu of Windows, if it tells.
      StartPins(Option<Vec<smooth_core::tasks::Shortcut>>),
      Key(os::keys::Key),
@@ -288,10 +409,23 @@ index 957e5c0..3512d92 100644
                  v.extend([i(g::WIFI[4], tr("Quick settings"), Act::Open(What::Quick(Quick::Main))), None]);
              }
 diff --git a/crates/shell/src/views/settings.rs b/crates/shell/src/views/settings.rs
-index 5ef7dd4..31109dc 100644
+index 5ef7dd4..4661eeb 100644
 --- a/crates/shell/src/views/settings.rs
 +++ b/crates/shell/src/views/settings.rs
-@@ -543,11 +543,13 @@ fn general(l: &mut List) {
+@@ -532,8 +532,10 @@ fn general(l: &mut List) {
+     let widest = all.iter().map(|l| l.name()).chain([tr("Auto")]).map(|n| l.ui.p.measure(n, 13.0, 600)).fold(0.0, f32::max);
+     l.select(tr("Language"), "", label, widest, Menu::Language);
+     l.field(tr("What to call you"), "", Field::Name, st.user.split(' ').next().unwrap_or(""));
+-    let size = st.size.unwrap_or(cfg.general.size);
+-    l.amount(tr("Size"), &format!("{size}%"), (size - General::SIZE_MIN) / (General::SIZE_MAX - General::SIZE_MIN), Slide::Size);
++    if !crate::hosted() {
++        let size = st.size.unwrap_or(cfg.general.size);
++        l.amount(tr("Size"), &format!("{size}%"), (size - General::SIZE_MIN) / (General::SIZE_MAX - General::SIZE_MIN), Slide::Size);
++    }
+     l.pick(tr("Clock"), "", picks!(cfg.general.clock, general.clock; tr("Automatic") => Clock::Auto, tr("24 h") => Clock::H24, tr("12 h") => Clock::H12));
+     let [monday, saturday, sunday] = [0, 5, 6].map(|w| capital(weekday_alone(w)));
+     l.pick(tr("First day of the week"), "", picks!(cfg.general.week, general.week; tr("Automatic") => Week::Auto, &monday => Week::Monday, &saturday => Week::Saturday, &sunday => Week::Sunday));
+@@ -543,11 +545,13 @@ fn general(l: &mut List) {
      let second = Some(cfg.general.second_calendar).filter(|of| *of != cfg.general.calendar).unwrap_or(Calendar::Off);
      l.select(tr("Second calendar"), tr("Such as lunar days, below those of the month"), calendar_name(second), widest, Menu::SecondCalendar);
      l.section("Windows");
@@ -309,7 +443,20 @@ index 5ef7dd4..31109dc 100644
      l.toggle(tr("Step aside for games"), tr("Hides the bar in full-screen games. Win and Alt+Tab follow your shortcut settings"), cfg.games.step_aside, |c| c.games.step_aside ^= true);
      stand_ins(l);
  }
-@@ -907,7 +909,7 @@ fn pill(l: &mut List) {
+@@ -670,8 +674,10 @@ fn bar(l: &mut List) {
+         return;
+     }
+     l.section(tr("Position"));
+-    l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top, tr("Left") => Edge::Left, tr("Right") => Edge::Right));
+-    l.amount(tr("Distance from the edge"), &format!("{} px", cfg.bar.distance as u32), cfg.bar.distance / Bar::DISTANCE_MAX, Slide::Distance);
++    if !crate::hosted() {
++        l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top, tr("Left") => Edge::Left, tr("Right") => Edge::Right));
++        l.amount(tr("Distance from the edge"), &format!("{} px", cfg.bar.distance as u32), cfg.bar.distance / Bar::DISTANCE_MAX, Slide::Distance);
++    }
+     l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
+     if cfg.bar.all_screens {
+         l.pick(
+@@ -907,7 +913,7 @@ fn pill(l: &mut List) {
          l.toggle(tr("Lyrics"), tr("Title and artist of what plays go to lrclib.net"), cfg.pill.lyrics, |c| c.pill.lyrics ^= true);
      }
      if st.bright.is_some() {
@@ -318,7 +465,7 @@ index 5ef7dd4..31109dc 100644
      }
      l.toggle(tr("Small changes"), tr("Caps Lock, Num Lock and another sound output show for a moment"), cfg.pill.changes, |c| c.pill.changes ^= true);
  }
-@@ -1159,7 +1161,7 @@ fn keys(l: &mut List) {
+@@ -1159,7 +1165,7 @@ fn keys(l: &mut List) {
      if cfg.general.alt_tab {
          l.toggle(tr("Alt and the key above Tab"), tr("Goes through the windows of the app in front"), cfg.switcher.same_app, |c| c.switcher.same_app ^= true);
      }
@@ -327,7 +474,7 @@ index 5ef7dd4..31109dc 100644
      l.toggle("Win+V", if cfg.feeds.clipboard { tr("What you copied, with pictures and a search") } else { tr("Needs “Remember what I copy”, under Privacy") }, cfg.general.clips_key, |c| {
          c.general.clips_key ^= true
      });
-@@ -1363,6 +1365,7 @@ fn about(l: &mut List) {
+@@ -1363,6 +1369,7 @@ fn about(l: &mut List) {
      let st = l.ui.st;
      let cfg = &st.cfg;
      l.section(smooth_core::APP);
